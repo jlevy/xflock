@@ -15,29 +15,31 @@ export UV_CONFIG_FILE
 unexport UV_EXCLUDE_NEWER
 
 PYTHON_DIR := python
+TS_DIR := typescript
 DIST_DIR := dist
 
 .PHONY: default install install-locked lint lint-check test check upgrade build verify-package clean \
 	conformance generate-vectors-check check-spec-coverage check-test-mapping \
 	python-install python-install-locked python-lint python-lint-check python-test python-check \
-	python-upgrade python-build python-verify-package
+	python-upgrade python-build python-verify-package \
+	ts-install ts-install-locked ts-lint ts-lint-check ts-test ts-check ts-build ts-verify-package
 
 default: install lint test
 
-install: python-install
+install: python-install ts-install
 
 # Locked sync for verification and build targets; fails instead of rewriting lockfiles.
-install-locked: python-install-locked
+install-locked: python-install-locked ts-install-locked
 
-lint: python-lint
+lint: python-lint ts-lint
 
 # Check-only lint, matching CI (does not modify files or lockfiles).
-lint-check: python-lint-check
+lint-check: python-lint-check ts-lint-check
 
-test: python-test
+test: python-test ts-test
 
 # Verify-only handoff gate, matching CI (does not modify files or lockfiles).
-check: python-check generate-vectors-check check-spec-coverage check-test-mapping
+check: python-check ts-check generate-vectors-check check-spec-coverage check-test-mapping
 	uv run --project $(PYTHON_DIR) --locked pytest conformance/tests
 
 generate-vectors-check:
@@ -51,15 +53,15 @@ check-test-mapping:
 
 conformance:
 	uv run --project $(PYTHON_DIR) --locked pytest conformance/tests
-	uv run --project $(PYTHON_DIR) --locked python conformance/run_conformance.py --build-python-wheel
-	uv run --project $(PYTHON_DIR) --locked python conformance/interop.py --build-python-wheel
-	uv run --project $(PYTHON_DIR) --locked python conformance/interop.py --build-python-wheel --self-test-broken-lock
+	uv run --project $(PYTHON_DIR) --locked python conformance/run_conformance.py --build-python-wheel --build-ts-package
+	uv run --project $(PYTHON_DIR) --locked python conformance/interop.py --build-python-wheel --build-ts-package
+	uv run --project $(PYTHON_DIR) --locked python conformance/interop.py --build-python-wheel --build-ts-package --self-test-broken-lock
 
 upgrade: python-upgrade
 
-build: python-build
+build: python-build ts-build
 
-verify-package: python-verify-package
+verify-package: python-verify-package ts-verify-package
 
 # ---- Python targets (simple-modern-uv) ----
 
@@ -97,11 +99,44 @@ python-build:
 python-verify-package: python-build
 	uv run --project $(PYTHON_DIR) --locked python devtools/verify_package.py --dist-dir $(DIST_DIR)
 
+# ---- TypeScript targets (pnpm, zero runtime deps) ----
+
+ts-install:
+	pnpm --dir $(TS_DIR) install
+
+ts-install-locked:
+	pnpm --dir $(TS_DIR) install --frozen-lockfile
+
+ts-lint:
+	pnpm --dir $(TS_DIR) run lint:fix
+	pnpm --dir $(TS_DIR) run format
+
+ts-lint-check:
+	pnpm --dir $(TS_DIR) run typecheck
+	pnpm --dir $(TS_DIR) run lint
+	pnpm --dir $(TS_DIR) run lint:contract
+	pnpm --dir $(TS_DIR) run format:check
+
+ts-test:
+	pnpm --dir $(TS_DIR) run test:coverage
+
+ts-check: ts-install-locked ts-lint-check ts-test
+	pnpm --dir $(TS_DIR) run build
+	pnpm --dir $(TS_DIR) run publint
+
+ts-build:
+	pnpm --dir $(TS_DIR) run build
+
+ts-verify-package: ts-install-locked
+	uv run --project $(PYTHON_DIR) --locked python devtools/verify_ts_package.py
+
 clean:
 	-rm -rf $(DIST_DIR)/
 	-rm -rf $(PYTHON_DIR)/dist/
 	-rm -rf $(PYTHON_DIR)/*.egg-info/
 	-rm -rf $(PYTHON_DIR)/.pytest_cache/
+	-rm -rf $(TS_DIR)/dist/
+	-rm -rf $(TS_DIR)/coverage/
 	-rm -rf .pytest_cache/
 	-rm -rf .ruff_cache/
 	-rm -rf $(PYTHON_DIR)/.ruff_cache/

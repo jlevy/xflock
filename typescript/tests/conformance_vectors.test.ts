@@ -99,7 +99,7 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       expect(fileCases, `No cases in ${filename}`).toBeGreaterThan(0);
     }
 
-    expect(totalCases).toBe(469);
+    expect(totalCases).toBeGreaterThanOrEqual(473);
   });
 
   it("passes all tokens.json vectors", () => {

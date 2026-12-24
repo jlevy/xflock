@@ -362,6 +362,73 @@ def build_packaged_python_driver(repo_root: Path = REPO_ROOT) -> Generator[Drive
         yield spec
 
 
+@contextlib.contextmanager
+def build_packaged_ts_driver(repo_root: Path = REPO_ROOT) -> Generator[DriverSpec, None, None]:
+    """Build and pack the TypeScript npm tarball and install it offline outside the checkout."""
+    ts_dir = repo_root / "typescript"
+    pnpm_exe = shutil.which("pnpm")
+    npm_exe = shutil.which("npm")
+    node_exe = shutil.which("node")
+    if pnpm_exe is None or npm_exe is None or node_exe is None:
+        raise FileNotFoundError(
+            "pnpm, npm, and node executables are required for --build-ts-package"
+        )
+    env = _scrubbed_env()
+    subprocess.run([pnpm_exe, "run", "build"], cwd=ts_dir, env=env, check=True)
+    with tempfile.TemporaryDirectory(prefix="xflock-ts-driver-") as tmp_str:
+        tmp_dir = Path(tmp_str).resolve()
+        pack_dir = tmp_dir / "pack"
+        install_dir = tmp_dir / "install"
+        pack_dir.mkdir()
+        install_dir.mkdir()
+        subprocess.run(
+            [pnpm_exe, "pack", "--pack-destination", str(pack_dir)],
+            cwd=ts_dir,
+            env=env,
+            check=True,
+        )
+        tarballs = sorted(pack_dir.glob("xflock-*.tgz"))
+        if len(tarballs) != 1:
+            raise RuntimeError(f"expected 1 xflock-*.tgz in {pack_dir}, found {tarballs}")
+        tarball = tarballs[0].resolve()
+        (install_dir / "package.json").write_text(
+            json.dumps({"name": "xflock-conformance-consumer", "private": True, "type": "module"})
+            + "\n",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [
+                npm_exe,
+                "install",
+                "--offline",
+                "--no-audit",
+                "--no-fund",
+                "--ignore-scripts",
+                str(tarball),
+            ],
+            cwd=install_dir,
+            env=env,
+            check=True,
+        )
+        installed_entry = (install_dir / "node_modules" / "xflock" / "dist" / "index.mjs").resolve()
+        if not installed_entry.is_file():
+            raise FileNotFoundError(f"packed TypeScript entry missing: {installed_entry}")
+        driver_script = (ts_dir / "tests" / "conformance_driver.mjs").resolve()
+        node_abs = str(Path(node_exe).resolve())
+        spec = DriverSpec(
+            name="typescript",
+            argv=(node_abs, str(driver_script), "--module", str(installed_entry)),
+            raw=f"{node_abs} {driver_script} --module {installed_entry}",
+        )
+        meta = run_driver_json(spec, ["meta"])[1]
+        artifact = Path(str(meta["artifact"])).resolve()
+        if not artifact.is_relative_to(install_dir):
+            raise RuntimeError(
+                f"packaged typescript driver imported xflock outside isolated install: {artifact}"
+            )
+        yield spec
+
+
 # The timer keeps running in the command.
 _EXEC_WITH_LIMIT_AND_ENV = (
     "import json, os, signal, sys; "
@@ -1586,6 +1653,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Build Python wheel offline into an isolated venv and add it as the `python` driver.",
     )
     parser.add_argument(
+        "--build-ts-package",
+        action="store_true",
+        help="Pack TypeScript npm tarball offline into an isolated dir and add it as the `typescript` driver.",
+    )
+    parser.add_argument(
         "--scenarios-file",
         type=Path,
         default=None,
@@ -1651,6 +1723,8 @@ def main(argv: list[str] | None = None) -> int:
         extra: list[DriverSpec] = []
         if args.build_python_wheel:
             extra.append(stack.enter_context(build_packaged_python_driver()))
+        if args.build_ts_package:
+            extra.append(stack.enter_context(build_packaged_ts_driver()))
         drivers = resolve_drivers(args.driver, extra_drivers=extra)
 
         legs: list[dict[str, Any]] = []
