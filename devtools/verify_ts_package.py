@@ -41,6 +41,7 @@ FORBIDDEN_TOP_ENTRIES = frozenset(
         "tsconfig.json",
         "eslint.config.mjs",
         "vitest.config.ts",
+        "tsdown.config.mjs",
         "tsdown.config.ts",
         "pnpm-lock.yaml",
         "pnpm-workspace.yaml",
@@ -167,9 +168,10 @@ def smoke_test_tarball(tarball_path: Path, expected_version: str) -> None:
             "await withXflock(lockPath, async (held) => {\n"
             "  assert.equal(path.basename(held.lockPath), 'smoke.lock');\n"
             "  assert.equal(held.released, false);\n"
+            "  const expectedState = process.platform === 'win32' ? 'unknown' : 'running';\n"
             "  await assert.rejects(\n"
             "    acquireXflock(lockPath, { timeoutMs: 0 }),\n"
-            "    (e) => e instanceof LockTimeoutError && e.holderState === 'running' && e.holderToken === held.token,\n"
+            "    (e) => e instanceof LockTimeoutError && e.holderState === expectedState && e.holderToken === held.token,\n"
             "  );\n"
             "  fs.writeFileSync(outFile, 'packaged-async-ok', 'utf8');\n"
             "});\n"

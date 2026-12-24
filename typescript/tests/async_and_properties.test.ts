@@ -49,15 +49,19 @@ let builtModuleUrl = "";
 
 beforeAll(() => {
   builtBundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-ts-async-bundle-"));
-  const tsdownBin = path.join(
-    TS_ROOT,
-    "node_modules",
-    ".bin",
-    process.platform === "win32" ? "tsdown.cmd" : "tsdown",
-  );
+  const tsdownCli = path.join(TS_ROOT, "node_modules", "tsdown", "dist", "run.mjs");
   execFileSync(
-    tsdownBin,
-    ["src/index.ts", "--format", "esm", "--out-dir", builtBundleDir, "--no-dts"],
+    process.execPath,
+    [
+      tsdownCli,
+      "src/index.ts",
+      "--format",
+      "esm",
+      "--out-dir",
+      builtBundleDir,
+      "--no-dts",
+      "--no-config",
+    ],
     { cwd: TS_ROOT, stdio: "pipe" },
   );
   builtModuleUrl = pathToFileURL(path.join(builtBundleDir, "index.mjs")).href;

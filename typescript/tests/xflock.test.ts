@@ -79,15 +79,19 @@ beforeAll(() => {
   // worker_threads tests work even on a clean checkout where dist/ has not been built yet,
   // without mutating workspace files.
   builtBundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-ts-bundle-"));
-  const tsdownBin = path.join(
-    TS_ROOT,
-    "node_modules",
-    ".bin",
-    process.platform === "win32" ? "tsdown.cmd" : "tsdown",
-  );
+  const tsdownCli = path.join(TS_ROOT, "node_modules", "tsdown", "dist", "run.mjs");
   execFileSync(
-    tsdownBin,
-    ["src/index.ts", "--format", "esm", "--out-dir", builtBundleDir, "--no-dts"],
+    process.execPath,
+    [
+      tsdownCli,
+      "src/index.ts",
+      "--format",
+      "esm",
+      "--out-dir",
+      builtBundleDir,
+      "--no-dts",
+      "--no-config",
+    ],
     { cwd: TS_ROOT, stdio: "pipe" },
   );
   builtModuleUrl = pathToFileURL(path.join(builtBundleDir, "index.mjs")).href;
