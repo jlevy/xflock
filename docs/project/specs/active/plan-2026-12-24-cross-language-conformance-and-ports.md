@@ -53,7 +53,7 @@ and TypeScript artifacts on every commit.
   TypeScript so every implementation shares one mental model and one narrow internal
   fault-injection boundary.
 - **Unified quality and supply-chain floor across all ecosystems:** Apply the combined
-  engineering defaults of `simple-modern-uv` (`../strif`), `../fdu`, `../tbd`,
+  engineering defaults of `simple-modern-uv`, `../fdu`, `../tbd`,
   `../rust-porting-playbook`, and `tbd` guidelines—14-day dependency cool-offs,
   committed lockfiles, disabled install scripts, SHA-pinned workflows, quantitative
   coverage floors, offline packaged-artifact smoke tests, strict verify-only CI gates,
@@ -127,9 +127,9 @@ This plan combines verified controls from five sources:
   `typescript-lint-format-rules`, `typescript-rules`, `ci-and-gates-rules`,
   `release-engineering-rules`, `supply-chain-hardening`, and
   `general-eng-agent-principles`.
-- **`simple-modern-uv` and `../strif`:** `uv.toml` single-source 14-day cool-off,
-  `--locked` offline `--no-build-isolation` builds, isolated wheel/sdist verification,
-  and live kernel NFS/SMB CI gates.
+- **`simple-modern-uv`:** `uv.toml` single-source 14-day cool-off, `--locked` offline
+  `--no-build-isolation` builds, isolated wheel/sdist verification, and live kernel
+  NFS/SMB CI gates.
 - **`../fdu`:** Single authoritative product version, rehearse-and-publish release
   workflow with protected `release` environment, `cargo-deny`, `cargo-semver-checks`,
   two-mode cross-target Rust linting (`make cross-lint`), and mechanical parity
@@ -1008,9 +1008,9 @@ general-testing-rules` and `ci-and-gates-rules`:
   `typescript-lint-format-rules`, `typescript-rules`, `ci-and-gates-rules`,
   `release-engineering-rules`, `supply-chain-hardening`, and
   `general-eng-agent-principles`
-- Sibling repository precedents: `../strif` (`simple-modern-uv`), `../fdu`
-  (cross-target Rust lint, `cargo-semver-checks`, rehearse-and-publish workflow, parity
-  deviation classes), `../tbd` (`pnpm` supply-chain hardening and TypeScript gates), and
+- Precedent repositories and templates: `simple-modern-uv`, `../fdu` (cross-target
+  Rust lint, `cargo-semver-checks`, rehearse-and-publish workflow, parity deviation
+  classes), `../tbd` (`pnpm` supply-chain hardening and TypeScript gates), and
   `../rust-porting-playbook` (`porting-principles-and-antipatterns.md`,
   `test-coverage-for-porting.md`, `python-to-rust-test-coverage-playbook.md`,
   `filesystem-heavy-cli-porting.md`, `cross-language-test-mapping.md`,
