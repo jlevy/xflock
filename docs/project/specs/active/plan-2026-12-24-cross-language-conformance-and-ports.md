@@ -65,9 +65,11 @@ and TypeScript artifacts on every commit.
   hardened and verified against live NFS and SMB kernels; this plan ports and verifies
   it faithfully rather than redesigning it.
 - **PyO3 or single-engine language bindings for Python:** Python stays a zero-dependency
-  pure-stdlib package (`python/`); Rust (`rust/`) is an independent native crate.
-  (Whether TypeScript uses pure Node.js or a thin `napi-rs` native helper for
-  Windows/macOS syscalls is called out explicitly under [Open Questions](#open-questions).)
+  pure-stdlib package (`python/`, universal `py3-none-any` wheel); Rust (`rust/`) is an
+  independent native crate. See
+  [Performance Profile and Why Python Stays Pure-Stdlib](#performance-profile-and-why-python-stays-pure-stdlib-no-pyo3)
+  for the measured breakdown showing why PyO3 is unnecessary for Python while TypeScript
+  faces a distinct syscall trade-off ([Open Question 1](#open-questions)).
 - **Supporting object-store or SFTP FUSE mounts (`gcsfuse`, `s3fs`, `rclone mount`,
   `sshfs`):** These remain unsupported across all three languages.
 - **Rewriting `python/tests/test_xflock.py` from scratch:** Standalone Python tests
@@ -88,6 +90,51 @@ repository already provides a substantial single-language test foundation:
 | `python/tests/test_xflock.py` | 11,083 LOC (194 test functions, 303 collected items) | 4 meta/surface/AST tests; 4 pure wire/schema/parser tests; 11 pure Rule 6 liveness and `/proc` decision tests; 59 real-FS black-box and real-process tests (including Linux `unshare` PID namespaces and fork-into-PID-1); 116 fault-injection and OS-boundary tests (lost NFSv3 `RENAME`, `ESTALE`, SMB `EIO`/`ENOTDIR`/`.__smb*`/`noserverino`, `fsync` ordering, close-time flush errors, Win32 handle/reparse retries, sticky parent and `overflowuid`) |
 | `python/tests/test_{docs_and_workflows,verify_network_fs,verify_package}.py` | 373 LOC (11 test functions, 12 collected items) | Workflow security invariants, README execution, package hygiene, overlap-oracle negative probe |
 | `devtools/verify_network_fs.py` and `devtools/netfs/*` | 2,337 LOC (7 files) | `CLOCK_MONOTONIC` overlap oracle (with `--self-test-broken-lock` negative probe), `SIGKILL` stress, loopback NFSv4.2/4.1/3, SMB 3.0, and btrfs/xfs/vfat/exfat/tmpfs/overlayfs (`loopback.sh`), stale-cache fuzzer (`stale_cache_fuzz.py`), Linux SMB client bug reproducers (`smb_client_bugs.py`), cross-host witness (`lock_witness.py`), and QEMU multi-host VM lab (`multihost_lab.py`) |
+
+### Performance Profile and Why Python Stays Pure-Stdlib (No PyO3)
+
+Unlike CPU-bound tools where a Rust port delivers 10–40× speedups, `xflock` is
+**kernel-syscall and I/O bound**: every acquire-and-release cycle executes roughly 25
+filesystem metadata operations (`mkdir`, `open`, `write`, `fsync`, `rename`, `lstat`,
+`listdir`, `utime`, `unlink`, `rmdir`). Measured uncontended Python `acquire_xflock()`
+and `release()` cycles (`getrusage` over 200 iterations on local Apple Silicon APFS SSD,
+warm identity cache, plus Linux ext4 and network-mount figures from
+[xflock-reference.md](../../../xflock-reference.md)) show where time is spent:
+
+| Workload | Total wall / cycle | Python user CPU | OS kernel / I/O | Max theoretical Rust speedup |
+| --- | ---: | ---: | ---: | --- |
+| Local APFS SSD, `fsync=False` | `1.230 ms` | `0.273 ms` (22.2%) | `0.957 ms` (77.8%) | ~1.25–1.3× (~0.25 ms saved) |
+| Local APFS SSD, `fsync=True` | `1.369 ms` | `0.315 ms` (23.0%) | `1.054 ms` (77.0%) | ~1.25–1.3× (~0.25 ms saved) |
+| Linux ext4, `fsync=True` | `~2.25 ms` | `~0.30 ms` (~13%) | `~1.95 ms` (~87%) | ~1.15× |
+| NFS / SMB mounts or contended waits | `5–50+ ms` (plus `50–1000 ms` poll) | `~0.30 ms` (<1–5%) | `5–50+ ms` RPCs | ~1.0× (indistinguishable) |
+
+Four architectural conclusions follow directly from this profile:
+
+1. **No PyO3 wheel for Python:** Wrapping Rust `xflock` in PyO3 would replace a single
+   ~35 KB universal `py3-none-any.whl` (working out of the box on glibc, musl, arm64,
+   riscv64, FreeBSD, PyPy, free-threaded 3.13t/3.14t, and upcoming Python minors) with a
+   10–15 target binary wheel matrix just to save ~0.25 ms on local uncontended locks—an
+   API explicitly designed for coarse critical sections (for microsecond local-only
+   locking, kernel `flock(2)` is ~0.03 ms regardless of language).
+2. **Python already has 100% syscall completeness:** Through stdlib `os` and lazy
+   `ctypes`, Python already calls exact `MoveFileExW(..., 0)`, `fsync`, `close(2)`,
+   `O_NOFOLLOW | O_NONBLOCK`, `statfs64`, `proc_pidinfo`, `gethostuuid`, `O_PATH` and
+   `fdinfo`, and `CreateFileW(FILE_FLAG_OPEN_REPARSE_POINT)`. There is no OS correctness
+   gap for Rust to close in Python. (If local Python latency ever matters, `cProfile`
+   shows ~55 `pathlib.Path` allocations per cycle, so replacing hot-path `Path` joins
+   with `str` and `os.path.join` would trim Python’s ~0.27 ms share without leaving
+   stdlib.)
+3. **Independent implementations strengthen correctness:** Keeping Python and Rust as
+   genuinely independent implementations allows Tier 2 parity and Tier 3 differential
+   fuzzing to catch subtle protocol bugs that a single Rust core wrapped in PyO3 would
+   share identically across both languages.
+4. **Why Rust and TypeScript have different economics:** Native Rust applications gain
+   zero-Python startup, minimal memory, and native RAII/`tokio` ergonomics from a
+   first-class `rust/` crate. TypeScript (`Open Question 1`) has real Node.js/libuv OS
+   gaps—unsafe Windows `MOVEFILE_REPLACE_EXISTING` rename semantics and macOS
+   `F_FULLFSYNC` (~10–40 ms per `fsync`, 10–20× slower than `fsync(2)`)—giving a thin
+   optional `napi-rs` helper a genuine correctness and latency case that PyO3 lacks in
+   Python.
 
 ### Why Naive Porting Fails
 
@@ -969,8 +1016,9 @@ general-testing-rules` and `ci-and-gates-rules`:
      lookups.
    Which architecture should `typescript/` adopt?
    - **Option A (Thin `napi-rs` binding over Rust `xflock` on Windows/macOS, or all
-     platforms):** Gives Node.js exact `MoveFileExW(..., 0)`, `libc::fsync`,
-     `utimensat`, `gethostuuid`, `proc_pidinfo`, `O_PATH`/`mnt_id`, and
+     platforms):** Gives Node.js exact `MoveFileExW(..., 0)`, `libc::fsync` (avoiding
+     macOS libuv’s 10–40 ms `F_FULLFSYNC`, a 10–20× latency win on macOS `fsync=true`
+     locks), `utimensat`, `gethostuuid`, `proc_pidinfo`, `O_PATH`/`mnt_id`, and
      `GetProcessTimes` with zero subprocess spawning and automatic parity with Rust, at
      the cost of optional per-platform prebuilt native packages (changing `dependencies`
      to `optionalDependencies` for platform binaries, optionally paired with a pure-TS
