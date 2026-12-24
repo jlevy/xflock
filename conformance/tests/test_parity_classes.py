@@ -1,0 +1,467 @@
+"""
+Meta-tests for `conformance/parity_classes.py` and `conformance/scenarios/core_scenarios.json`.
+
+Proves:
+1. Zero-orphan enforcement: any active deviation class with `count == 0` fails hard.
+2. Polluted-fixture negative probe for EVERY registered `DeviationClass`: adding a single
+   genuinely altered semantic field (`error_kind`, `holder_state`, `ok`, `released`,
+   `exit_code`, `tree`, unexpected key, or empty message) causes the matcher to return
+   `False` and `classify_parity_diff` to reject the hunk as unclassified.
+3. Provenance sentinel enforcement: identical `meta.surface`, missing `meta`, or empty
+   `executed_scenarios` raises `ParitySentinelError`.
+4. Registry and scenario corpus integrity: all 35 required Tier 2 scenario IDs exist with
+   valid `XF-*` spec IDs and `DECLINED_SCENARIOS` contains zero stale entries.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+CONFORMANCE_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = CONFORMANCE_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from conformance import parity_classes  # noqa: E402
+from conformance.parity_classes import (  # noqa: E402
+    DECLINED_SCENARIOS,
+    DEVIATION_CLASSES,
+    ParityError,
+    ParityHunk,
+    ParitySentinelError,
+    assert_parity,
+    classify_parity_diff,
+    validate_declined_scenarios,
+)
+
+EXPECTED_35_SCENARIO_IDS = {
+    "basic-lifecycle-and-make-parents",
+    "split-acquire-release-idempotent",
+    "timeout-holder-diagnostics-matrix",
+    "timeout-running-requires-verified-start",
+    "aba-evicted-holder-late-release",
+    "refuse-symlink-file-and-foreign-dir",
+    "live-process-reclaim-zombie-recycled-scope",
+    "sidecar-retention-and-scaled-pruning",
+    "pruner-preserves-foreign-and-live-locks",
+    "fifo-owner-and-retire-nonblocking",
+    "mixed-case-volume-alias-interop",
+    "locktmp-name-max-boundary",
+    "pruner-foreign-json-and-optional-lock-name",
+    "v1x-minor-forward-compat-and-v2-fail-closed",
+    "locktmp-ephemeral-and-symlink-refusal",
+    "prune-retire-with-nul-and-surrogate-lock-name",
+    "operator-release-token-validation",
+    "lost-lock-normal-exit-vs-body-exception",
+    "start-time-malformed-future-and-recycled",
+    "hostile-owner-host-rejected-or-neutralized",
+    "prune-zero-length-crash-leftovers",
+    "writer-output-validates-against-reader",
+    "earlier-boot-reclaim-verified-local-fs",
+    "same-hostname-different-machine-id-waits",
+    "early-release-inside-scoped-block",
+    "two-operators-racing-release-at-most-one-wins",
+    "release-same-inode-empty-vs-corrupt-owner",
+    "early-release-after-external-loss-reports-lost",
+    "dirs-mode-0775-never-world-writable",
+    "release-retires-owner-with-foreign-siblings",
+    "release-handles-appledouble-sibling",
+    "release-unwritable-locktmp-direct-unlink-fallback",
+    "lock-name-informational-renamed-lock-valid",
+    "release-retryable-after-parent-restored",
+    "invalid-lock-message-never-advises-removal",
+}
+
+
+def _make_leg(
+    surface: str,
+    *,
+    artifact: str | None = None,
+    pid: int = 1001,
+    executed: list[str] | None = None,
+    extra_records: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    meta = {
+        "surface": surface,
+        "version": "0.1.0",
+        "artifact": artifact or f"/opt/{surface}/xflock",
+        "pid": pid,
+        "capabilities": {"fork": True, "fifo": True, "posix_mode": True},
+    }
+    records: list[dict[str, Any]] = [
+        {"id": "meta", "kind": "meta", "payload": meta},
+        *(extra_records or []),
+    ]
+    return {
+        "meta": meta,
+        "executed_scenarios": (
+            executed if executed is not None else ["basic-lifecycle-and-make-parents"]
+        ),
+        "records": records,
+    }
+
+
+def _step_record(
+    rec_id: str,
+    *,
+    scenario_id: str = "basic-lifecycle-and-make-parents",
+    step_op: str = "acquire",
+    ok: bool = False,
+    error_kind: str | None = "timeout",
+    holder_state: str | None = "running",
+    holder_token: str | None = "<TOKEN_1>",
+    released: bool | None = None,
+    lock_lost: bool | None = None,
+    exit_code: int = 1,
+    message: str = "could not acquire lock",
+    tree: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "ok": ok,
+        "error_kind": error_kind,
+        "holder_state": holder_state,
+        "holder_token": holder_token,
+        "released": released,
+        "exit_code": exit_code,
+        "message": message,
+        "tree": tree if tree is not None else {"a.lock": {"type": "dir"}},
+    }
+    if lock_lost is not None:
+        payload["lock_lost"] = lock_lost
+    return {
+        "id": rec_id,
+        "kind": "step",
+        "scenario_id": scenario_id,
+        "step_index": 0,
+        "step_op": step_op,
+        "payload": payload,
+    }
+
+
+# ---- 1. Zero-orphan enforcement ----
+
+
+def test_zero_orphan_enforcement_fails_hard_on_unused_active_class() -> None:
+    leg_py = _make_leg("python", pid=100)
+    leg_rs = _make_leg("rust", pid=200)
+
+    # Only `meta` differs; activating `diagnostic-message-text` leaves it orphaned (count == 0).
+    report = classify_parity_diff(
+        leg_py,
+        leg_rs,
+        active_classes=("meta-provenance-header", "diagnostic-message-text"),
+    )
+    assert report.ok is False
+    assert report.unclassified_hunks == ()
+    assert report.orphan_classes == ("diagnostic-message-text",)
+    assert report.class_counts == {
+        "meta-provenance-header": 1,
+        "diagnostic-message-text": 0,
+    }
+    with pytest.raises(ParityError, match="orphan active deviation classes"):
+        assert_parity(report)
+
+    # Activating only `meta-provenance-header` succeeds with zero orphans.
+    clean = classify_parity_diff(leg_py, leg_rs, active_classes=("meta-provenance-header",))
+    assert clean.ok is True
+    assert clean.orphan_classes == ()
+    assert clean.class_counts == {"meta-provenance-header": 1}
+    assert_parity(clean)
+
+
+# ---- 2. Polluted-fixture negative probes for EVERY DeviationClass ----
+
+
+def _clean_fixture_for_class(class_name: str) -> tuple[ParityHunk, dict[str, Any], dict[str, Any]]:
+    if class_name == "meta-provenance-header":
+        leg_a = _make_leg("python", pid=101)
+        leg_b = _make_leg("rust", pid=202)
+        hunk = ParityHunk(
+            record_id="meta",
+            kind="meta",
+            scenario_id=None,
+            step_op=None,
+            left_surface="python",
+            right_surface="rust",
+            left_payload=dict(leg_a["meta"]),
+            right_payload=dict(leg_b["meta"]),
+            changed_fields=frozenset({"surface", "artifact", "pid"}),
+        )
+        return hunk, leg_a, leg_b
+
+    if class_name == "diagnostic-message-text":
+        rec_a = _step_record("s1#0", message="Python timeout message")
+        rec_b = _step_record("s1#0", message="Rust timeout message")
+        leg_a = _make_leg("python", pid=101, extra_records=[rec_a])
+        leg_b = _make_leg("rust", pid=202, extra_records=[rec_b])
+        hunk = ParityHunk(
+            record_id="s1#0",
+            kind="step",
+            scenario_id="s1",
+            step_op="acquire",
+            left_surface="python",
+            right_surface="rust",
+            left_payload=dict(rec_a["payload"]),
+            right_payload=dict(rec_b["payload"]),
+            changed_fields=frozenset({"message"}),
+        )
+        return hunk, leg_a, leg_b
+
+    if class_name == "rust-drop-nonthrowing-release":
+        rec_py = _step_record(
+            "lost#0",
+            scenario_id="lost-lock-normal-exit-vs-body-exception",
+            step_op="with_lock_drop",
+            ok=False,
+            error_kind="lost",
+            holder_state=None,
+            holder_token=None,
+            released=False,
+            lock_lost=True,
+            exit_code=1,
+            message="lock lost",
+            tree={},
+        )
+        rec_rs = _step_record(
+            "lost#0",
+            scenario_id="lost-lock-normal-exit-vs-body-exception",
+            step_op="with_lock_drop",
+            ok=True,
+            error_kind=None,
+            holder_state=None,
+            holder_token=None,
+            released=False,
+            lock_lost=False,
+            exit_code=0,
+            message="",
+            tree={},
+        )
+        leg_a = _make_leg("python", pid=101, extra_records=[rec_py])
+        leg_b = _make_leg("rust", pid=202, extra_records=[rec_rs])
+        hunk = ParityHunk(
+            record_id="lost#0",
+            kind="step",
+            scenario_id="lost-lock-normal-exit-vs-body-exception",
+            step_op="with_lock_drop",
+            left_surface="python",
+            right_surface="rust",
+            left_payload=dict(rec_py["payload"]),
+            right_payload=dict(rec_rs["payload"]),
+            changed_fields=frozenset({"ok", "error_kind", "lock_lost", "exit_code", "message"}),
+        )
+        return hunk, leg_a, leg_b
+
+    raise AssertionError(f"no test fixture registered for deviation class {class_name!r}")
+
+
+def _pollutions_for_class(class_name: str, clean_hunk: ParityHunk) -> list[tuple[str, ParityHunk]]:
+    polluted: list[tuple[str, ParityHunk]] = []
+
+    def mutate(
+        label: str,
+        *,
+        right_updates: dict[str, Any] | None = None,
+        left_updates: dict[str, Any] | None = None,
+        kind: str | None = None,
+        step_op: str | None = None,
+        right_surface: str | None = None,
+    ) -> None:
+        left = copy.deepcopy(clean_hunk.left_payload)
+        right = copy.deepcopy(clean_hunk.right_payload)
+        if left_updates:
+            left.update(left_updates)
+        if right_updates:
+            right.update(right_updates)
+        changed = frozenset(k for k in (set(left) | set(right)) if left.get(k) != right.get(k))
+        polluted.append(
+            (
+                label,
+                ParityHunk(
+                    record_id=clean_hunk.record_id,
+                    kind=clean_hunk.kind if kind is None else kind,
+                    scenario_id=clean_hunk.scenario_id,
+                    step_op=clean_hunk.step_op if step_op is None else step_op,
+                    left_surface=clean_hunk.left_surface,
+                    right_surface=(
+                        clean_hunk.right_surface if right_surface is None else right_surface
+                    ),
+                    left_payload=left,
+                    right_payload=right,
+                    changed_fields=changed,
+                ),
+            )
+        )
+
+    if class_name == "meta-provenance-header":
+        mutate("added_error_kind", right_updates={"error_kind": "timeout"})
+        mutate("added_tree", right_updates={"tree": {"leaked.lock": {"type": "dir"}}})
+        mutate("added_ok", right_updates={"ok": False})
+        mutate("same_surface", right_updates={"surface": clean_hunk.left_payload["surface"]})
+        mutate("wrong_kind", kind="step")
+        return polluted
+
+    if class_name == "diagnostic-message-text":
+        mutate("altered_error_kind", right_updates={"error_kind": "io_error"})
+        mutate("altered_holder_state", right_updates={"holder_state": "unknown"})
+        mutate("altered_ok", right_updates={"ok": True})
+        mutate("altered_released", right_updates={"released": True})
+        mutate("altered_tree", right_updates={"tree": {"extra.lock": {"type": "dir"}}})
+        mutate("empty_message", right_updates={"message": ""})
+        return polluted
+
+    if class_name == "rust-drop-nonthrowing-release":
+        mutate("altered_tree", right_updates={"tree": {"orphan.lock": {"type": "dir"}}})
+        mutate("altered_holder_state", right_updates={"holder_state": "invalid"})
+        mutate("altered_released", right_updates={"released": True})
+        mutate("altered_left_error_kind", left_updates={"error_kind": "timeout"})
+        mutate("wrong_step_op", step_op="acquire")
+        mutate("non_rust_pair", right_surface="typescript")
+        return polluted
+
+    raise AssertionError(f"no pollutions registered for deviation class {class_name!r}")
+
+
+def test_every_registered_deviation_class_has_polluted_fixture_negative_probes() -> None:
+    """Every class in DEVIATION_CLASSES must accept its clean fixture and reject every pollution."""
+    assert set(DEVIATION_CLASSES.keys()) == {
+        "meta-provenance-header",
+        "diagnostic-message-text",
+        "rust-drop-nonthrowing-release",
+    }
+
+    for class_name, dev_class in DEVIATION_CLASSES.items():
+        clean_hunk, leg_a, leg_b = _clean_fixture_for_class(class_name)
+        assert dev_class.matcher(clean_hunk) is True, f"{class_name} rejected clean fixture"
+
+        # Clean pair passes end-to-end through classify_parity_diff with zero orphans.
+        active = (
+            ("meta-provenance-header",)
+            if class_name == "meta-provenance-header"
+            else ("meta-provenance-header", class_name)
+        )
+        clean_report = classify_parity_diff(leg_a, leg_b, active_classes=active)
+        assert clean_report.ok is True, f"{class_name} clean report failed: {clean_report}"
+        assert clean_report.class_counts[class_name] == 1
+
+        pollutions = _pollutions_for_class(class_name, clean_hunk)
+        assert len(pollutions) >= 5
+        for label, bad_hunk in pollutions:
+            assert dev_class.matcher(bad_hunk) is False, (
+                f"{class_name} matcher falsely accepted polluted fixture {label!r}: {bad_hunk}"
+            )
+            # Also confirm end-to-end rejection inside classify_parity_diff when not a same-surface meta mutation.
+            if label != "same_surface" and bad_hunk.right_surface != bad_hunk.left_surface:
+                bad_leg_a = copy.deepcopy(leg_a)
+                bad_leg_b = copy.deepcopy(leg_b)
+                bad_leg_b["meta"]["surface"] = bad_hunk.right_surface
+                for rec in bad_leg_a["records"]:
+                    if rec["id"] == bad_hunk.record_id:
+                        rec["kind"] = bad_hunk.kind
+                        if bad_hunk.step_op is not None:
+                            rec["step_op"] = bad_hunk.step_op
+                        rec["payload"] = copy.deepcopy(bad_hunk.left_payload)
+                for rec in bad_leg_b["records"]:
+                    if rec["id"] == bad_hunk.record_id:
+                        rec["kind"] = bad_hunk.kind
+                        if bad_hunk.step_op is not None:
+                            rec["step_op"] = bad_hunk.step_op
+                        rec["payload"] = copy.deepcopy(bad_hunk.right_payload)
+                bad_report = classify_parity_diff(bad_leg_a, bad_leg_b, active_classes=active)
+                assert bad_report.ok is False, (
+                    f"{class_name} accepted polluted end-to-end fixture {label!r}"
+                )
+                assert len(bad_report.unclassified_hunks) >= 1
+
+
+# ---- 3. Provenance sentinel enforcement ----
+
+
+def test_provenance_sentinels_reject_identical_surface_missing_meta_or_empty_run() -> None:
+    leg_py_1 = _make_leg("python", pid=100)
+    leg_py_2 = _make_leg("python", pid=200)
+    with pytest.raises(ParitySentinelError, match="distinct surfaces"):
+        classify_parity_diff(leg_py_1, leg_py_2)
+
+    leg_rs_empty = _make_leg("rust", pid=200, executed=[])
+    with pytest.raises(ParitySentinelError, match="executed_scenarios > 0"):
+        classify_parity_diff(leg_py_1, leg_rs_empty)
+
+    leg_no_meta = {"executed_scenarios": ["basic-lifecycle-and-make-parents"], "records": []}
+    with pytest.raises(ParitySentinelError, match="meta"):
+        classify_parity_diff(leg_no_meta, _make_leg("rust"))
+
+    leg_no_meta_record = _make_leg("rust")
+    leg_no_meta_record["records"] = []
+    with pytest.raises(ParitySentinelError, match="embedded `meta`"):
+        classify_parity_diff(leg_py_1, leg_no_meta_record)
+
+
+def test_unexcused_missing_scenario_fails_while_declined_scenario_is_allowed() -> None:
+    extra = _step_record("s2#0", scenario_id="dirs-mode-0775-never-world-writable")
+    leg_py = _make_leg(
+        "python",
+        executed=["basic-lifecycle-and-make-parents", "dirs-mode-0775-never-world-writable"],
+        extra_records=[extra],
+    )
+    leg_ts = _make_leg(
+        "typescript",
+        executed=["basic-lifecycle-and-make-parents"],
+    )
+
+    unexcused = classify_parity_diff(
+        leg_py,
+        leg_ts,
+        active_classes=("meta-provenance-header",),
+        declined_scenarios={"python": set(), "typescript": set()},
+    )
+    assert unexcused.ok is False
+    assert len(unexcused.unclassified_hunks) == 1
+
+    declined = classify_parity_diff(
+        leg_py,
+        leg_ts,
+        active_classes=("meta-provenance-header",),
+        declined_scenarios={
+            "python": set(),
+            "typescript": {"dirs-mode-0775-never-world-writable"},
+        },
+    )
+    assert declined.ok is True
+
+
+# ---- 4. Core scenarios & DECLINED_SCENARIOS integrity ----
+
+
+def test_core_scenarios_has_exact_35_ids_and_valid_spec_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scenarios_path = CONFORMANCE_DIR / "scenarios" / "core_scenarios.json"
+    doc = json.loads(scenarios_path.read_text(encoding="utf-8"))
+    scenarios = doc["scenarios"]
+    ids = [str(s["id"]) for s in scenarios]
+    assert len(ids) == len(set(ids)), "duplicate scenario IDs found"
+    assert set(ids) == EXPECTED_35_SCENARIO_IDS
+
+    spec_text = (REPO_ROOT / "docs" / "xflock-spec.md").read_text(encoding="utf-8")
+    valid_spec_ids = set(re.findall(r"XF-[A-Z]+-[0-9]+", spec_text))
+    for sc in scenarios:
+        raw_sids = sc.get("spec_ids")
+        assert isinstance(raw_sids, list)
+        sids: list[str] = [str(s) for s in cast("list[Any]", raw_sids)]
+        assert len(sids) > 0, f"{sc['id']} missing spec_ids"
+        unknown = set(sids) - valid_spec_ids
+        assert not unknown, f"{sc['id']} references unknown spec_ids: {unknown}"
+
+    assert set(DECLINED_SCENARIOS.keys()) == {"python", "rust", "typescript"}
+    validate_declined_scenarios(ids)
+
+    monkeypatch.setitem(DECLINED_SCENARIOS, "rust", {"nonexistent-scenario-id"})
+    with pytest.raises(ValueError, match="unknown scenario ID"):
+        parity_classes.validate_declined_scenarios(ids)

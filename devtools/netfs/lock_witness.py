@@ -20,13 +20,16 @@ import contextlib
 import json
 import os
 import random
+import shlex
 import signal
 import socket
 import socketserver
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, TextIO, final
 
@@ -35,6 +38,161 @@ from xflock import _fs
 
 # How long to wait for a killed holder's connection to drop before calling an overlap real.
 DROP_GRACE_S = 10.0
+
+_VALID_IMPLS = ("python", "rust", "ts", "mixed")
+_DRIVER_ENV_VARS = {
+    "python": "XFLOCK_DRIVER_PYTHON",
+    "rust": "XFLOCK_DRIVER_RUST",
+    "ts": "XFLOCK_DRIVER_TS",
+}
+_SCRUB_DRIVER_ENV = frozenset({"PYTHONPATH", "GIT_DIR", "GIT_WORK_TREE", "UV_EXCLUDE_NEWER"})
+
+
+def _parse_driver_argv(raw_cmd: str, label: str) -> tuple[str, ...]:
+    parts = shlex.split(raw_cmd, posix=(os.name != "nt"))
+    if not parts:
+        raise ValueError(f"empty --driver-cmd for {label!r}")
+    exe_raw = parts[0]
+    if "/" not in exe_raw and "\\" not in exe_raw and not Path(exe_raw).is_absolute():
+        raise ValueError(
+            f"driver {label!r} executable must be an explicit path (no PATH fallback): {exe_raw!r}"
+        )
+    exe_path = Path(exe_raw)
+    if not exe_path.is_file():
+        raise FileNotFoundError(f"driver {label!r} executable not found: {exe_path}")
+    if os.name == "posix" and not os.access(exe_path, os.X_OK):
+        raise PermissionError(f"driver {label!r} executable is not executable: {exe_path}")
+    return tuple(parts)
+
+
+def resolve_driver_cmds(
+    impl: str = "python",
+    driver_cmds: Sequence[str] | None = None,
+) -> list[tuple[str, ...]] | None:
+    """Resolve explicit driver commands; returns `None` for native `--impl python`."""
+    if impl not in _VALID_IMPLS:
+        raise ValueError(f"unsupported --impl {impl!r}; expected one of {_VALID_IMPLS}")
+    if impl == "python" and not driver_cmds:
+        return None
+    named: dict[str, tuple[str, ...]] = {}
+    unnamed: list[tuple[str, ...]] = []
+    for raw in driver_cmds or ():
+        if "=" in raw:
+            key, cmd = raw.split("=", 1)
+            norm = "ts" if key.strip() == "typescript" else key.strip()
+            named[norm] = _parse_driver_argv(cmd.strip(), norm)
+        else:
+            unnamed.append(_parse_driver_argv(raw.strip(), impl))
+    if impl == "mixed":
+        resolved = list(named.values()) + unnamed
+        if not resolved:
+            for name, env_key in _DRIVER_ENV_VARS.items():
+                env_val = os.environ.get(env_key, "").strip()
+                if env_val:
+                    resolved.append(_parse_driver_argv(env_val, name))
+        if len(resolved) < 2:
+            raise ValueError(
+                "--impl mixed requires at least 2 drivers via --driver-cmd or XFLOCK_DRIVER_*"
+            )
+        return resolved
+    if impl in named:
+        return [named[impl]]
+    if unnamed:
+        return unnamed
+    env_key = _DRIVER_ENV_VARS[impl]
+    env_val = os.environ.get(env_key, "").strip()
+    if env_val:
+        return [_parse_driver_argv(env_val, impl)]
+    raise ValueError(f"--impl {impl!r} requires --driver-cmd or environment variable {env_key}")
+
+
+def _driver_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _SCRUB_DRIVER_ENV}
+
+
+def _run_driver_once(
+    driver_argv: tuple[str, ...], args: list[str], *, timeout: float = 60.0
+) -> tuple[int, dict[str, Any]]:
+    proc = subprocess.run(
+        [*driver_argv, *args],
+        env=_driver_env(),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    if not lines:
+        raise RuntimeError(
+            f"driver {driver_argv} ({args}) produced no JSON stdout "
+            f"(rc={proc.returncode}, stderr={proc.stderr!r})"
+        )
+    return proc.returncode, dict(json.loads(lines[-1]))
+
+
+def _start_driver_hold(
+    driver_argv: tuple[str, ...],
+    lock_path: Path,
+    *,
+    timeout: float,
+    poll_interval: float = 0.02,
+    broken_lock: bool = False,
+) -> tuple[subprocess.Popen[str], dict[str, Any]]:
+    subcmd = "broken-hold" if broken_lock else "hold"
+    proc = subprocess.Popen(
+        [
+            *driver_argv,
+            subcmd,
+            "--lock",
+            str(lock_path),
+            "--timeout",
+            str(timeout),
+            "--poll-interval",
+            str(poll_interval),
+        ],
+        env=_driver_env(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None
+    line = proc.stdout.readline()
+    if not line:
+        stderr = proc.stderr.read() if proc.stderr else ""
+        proc.wait(timeout=5.0)
+        raise RuntimeError(
+            f"driver {subcmd} exited before acquiring (rc={proc.returncode}, stderr={stderr!r})"
+        )
+    ev = dict(json.loads(line))
+    if ev.get("event") != "acquired":
+        proc.wait(timeout=5.0)
+        raise RuntimeError(f"driver {subcmd} failed to acquire: {ev!r}")
+    return proc, ev
+
+
+def _release_driver_hold(proc: subprocess.Popen[str]) -> dict[str, Any]:
+    assert proc.stdin is not None and proc.stdout is not None
+    proc.stdin.write("release\n")
+    proc.stdin.flush()
+    line = proc.stdout.readline()
+    proc.wait(timeout=15.0)
+    if not line:
+        stderr = proc.stderr.read() if proc.stderr else ""
+        raise RuntimeError(f"driver hold exited without release reply (stderr={stderr!r})")
+    return dict(json.loads(line))
+
+
+def _cleanup_driver_proc(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is None:
+        with contextlib.suppress(OSError):
+            proc.kill()
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            proc.wait(timeout=5.0)
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            with contextlib.suppress(OSError):
+                stream.close()
 
 
 @final
@@ -146,9 +304,12 @@ def ask(conn: TextIO, message: str) -> str:
 
 def mount_fstype(path: Path) -> str:
     """Return the filesystem type of the mount that holds ``path``."""
+    mountinfo = Path("/proc/self/mountinfo")
+    if not mountinfo.is_file():
+        return "unknown"
     best_mount, best_type = "", "unknown"
     resolved = path.resolve()
-    for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
+    for line in mountinfo.read_text(encoding="utf-8").splitlines():
         before, after = line.split(" - ", 1)
         mount = before.split()[4]
         if resolved.is_relative_to(mount) and len(mount) >= len(best_mount):
@@ -156,32 +317,69 @@ def mount_fstype(path: Path) -> str:
     return best_type
 
 
-def _worker(args: argparse.Namespace, deadline: float, errors: Path) -> None:
+def _worker(
+    args: argparse.Namespace,
+    deadline: float,
+    errors: Path,
+    driver_argv: tuple[str, ...] | None = None,
+) -> None:
+    if driver_argv is not None and os.name == "posix":
+        with contextlib.suppress(OSError):
+            os.setsid()
     rng = random.Random(os.getpid() ^ time.time_ns())
     who = f"{args.name}:{os.getpid()}"
     conn = connect(args.witness)
     while time.monotonic() < deadline:
-        lock: contextlib.AbstractContextManager[Any] = (
-            contextlib.nullcontext()
-            if args.broken_lock
-            else xflock.xflock(args.lock, timeout=args.timeout, poll_interval=0.02)
-        )
-        try:
-            with lock:
+        if driver_argv is None:
+            lock: contextlib.AbstractContextManager[Any] = (
+                contextlib.nullcontext()
+                if args.broken_lock
+                else xflock.xflock(args.lock, timeout=args.timeout, poll_interval=0.02)
+            )
+            try:
+                with lock:
+                    ask(conn, f"enter {args.room} {who}")
+                    time.sleep(rng.uniform(0.001, 0.02))
+                    if rng.random() < args.die_holding:
+                        os.kill(os.getpid(), signal.SIGKILL)
+                    ask(conn, f"leave {args.room} {who}")
+            except Exception as exc:  # noqa: BLE001 - every failure is reported by the coordinator
+                with errors.open("a", encoding="utf-8") as fh:
+                    fh.write(f"{type(exc).__name__}: {exc}\n")
+                conn = connect(args.witness)
+        else:
+            proc: subprocess.Popen[str] | None = None
+            try:
+                proc, _ev = _start_driver_hold(
+                    driver_argv,
+                    args.lock,
+                    timeout=args.timeout,
+                    poll_interval=0.02,
+                    broken_lock=args.broken_lock,
+                )
                 ask(conn, f"enter {args.room} {who}")
                 time.sleep(rng.uniform(0.001, 0.02))
                 if rng.random() < args.die_holding:
+                    if os.name == "posix":
+                        os.killpg(os.getpid(), signal.SIGKILL)
                     os.kill(os.getpid(), signal.SIGKILL)
                 ask(conn, f"leave {args.room} {who}")
-        except Exception as exc:  # noqa: BLE001 - every failure is reported by the coordinator
-            with errors.open("a", encoding="utf-8") as fh:
-                fh.write(f"{type(exc).__name__}: {exc}\n")
-            conn = connect(args.witness)
+                rel = _release_driver_hold(proc)
+                if rel.get("released") is not True:
+                    raise RuntimeError(f"driver release failed: {rel}")
+            except Exception as exc:  # noqa: BLE001
+                with errors.open("a", encoding="utf-8") as fh:
+                    fh.write(f"{type(exc).__name__}: {exc}\n")
+                conn = connect(args.witness)
+            finally:
+                if proc is not None:
+                    _cleanup_driver_proc(proc)
         time.sleep(rng.uniform(0.0, 0.02))
 
 
 def cmd_work(args: argparse.Namespace) -> int:
     """Contend for one lock from this host, optionally killing workers at random."""
+    resolved_drivers = resolve_driver_cmds(args.impl, args.driver_cmd)
     fstype = mount_fstype(args.lock.parent)
     if args.fstype and fstype != args.fstype:
         print(
@@ -193,11 +391,12 @@ def cmd_work(args: argparse.Namespace) -> int:
     deadline = time.monotonic() + args.seconds
     rng = random.Random()
 
-    def spawn() -> int:
+    def spawn(slot: int) -> int:
+        drv = None if resolved_drivers is None else resolved_drivers[slot % len(resolved_drivers)]
         pid = os.fork()
         if pid == 0:
             try:
-                _worker(args, deadline, errors)
+                _worker(args, deadline, errors, driver_argv=drv)
             except BaseException as exc:  # noqa: BLE001 - a worker must not fail silently
                 with errors.open("a", encoding="utf-8") as fh:
                     fh.write(f"worker died: {type(exc).__name__}: {exc}\n")
@@ -210,18 +409,26 @@ def cmd_work(args: argparse.Namespace) -> int:
             return deadline
         return time.monotonic() + rng.uniform(0.5, 1.5) * args.kill_every
 
-    workers = [spawn() for _ in range(args.procs)]
+    workers = [spawn(slot) for slot in range(args.procs)]
     kills = 0
     kill_at = next_kill()
     while time.monotonic() < deadline:
         time.sleep(0.05)
         if time.monotonic() >= kill_at:
-            os.kill(rng.choice(workers), signal.SIGKILL)
+            victim = rng.choice(workers)
+            if resolved_drivers is not None and os.name == "posix":
+                try:
+                    os.killpg(victim, signal.SIGKILL)
+                except OSError:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(victim, signal.SIGKILL)
+            else:
+                os.kill(victim, signal.SIGKILL)
             kill_at = next_kill()
         for slot, pid in enumerate(workers):
             if os.waitpid(pid, os.WNOHANG)[0] == pid and time.monotonic() < deadline:
                 kills += 1
-                workers[slot] = spawn()
+                workers[slot] = spawn(slot)
     for pid in workers:
         with contextlib.suppress(ChildProcessError):
             os.waitpid(pid, 0)
@@ -229,44 +436,130 @@ def cmd_work(args: argparse.Namespace) -> int:
         # Only this host can reclaim a worker that died holding the lock near the end, and
         # the other hosts may be waiting for it.
         try:
-            with xflock.xflock(args.lock, timeout=args.timeout, poll_interval=0.02):
-                pass
+            if resolved_drivers is None:
+                with xflock.xflock(args.lock, timeout=args.timeout, poll_interval=0.02):
+                    pass
+            else:
+                rc, res = _run_driver_once(
+                    resolved_drivers[0],
+                    [
+                        "acquire",
+                        "--lock",
+                        str(args.lock),
+                        "--timeout",
+                        str(args.timeout),
+                        "--poll-interval",
+                        "0.02",
+                        "--release-after",
+                        "true",
+                    ],
+                )
+                if rc != 0 or not res.get("ok") or res.get("released") is not True:
+                    raise RuntimeError(f"driver final acquire failed: {res}")
         except Exception as exc:  # noqa: BLE001
             with errors.open("a", encoding="utf-8") as fh:
                 fh.write(f"final acquire: {type(exc).__name__}: {exc}\n")
     lines = errors.read_text(encoding="utf-8").splitlines() if errors.exists() else []
-    print(json.dumps({"host": args.name, "fstype": fstype, "kills": kills, "errors": lines[:5]}))
+    print(
+        json.dumps(
+            {
+                "host": args.name,
+                "impl": args.impl,
+                "fstype": fstype,
+                "kills": kills,
+                "errors": lines[:5],
+            }
+        )
+    )
     return 1 if lines else 0
 
 
 def cmd_hold(args: argparse.Namespace) -> int:
-    held = xflock.acquire_xflock(args.lock, timeout=args.timeout)
-    print(json.dumps({"held": held.token, "pid": os.getpid()}), flush=True)
-    time.sleep(args.seconds)
-    print(json.dumps({"released": held.release()}), flush=True)
+    resolved_drivers = resolve_driver_cmds(args.impl, args.driver_cmd)
+    if resolved_drivers is None:
+        held = xflock.acquire_xflock(args.lock, timeout=args.timeout)
+        print(json.dumps({"held": held.token, "pid": os.getpid()}), flush=True)
+        time.sleep(args.seconds)
+        print(json.dumps({"released": held.release()}), flush=True)
+        return 0
+    proc, ev = _start_driver_hold(resolved_drivers[0], args.lock, timeout=args.timeout)
+    try:
+        print(json.dumps({"held": ev["token"], "pid": ev["pid"]}), flush=True)
+        time.sleep(args.seconds)
+        rel = _release_driver_hold(proc)
+        print(json.dumps({"released": bool(rel.get("released"))}), flush=True)
+    finally:
+        _cleanup_driver_proc(proc)
     return 0
 
 
 def cmd_try(args: argparse.Namespace) -> int:
+    resolved_drivers = resolve_driver_cmds(args.impl, args.driver_cmd)
     result: dict[str, Any]
-    try:
-        held = xflock.acquire_xflock(args.lock, timeout=args.timeout)
-        held.release()
-        result = {"result": "acquired"}
-    except xflock.LockTimeoutError as exc:
-        result = {"result": "timeout", "holder_state": exc.holder_state}
-    except OSError as exc:
-        result = {"result": type(exc).__name__, "detail": str(exc)}
+    if resolved_drivers is None:
+        try:
+            held = xflock.acquire_xflock(args.lock, timeout=args.timeout)
+            held.release()
+            result = {"result": "acquired"}
+        except xflock.LockTimeoutError as exc:
+            result = {"result": "timeout", "holder_state": exc.holder_state}
+        except OSError as exc:
+            result = {"result": type(exc).__name__, "detail": str(exc)}
+    else:
+        rc, res = _run_driver_once(
+            resolved_drivers[0],
+            [
+                "acquire",
+                "--lock",
+                str(args.lock),
+                "--timeout",
+                str(args.timeout),
+                "--release-after",
+                "true",
+            ],
+        )
+        if rc == 0 and res.get("ok"):
+            result = {"result": "acquired"}
+        elif res.get("error_kind") == "timeout":
+            result = {"result": "timeout", "holder_state": res.get("holder_state")}
+        else:
+            result = {
+                "result": str(res.get("error_kind", "io_error")),
+                "detail": str(res.get("message", "")),
+            }
     print(json.dumps(result))
     return 0
 
 
+def cmd_release(args: argparse.Namespace) -> int:
+    resolved_drivers = resolve_driver_cmds(args.impl, args.driver_cmd)
+    if resolved_drivers is None:
+        print(json.dumps({"released": xflock.release_xflock(args.lock, token=args.token)}))
+        return 0
+    rc, res = _run_driver_once(
+        resolved_drivers[0], ["release", "--lock", str(args.lock), "--token", args.token]
+    )
+    if rc != 0:
+        raise RuntimeError(f"driver release failed: {res}")
+    print(json.dumps({"released": bool(res.get("released"))}))
+    return 0
+
+
 def cmd_info(args: argparse.Namespace) -> int:
+    resolved_drivers = resolve_driver_cmds(args.impl, args.driver_cmd)
     lock: Path = args.lock
     parent = lock.parent
+    if resolved_drivers is None:
+        verified_local = _fs._is_verified_local_filesystem(parent)
+    else:
+        rc, id_res = _run_driver_once(resolved_drivers[0], ["identity", "--path", str(parent)])
+        if rc != 0:
+            raise RuntimeError(f"driver identity failed: {id_res}")
+        verified_local = bool(id_res.get("is_verified_local_fs"))
     info: dict[str, object] = {
+        "impl": args.impl,
         "fstype": mount_fstype(parent),
-        "verified_local": _fs._is_verified_local_filesystem(parent),
+        "verified_local": verified_local,
         "entries": sorted(os.listdir(lock)) if lock.exists() else None,
     }
     print(json.dumps(info))
@@ -292,6 +585,18 @@ def main() -> int:
     info = commands.add_parser("info", help="show how xflock classifies the mount")
     for sub in (work, hold, attempt, release, info):
         sub.add_argument("lock", type=Path)
+        sub.add_argument(
+            "--impl",
+            choices=_VALID_IMPLS,
+            default="python",
+            help="Implementation surface to exercise (python, rust, ts, or mixed).",
+        )
+        sub.add_argument(
+            "--driver-cmd",
+            action="append",
+            default=None,
+            help="Explicit conformance driver command (repeatable; `<cmd>` or `<impl>=<cmd>`).",
+        )
     for sub in (work, hold):
         sub.add_argument("--seconds", type=float, default=30.0)
     for sub, timeout in ((work, 60.0), (hold, 60.0), (attempt, 5.0)):
@@ -316,7 +621,7 @@ def main() -> int:
             print(summary)
             return 1 if json.loads(summary)["violations"] else 0
         case "release":
-            print(json.dumps({"released": xflock.release_xflock(args.lock, token=args.token)}))
+            return cmd_release(args)
         case "work":
             return cmd_work(args)
         case "hold":
