@@ -5,7 +5,7 @@ title: Set up xflock multi-language repository and Python port
 kind: epic
 status: open
 priority: 1
-version: 6
+version: 7
 labels: []
 dependencies: []
 child_order_hints:
@@ -14,6 +14,7 @@ child_order_hints:
   - is-01makt5hrwn885bay64h7mheqp
   - is-01makt5j1s5vfck603t9n07n8m
   - is-01makt5jaqtmk4hn8jvcfxb1tb
+  - is-01makv8gk64mrqyewbrt5drvb7
 created_at: 2026-12-24T10:39:51.767Z
-updated_at: 2026-12-24T10:39:53.174Z
+updated_at: 2026-12-24T10:58:58.276Z
 ---
