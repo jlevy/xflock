@@ -4,7 +4,8 @@ How to test `xflock` on NFS, SMB, 9p, and real network drives.
 
 Every test here is a command you can run yourself.
 CI only calls the same commands, so nothing depends on it.
-For what the lock guarantees, see the [lock reference](xflock-reference.md).
+For what the lock guarantees, see the [lock reference](xflock-reference.md) and
+[wire specification](xflock-spec.md).
 
 ## Choose a Test
 
@@ -169,9 +170,9 @@ Mount the drive on two or more Linux hosts, with this repository checked out on 
 
 Include the commit, `uname -a`, the `findmnt` line, the exact commands, and the hold,
 kill, and violation counts for each host.
-Record a new filesystem type in the lock reference’s
-[Verification Boundary](xflock-reference.md#verification-boundary), listing only
-what was run.
+Record a new filesystem type in the implementation notes’
+[Verification Boundary](xflock-notes.md#verification-boundary), listing only what was
+run.
 
 ## Before a Release
 

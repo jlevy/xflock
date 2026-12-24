@@ -54,10 +54,11 @@ Top-level `xflock` exports:
 - `LockLostError` (`lock_path`, `token`)
 - `LockHolderState` (`Literal["running", "contended", "unknown", "dead", "invalid"]`)
 
-For the full design rationale, normative wire contract, operational boundaries, and
-network-filesystem QA runbook, see the
-[xflock repository](https://github.com/jlevy/xflock) and
-[lock reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md).
+For the full design rationale, operational boundaries, normative wire specification,
+and implementation notes, see the [xflock repository](https://github.com/jlevy/xflock),
+[lock reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md),
+[wire specification](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md),
+and [implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md).
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

@@ -22,9 +22,10 @@ Simple, portable file locking has been a messy systems problem for decades:
    `owner-<token>.json` on release or dead-owner reclaim—eliminating ABA races by
    construction with zero unlocked clutter and **fail-closed** safety across hosts.
 
-For first-principles design rationale, kernel evidence, an 8-alternative comparison, and
-the language-neutral `xflock/v1.0` wire specification, see the
-[lock reference](docs/xflock-reference.md).
+For first-principles design rationale, kernel evidence, and an 8-alternative
+comparison, see the [lock reference](docs/xflock-reference.md); for the
+language-neutral `xflock/v1.0` wire specification, see
+[docs/xflock-spec.md](docs/xflock-spec.md).
 
 ## Multi-Language Repository
 
@@ -35,8 +36,8 @@ the language-neutral `xflock/v1.0` wire specification, see the
 | TypeScript *(planned)* | [typescript/](typescript/) | Planned (`xf-qtim`) | 0 (Node.js built-ins only) |
 
 All language implementations conform to one normative on-disk wire specification
-([docs/xflock-reference.md](docs/xflock-reference.md)) so processes in Python,
-Rust, and TypeScript can safely share the same lock paths.
+([docs/xflock-spec.md](docs/xflock-spec.md)) so processes in Python, Rust, and
+TypeScript can safely share the same lock paths.
 See [docs/architecture.md](docs/architecture.md) for the repository layout and
 cross-language design.
 
@@ -97,16 +98,20 @@ Recommended `.gitignore` entries (for locks named `*.lock`):
 
 ## Documentation
 
-- [docs/xflock-reference.md](docs/xflock-reference.md) — First-principles
-  rationale, normative wire specification, Python reference notes, and Rust port notes
-- [docs/architecture.md](docs/architecture.md) — Multi-language repository layout and
+- [docs/xflock-reference.md](docs/xflock-reference.md): First-principles design
+  rationale, lock selection, operational boundaries, and operator recovery
+- [docs/xflock-spec.md](docs/xflock-spec.md): Normative, language-neutral RFC 2119
+  `xflock/v1.0` wire and interoperability specification
+- [docs/xflock-notes.md](docs/xflock-notes.md): Living non-normative implementation
+  notes (CPython, Rust, TypeScript), verification boundary, and Python API surface
+- [docs/architecture.md](docs/architecture.md): Multi-language repository layout and
   cross-language roadmap
-- [docs/development.md](docs/development.md) — Local workflows (`uv`, `Makefile`),
+- [docs/development.md](docs/development.md): Local workflows (`uv`, `Makefile`),
   testing, and supply-chain controls
-- [docs/network-fs-qa.md](docs/network-fs-qa.md) — Loopback NFS/SMB, disk-format, and
+- [docs/network-fs-qa.md](docs/network-fs-qa.md): Loopback NFS/SMB, disk-format, and
   multi-host QEMU VM QA runbook
-- [docs/publishing.md](docs/publishing.md) — Tag-driven OIDC PyPI release process
-- [SUPPLY-CHAIN-SECURITY.md](SUPPLY-CHAIN-SECURITY.md) — 14-day dependency cool-off and
+- [docs/publishing.md](docs/publishing.md): Tag-driven OIDC PyPI release process
+- [SUPPLY-CHAIN-SECURITY.md](SUPPLY-CHAIN-SECURITY.md): 14-day dependency cool-off and
   lockfile policy
 
 <!-- This document follows common-doc-guidelines.md.

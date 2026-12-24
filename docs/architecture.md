@@ -22,6 +22,8 @@ xflock/
 │   └── README.md
 ├── docs/                    # Shared normative specification, QA runbooks, and project guides
 │   ├── xflock-reference.md
+│   ├── xflock-spec.md
+│   ├── xflock-notes.md
 │   ├── network-fs-qa.md
 │   ├── architecture.md
 │   ├── development.md
@@ -47,10 +49,9 @@ dependencies in each language:
 - **No manifest collisions:** `python/pyproject.toml`, `rust/Cargo.toml`, and
   `typescript/package.json` each own their ecosystem lockfile, cool-off policy, and
   packaged distribution metadata cleanly without escaping `..`.
-- **One normative wire contract:** Part 2 of
-  [xflock-reference.md](xflock-reference.md) is the single language-neutral
-  specification. Any Python, Rust, or TypeScript process conforming to Part 2 safely
-  shares lock paths on Linux, macOS, Windows, NFS, and SMB.
+- **One normative wire contract:** [xflock-spec.md](xflock-spec.md) is the single
+  language-neutral specification. Any Python, Rust, or TypeScript process conforming to
+  it safely shares lock paths on Linux, macOS, Windows, NFS, and SMB.
 - **One unified local gate:** Root `Makefile` exposes `make check`, `make lint`,
   `make lint-check`, `make test`, `make build`, and `make verify-package`, delegating to
   language-scoped targets (`python-*`, and later `rust-*`, `ts-*`, and `interop-*`).
@@ -64,8 +65,10 @@ Work is tracked in `tbd` under epic `xf-gwxu`:
 2. **`xf-2r3o`:** Systematic rename (`mkdir_lock` → `xflock`, `MkdirLock` → `XfLock`,
    `mkdir_lock/v1.0` → `xflock/v1.0`, and HMAC domain + normative test vectors) using
    `repren`.
-3. **`xf-t1q8`:** Wire-compatible Rust crate in `rust/` following the Rust appendix in
-   [xflock-reference.md](xflock-reference.md) and `tbd` Rust guidelines.
+3. **`xf-t1q8`:** Wire-compatible Rust crate in `rust/` following
+   [xflock-spec.md](xflock-spec.md), the Rust implementation notes in
+   [xflock-notes.md](xflock-notes.md#implementing-xflockv10-in-rust), and `tbd` Rust
+   guidelines.
 4. **`xf-qtim`:** Wire-compatible TypeScript/Node.js package in `typescript/` following
    `tbd` TypeScript guidelines.
 5. **`xf-obj2`:** Shared cross-language conformance and interoperability test suite
