@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any
 
 import xflock
-from xflock import locking
+from xflock import _fs
 
 
 @dataclass(frozen=True)
@@ -520,7 +520,7 @@ def run_invariant_checks(mount: Path, *, expect_non_local: bool = False) -> Inva
     run_id = uuid.uuid4().hex[:10]
     probe_lock = mount / f"xflock-inv-{run_id}.lock"
 
-    local_checker = getattr(locking, "_is_verified_local_filesystem", None)
+    local_checker = getattr(_fs, "_is_verified_local_filesystem", None)
     if local_checker is None:
         return InvariantResult(
             mount=str(mount),
@@ -530,7 +530,7 @@ def run_invariant_checks(mount: Path, *, expect_non_local: bool = False) -> Inva
             operator_release_ok=False,
             median_fsync_true_ms=0.0,
             median_fsync_false_ms=0.0,
-            error="Missing _is_verified_local_filesystem helper on xflock.locking",
+            error="Missing _is_verified_local_filesystem helper on xflock._fs",
         )
 
     is_local = bool(local_checker(mount))
@@ -684,9 +684,7 @@ def main(argv: list[str] | None = None) -> int:
         sigkill: SigkillResult | None = None
         sigkill_ok = True
         if args.sigkill_seconds > 0 and os.name != "nt":
-            if locking._is_linux_smb_filesystem(  # pyright: ignore[reportPrivateUsage]
-                mounts[0] / "x"
-            ):
+            if _fs._is_linux_smb_filesystem(mounts[0] / "x"):
                 # Waiters read a new holder's record only after 2 s there, so they must live
                 # longer to take over from a dead holder.
                 sigkill = run_sigkill_stress(

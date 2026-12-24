@@ -50,22 +50,38 @@ def test_verify_sdist_accepts_clean_and_rejects_leaked_tooling(tmp_path: Path):
 
 
 def test_verify_wheel_checks_contents_and_pep440_tag_match(tmp_path: Path):
+    required_files = (
+        "xflock/__init__.py",
+        "xflock/locking.py",
+        "xflock/_protocol.py",
+        "xflock/_fs.py",
+        "xflock/_liveness.py",
+        "xflock/py.typed",
+    )
     whl = tmp_path / "xflock-0.1.0rc1-py3-none-any.whl"
     with zipfile.ZipFile(whl, "w") as zf:
-        zf.writestr("xflock/__init__.py", "")
-        zf.writestr("xflock/py.typed", "")
+        for rel in required_files:
+            zf.writestr(rel, "")
         zf.writestr("xflock-0.1.0rc1.dist-info/METADATA", "Name: xflock\nVersion: 0.1.0rc1\n")
 
     assert _VERIFY_PKG.verify_wheel(whl, expect_tag="v0.1.0-rc.1") == "0.1.0rc1"
     with pytest.raises(ValueError, match="expects version"):
         _VERIFY_PKG.verify_wheel(whl, expect_tag="v0.1.0")
 
-    missing_typed = tmp_path / "xflock-0.1.0-notyped.whl"
-    with zipfile.ZipFile(missing_typed, "w") as zf:
-        zf.writestr("xflock/__init__.py", "")
-        zf.writestr("xflock-0.1.0.dist-info/METADATA", "Name: xflock\nVersion: 0.1.0\n")
-    with pytest.raises(ValueError, match=r"py\.typed"):
-        _VERIFY_PKG.verify_wheel(missing_typed)
+    for omitted in (
+        "xflock/py.typed",
+        "xflock/_protocol.py",
+        "xflock/_fs.py",
+        "xflock/_liveness.py",
+    ):
+        missing = tmp_path / f"xflock-0.1.0-missing-{Path(omitted).name}.whl"
+        with zipfile.ZipFile(missing, "w") as zf:
+            for rel in required_files:
+                if rel != omitted:
+                    zf.writestr(rel, "")
+            zf.writestr("xflock-0.1.0.dist-info/METADATA", "Name: xflock\nVersion: 0.1.0\n")
+        with pytest.raises(ValueError, match=omitted.replace(".", r"\.")):
+            _VERIFY_PKG.verify_wheel(missing)
 
 
 def test_resolved_uv_env_absolutizes_relative_config():

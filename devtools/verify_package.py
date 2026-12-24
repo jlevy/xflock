@@ -95,7 +95,14 @@ def verify_sdist_pytest(sdist_path: Path) -> None:
 def verify_wheel(wheel_path: Path, expect_tag: str | None = None) -> str:
     with zipfile.ZipFile(wheel_path, "r") as zf:
         names = set(zf.namelist())
-        for required in ("xflock/__init__.py", "xflock/py.typed"):
+        for required in (
+            "xflock/__init__.py",
+            "xflock/locking.py",
+            "xflock/_protocol.py",
+            "xflock/_fs.py",
+            "xflock/_liveness.py",
+            "xflock/py.typed",
+        ):
             if required not in names:
                 raise ValueError(f"Wheel {wheel_path.name} is missing {required}")
 
