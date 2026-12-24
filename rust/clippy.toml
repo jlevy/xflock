@@ -1,0 +1,4 @@
+# Unit tests live inside source files under #[cfg(test)].
+# Integration tests under tests/ and examples/ declare crate-level allows where needed.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

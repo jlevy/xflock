@@ -74,6 +74,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::xflock_async_worker_threads_and_child_process_mutual_exclusion_counter_oracle"
+        ],
+        "rust": [
+          "rust/tests/integration.rs::test_threaded_and_multiprocess_mutual_exclusion_counter_oracle"
         ]
       }
     },
@@ -111,6 +114,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::relative_lock_path_anchored_across_chdir"
+        ],
+        "rust": [
+          "rust/tests/integration.rs::test_relative_lock_path_anchored_across_chdir"
         ]
       }
     },
@@ -186,14 +192,20 @@
       "native": {
         "typescript": {
           "excluded": "Node.js has no POSIX fork(2) sharing live handles; JS tracks process.pid and serializes worker_threads."
-        }
+        },
+        "rust": [
+          "rust/tests/integration.rs::test_forked_child_never_releases_parents_lock"
+        ]
       }
     },
     "test_child_forked_during_another_threads_release_can_release": {
       "native": {
         "typescript": {
           "excluded": "Node.js has no POSIX fork(2) across threads."
-        }
+        },
+        "rust": [
+          "rust/tests/integration.rs::test_child_forked_during_another_threads_release_can_release"
+        ]
       }
     },
     "test_split_release_refuses_other_process_and_requires_token": {
@@ -252,6 +264,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::contention_polling_is_jittered"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::native_contention_polling_is_jittered"
         ]
       }
     },
@@ -276,6 +291,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::foreign_procfs_makes_local_liveness_unknown"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::native_foreign_procfs_makes_local_liveness_unknown"
         ]
       }
     },
@@ -309,6 +327,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::unusual_node_name_is_recorded_as_unknown_host"
+        ],
+        "rust": [
+          "rust/src/liveness.rs::unusual_node_name_falls_back_to_unknown_host"
         ]
       }
     },
@@ -376,6 +397,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::local_boot_id_is_in_the_canonical_form_rule_6_2_takes"
+        ],
+        "rust": [
+          "rust/src/liveness.rs::live_owner_identity_passes_wire_validation_and_canonical_boot_id"
         ]
       }
     },
@@ -405,6 +429,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::container_never_proves_an_earlier_boot_from_its_pid_namespace"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::native_container_never_proves_earlier_boot_from_pidns"
         ]
       }
     },
@@ -412,6 +439,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::initial_pid_namespace_still_reclaims_an_earlier_boot_owner"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::native_initial_pid_namespace_reclaims_earlier_boot_owner"
         ]
       }
     },
@@ -471,6 +501,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::windows_flushes_a_real_file_through_flush_file_buffers"
+        ],
+        "rust": [
+          "rust/src/fs.rs::windows_live_flush_and_read_regular_file"
         ]
       }
     },
@@ -486,14 +519,20 @@
       "native": {
         "typescript": {
           "excluded": "Node.js has no POSIX fork(2) PID-namespace collision path."
-        }
+        },
+        "rust": [
+          "rust/src/locking/fault_tests.rs::native_fork_pid_collision_never_releases_parents_lock"
+        ]
       }
     },
     "test_astra_fork_real_nested_pidns_pid1_collision": {
       "native": {
         "typescript": {
           "excluded": "Node.js cannot fork(2) into a nested PID-1 namespace preserving an open lock handle."
-        }
+        },
+        "rust": [
+          "rust/tests/integration.rs::test_fork_real_nested_pidns_pid1_collision"
+        ]
       }
     },
     "test_astra_two_operators_strictly_at_most_one_wins": {
@@ -510,6 +549,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::timeout_zero_skips_fs_clock_probe_acl_xattrs_and_macos_machine_id"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::native_timeout_zero_no_disk_probe_and_acl_xattrs"
         ]
       }
     },
@@ -548,6 +590,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::win_read_regular_file_live_and_bounded"
+        ],
+        "rust": [
+          "rust/src/fs.rs::windows_live_flush_and_read_regular_file"
         ]
       }
     },
@@ -563,6 +608,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::native_prune_expired_sidecars_caps_work_and_drains"
         ]
       }
     },
@@ -577,7 +625,10 @@
       "native": {
         "typescript": {
           "excluded": "Node.js has no native C fork(2) resetting process PID under a live JS heap."
-        }
+        },
+        "rust": [
+          "rust/tests/integration.rs::test_serialize_in_process_release_resets_after_native_c_fork"
+        ]
       }
     },
     "test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_step": {
@@ -633,6 +684,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol_starvation"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::native_prune_throttled_skipped_on_zero_avoids_hol_starvation"
         ]
       }
     },
@@ -640,6 +694,10 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::process_identity_cached_and_start_ticks_skips_btime"
+        ],
+        "rust": [
+          "rust/src/liveness.rs::identity_cache_invalidates_on_fork_generation_bump",
+          "rust/src/locking/fault_tests.rs::native_process_identity_cached_and_ticks_skip_btime"
         ]
       }
     },
@@ -647,6 +705,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::refresh_does_not_list_or_touch_a_local_parent"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::native_refresh_does_not_list_or_touch_local_parent"
         ]
       }
     },
@@ -678,6 +739,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::live_host_and_machine_id_reflect_post_snapshot_rotation"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::native_live_host_and_machine_id_reflect_snapshot_rotation"
         ]
       }
     },
