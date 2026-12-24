@@ -883,7 +883,7 @@ def _evaluate_liveness_scope(
     if linux:
         if rec_pidns is None or local.pidns is None or rec_pidns != local.pidns:
             return _LivenessScopeDecision("unknown")
-    elif rec_pidns is not None or local.pidns is not None:
+    elif rec_pidns != local.pidns:
         return _LivenessScopeDecision("unknown")
     if local.platform == "win32":
         if local.machine_id is None:

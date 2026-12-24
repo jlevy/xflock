@@ -700,7 +700,7 @@ def _probe_owner_liveness(
     if plat == "linux":
         if raw_pidns is None or cur_pidns is None or raw_pidns != cur_pidns:
             return None
-    elif raw_pidns is not None or cur_pidns is not None:
+    elif raw_pidns != cur_pidns:
         return None
     cur_boot = (
         None
