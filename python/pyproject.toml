@@ -1,0 +1,166 @@
+# ---- Project Info and Dependencies ----
+
+[project.urls]
+Repository = "https://github.com/jlevy/xflock"
+Documentation = "https://github.com/jlevy/xflock/blob/main/docs/mkdir-lock-reference.md"
+
+[project]
+name = "xflock"
+description = "Cross-platform, flock-free directory mutex safe across local disks, VM volumes, NFS, and SMB"
+authors = [
+    { name = "Joshua Levy", email = "joshua@cal.berkeley.edu" },
+]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+
+requires-python = ">=3.11,<4.0"
+dynamic = ["version"]
+
+# https://pypi.org/classifiers/
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: System :: Filesystems",
+    "Typing :: Typed",
+]
+
+
+# ---- Main dependencies ----
+
+dependencies = []
+
+
+# ---- Dev dependencies ----
+
+[dependency-groups]
+build = [
+    "hatchling==1.33.0",
+    "uv-dynamic-versioning==0.14.1",
+]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-sugar>=1.1.1",
+    "ruff>=0.17.6",
+    "codespell>=2.4.3",
+    "rich>=15.0.0",
+    "basedpyright>=1.40.2",
+    "funlog>=0.2.1",
+    "packaging>=26.4",
+]
+
+
+# ---- Build system ----
+
+# Dynamic versioning from:
+# https://github.com/ninoseki/uv-dynamic-versioning/
+
+[build-system]
+requires = ["hatchling==1.33.0", "uv-dynamic-versioning==0.14.1"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "uv-dynamic-versioning"
+
+[tool.uv-dynamic-versioning]
+vcs = "git"
+style = "pep440"
+bump = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/xflock"]
+
+[tool.hatch.build.targets.sdist]
+# Publish source, library tests, and package metadata without repository-management
+# files (workflows, agent integrations, Makefile, devtools) or repo-only verifier tests.
+include = [
+    "/src",
+    "/tests",
+    "/README.md",
+    "/LICENSE",
+    "/pyproject.toml",
+]
+exclude = [
+    "/tests/test_verify_package.py",
+    "/tests/test_docs_and_workflows.py",
+    "/tests/test_verify_network_fs.py",
+]
+
+
+# ---- Tool Settings ----
+
+[tool.ruff]
+line-length = 100
+# Flowmark owns Markdown formatting; Ruff owns Python source formatting.
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "UP",
+    "B",
+    "I",
+]
+ignore = [
+    "E501",
+    "E731",
+    # Disabled because ruff format owns formatting:
+    "W191",
+    "E111",
+    "E114",
+    "E117",
+    "D206",
+    "D300",
+    "Q000",
+    "Q001",
+    "Q002",
+    "Q003",
+    "COM812",
+    "COM819",
+    "ISC002",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["xflock", "devtools"]
+
+[tool.basedpyright]
+include = ["src", "tests", "../devtools"]
+extraPaths = [".."]
+pythonVersion = "3.11"
+# Fail CI on bare `# pyright: ignore` comments (missing rule name) or obsolete ones:
+reportIgnoreCommentWithoutRule = "error"
+reportUnnecessaryTypeIgnoreComment = "error"
+reportMissingTypeStubs = false
+reportUnusedCallResult = false
+reportAny = false
+reportExplicitAny = false
+reportImplicitStringConcatenation = false
+# Deliberate exception: xflock has zero runtime dependencies, so it does not import
+# typing_extensions for @override (and Python 3.11 lacks typing.override).
+reportImplicitOverride = false
+
+[tool.codespell]
+# Add here as needed:
+# ignore-words-list = "foo,bar"
+
+[tool.pytest.ini_options]
+# Delete a passing run's temp files when it ends; keep only failing tests'.
+tmp_path_retention_policy = "failed"
+python_files = ["*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+testpaths = [
+    "src",
+    "tests",
+]
+norecursedirs = []
+filterwarnings = []

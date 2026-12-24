@@ -1,0 +1,28 @@
+# `xflock` (TypeScript) — Planned Port
+
+This directory will hold the wire-compatible TypeScript/Node.js implementation of
+`xflock`.
+
+## Design and Implementation References
+
+- **Normative wire specification:** [docs/mkdir-lock-reference.md](../docs/mkdir-lock-reference.md)
+  (Part 2: Normative Wire and Interoperability Contract)
+- **Repository architecture:** [docs/architecture.md](../docs/architecture.md)
+- **Tracking bead:** `xf-qtim` (plus cross-language interoperability suite `xf-obj2`)
+
+## Target Quality Floor
+
+When scaffolding `typescript/`, follow `tbd guidelines typescript-lint-format-rules`,
+`typescript-rules`, and `supply-chain-hardening`:
+
+- Zero runtime dependencies (Node.js built-ins only, `engines.node >= 20`).
+- `pnpm` with `minimumReleaseAge: 20160` (14-day cool-off), `ignoreScripts: true`, and
+  committed `pnpm-lock.yaml` (`--frozen-lockfile` in CI).
+- Strict `tsc --noEmit`, zero-warning lint/format verify-only CI gate, and Vitest test
+  suite.
+- Wired into root `Makefile` (`ts-check`, `ts-lint`, `ts-test`) and
+  `.github/workflows/ci.yml`.
+
+<!-- This document follows common-doc-guidelines.md.
+See github.com/jlevy/practical-prose and review guidelines before editing.
+-->
