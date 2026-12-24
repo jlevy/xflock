@@ -1,4 +1,6 @@
 import ast
+import contextlib
+import gzip
 import importlib.util
 import io
 import json
@@ -7,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import zipfile
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +80,17 @@ def _write_minimal_repo(
     return root
 
 
+@contextlib.contextmanager
+def _open_deterministic_targz(path: Path) -> Generator[tarfile.TarFile, None, None]:
+    """Write a deterministic `.tar.gz` with fixed gzip header mtime=0 across clock ticks."""
+    with (
+        path.open("wb") as raw_fh,
+        gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, mtime=0) as gz_fh,
+        tarfile.open(fileobj=gz_fh, mode="w") as tf,
+    ):
+        yield tf
+
+
 def _add_tar_bytes(tf: tarfile.TarFile, arcname: str, data: bytes) -> None:
     info = tarfile.TarInfo(name=arcname)
     info.size = len(data)
@@ -116,7 +130,7 @@ def _make_sdist(
     ver = root_version if metadata_version is None else metadata_version
     sdist_path = dest_dir / f"{pkg_name}-{root_version}.tar.gz"
     root = f"{pkg_name}-{root_version}"
-    with tarfile.open(sdist_path, "w:gz") as tf:
+    with _open_deterministic_targz(sdist_path) as tf:
         _add_tar_bytes(
             tf,
             f"{root}/PKG-INFO",
@@ -138,7 +152,7 @@ def _make_npm_tarball(
     ver = filename_version if pkg_version is None else pkg_version
     tgz_path = dest_dir / f"{pkg_name}-{filename_version}.tgz"
     pkg_json = json.dumps({"name": pkg_name, "version": ver}).encode("utf-8")
-    with tarfile.open(tgz_path, "w:gz") as tf:
+    with _open_deterministic_targz(tgz_path) as tf:
         _add_tar_bytes(tf, "package/package.json", pkg_json)
         _add_tar_bytes(tf, "package/README.md", readme)
     return tgz_path
@@ -157,7 +171,7 @@ def _make_rust_crate(
     crate_path = dest_dir / f"{crate_name}-{root_version}.crate"
     root = f"{crate_name}-{root_version}"
     cargo_toml = f'[package]\nname = "{crate_name}"\nversion = "{ver}"\nedition = "2024"\n'.encode()
-    with tarfile.open(crate_path, "w:gz") as tf:
+    with _open_deterministic_targz(crate_path) as tf:
         _add_tar_bytes(tf, f"{root}/Cargo.toml", cargo_toml)
         _add_tar_bytes(tf, f"{root}/src/lib.rs", lib_rs)
     return crate_path
