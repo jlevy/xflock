@@ -1517,6 +1517,36 @@
       "expected_create_time": null,
       "expected_start_ticks_str": null,
       "expected_verdict": "unverified"
+    },
+    {
+      "id": "s2b-other-platform-dead-pid",
+      "spec_ids": [
+        "XF-LIV-05"
+      ],
+      "platform": "other",
+      "outcome": {
+        "state": "dead",
+        "actual_create_time": null,
+        "actual_start_ticks_str": null
+      },
+      "expected_create_time": null,
+      "expected_start_ticks_str": null,
+      "expected_verdict": "dead"
+    },
+    {
+      "id": "s2b-other-platform-alive-unverified-is-unknown",
+      "spec_ids": [
+        "XF-LIV-05"
+      ],
+      "platform": "other",
+      "outcome": {
+        "state": "alive",
+        "actual_create_time": null,
+        "actual_start_ticks_str": null
+      },
+      "expected_create_time": 1000.0,
+      "expected_start_ticks_str": null,
+      "expected_verdict": "unverified"
     }
   ]
 }

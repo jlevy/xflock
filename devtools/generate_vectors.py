@@ -398,8 +398,6 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
 
 
 def _eval_owner_record_bytes(raw: bytes, *, filename_token: str | None) -> dict[str, Any]:
-    if len(raw) > proto._MAX_OWNER_BYTES:
-        return {"valid": False, "unsupported_format": False}
     info, detail = proto._parse_owner_record_with_detail(raw, filename_token=filename_token)
     if info is None:
         return {
@@ -1066,6 +1064,22 @@ def _build_owner_records_vectors() -> dict[str, Any]:
             None,
             0,
         ),
+        (
+            "rec-invalid-create-time-overflow-1e400",
+            ["XF-JSN-01", "XF-JSN-03"],
+            _SAMPLE_TOKEN,
+            _make_record_json(owner_body='"host":"h","pid":1,"create_time":1e400'),
+            None,
+            0,
+        ),
+        (
+            "rec-invalid-format-trailing-newline",
+            ["XF-JSN-02"],
+            _SAMPLE_TOKEN,
+            _make_record_json(fmt="xflock/v1.0\\n"),
+            None,
+            0,
+        ),
     ]
 
     cases: list[dict[str, Any]] = []
@@ -1462,7 +1476,7 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
         "35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n"
         "91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n"
         "92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n"
-        "93 28 0:44 / /mnt/bad\\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n"
+        "93 28 0:44 / /mnt/bad\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n"
     )
     covers_specs: list[tuple[str, list[str], str, str]] = [
         (
@@ -2344,6 +2358,26 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
             None,
             None,
         ),
+        (
+            "s2b-other-platform-dead-pid",
+            ["XF-LIV-05"],
+            "other",
+            "dead",
+            None,
+            None,
+            None,
+            None,
+        ),
+        (
+            "s2b-other-platform-alive-unverified-is-unknown",
+            ["XF-LIV-05"],
+            "other",
+            "alive",
+            None,
+            None,
+            1000.0,
+            None,
+        ),
     ]
 
     stage2b_pid_probe_cases: list[dict[str, Any]] = []
@@ -2445,6 +2479,11 @@ def main(argv: list[str] | None = None) -> int:
             actual_text = target.read_text(encoding="utf-8")
             if actual_text != expected_text:
                 drifts.append(f"DRIFT: {target}")
+        if out_dir.is_dir():
+            expected_names = set(vectors)
+            for extra in sorted(out_dir.glob("*.json")):
+                if extra.name not in expected_names:
+                    drifts.append(f"UNEXPECTED: {extra}")
         if drifts:
             for item in drifts:
                 print(item, file=sys.stderr)

@@ -118,10 +118,57 @@ def _spawn_guaranteed_dead_pid() -> int:
     return proc.pid
 
 
+def _split_driver_cmd(raw_cmd: str) -> list[str]:
+    parts = shlex.split(raw_cmd, posix=(os.name != "nt"))
+    if os.name == "nt":
+        cleaned: list[str] = []
+        for token in parts:
+            if len(token) >= 2 and token[0] == token[-1] and token[0] in {'"', "'"}:
+                cleaned.append(token[1:-1])
+            else:
+                cleaned.append(token)
+        return cleaned
+    return parts
+
+
+def _readline_with_timeout(proc: subprocess.Popen[str], *, timeout: float = 30.0) -> str:
+    """Read one stdout line from a child process with a bounded wait timeout."""
+    assert proc.stdout is not None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(proc.stdout.readline)
+        try:
+            return fut.result(timeout=timeout)
+        except concurrent.futures.TimeoutError as exc:
+            _terminate_proc(proc)
+            raise TimeoutError(f"driver stdout readline timed out after {timeout:.1f}s") from exc
+
+
+def _terminate_proc(proc: subprocess.Popen[str], holder_pid: int | None = None) -> None:
+    if os.name == "posix":
+        if holder_pid is not None and holder_pid != proc.pid:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(holder_pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        if proc.poll() is None:
+            proc.kill()
+    with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+        proc.wait(timeout=5.0)
+    _close_proc_pipes(proc)
+
+
+def _close_proc_pipes(proc: subprocess.Popen[str]) -> None:
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            with contextlib.suppress(OSError):
+                stream.close()
+
+
 def parse_and_preflight_driver(name: str, raw_cmd: str) -> DriverSpec:
     """Parse a driver command and verify its executable path explicitly (no PATH fallback)."""
     norm_name = "typescript" if name == "ts" else name
-    parts = shlex.split(raw_cmd, posix=(os.name != "nt"))
+    parts = _split_driver_cmd(raw_cmd)
     if not parts:
         raise ValueError(f"empty command for driver {norm_name!r}")
     exe_raw = parts[0]
@@ -194,7 +241,10 @@ def build_packaged_python_driver(repo_root: Path = REPO_ROOT) -> Generator[Drive
         if uv_toml.is_file():
             uv_env["UV_CONFIG_FILE"] = str(uv_toml.resolve())
 
-        # Resolve the locked Python interpreter inside python/ for offline build.
+        # Resolve the locked Python interpreter inside an isolated temp build venv so
+        # we never mutate the workspace's `python/.venv` in place.
+        build_uv_env = dict(uv_env)
+        build_uv_env["UV_PROJECT_ENVIRONMENT"] = str(tmp_dir / "build-venv")
         py_res = subprocess.run(
             [
                 "uv",
@@ -202,13 +252,14 @@ def build_packaged_python_driver(repo_root: Path = REPO_ROOT) -> Generator[Drive
                 "--project",
                 str(repo_root / "python"),
                 "--locked",
+                "--offline",
                 "--only-group",
                 "build",
                 "python",
                 "-c",
                 "import sys; sys.stdout.write(sys.executable)",
             ],
-            env=uv_env,
+            env=build_uv_env,
             capture_output=True,
             text=True,
             check=True,
@@ -326,6 +377,8 @@ def _probe_host_capabilities(driver_caps: dict[str, Any], is_verified_local_fs: 
             caps.add(str(key))
     if is_verified_local_fs:
         caps.add("verified_local_fs")
+    if os.name != "nt":
+        caps.add("posix_boot_id")
     geteuid = getattr(os, "geteuid", None)
     if geteuid is None or geteuid() != 0:
         caps.add("non_root")
@@ -335,6 +388,14 @@ def _probe_host_capabilities(driver_caps: dict[str, Any], is_verified_local_fs: 
         probe_lo.write_text("x", encoding="utf-8")
         if (tmp / "CASE_PROBE_LO").exists():
             caps.add("case_insensitive_fs")
+        sym_link = tmp / "sym_probe"
+        try:
+            os.symlink(probe_lo, sym_link)
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            caps.add("symlink")
+            sym_link.unlink(missing_ok=True)
         probe_lo.unlink()
         pathconf = getattr(os, "pathconf", None)
         if pathconf is not None:
@@ -501,16 +562,7 @@ class _ScenarioContext:
 
     def cleanup(self) -> None:
         for hold in list(self.holds.values()):
-            with contextlib.suppress(OSError):
-                if hold.proc.poll() is None:
-                    hold.proc.kill()
-                hold.proc.wait(timeout=5.0)
-            if hold.proc.stdin is not None:
-                with contextlib.suppress(OSError):
-                    hold.proc.stdin.close()
-            if hold.proc.stdout is not None:
-                with contextlib.suppress(OSError):
-                    hold.proc.stdout.close()
+            _terminate_proc(hold.proc, holder_pid=hold.pid)
         self.holds.clear()
         for p in reversed(self.chmod_paths):
             with contextlib.suppress(OSError):
@@ -1028,9 +1080,10 @@ def run_scenario(
                         start_new_session=(os.name == "posix"),
                     )
                     assert proc.stdout is not None
-                    line = proc.stdout.readline()
+                    line = _readline_with_timeout(proc, timeout=30.0)
                     if not line:
                         stderr = proc.stderr.read() if proc.stderr else ""
+                        _terminate_proc(proc)
                         raise RuntimeError(
                             f"[{driver.name}] {scenario_id}#{idx}: hold failed to acquire "
                             f"(rc={proc.poll()}, stderr={stderr!r})"
@@ -1082,11 +1135,14 @@ def run_scenario(
                     hold.proc.stdin.flush()
                     if cmd_str == "exit":
                         hold.proc.wait(timeout=15.0)
+                        _close_proc_pipes(hold.proc)
                         ctx.holds.pop(handle_id, None)
                         continue
-                    reply_line = hold.proc.stdout.readline()
+                    reply_line = _readline_with_timeout(hold.proc, timeout=30.0)
                     if not reply_line:
                         stderr = hold.proc.stderr.read() if hold.proc.stderr else ""
+                        _terminate_proc(hold.proc, holder_pid=hold.pid)
+                        ctx.holds.pop(handle_id, None)
                         raise RuntimeError(
                             f"[{driver.name}] {scenario_id}#{idx}: hold_cmd {cmd_str!r} closed "
                             f"without reply (stderr={stderr!r})"
@@ -1095,6 +1151,7 @@ def run_scenario(
                     rc = 0
                     if cmd_str == "release":
                         rc = hold.proc.wait(timeout=15.0)
+                        _close_proc_pipes(hold.proc)
                         ctx.holds.pop(handle_id, None)
                         ev.setdefault("ok", rc == 0)
                     _check_expect(ctx, scenario_id, idx, ev, dict(step.get("expect", {})))
@@ -1114,18 +1171,7 @@ def run_scenario(
                 if op == "hold_kill":
                     handle_id = str(step["handle"])
                     hold = ctx.holds.pop(handle_id)
-                    if os.name == "posix":
-                        if hold.pid != hold.proc.pid:
-                            with contextlib.suppress(ProcessLookupError, PermissionError):
-                                os.kill(hold.pid, signal.SIGKILL)
-                        try:
-                            os.killpg(hold.proc.pid, signal.SIGKILL)
-                        except (ProcessLookupError, PermissionError):
-                            with contextlib.suppress(ProcessLookupError):
-                                os.kill(hold.proc.pid, signal.SIGKILL)
-                    else:
-                        hold.proc.kill()
-                    hold.proc.wait(timeout=15.0)
+                    _terminate_proc(hold.proc, holder_pid=hold.pid)
                     if os.name == "posix" and hold.pid != hold.proc.pid:
                         wait_until = time.monotonic() + 2.0
                         while time.monotonic() < wait_until:
@@ -1194,9 +1240,9 @@ def run_scenario(
                         )
                     if "expected_mode" in step:
                         want = int(str(step["expected_mode"]), 8)
-                        if mode != want:
+                        if (mode & 0o777) != want:
                             raise AssertionError(
-                                f"[{driver.name}] {scenario_id}#{idx}: {target} mode={oct(mode)} "
+                                f"[{driver.name}] {scenario_id}#{idx}: {target} mode={oct(mode & 0o777)} "
                                 f"!= expected {oct(want)}"
                             )
                     continue

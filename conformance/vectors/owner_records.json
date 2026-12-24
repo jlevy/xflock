@@ -1185,6 +1185,31 @@
         "valid": false,
         "unsupported_format": false
       }
+    },
+    {
+      "id": "rec-invalid-create-time-overflow-1e400",
+      "spec_ids": [
+        "XF-JSN-01",
+        "XF-JSN-03"
+      ],
+      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
+      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":1e400}}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
+      }
+    },
+    {
+      "id": "rec-invalid-format-trailing-newline",
+      "spec_ids": [
+        "XF-JSN-02"
+      ],
+      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
+      "raw_utf8": "{\"format\":xflock/v1.0\\n,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
+      }
     }
   ]
 }

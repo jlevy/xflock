@@ -248,7 +248,7 @@ def _cmd_hold(args: argparse.Namespace) -> int:
                 payload["released"] = lease.released
                 _emit(payload)
                 return 1
-            _emit({"event": "released", "released": released})
+            _emit({"event": "released", "ok": True, "released": released})
             return 0
         if cmd == "try-release":
             try:

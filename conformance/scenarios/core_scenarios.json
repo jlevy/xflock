@@ -363,6 +363,7 @@
       "id": "refuse-symlink-file-and-foreign-dir",
       "description": "Symlinks and regular files at lock_path fail loudly as not_a_directory; non-empty foreign dirs fail closed without touching contents.",
       "spec_ids": ["XF-PUB-03", "XF-INS-01"],
+      "requires_capabilities": ["symlink"],
       "setup": [
         {
           "op": "mkdir",
@@ -543,6 +544,33 @@
           }
         },
         {
+          "op": "mkdir",
+          "path": "empty.lock"
+        },
+        {
+          "op": "acquire",
+          "lock": "empty.lock",
+          "timeout": 0.0,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "empty_dir": "."
+        }
+      ]
+    },
+    {
+      "id": "boot-id-mismatch-non-local-unknown",
+      "description": "On POSIX hosts, a non-UUID differing boot_id (`boot:1`) is conservative unknown rather than dead.",
+      "spec_ids": ["XF-LIV-01", "XF-LIV-02", "XF-LIV-03"],
+      "requires_capabilities": ["posix_boot_id"],
+      "setup": [],
+      "steps": [
+        {
           "op": "write_owner",
           "dir": "boot.lock",
           "owner_preset": "local_dead",
@@ -573,20 +601,6 @@
           }
         },
         {
-          "op": "mkdir",
-          "path": "empty.lock"
-        },
-        {
-          "op": "acquire",
-          "lock": "empty.lock",
-          "timeout": 0.0,
-          "release_after": true,
-          "expect": {
-            "ok": true,
-            "released": true
-          }
-        },
-        {
           "op": "assert_exists",
           "empty_dir": "."
         }
@@ -596,6 +610,7 @@
       "id": "sidecar-retention-and-scaled-pruning",
       "description": "Pruner enforces >=300s minimum retention and max(300s, timeout+300s) scaled retention, ignores siblings outside .locktmp, and never follows symlinks.",
       "spec_ids": ["XF-PRN-01", "XF-PRN-02", "XF-PRN-03"],
+      "requires_capabilities": ["symlink"],
       "setup": [
         {
           "op": "mkdir",
@@ -1225,6 +1240,7 @@
       "id": "locktmp-ephemeral-and-symlink-refusal",
       "description": ".locktmp is removed when empty and refused if replaced by a symlink or regular file during acquire or release.",
       "spec_ids": ["XF-LAY-02", "XF-PUB-03", "XF-TOK-01", "XF-TOK-03"],
+      "requires_capabilities": ["symlink"],
       "setup": [],
       "steps": [
         {
@@ -1360,7 +1376,7 @@
           "dir": ".g4.lock.locktmp",
           "filename": "retire-20260101T000000Z-000000-surret00001.json",
           "token": "20260101T000000Z-000000-surown00001",
-          "raw_json": "{\"format\":\"xflock/v1.0\",\"lock_name\":\"bad\\ud800name\",\"token\":\"20260101T000000Z-000000-surown00001\",\"owner\":{\"host\":\"remote.invalid\",\"pid\":42}}",
+          "raw_json": "{\"format\":\"xflock/v1.0\",\"lock_name\":\"bad\\ud800name\",\"token\":\"20260101T000000Z-000000-surown00001\",\"owner\":{\"host\":\"bad\\ud800host\",\"pid\":42}}",
           "age_seconds": 3600
         }
       ],

@@ -181,11 +181,6 @@ def test_vectors_owner_records() -> None:
         filename_token: str | None = case["filename_token"]
         exp = case["expected"]
 
-        if len(raw) > proto._MAX_OWNER_BYTES:
-            assert exp["valid"] is False, cid
-            assert exp["unsupported_format"] is False, cid
-            continue
-
         info, detail = proto._parse_owner_record_with_detail(raw, filename_token=filename_token)
         if not exp["valid"]:
             assert info is None, cid

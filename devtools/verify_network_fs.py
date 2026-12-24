@@ -61,11 +61,26 @@ _DRIVER_ENV_VARS = {
     "rust": "XFLOCK_DRIVER_RUST",
     "ts": "XFLOCK_DRIVER_TS",
 }
-_SCRUB_DRIVER_ENV = frozenset({"PYTHONPATH", "GIT_DIR", "GIT_WORK_TREE", "UV_EXCLUDE_NEWER"})
+_SCRUB_DRIVER_ENV = frozenset(
+    {
+        "PYTHONPATH",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "UV_EXCLUDE_NEWER",
+        "NODE_OPTIONS",
+        "CARGO_TARGET_DIR",
+    }
+)
+_NAMED_DRIVER_KEYS = frozenset({"python", "rust", "ts", "typescript"})
 
 
 def _parse_driver_argv(raw_cmd: str, label: str) -> tuple[str, ...]:
     parts = shlex.split(raw_cmd, posix=(os.name != "nt"))
+    if os.name == "nt":
+        parts = [
+            tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in {'"', "'"} else tok
+            for tok in parts
+        ]
     if not parts:
         raise ValueError(f"empty --driver-cmd for {label!r}")
     exe_raw = parts[0]
@@ -101,10 +116,12 @@ def resolve_driver_cmds(
     for raw in driver_cmds or ():
         if "=" in raw:
             key, cmd = raw.split("=", 1)
-            norm = "ts" if key.strip() == "typescript" else key.strip()
-            named[norm] = _parse_driver_argv(cmd.strip(), norm)
-        else:
-            unnamed.append(_parse_driver_argv(raw.strip(), impl))
+            stripped_key = key.strip()
+            if stripped_key in _NAMED_DRIVER_KEYS:
+                norm = "ts" if stripped_key == "typescript" else stripped_key
+                named[norm] = _parse_driver_argv(cmd.strip(), norm)
+                continue
+        unnamed.append(_parse_driver_argv(raw.strip(), impl))
 
     if impl == "mixed":
         resolved = list(named.values()) + unnamed
@@ -670,11 +687,13 @@ def _driver_sigkill_worker(
                 log_fh.flush()
                 time.sleep(rng.uniform(0.002, 0.012))
                 leave = time.monotonic()
+                # Log and flush L BEFORE releasing the lock on disk, matching `_sigkill_worker`,
+                # so SIGKILL arriving right after release never creates a false overlap.
+                log_fh.write(f"L {pid} {enter:.9f} {leave:.9f}\n")
+                log_fh.flush()
                 rel = _release_driver_hold(proc)
                 if rel.get("released") is not True:
                     raise RuntimeError(f"driver release failed: {rel}")
-                log_fh.write(f"L {pid} {enter:.9f} {leave:.9f}\n")
-                log_fh.flush()
             except Exception as exc:  # noqa: BLE001
                 log_fh.write(f"X {pid} {type(exc).__name__}: {exc}\n")
                 log_fh.flush()
@@ -922,69 +941,86 @@ def run_invariant_checks(
     probe_lock = mount / f"xflock-inv-{run_id}.lock"
 
     if resolved_drivers is not None:
-        drv = resolved_drivers[0]
         drv_error: str | None = None
-        rc_id, id_res = _run_driver_once(drv, ["identity", "--path", str(mount)])
-        if rc_id != 0:
-            return InvariantResult(
-                mount=str(mount),
-                is_verified_local_fs=False,
-                expect_non_local=expect_non_local,
-                foreign_sibling_retired=False,
-                operator_release_ok=False,
-                median_fsync_true_ms=0.0,
-                median_fsync_false_ms=0.0,
-                error=f"driver identity failed: {id_res}",
+        any_local = False
+        all_foreign_retired = True
+        all_op_ok = True
+        fsync_true_samples: list[float] = []
+        fsync_false_samples: list[float] = []
+
+        for drv_idx, drv in enumerate(resolved_drivers):
+            drv_lock = mount / f"xflock-inv-{run_id}-{drv_idx}.lock"
+            rc_id, id_res = _run_driver_once(drv, ["identity", "--path", str(mount)])
+            if rc_id != 0:
+                return InvariantResult(
+                    mount=str(mount),
+                    is_verified_local_fs=False,
+                    expect_non_local=expect_non_local,
+                    foreign_sibling_retired=False,
+                    operator_release_ok=False,
+                    median_fsync_true_ms=0.0,
+                    median_fsync_false_ms=0.0,
+                    error=f"driver[{drv_idx}] identity failed: {id_res}",
+                )
+            is_local = bool(id_res.get("is_verified_local_fs"))
+            any_local = any_local or is_local
+            if expect_non_local and is_local and drv_error is None:
+                drv_error = (
+                    f"Q3 violation on driver[{drv_idx}]: expected non-local filesystem for "
+                    f"{mount}, got local=True"
+                )
+
+            foreign_retired = False
+            proc, ev = _start_driver_hold(
+                drv, drv_lock, timeout=10.0, poll_interval=0.01, fsync=False
             )
-        is_local = bool(id_res.get("is_verified_local_fs"))
-        if expect_non_local and is_local:
-            drv_error = f"Q3 violation: expected non-local filesystem for {mount}, got local=True"
+            try:
+                tok = str(ev["token"])
+                (drv_lock / ".DS_Store").write_bytes(b"junk")
+                rel = _release_driver_hold(proc)
+                owner_file = drv_lock / f"owner-{tok}.json"
+                foreign_retired = not owner_file.exists() and bool(rel.get("released", False))
+                if not foreign_retired and drv_error is None:
+                    drv_error = (
+                        f"Q5 violation on driver[{drv_idx}]: foreign sibling prevented "
+                        f"owner-<token>.json retirement"
+                    )
+            finally:
+                _cleanup_driver_proc(proc)
+                if drv_lock.exists():
+                    shutil.rmtree(drv_lock, ignore_errors=True)
+            all_foreign_retired = all_foreign_retired and foreign_retired
 
-        foreign_retired = False
-        proc, ev = _start_driver_hold(
-            drv, probe_lock, timeout=10.0, poll_interval=0.01, fsync=False
-        )
-        try:
-            tok = str(ev["token"])
-            (probe_lock / ".DS_Store").write_bytes(b"junk")
-            rel = _release_driver_hold(proc)
-            owner_file = probe_lock / f"owner-{tok}.json"
-            foreign_retired = not owner_file.exists() and bool(rel.get("released", False))
-            if not foreign_retired and drv_error is None:
-                drv_error = "Q5 violation: foreign sibling prevented owner-<token>.json retirement"
-        finally:
-            _cleanup_driver_proc(proc)
-            if probe_lock.exists():
-                shutil.rmtree(probe_lock, ignore_errors=True)
-
-        op_ok = False
-        op_proc, op_ev = _start_driver_hold(
-            drv, probe_lock, timeout=10.0, poll_interval=0.01, fsync=False
-        )
-        try:
-            op_tok = str(op_ev["token"])
-            rc_rel, rel_res = _run_driver_once(
-                drv, ["release", "--lock", str(probe_lock), "--token", op_tok]
+            op_ok = False
+            op_proc, op_ev = _start_driver_hold(
+                drv, drv_lock, timeout=10.0, poll_interval=0.01, fsync=False
             )
-            op_ok = rc_rel == 0 and bool(rel_res.get("released"))
-            if not op_ok and drv_error is None:
-                drv_error = f"Operator release returned {rel_res}"
-            _release_driver_hold(op_proc)
-        finally:
-            _cleanup_driver_proc(op_proc)
-            if probe_lock.exists():
-                shutil.rmtree(probe_lock, ignore_errors=True)
+            try:
+                op_tok = str(op_ev["token"])
+                rc_rel, rel_res = _run_driver_once(
+                    drv, ["release", "--lock", str(drv_lock), "--token", op_tok]
+                )
+                op_ok = rc_rel == 0 and bool(rel_res.get("released"))
+                if not op_ok and drv_error is None:
+                    drv_error = f"Operator release on driver[{drv_idx}] returned {rel_res}"
+                _release_driver_hold(op_proc)
+            finally:
+                _cleanup_driver_proc(op_proc)
+                if drv_lock.exists():
+                    shutil.rmtree(drv_lock, ignore_errors=True)
+            all_op_ok = all_op_ok and op_ok
 
-        fsync_true_ms = _measure_driver_cycle_ms(drv, probe_lock, fsync=True)
-        fsync_false_ms = _measure_driver_cycle_ms(drv, probe_lock, fsync=False)
+            fsync_true_samples.append(_measure_driver_cycle_ms(drv, drv_lock, fsync=True))
+            fsync_false_samples.append(_measure_driver_cycle_ms(drv, drv_lock, fsync=False))
+
         return InvariantResult(
             mount=str(mount),
-            is_verified_local_fs=is_local,
+            is_verified_local_fs=any_local,
             expect_non_local=expect_non_local,
-            foreign_sibling_retired=foreign_retired,
-            operator_release_ok=op_ok,
-            median_fsync_true_ms=fsync_true_ms,
-            median_fsync_false_ms=fsync_false_ms,
+            foreign_sibling_retired=all_foreign_retired,
+            operator_release_ok=all_op_ok,
+            median_fsync_true_ms=round(statistics.median(fsync_true_samples), 2),
+            median_fsync_false_ms=round(statistics.median(fsync_false_samples), 2),
             error=drv_error,
         )
 

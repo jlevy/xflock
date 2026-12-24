@@ -45,11 +45,26 @@ _DRIVER_ENV_VARS = {
     "rust": "XFLOCK_DRIVER_RUST",
     "ts": "XFLOCK_DRIVER_TS",
 }
-_SCRUB_DRIVER_ENV = frozenset({"PYTHONPATH", "GIT_DIR", "GIT_WORK_TREE", "UV_EXCLUDE_NEWER"})
+_SCRUB_DRIVER_ENV = frozenset(
+    {
+        "PYTHONPATH",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "UV_EXCLUDE_NEWER",
+        "NODE_OPTIONS",
+        "CARGO_TARGET_DIR",
+    }
+)
+_NAMED_DRIVER_KEYS = frozenset({"python", "rust", "ts", "typescript"})
 
 
 def _parse_driver_argv(raw_cmd: str, label: str) -> tuple[str, ...]:
     parts = shlex.split(raw_cmd, posix=(os.name != "nt"))
+    if os.name == "nt":
+        parts = [
+            tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in {'"', "'"} else tok
+            for tok in parts
+        ]
     if not parts:
         raise ValueError(f"empty --driver-cmd for {label!r}")
     exe_raw = parts[0]
@@ -79,10 +94,12 @@ def resolve_driver_cmds(
     for raw in driver_cmds or ():
         if "=" in raw:
             key, cmd = raw.split("=", 1)
-            norm = "ts" if key.strip() == "typescript" else key.strip()
-            named[norm] = _parse_driver_argv(cmd.strip(), norm)
-        else:
-            unnamed.append(_parse_driver_argv(raw.strip(), impl))
+            stripped_key = key.strip()
+            if stripped_key in _NAMED_DRIVER_KEYS:
+                norm = "ts" if stripped_key == "typescript" else stripped_key
+                named[norm] = _parse_driver_argv(cmd.strip(), norm)
+                continue
+        unnamed.append(_parse_driver_argv(raw.strip(), impl))
     if impl == "mixed":
         resolved = list(named.values()) + unnamed
         if not resolved:

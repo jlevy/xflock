@@ -9,7 +9,7 @@ Proves:
    `False` and `classify_parity_diff` to reject the hunk as unclassified.
 3. Provenance sentinel enforcement: identical `meta.surface`, missing `meta`, or empty
    `executed_scenarios` raises `ParitySentinelError`.
-4. Registry and scenario corpus integrity: all 35 required Tier 2 scenario IDs exist with
+4. Registry and scenario corpus integrity: all 36 required Tier 2 scenario IDs exist with
    valid `XF-*` spec IDs and `DECLINED_SCENARIOS` contains zero stale entries.
 """
 
@@ -41,7 +41,7 @@ from conformance.parity_classes import (  # noqa: E402
     validate_declined_scenarios,
 )
 
-EXPECTED_35_SCENARIO_IDS = {
+EXPECTED_SCENARIO_IDS = {
     "basic-lifecycle-and-make-parents",
     "split-acquire-release-idempotent",
     "timeout-holder-diagnostics-matrix",
@@ -49,6 +49,7 @@ EXPECTED_35_SCENARIO_IDS = {
     "aba-evicted-holder-late-release",
     "refuse-symlink-file-and-foreign-dir",
     "live-process-reclaim-zombie-recycled-scope",
+    "boot-id-mismatch-non-local-unknown",
     "sidecar-retention-and-scaled-pruning",
     "pruner-preserves-foreign-and-live-locks",
     "fifo-owner-and-retire-nonblocking",
@@ -439,7 +440,7 @@ def test_unexcused_missing_scenario_fails_while_declined_scenario_is_allowed() -
 # ---- 4. Core scenarios & DECLINED_SCENARIOS integrity ----
 
 
-def test_core_scenarios_has_exact_35_ids_and_valid_spec_ids(
+def test_core_scenarios_has_exact_ids_and_valid_spec_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     scenarios_path = CONFORMANCE_DIR / "scenarios" / "core_scenarios.json"
@@ -447,7 +448,7 @@ def test_core_scenarios_has_exact_35_ids_and_valid_spec_ids(
     scenarios = doc["scenarios"]
     ids = [str(s["id"]) for s in scenarios]
     assert len(ids) == len(set(ids)), "duplicate scenario IDs found"
-    assert set(ids) == EXPECTED_35_SCENARIO_IDS
+    assert set(ids) == EXPECTED_SCENARIO_IDS
 
     spec_text = (REPO_ROOT / "docs" / "xflock-spec.md").read_text(encoding="utf-8")
     valid_spec_ids = set(re.findall(r"XF-[A-Z]+-[0-9]+", spec_text))

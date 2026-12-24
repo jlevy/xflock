@@ -103,6 +103,52 @@ def discover_python_tests(test_file: Path = PYTHON_TEST_FILE) -> list[dict[str, 
     return discovered
 
 
+def _strip_rust_literals_and_comments(line: str, in_block_comment: bool) -> tuple[str, bool]:
+    """Strip Rust string/char literals and comments from a line before counting braces."""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    in_str = False
+    while i < n:
+        if in_block_comment:
+            if line[i : i + 2] == "*/":
+                in_block_comment = False
+                i += 2
+            else:
+                i += 1
+            continue
+        if in_str:
+            if line[i] == "\\" and i + 1 < n:
+                i += 2
+            elif line[i] == '"':
+                in_str = False
+                i += 1
+            else:
+                i += 1
+            continue
+        if line[i : i + 2] == "//":
+            break
+        if line[i : i + 2] == "/*":
+            in_block_comment = True
+            i += 2
+            continue
+        if line[i] == '"':
+            in_str = True
+            i += 1
+            continue
+        # Skip single-character literals like `'{'` or `'\''` (without swallowing lifetimes like `'a`).
+        if line[i] == "'" and i + 2 < n:
+            if line[i + 1] == "\\" and i + 3 < n and line[i + 3] == "'":
+                i += 4
+                continue
+            if line[i + 1] != "'" and line[i + 2] == "'":
+                i += 3
+                continue
+        out.append(line[i])
+        i += 1
+    return "".join(out), in_block_comment
+
+
 def discover_rust_tests(rust_root: Path | None = None) -> list[dict[str, Any]]:
     """
     Statically scan `rust/src/**/*.rs` and `rust/tests/**/*.rs` for `#[test]`,
@@ -128,16 +174,34 @@ def discover_rust_tests(rust_root: Path | None = None) -> list[dict[str, Any]]:
         rel_file = rs_path.relative_to(REPO_ROOT).as_posix()
         lines = rs_path.read_text(encoding="utf-8").splitlines()
         brace_depth = 0
+        in_block_comment = False
         # Stack of (mod_name, entry_brace_depth, cfg_gates)
         mod_stack: list[tuple[str, int, list[str]]] = []
         pending_cfgs: list[str] = []
+        pending_attr_buf: list[str] = []
         saw_test_attr = False
         in_proptest = False
         proptest_depth = 0
 
         for line in lines:
-            stripped = line.strip()
-            if stripped.startswith("//"):
+            code_line, in_block_comment = _strip_rust_literals_and_comments(line, in_block_comment)
+            stripped = code_line.strip()
+            if not stripped:
+                continue
+
+            if pending_attr_buf:
+                pending_attr_buf.append(stripped)
+                joined = " ".join(pending_attr_buf)
+                if "]" in stripped:
+                    pending_attr_buf.clear()
+                    for cfg_match in cfg_attr_re.finditer(joined):
+                        pending_cfgs.append(cfg_match.group(1))
+                    if test_attr_re.search(joined):
+                        saw_test_attr = True
+                continue
+
+            if stripped.startswith("#[") and "]" not in stripped:
+                pending_attr_buf.append(stripped)
                 continue
 
             if "proptest!" in stripped and "{" in stripped:
@@ -150,14 +214,14 @@ def discover_rust_tests(rust_root: Path | None = None) -> list[dict[str, Any]]:
             if test_attr_re.search(stripped):
                 saw_test_attr = True
 
-            mod_match = mod_re.match(line)
+            mod_match = mod_re.match(code_line)
             if mod_match is not None:
                 mod_name = mod_match.group(1)
                 mod_stack.append((mod_name, brace_depth + 1, list(pending_cfgs)))
                 pending_cfgs.clear()
                 saw_test_attr = False
 
-            fn_match = fn_re.match(line)
+            fn_match = fn_re.match(code_line)
             if fn_match is not None:
                 fn_name = fn_match.group(1)
                 if saw_test_attr:
@@ -178,7 +242,7 @@ def discover_rust_tests(rust_root: Path | None = None) -> list[dict[str, Any]]:
                 if not stripped.startswith("proptest!"):
                     pending_cfgs.clear()
 
-            brace_depth += line.count("{") - line.count("}")
+            brace_depth += code_line.count("{") - code_line.count("}")
             while mod_stack and brace_depth < mod_stack[-1][1]:
                 mod_stack.pop()
             if in_proptest and brace_depth < proptest_depth:
@@ -285,19 +349,31 @@ def _load_scenario_ids() -> set[str] | None:
     return ids
 
 
-def _load_fault_catalog() -> dict[str, str]:
+def _load_fault_catalog(errors: list[str] | None = None) -> dict[str, str]:
     """Return `{fault_id: python_test}` from `conformance/faults/catalog.json`."""
     if not FAULT_CATALOG_PATH.is_file():
+        if errors is not None:
+            errors.append(f"Missing fault catalog: {FAULT_CATALOG_PATH}")
         return {}
     doc = _as_dict(json.loads(FAULT_CATALOG_PATH.read_text(encoding="utf-8")))
     faults = _as_list(doc.get("faults")) if doc is not None else None
-    if faults is None:
+    if doc is None or faults is None:
+        if errors is not None:
+            errors.append(f"Invalid fault catalog structure: {FAULT_CATALOG_PATH}")
         return {}
+    declared_count = doc.get("fault_count")
+    if errors is not None and declared_count != len(faults):
+        errors.append(
+            f"Fault catalog fault_count ({declared_count!r}) != len(faults) ({len(faults)})."
+        )
     out: dict[str, str] = {}
     for raw_item in faults:
         item = _as_dict(raw_item)
         if item is not None and "id" in item and "python_test" in item:
-            out[str(item["id"])] = str(item["python_test"])
+            fid = str(item["id"])
+            if fid in out and errors is not None:
+                errors.append(f"Duplicate fault catalog id {fid!r}.")
+            out[fid] = str(item["python_test"])
     return out
 
 
@@ -371,7 +447,11 @@ def check_mapping(active_langs: list[str]) -> tuple[list[str], dict[str, Any]]:
 
     vector_index = _load_vector_index()
     scenario_ids = _load_scenario_ids()
-    fault_catalog = _load_fault_catalog()
+    if not scenario_ids:
+        errors.append(
+            f"Missing or empty scenarios directory: {SCENARIOS_DIR.relative_to(REPO_ROOT)}."
+        )
+    fault_catalog = _load_fault_catalog(errors)
 
     target_indices: dict[str, set[tuple[str, str]]] = {}
     for lang in active_langs:

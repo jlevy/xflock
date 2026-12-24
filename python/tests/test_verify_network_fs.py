@@ -100,3 +100,79 @@ def test_sigkill_stress_recovers_cleanly_with_zero_overlaps(tmp_path: Path):
     assert result.overlaps == 0
     assert result.completed_holds > 0
     assert result.kills > 0
+
+
+def test_resolve_driver_cmds_handles_flags_with_equals():
+    driver_script = REPO_ROOT / "python" / "tests" / "conformance_driver.py"
+    flag_cmd = f"{sys.executable} -W ignore::DeprecationWarning -X utf8=1 {driver_script}"
+    resolved = verify_network_fs.resolve_driver_cmds(impl="python", driver_cmds=[flag_cmd])
+    assert resolved is not None and len(resolved) == 1
+    assert "-X" in resolved[0] and "utf8=1" in resolved[0]
+
+    named = verify_network_fs.resolve_driver_cmds(
+        impl="mixed",
+        driver_cmds=[
+            f"python={sys.executable} {driver_script}",
+            f"rust={sys.executable} {driver_script}",
+        ],
+    )
+    assert named is not None and len(named) == 2
+
+
+def test_driver_mode_overlap_invariants_and_broken_lock(tmp_path: Path):
+    driver_script = REPO_ROOT / "python" / "tests" / "conformance_driver.py"
+    drv_cmd = f"{sys.executable} {driver_script}"
+
+    good = verify_network_fs.run_overlap_oracle(
+        [tmp_path],
+        processes=2,
+        holds=4,
+        hold_seconds=0.005,
+        gap_max_seconds=0.002,
+        impl="python",
+        driver_cmds=[drv_cmd],
+    )
+    assert good.error is None
+    assert good.overlaps == 0
+    assert good.completed_holds == 8
+
+    bad = verify_network_fs.run_overlap_oracle(
+        [tmp_path],
+        processes=3,
+        holds=6,
+        hold_seconds=0.015,
+        gap_max_seconds=0.0,
+        broken_lock=True,
+        impl="python",
+        driver_cmds=[drv_cmd],
+    )
+    assert bad.overlaps > 0
+    assert bad.completed_holds == 18
+
+    inv = verify_network_fs.run_invariant_checks(
+        tmp_path,
+        impl="mixed",
+        driver_cmds=[f"python={drv_cmd}", f"ts={drv_cmd}"],
+    )
+    assert inv.error is None
+    assert inv.foreign_sibling_retired is True
+    assert inv.operator_release_ok is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGKILL stress requires POSIX")
+def test_driver_mode_sigkill_stress_zero_overlaps(tmp_path: Path):
+    driver_script = REPO_ROOT / "python" / "tests" / "conformance_driver.py"
+    drv_cmd = f"{sys.executable} {driver_script}"
+    result = verify_network_fs.run_sigkill_stress(
+        [tmp_path],
+        workers=2,
+        duration_seconds=1.5,
+        kill_interval_min=0.15,
+        kill_interval_max=0.25,
+        impl="python",
+        driver_cmds=[drv_cmd],
+    )
+    assert result.error is None
+    assert result.overlaps == 0
+    assert result.completed_holds > 0
+    assert result.kills > 0

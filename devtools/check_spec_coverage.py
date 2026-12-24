@@ -127,9 +127,11 @@ def _scan_scenarios(
     valid_ids: set[str], coverage: dict[str, _CoverageBucket], errors: list[str]
 ) -> int:
     if not SCENARIOS_DIR.is_dir():
+        errors.append(f"Missing scenarios directory: {SCENARIOS_DIR}")
         return 0
     scenario_files = sorted(SCENARIOS_DIR.glob("*.json"))
     if not scenario_files:
+        errors.append(f"No scenario JSON files found in {SCENARIOS_DIR}")
         return 0
     count = 0
     for path in scenario_files:
@@ -158,6 +160,8 @@ def _scan_scenarios(
                 errors=errors,
             )
             count += 1
+    if count == 0:
+        errors.append(f"No scenario definitions found in {SCENARIOS_DIR}")
     return count
 
 

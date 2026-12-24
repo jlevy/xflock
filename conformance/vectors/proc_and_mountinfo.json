@@ -357,7 +357,7 @@
       "spec_ids": [
         "XF-LIV-03"
       ],
-      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n93 28 0:44 / /mnt/bad\\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n",
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n93 28 0:44 / /mnt/bad\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n",
       "target_posix": "/proc/sys/kernel/random/boot_id",
       "expected": true
     },
@@ -366,7 +366,7 @@
       "spec_ids": [
         "XF-LIV-03"
       ],
-      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n93 28 0:44 / /mnt/bad\\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n",
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n93 28 0:44 / /mnt/bad\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n",
       "target_posix": "/mnt/my drive",
       "expected": true
     },
@@ -375,7 +375,7 @@
       "spec_ids": [
         "XF-LIV-03"
       ],
-      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n93 28 0:44 / /mnt/bad\\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n",
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n93 28 0:44 / /mnt/bad\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n",
       "target_posix": "/proc/sys",
       "expected": false
     },
@@ -384,7 +384,7 @@
       "spec_ids": [
         "XF-LIV-03"
       ],
-      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n93 28 0:44 / /mnt/bad\\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n",
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n93 28 0:44 / /mnt/bad\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n",
       "target_posix": "/proc/forged",
       "expected": false
     },

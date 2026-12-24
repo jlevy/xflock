@@ -43,8 +43,10 @@ if str(REPO_ROOT) not in sys.path:
 from conformance.run_conformance import (  # noqa: E402
     DriverSpec,
     _make_token,  # pyright: ignore[reportPrivateUsage]
+    _readline_with_timeout,  # pyright: ignore[reportPrivateUsage]
     _scrubbed_env,  # pyright: ignore[reportPrivateUsage]
     _spawn_guaranteed_dead_pid,  # pyright: ignore[reportPrivateUsage]
+    _terminate_proc,  # pyright: ignore[reportPrivateUsage]
     build_packaged_python_driver,
     resolve_drivers,
     run_driver_json,
@@ -113,31 +115,34 @@ def _start_hold(
         start_new_session=(os.name == "posix"),
     )
     assert proc.stdout is not None
-    line = proc.stdout.readline()
+    line = _readline_with_timeout(proc, timeout=max(30.0, timeout + 10.0))
     if not line:
         stderr = proc.stderr.read() if proc.stderr else ""
-        proc.wait(timeout=5.0)
+        _terminate_proc(proc)
         raise RuntimeError(
             f"driver {driver.name!r} {subcmd} exited before acquiring "
             f"(rc={proc.returncode}, stderr={stderr!r})"
         )
     ev = json.loads(line)
     if ev.get("event") != "acquired":
-        proc.wait(timeout=5.0)
+        _terminate_proc(proc)
         raise RuntimeError(f"driver {driver.name!r} {subcmd} failed to acquire: {ev!r}")
     return proc, ev
 
 
 def _release_hold(proc: subprocess.Popen[str]) -> dict[str, Any]:
     assert proc.stdin is not None and proc.stdout is not None
-    proc.stdin.write("release\n")
-    proc.stdin.flush()
-    line = proc.stdout.readline()
-    proc.wait(timeout=15.0)
-    if not line:
-        stderr = proc.stderr.read() if proc.stderr else ""
-        raise RuntimeError(f"hold process exited without release event (stderr={stderr!r})")
-    return dict(json.loads(line))
+    try:
+        proc.stdin.write("release\n")
+        proc.stdin.flush()
+        line = _readline_with_timeout(proc, timeout=30.0)
+        proc.wait(timeout=15.0)
+        if not line:
+            stderr = proc.stderr.read() if proc.stderr else ""
+            raise RuntimeError(f"hold process exited without release event (stderr={stderr!r})")
+        return dict(json.loads(line))
+    finally:
+        _close_proc_pipes(proc)
 
 
 def _kill_hold(proc: subprocess.Popen[str], holder_pid: int | None = None) -> None:
@@ -603,26 +608,31 @@ def main(argv: list[str] | None = None) -> int:
             return res.exit_code
 
         if args.self_test_broken_lock:
-            probe = run_overlap_oracle(
-                drivers,
-                workers_per_driver=args.workers_per_driver,
-                holds_per_worker=max(8, args.holds_per_worker),
-                hold_seconds=max(0.015, args.hold_seconds),
-                broken_lock=True,
-            )
-            ok = (
-                probe.overlaps > 0
-                and probe.exit_code != 0
-                and probe.completed_holds == probe.expected_holds
-                and probe.error is None
-            )
-            print(
-                f"negative-probe (broken-lock): {'PASS' if ok else 'FAIL'} "
-                f"overlaps={probe.overlaps} oracle_exit={probe.exit_code} "
-                f"holds={probe.completed_holds}/{probe.expected_holds}",
-                file=sys.stdout if ok else sys.stderr,
-            )
-            return 0 if ok else 1
+            # Probe every driver individually so a working broken-lock on driver A can
+            # never mask a non-broken implementation on driver B.
+            all_ok = True
+            for drv in drivers:
+                probe = run_overlap_oracle(
+                    [drv],
+                    workers_per_driver=max(2, args.workers_per_driver),
+                    holds_per_worker=max(8, args.holds_per_worker),
+                    hold_seconds=max(0.015, args.hold_seconds),
+                    broken_lock=True,
+                )
+                ok = (
+                    probe.overlaps > 0
+                    and probe.exit_code != 0
+                    and probe.completed_holds == probe.expected_holds
+                    and probe.error is None
+                )
+                all_ok = all_ok and ok
+                print(
+                    f"negative-probe[{drv.name}] (broken-lock): {'PASS' if ok else 'FAIL'} "
+                    f"overlaps={probe.overlaps} oracle_exit={probe.exit_code} "
+                    f"holds={probe.completed_holds}/{probe.expected_holds}",
+                    file=sys.stdout if ok else sys.stderr,
+                )
+            return 0 if all_ok else 1
 
         identities: dict[str, dict[str, Any]] = {}
         for drv in drivers:
