@@ -154,6 +154,28 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
             rawBaseFs.close(fd);
           },
           rename(src: string, dst: string): void {
+            let srcIsDir = false;
+            try {
+              srcIsDir = fs.lstatSync(src).isDirectory();
+            } catch {
+              // Let rawBaseFs.rename report missing src accurately.
+            }
+            if (srcIsDir) {
+              let dstSt: fs.Stats | null;
+              try {
+                dstSt = fs.lstatSync(dst);
+              } catch {
+                dstSt = null;
+              }
+              if (dstSt !== null) {
+                if (!dstSt.isDirectory()) {
+                  throw makeErrnoError("ENOTDIR", "rename", dst);
+                }
+                if (fs.readdirSync(dst).length > 0) {
+                  throw makeErrnoError("EEXIST", "rename", dst);
+                }
+              }
+            }
             try {
               rawBaseFs.rename(src, dst);
             } catch (err) {
@@ -163,11 +185,21 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
                   : "";
               if (code === "EPERM" || code === "EACCES") {
                 try {
-                  fs.lstatSync(dst);
-                } catch {
+                  const dstSt = fs.lstatSync(dst);
+                  throw makeErrnoError(
+                    srcIsDir && !dstSt.isDirectory() ? "ENOTDIR" : "EEXIST",
+                    "rename",
+                    dst,
+                  );
+                } catch (statErr) {
+                  if (statErr !== err && statErr instanceof Error && "code" in statErr) {
+                    const sc = String((statErr as { code?: unknown }).code);
+                    if (sc === "ENOTDIR" || sc === "EEXIST") {
+                      throw statErr;
+                    }
+                  }
                   throw err;
                 }
-                throw makeErrnoError("EEXIST", "rename", dst);
               }
               throw err;
             }

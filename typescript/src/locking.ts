@@ -181,13 +181,21 @@ function runSync<T>(gen: StepGen<T>, ops: RuntimeOps, signal?: AbortSignal): T {
   }
 }
 
+class GeneratorAbort {
+  readonly reason: unknown;
+
+  constructor(reason: unknown) {
+    this.reason = reason;
+  }
+}
+
 function abortGenSync<T>(gen: StepGen<T>, err: unknown, ops: RuntimeOps): T {
-  let step = gen.throw(err);
+  let step = gen.throw(new GeneratorAbort(err));
   while (!step.done) {
     ops.clock.sleepSync(step.value.sleepMs);
     step = gen.next();
   }
-  return step.value;
+  throw err;
 }
 
 async function runAsync<T>(gen: StepGen<T>, ops: RuntimeOps, signal?: AbortSignal): Promise<T> {
@@ -208,13 +216,13 @@ async function runAsync<T>(gen: StepGen<T>, ops: RuntimeOps, signal?: AbortSigna
 }
 
 async function abortGenAsync<T>(gen: StepGen<T>, err: unknown, ops: RuntimeOps): Promise<T> {
-  let step = gen.throw(err);
+  let step = gen.throw(new GeneratorAbort(err));
   while (!step.done) {
     // Finish bounded rollback cleanup without the aborted signal so locks are never stranded.
     await ops.clock.sleepAsync(step.value.sleepMs);
     step = gen.next();
   }
-  return step.value;
+  throw err;
 }
 
 function canonicalReleaseKey(ops: RuntimeOps, lockPath: string): string {
@@ -288,19 +296,23 @@ class StageVanishedError extends Error {
 
 function addErrorNote(err: unknown, note: string): void {
   if (typeof err === "object" && err !== null) {
-    const carrier = err as { notes?: string[] };
-    if (Array.isArray(carrier.notes)) {
-      carrier.notes.push(note);
-    } else {
-      Object.defineProperty(carrier, "notes", {
-        value: [note],
-        writable: true,
-        enumerable: false,
-        configurable: true,
-      });
-    }
-    if (err instanceof Error && !err.message.includes(note)) {
-      err.message = `${err.message}\n${note}`;
+    try {
+      const carrier = err as { notes?: string[] };
+      if (Array.isArray(carrier.notes)) {
+        carrier.notes.push(note);
+      } else {
+        Object.defineProperty(carrier, "notes", {
+          value: [note],
+          writable: true,
+          enumerable: false,
+          configurable: true,
+        });
+      }
+      if (err instanceof Error && !err.message.includes(note)) {
+        err.message = `${err.message}\n${note}`;
+      }
+    } catch {
+      // Ignore frozen or non-extensible error objects so we never mask the caller's exception.
     }
   }
 }
@@ -313,7 +325,7 @@ function errorMessage(err: unknown): string {
 }
 
 function rethrowIfNonFsError(err: unknown): void {
-  if (!isErrnoError(err)) {
+  if (err instanceof GeneratorAbort || !isErrnoError(err)) {
     throw err;
   }
 }
@@ -622,6 +634,7 @@ function* probeFsNowGen(ops: RuntimeOps, lockPath: string): StepGen<number> {
         probe = candidate;
         return ops.fs.lstat(candidate).mtimeMs / 1000.0;
       } catch (err) {
+        rethrowIfNonFsError(err);
         if (
           isLocktmpRaceError(err) &&
           attempt + 1 < LOCKTMP_RACE_RETRIES &&
@@ -635,7 +648,8 @@ function* probeFsNowGen(ops: RuntimeOps, lockPath: string): StepGen<number> {
       }
     }
     return ops.clock.nowMs() / 1000.0;
-  } catch {
+  } catch (err) {
+    rethrowIfNonFsError(err);
     return ops.clock.nowMs() / 1000.0;
   } finally {
     if (probe !== null) {
@@ -1288,6 +1302,7 @@ export function* inspectLockPathGen(
       st = yield* lstatDirOrRecheckSmbGen(ops, lockPath);
       break;
     } catch (err) {
+      rethrowIfNonFsError(err);
       if (isNotFoundError(err)) {
         return makeLockInspection("absent");
       }
@@ -1340,6 +1355,7 @@ export function* inspectLockPathGen(
     try {
       live = yield* lstatDirOrRecheckSmbGen(ops, lockPath);
     } catch (err) {
+      rethrowIfNonFsError(err);
       if (isNotFoundError(err) || isNotDirError(err)) {
         return null;
       }
@@ -1390,6 +1406,7 @@ export function* inspectLockPathGen(
         entries = ops.fs.readdir(lockPath);
         break;
       } catch (err) {
+        rethrowIfNonFsError(err);
         if (isNotFoundError(err)) {
           return makeLockInspection("absent");
         }
@@ -1509,6 +1526,7 @@ export function* inspectLockPathGen(
         raw = res.data;
         break;
       } catch (err) {
+        rethrowIfNonFsError(err);
         if (isWindowsSharingError(err) && ops.fs.platform === "win32") {
           if (dpAttempt + 1 < WIN_DELETE_PENDING_RETRIES) {
             yield { sleepMs: WIN_RETRY_POLL_MS };
@@ -1859,6 +1877,7 @@ function* verifyRetireReceiptGen(
     try {
       stLt = yield* lstatDirOrRecheckSmbGen(ops, locktmp);
     } catch (err) {
+      rethrowIfNonFsError(err);
       if (isLinuxSmbTransientError(ops, err, locktmp) && attempt < 2) {
         revalidateParentDir(ops, path.dirname(locktmp));
         yield { sleepMs: WIN_RETRY_POLL_MS };
@@ -1873,6 +1892,7 @@ function* verifyRetireReceiptGen(
     try {
       res = readRegularFile(ops, path.join(locktmp, retireName), MAX_OWNER_BYTES);
     } catch (err) {
+      rethrowIfNonFsError(err);
       if (isLinuxSmbTransientError(ops, err, locktmp) && attempt < 2) {
         revalidateParentDir(ops, locktmp);
         yield { sleepMs: WIN_RETRY_POLL_MS };
@@ -1898,7 +1918,8 @@ function* unlinkRetireReceiptGen(
     yield* retryWinPermissionGen(ops, () => {
       ops.fs.unlink(path.join(locktmp, retireName));
     });
-  } catch {
+  } catch (err) {
+    rethrowIfNonFsError(err);
     // Best-effort receipt unlink.
   }
 }
@@ -1932,6 +1953,7 @@ function* finalizeLockDirAfterRetireGen(
     }
     return;
   } catch (err) {
+    rethrowIfNonFsError(err);
     if (isNotFoundError(err)) {
       return;
     }
@@ -2402,6 +2424,7 @@ function* reclaimDeadLockGen(
   try {
     retired = yield* retireLockGen(ops, lockPath, tok, deadlineMonoMs);
   } catch (err) {
+    rethrowIfNonFsError(err);
     if (
       ops.fs.platform !== "win32" &&
       isTransientDenial(err) &&
@@ -2689,7 +2712,8 @@ function* isOwnCommittedInspectionGen(
   if (state.stageDir !== null) {
     try {
       yield* removeFlatDirGen(ops, state.stageDir, ownerFilename(state.token));
-    } catch {
+    } catch (err) {
+      rethrowIfNonFsError(err);
       // Best-effort cleanup of superseded stage dir.
     }
   }
@@ -3099,8 +3123,9 @@ function* acquireXflockGen(
       }
     }
   } catch (exc) {
-    yield* rollbackFailedAcquireGen(ops, state, exc);
-    throw exc;
+    const reason = exc instanceof GeneratorAbort ? exc.reason : exc;
+    yield* rollbackFailedAcquireGen(ops, state, reason);
+    throw reason;
   } finally {
     if (!state.stageConsumed && state.stageDir !== null) {
       try {
@@ -3118,6 +3143,17 @@ function* acquireXflockGen(
 }
 
 // ---- Public `XfLock` Handle ----
+
+// Node 20.0.0–20.3.1 predates native `Symbol.dispose` / `Symbol.asyncDispose`; fall back to
+// well-known registry symbols so `class XfLock` never defines a literal `"undefined"` method.
+const DISPOSE_SYMBOL: typeof Symbol.dispose =
+  typeof Symbol.dispose === "symbol"
+    ? Symbol.dispose
+    : (Symbol.for("Symbol.dispose") as typeof Symbol.dispose);
+const ASYNC_DISPOSE_SYMBOL: typeof Symbol.asyncDispose =
+  typeof Symbol.asyncDispose === "symbol"
+    ? Symbol.asyncDispose
+    : (Symbol.for("Symbol.asyncDispose") as typeof Symbol.asyncDispose);
 
 export class XfLock implements Disposable, AsyncDisposable {
   readonly lockPath: string;
@@ -3245,13 +3281,13 @@ export class XfLock implements Disposable, AsyncDisposable {
     return released || this._releasedByHandle;
   }
 
-  [Symbol.dispose](): void {
+  [DISPOSE_SYMBOL](): void {
     if (!this._released && this._ops.fs.getPid() === this._ownerPid) {
       this.releaseSync();
     }
   }
 
-  async [Symbol.asyncDispose](): Promise<void> {
+  async [ASYNC_DISPOSE_SYMBOL](): Promise<void> {
     if (!this._released && this._ops.fs.getPid() === this._ownerPid) {
       await this.release();
     }

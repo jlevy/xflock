@@ -17,9 +17,12 @@ import {
 } from "../src/index.js";
 import {
   acquireXflockSyncWithOps,
+  acquireXflockWithOps,
   pruneExpiredSidecarsSync,
   releaseXflockSyncWithOps,
+  withXflockSyncWithOps,
 } from "../src/locking.js";
+import { makeErrnoError } from "../src/fs.js";
 import {
   INITIAL_PIDNS,
   type LocalLivenessScope,
@@ -34,12 +37,14 @@ import {
   parseOwnerRecord,
   parseTokenTimestampUtc,
   serializeOwnerRecord,
+  validateLockPath,
 } from "../src/protocol.js";
 import {
   TEST_BOOT_UUID,
   TEST_MACHINE_ID_HASH,
   TEST_TIMENS,
   createFaultRuntime,
+  writeOwnerFile,
 } from "./fault_helpers.js";
 
 const TS_ROOT = path.resolve(import.meta.dirname, "..");
@@ -651,6 +656,160 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
       // Verify one final fresh acquire succeeds via real API.
       const finalLease = acquireXflockSync(lockPath, { timeoutMs: 0, fsync: false });
       expect(finalLease.releaseSync()).toBe(true);
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("never swallows AbortSignal across reclaim, probeFsNow, or errno-coded abort reasons", async () => {
+    // 1. Abort mid-reclaimDeadLockGen with a custom error carrying `.code = "ENOENT"`.
+    const rt1 = createFaultRuntime();
+    try {
+      const lockPath = path.join(rt1.rootDir, "abort-reclaim.lock");
+      writeOwnerFile(lockPath, { owner: { pid: 99998 } });
+      const ac = new AbortController();
+      const customErrnoAbort = Object.assign(new Error("caller-cancelled"), { code: "ENOENT" });
+      let retireAttempts = 0;
+      const ops = {
+        ...rt1.ops,
+        fs: {
+          ...rt1.ops.fs,
+          rename(src: string, dst: string) {
+            if (path.basename(dst).startsWith("retire-")) {
+              retireAttempts += 1;
+              if (retireAttempts === 1) {
+                ac.abort(customErrnoAbort);
+                throw makeErrnoError("EACCES", "transient", src);
+              }
+            }
+            rt1.baseFs.rename(src, dst);
+          },
+        },
+        clock: {
+          ...rt1.clock,
+          async sleepAsync(ms: number, signal?: AbortSignal): Promise<void> {
+            if (signal?.aborted) {
+              throw signal.reason instanceof Error
+                ? signal.reason
+                : new Error(String(signal.reason));
+            }
+            rt1.clock.advance(ms);
+            await Promise.resolve();
+          },
+        },
+      };
+      await expect(
+        acquireXflockWithOps(
+          lockPath,
+          { timeoutMs: 30_000, pollIntervalMs: 10, fsync: false, signal: ac.signal },
+          ops,
+        ),
+      ).rejects.toBe(customErrnoAbort);
+      // Original dead lock still intact (never acquired after abort).
+      expect(fs.existsSync(lockPath)).toBe(true);
+    } finally {
+      rt1.cleanup();
+    }
+
+    // 2. Abort mid-probeFsNowGen during post-commit pruning rolls back acquired lock.
+    const rt2 = createFaultRuntime();
+    try {
+      const lockPath = path.join(rt2.rootDir, "abort-prune.lock");
+      const locktmp = path.join(rt2.rootDir, ".abort-prune.lock.locktmp");
+      fs.mkdirSync(path.join(locktmp, "stage-20000101T000000Z-000000-stale001"), {
+        recursive: true,
+      });
+      const ac = new AbortController();
+      const abortErr = new Error("abort-during-prune");
+      let openAttempts = 0;
+      let postCommitLstats = 0;
+      const ops = {
+        ...rt2.ops,
+        fs: {
+          ...rt2.ops.fs,
+          lstat(targetPath: string) {
+            if (targetPath === lockPath && fs.existsSync(lockPath) && postCommitLstats < 2) {
+              postCommitLstats += 1;
+              throw makeErrnoError("ENOENT", "force probeFsNowGen fallback", targetPath);
+            }
+            return rt2.ops.fs.lstat(targetPath);
+          },
+          open(targetPath: string, flags: number, mode?: number) {
+            if (path.basename(targetPath).startsWith("retire-")) {
+              openAttempts += 1;
+              if (openAttempts <= 5) {
+                if (openAttempts === 5) {
+                  ac.abort(abortErr);
+                }
+                throw makeErrnoError("ENOENT", "locktmp vanished", targetPath);
+              }
+            }
+            return rt2.ops.fs.open(targetPath, flags, mode);
+          },
+        },
+        clock: {
+          ...rt2.clock,
+          async sleepAsync(ms: number, signal?: AbortSignal): Promise<void> {
+            if (signal?.aborted) {
+              throw signal.reason instanceof Error
+                ? signal.reason
+                : new Error(String(signal.reason));
+            }
+            rt2.clock.advance(ms);
+            await Promise.resolve();
+          },
+        },
+      };
+      await expect(
+        acquireXflockWithOps(
+          lockPath,
+          { timeoutMs: 30_000, pollIntervalMs: 10, fsync: false, signal: ac.signal },
+          ops,
+        ),
+      ).rejects.toBe(abortErr);
+      expect(fs.existsSync(lockPath)).toBe(false);
+    } finally {
+      rt2.cleanup();
+    }
+  });
+
+  it("handles year 0001-0099 token UTC, Windows drive-relative and non-collapsing paths, and frozen errors", () => {
+    // H1: Year 0050 must match Python (`0050-01-01T00:00:00Z`), not 1950!
+    expect(parseTokenTimestampUtc("00500101T000000Z-000000-a")).toBe(-60_589_296_000);
+
+    // H2: Windows drive-relative path anchors onto cwd drive; relative `sym/..` does not lexically collapse.
+    expect(validateLockPath("\\foo.lock", "C:\\work", "win32")).toBe("C:\\foo.lock");
+    expect(validateLockPath("sym/../foo.lock", "/base/dir", "linux")).toBe(
+      "/base/dir/sym/../foo.lock",
+    );
+
+    // L2: Frozen body Error is never masked when release fails in `withXflockSync`.
+    const rt = createFaultRuntime();
+    try {
+      const lockPath = path.join(rt.rootDir, "frozen-body.lock");
+      const frozenErr: Error = Object.freeze(new Error("frozen caller boom"));
+      const ops = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          rename(src: string, dst: string) {
+            if (path.basename(dst).startsWith("retire-")) {
+              throw makeErrnoError("EIO", "disk error on release", src);
+            }
+            rt.baseFs.rename(src, dst);
+          },
+        },
+      };
+      expect(() => {
+        withXflockSyncWithOps(
+          lockPath,
+          { timeoutMs: 100, fsync: false },
+          () => {
+            throw frozenErr;
+          },
+          ops,
+        );
+      }).toThrow(frozenErr);
     } finally {
       rt.cleanup();
     }

@@ -364,7 +364,10 @@ export function parseTokenTimestampUtc(token: string): number | null {
   ) {
     return null;
   }
-  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const d = new Date(0);
+  d.setUTCFullYear(year, month - 1, day);
+  d.setUTCHours(hour, minute, second, 0);
+  const utcMs = d.getTime();
   if (!Number.isFinite(utcMs)) {
     return null;
   }
@@ -489,8 +492,28 @@ export function validateLockPath(
         `administration-directory pattern in any letter case)`,
     );
   }
+  if (isWin) {
+    const isTrulyAbsolute =
+      /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\") || trimmed.startsWith("//");
+    if (isTrulyAbsolute) {
+      return trimmed;
+    }
+    if (trimmed.startsWith("\\") || trimmed.startsWith("/")) {
+      const driveRoot = winDriveRoot(cwd);
+      if (driveRoot !== null) {
+        const rest = trimmed.replace(/^[\\/]+/, "");
+        return `${driveRoot}${rest}`;
+      }
+      return trimmed;
+    }
+    const cleanRel = trimmed.replace(/^(?:\.[\\/])+/, "");
+    const baseCwd = cwd.replace(/[\\/]+$/, "");
+    return `${baseCwd}\\${cleanRel}`;
+  }
   if (!pathApi.isAbsolute(trimmed)) {
-    return pathApi.resolve(cwd, trimmed);
+    const cleanRel = trimmed.replace(/^(?:\.\/)+/, "");
+    const baseCwd = cwd === "/" ? "" : cwd.replace(/\/+$/, "");
+    return `${baseCwd}/${cleanRel}`;
   }
   return trimmed;
 }
@@ -953,7 +976,8 @@ export function parseOwnerRecordWithDetail(
   const parsedFmt = rawFmt?.kind === "string" ? parseFormatVersion(rawFmt.value) : null;
   if (parsedFmt === null) {
     if (rawFmt?.kind === "string" && rawFmt.value.length > 0) {
-      const shown = rawFmt.value.length <= 64 ? rawFmt.value : `${rawFmt.value.slice(0, 61)}...`;
+      const cps = Array.from(rawFmt.value);
+      const shown = cps.length <= 64 ? rawFmt.value : `${cps.slice(0, 61).join("")}...`;
       return { info: null, detail: `${UNSUPPORTED_FORMAT_DETAIL} ${reprString(shown)}` };
     }
     return { info: null, detail: `missing or invalid lock format in ${filename}` };

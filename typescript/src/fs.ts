@@ -28,6 +28,7 @@ import {
   parseLinuxFdinfoMntId,
   parseLinuxMountinfoFstype,
   parseLinuxProcStat,
+  winDriveRoot,
 } from "./protocol.js";
 
 export const LINUX_MOUNTINFO_PATH = "/proc/self/mountinfo";
@@ -90,7 +91,7 @@ const MACOS_PS_LINE_RE =
 const MACOS_BOOTTIME_RE = /sec\s*=\s*([0-9]+)\s*,\s*usec\s*=\s*([0-9]+)/;
 const MACOS_IOPLATFORM_UUID_RE = /"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]+)"/;
 const MACOS_MOUNT_LINE_RE = /^(.+) on (.+) \(([^,)]+)(?:,\s*(.*))?\)$/;
-const WIN_REG_MACHINE_GUID_RE = /MachineGuid\s+REG_SZ\s+(.+)/i;
+const WIN_REG_MACHINE_GUID_RE = /^[ \t]*MachineGuid[ \t]+REG_SZ[ \t]+([^\r\n]+)/im;
 
 export interface StatInfo {
   readonly isDirectory: boolean;
@@ -383,7 +384,7 @@ function macosIsVerifiedLocalFs(targetPath: string): boolean {
     }
   }
   // `/bin/df -P -l` restricts output strictly to MNT_LOCAL filesystems.
-  const dfOut = readExecText("/bin/df", ["-P", "-l", checkPath]);
+  const dfOut = readExecText("/bin/df", ["-P", "-l", "--", checkPath]);
   if (dfOut === null) {
     return false;
   }
@@ -469,8 +470,17 @@ function macosProbePidInfo(pid: number): PlatformPidInfo | null {
   return { alive: true, createTime: utcMs / 1000.0, startTicks: null };
 }
 
+let cachedWindowsMachineId: Uint8Array | null | undefined;
+
 function windowsReadMachineId(): Uint8Array | null {
-  const sysRoot = process.env.SystemRoot ?? "C:\\Windows";
+  if (cachedWindowsMachineId !== undefined) {
+    return cachedWindowsMachineId;
+  }
+  const rawSysRoot = process.env.SystemRoot;
+  const sysRoot =
+    typeof rawSysRoot === "string" && rawSysRoot.length > 0 && winDriveRoot(rawSysRoot) !== null
+      ? rawSysRoot
+      : "C:\\Windows";
   const regExe = path.win32.join(sysRoot, "System32", "reg.exe");
   const out = readExecText(regExe, [
     "query",
@@ -480,13 +490,16 @@ function windowsReadMachineId(): Uint8Array | null {
     "/reg:64",
   ]);
   if (out === null) {
+    cachedWindowsMachineId = null;
     return null;
   }
   const m = WIN_REG_MACHINE_GUID_RE.exec(out);
   if (m === null) {
+    cachedWindowsMachineId = null;
     return null;
   }
-  return normalizeWindowsMachineId(m[1]!);
+  cachedWindowsMachineId = normalizeWindowsMachineId(m[1]!);
+  return cachedWindowsMachineId;
 }
 
 let cachedLinuxClkTck: number | undefined;
@@ -495,7 +508,8 @@ function readLinuxClkTck(): number {
   if (cachedLinuxClkTck !== undefined) {
     return cachedLinuxClkTck;
   }
-  const out = readExecText("/usr/bin/getconf", ["CLK_TCK"]) ?? readExecText("getconf", ["CLK_TCK"]);
+  const out =
+    readExecText("/usr/bin/getconf", ["CLK_TCK"]) ?? readExecText("/bin/getconf", ["CLK_TCK"]);
   if (out !== null) {
     const val = Number(out.trim());
     if (Number.isInteger(val) && val > 0) {
@@ -764,6 +778,9 @@ export function createDefaultFsOps(): FsOps {
       options: { readonly procfsKnownOwn: boolean; readonly needCreateTime: boolean },
     ): PlatformPidInfo | null {
       if (platform === "linux") {
+        if (!options.procfsKnownOwn) {
+          return null;
+        }
         let raw: string;
         try {
           raw = fs.readFileSync(`/proc/${pid}/stat`).toString("utf8");
