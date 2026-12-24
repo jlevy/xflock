@@ -1,0 +1,17 @@
+---
+type: is
+id: is-01mamma5vhcr982wx9snj3fjr7
+title: "Decision: Single version authority file (root VERSION vs rust/Cargo.toml)"
+kind: task
+status: open
+priority: 2
+version: 1
+spec_path: docs/project/specs/active/plan-2026-12-24-cross-language-conformance-and-ports.md
+labels:
+  - decision
+dependencies: []
+parent_id: is-01makt5gyqdj4v474s33pvxn8k
+created_at: 2026-12-24T18:16:47.217Z
+updated_at: 2026-12-24T18:16:47.217Z
+---
+Open Question 3 (tentative proposal under decisions: tentative grant): Use a root VERSION file as the language-neutral single source of truth checked against Git tag vX.Y.Z, rust/Cargo.toml, typescript/package.json, and CHANGELOG.md by devtools/verify_release_plan.py. Awaits final user sign-off.
