@@ -29,11 +29,11 @@ language-neutral `xflock/v1.0` wire specification, see
 
 ## Multi-Language Repository
 
-| Language | Directory | Status | Runtime Dependencies |
-| --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) | Implemented (`xflock/v1.0`) | 0 (stdlib only) |
-| Rust *(planned)* | [rust/](rust/) | Planned (`xf-t1q8`) | Minimal OS bindings (`libc`, `windows-sys`) |
-| TypeScript *(planned)* | [typescript/](typescript/) | Planned (`xf-qtim`) | 0 (Node.js built-ins only) |
+| Language | Directory | Status | LOC | Runtime Dependencies |
+| --- | --- | --- | --- | --- |
+| Python (`>=3.11`) | [python/](python/) | Implemented (`xflock/v1.0`) | ~4.6k (~11.5k tests) | 0 (stdlib only) |
+| Rust *(planned)* | [rust/](rust/) | Planned (`xf-t1q8`) | — | Minimal OS bindings (`libc`, `windows-sys`) |
+| TypeScript *(planned)* | [typescript/](typescript/) | Planned (`xf-qtim`) | — | 0 (Node.js built-ins only) |
 
 All language implementations conform to one normative on-disk wire specification
 ([docs/xflock-spec.md](docs/xflock-spec.md)) so processes in Python, Rust, and
