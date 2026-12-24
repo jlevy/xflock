@@ -63,7 +63,11 @@
       ]
     },
     "test_xflock_threaded_and_multiprocess_mutual_exclusion_counter_oracle": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::xflock_async_worker_threads_and_child_process_mutual_exclusion_counter_oracle"
+        ]
+      }
     },
     "test_windows_ctypes_ffi_signatures_64bit_handles_and_last_error": {
       "excluded": "CPython ctypes argtypes, restype, and use_last_error. Rust binds Win32 with compile-time types, and Node.js has no ctypes."
@@ -92,7 +96,11 @@
       ]
     },
     "test_relative_lock_path_anchored_across_chdir": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::relative_lock_path_anchored_across_chdir"
+        ]
+      }
     },
     "test_no_function_level_imports_on_lock_paths": {
       "excluded": "A fork while another thread is importing a module leaves CPython's import lock held in the child. The ports load no module during a lock operation."
@@ -155,10 +163,18 @@
       "native": {}
     },
     "test_forked_child_never_releases_parents_lock": {
-      "native": {}
+      "native": {
+        "typescript": {
+          "excluded": "Node.js has no POSIX fork(2) sharing live handles; JS tracks process.pid and serializes worker_threads."
+        }
+      }
     },
     "test_child_forked_during_another_threads_release_can_release": {
-      "native": {}
+      "native": {
+        "typescript": {
+          "excluded": "Node.js has no POSIX fork(2) across threads."
+        }
+      }
     },
     "test_split_release_refuses_other_process_and_requires_token": {
       "covered_by": [
@@ -201,7 +217,11 @@
       "native": {}
     },
     "test_contention_polling_is_jittered": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::contention_polling_is_jittered"
+        ]
+      }
     },
     "test_lock_errors_survive_pickling": {
       "excluded": "Python pickle round trip of the exception classes. The ports have no pickling."
@@ -217,7 +237,11 @@
       "native": {}
     },
     "test_foreign_procfs_makes_local_liveness_unknown": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::foreign_procfs_makes_local_liveness_unknown"
+        ]
+      }
     },
     "test_unrepresentable_linux_start_time_is_alive_without_a_start_time": {
       "excluded": "Python raises OverflowError when an unbounded int does not fit a float. In Rust such a value fails to parse as u64, and JavaScript number conversion never throws."
@@ -238,7 +262,11 @@
       ]
     },
     "test_unusual_node_name_is_recorded_as_unknown_host": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::unusual_node_name_is_recorded_as_unknown_host"
+        ]
+      }
     },
     "test_every_record_the_writer_produces_passes_its_reader": {
       "covered_by": [
@@ -289,7 +317,11 @@
       ]
     },
     "test_local_boot_id_is_in_the_canonical_form_rule_6_2_takes": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::local_boot_id_is_in_the_canonical_form_rule_6_2_takes"
+        ]
+      }
     },
     "test_earlier_boot_rule_needs_a_specific_host_name": {
       "covered_by": [
@@ -306,10 +338,18 @@
       "native": {}
     },
     "test_container_never_proves_an_earlier_boot_from_its_pid_namespace": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::container_never_proves_an_earlier_boot_from_its_pid_namespace"
+        ]
+      }
     },
     "test_initial_pid_namespace_still_reclaims_an_earlier_boot_owner": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::initial_pid_namespace_still_reclaims_an_earlier_boot_owner"
+        ]
+      }
     },
     "test_same_named_machine_never_takes_a_live_lock": {
       "covered_by": [
@@ -347,7 +387,11 @@
       ]
     },
     "test_windows_flushes_a_real_file_through_flush_file_buffers": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::windows_flushes_a_real_file_through_flush_file_buffers"
+        ]
+      }
     },
     "test_early_release_inside_the_with_block_ends_it_cleanly": {
       "covered_by": [
@@ -358,10 +402,18 @@
       "excluded": "Python __all__ and inspect.signature contract. Each port checks its own public API."
     },
     "test_astra_fork_pid_collision_never_releases_parents_lock": {
-      "native": {}
+      "native": {
+        "typescript": {
+          "excluded": "Node.js has no POSIX fork(2) PID-namespace collision path."
+        }
+      }
     },
     "test_astra_fork_real_nested_pidns_pid1_collision": {
-      "native": {}
+      "native": {
+        "typescript": {
+          "excluded": "Node.js cannot fork(2) into a nested PID-1 namespace preserving an open lock handle."
+        }
+      }
     },
     "test_astra_two_operators_strictly_at_most_one_wins": {
       "covered_by": [
@@ -374,7 +426,11 @@
       ]
     },
     "test_audit_a_timeout_zero_no_disk_probe_acl_xattrs_and_macos_gethostuuid": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::timeout_zero_skips_fs_clock_probe_acl_xattrs_and_macos_machine_id"
+        ]
+      }
     },
     "test_wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys": {
       "covered_by": [
@@ -400,7 +456,11 @@
       "excluded": "Python reaches SetFileInformationByHandle through ctypes, which can be missing. Rust links it at compile time, and Node.js has no binding for it."
     },
     "test_win_read_regular_file_live_on_windows": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::win_read_regular_file_live_and_bounded"
+        ]
+      }
     },
     "test_lock_and_locktmp_dirs_are_never_world_writable_under_umask_000": {
       "covered_by": [
@@ -411,13 +471,21 @@
       "excluded": "bool is a subclass of int, threading.TIMEOUT_MAX, and the global random state exist only in Python."
     },
     "test_prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes"
+        ]
+      }
     },
     "test_prune_reads_a_bounded_number_of_names": {
       "native": {}
     },
     "test_serialize_in_process_release_resets_after_native_c_fork": {
-      "native": {}
+      "native": {
+        "typescript": {
+          "excluded": "Node.js has no native C fork(2) resetting process PID under a live JS heap."
+        }
+      }
     },
     "test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_step": {
       "covered_by": [
@@ -458,13 +526,25 @@
       ]
     },
     "test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol_starvation": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol_starvation"
+        ]
+      }
     },
     "test_q16_process_identity_cached_per_fork_generation_and_ticks_skip_btime": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::process_identity_cached_and_start_ticks_skips_btime"
+        ]
+      }
     },
     "test_refresh_does_not_list_or_touch_a_local_parent": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::refresh_does_not_list_or_touch_a_local_parent"
+        ]
+      }
     },
     "test_linux_statfs_type_is_read_at_the_width_of_the_machine": {
       "excluded": "Python decodes the raw struct statfs bytes itself. Rust uses the struct of the libc crate, and Node.js uses fs.statfsSync()."
@@ -487,7 +567,11 @@
       ]
     },
     "test_live_host_and_machine_id_reflect_post_snapshot_rotation": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::live_host_and_machine_id_reflect_post_snapshot_rotation"
+        ]
+      }
     },
     "test_ka9m_strict_rfc8259_json_and_u64_start_ticks": {
       "covered_by": [

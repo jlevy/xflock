@@ -1,0 +1,639 @@
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import {
+  LOCK_FORMAT_VERSION,
+  LockTimeoutError,
+  acquireXflock,
+  acquireXflockSync,
+  releaseXflock,
+  withXflock,
+} from "../src/index.js";
+import {
+  acquireXflockSyncWithOps,
+  pruneExpiredSidecarsSync,
+  releaseXflockSyncWithOps,
+} from "../src/locking.js";
+import {
+  INITIAL_PIDNS,
+  type LocalLivenessScope,
+  type OwnerIdentity,
+  type OwnerRecord,
+  type PidProbeOutcome,
+  evaluateEarlierBoot,
+  evaluateLivenessScope,
+  evaluatePidProbe,
+  isValidToken,
+  newLockToken,
+  parseOwnerRecord,
+  parseTokenTimestampUtc,
+  serializeOwnerRecord,
+} from "../src/protocol.js";
+import {
+  TEST_BOOT_UUID,
+  TEST_MACHINE_ID_HASH,
+  TEST_TIMENS,
+  createFaultRuntime,
+} from "./fault_helpers.js";
+
+const TS_ROOT = path.resolve(import.meta.dirname, "..");
+
+let builtBundleDir = "";
+let builtModuleUrl = "";
+
+beforeAll(() => {
+  builtBundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-ts-async-bundle-"));
+  const tsdownBin = path.join(
+    TS_ROOT,
+    "node_modules",
+    ".bin",
+    process.platform === "win32" ? "tsdown.cmd" : "tsdown",
+  );
+  execFileSync(
+    tsdownBin,
+    ["src/index.ts", "--format", "esm", "--out-dir", builtBundleDir, "--no-dts"],
+    { cwd: TS_ROOT, stdio: "pipe" },
+  );
+  builtModuleUrl = pathToFileURL(path.join(builtBundleDir, "index.mjs")).href;
+});
+
+afterAll(() => {
+  if (builtBundleDir) {
+    fs.rmSync(builtBundleDir, { recursive: true, force: true });
+  }
+});
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+/** Deterministic mulberry32 PRNG for reproducible property & state-machine tests. */
+function makeRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("Async AbortSignal cancellation torture", () => {
+  it("pre-aborted signal rejects immediately without touching the filesystem", async () => {
+    const tmpDir = makeTempDir("xflock-preabort-");
+    try {
+      const lockPath = path.join(tmpDir, "preabort.lock");
+      const reason = new Error("caller pre-aborted");
+      const ctrl = new AbortController();
+      ctrl.abort(reason);
+
+      await expect(acquireXflock(lockPath, { timeoutMs: 5000, signal: ctrl.signal })).rejects.toBe(
+        reason,
+      );
+      expect(fs.readdirSync(tmpDir)).toEqual([]);
+
+      let callbackRan = false;
+      await expect(
+        withXflock(lockPath, { timeoutMs: 5000, signal: ctrl.signal }, () => {
+          callbackRan = true;
+        }),
+      ).rejects.toBe(reason);
+      expect(callbackRan).toBe(false);
+      expect(fs.readdirSync(tmpDir)).toEqual([]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("mid-contention abort cleans up stageDir, preserves holder, and handles 20 concurrent waiters", async () => {
+    const tmpDir = makeTempDir("xflock-abort-torture-");
+    try {
+      const lockPath = path.join(tmpDir, "torture.lock");
+      const holder = await acquireXflock(lockPath, { timeoutMs: 500, fsync: false });
+
+      const abortedReasons: unknown[] = [];
+      const succeededTokens: string[] = [];
+      let overlapDetected = false;
+      let activeInside = 0;
+
+      const waiters: Promise<void>[] = [];
+      for (let i = 0; i < 20; i += 1) {
+        if (i % 2 === 0) {
+          // Half abort at staggered times during contention.
+          const ctrl = new AbortController();
+          const abortReason = new Error(`abort-waiter-${i}`);
+          setTimeout(
+            () => {
+              ctrl.abort(abortReason);
+            },
+            15 + i * 3,
+          );
+          waiters.push(
+            acquireXflock(lockPath, {
+              timeoutMs: 10_000,
+              pollIntervalMs: 10,
+              fsync: false,
+              signal: ctrl.signal,
+            }).then(
+              async (lk) => {
+                // If somehow acquired right before abort fired, release cleanly.
+                await lk.release();
+              },
+              (err: unknown) => {
+                abortedReasons.push(err);
+              },
+            ),
+          );
+        } else {
+          // Other half wait cleanly and enter serialized critical section after holder releases.
+          waiters.push(
+            withXflock(
+              lockPath,
+              { timeoutMs: 15_000, pollIntervalMs: 10, fsync: false },
+              async (lk) => {
+                activeInside += 1;
+                if (activeInside > 1) {
+                  overlapDetected = true;
+                }
+                succeededTokens.push(lk.token);
+                await new Promise((resolve) => setTimeout(resolve, 2));
+                activeInside -= 1;
+              },
+            ),
+          );
+        }
+      }
+
+      // Let aborting waiters cancel while holder still owns the lock.
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(fs.existsSync(lockPath)).toBe(true);
+      expect(await holder.release()).toBe(true);
+
+      await Promise.all(waiters);
+
+      expect(overlapDetected).toBe(false);
+      expect(abortedReasons.length).toBe(10);
+      expect(succeededTokens.length).toBe(10);
+      expect(new Set(succeededTokens).size).toBe(10);
+      expect(fs.readdirSync(tmpDir)).toEqual([]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 20_000);
+});
+
+describe("Event-loop non-starvation & worker_threads contention", () => {
+  it("does not starve event loop or libuv threadpool under UV_THREADPOOL_SIZE=4", async () => {
+    const tmpDir = makeTempDir("xflock-nostarve-");
+    try {
+      const lockPath = path.join(tmpDir, "starve.lock");
+      const probeFile = path.join(tmpDir, "probe.txt");
+      fs.writeFileSync(probeFile, "hello-libuv", "utf8");
+
+      const script = `
+        import fs from "node:fs/promises";
+        const mod = await import(${JSON.stringify(builtModuleUrl)});
+        const lockPath = ${JSON.stringify(lockPath)};
+        const probeFile = ${JSON.stringify(probeFile)};
+
+        const holder = await mod.acquireXflock(lockPath, { timeoutMs: 2000, fsync: false });
+
+        let ticks = 0;
+        const interval = setInterval(() => { ticks += 1; }, 10);
+
+        // Launch 10 concurrent contended async waiters (> UV_THREADPOOL_SIZE=4).
+        const ctrls = [];
+        const waiters = [];
+        for (let i = 0; i < 10; i += 1) {
+          const c = new AbortController();
+          ctrls.push(c);
+          waiters.push(
+            mod.acquireXflock(lockPath, {
+              timeoutMs: 10000,
+              pollIntervalMs: 15,
+              fsync: false,
+              signal: c.signal,
+            }).catch(() => null),
+          );
+        }
+
+        // Perform concurrent async libuv file reads while 10 waiters are contending.
+        const reads = [];
+        for (let i = 0; i < 8; i += 1) {
+          reads.push(fs.readFile(probeFile, "utf8"));
+        }
+        const contents = await Promise.all(reads);
+        await new Promise((r) => setTimeout(r, 120));
+
+        clearInterval(interval);
+        for (const c of ctrls) { c.abort(); }
+        await Promise.all(waiters);
+        await holder.release();
+
+        process.stdout.write(JSON.stringify({ ticks, readCount: contents.length, ok: contents.every((s) => s === "hello-libuv") }));
+      `;
+
+      const out = await new Promise<string>((resolve, reject) => {
+        const cp = spawn(process.execPath, ["--input-type=module", "-e", script], {
+          env: { ...process.env, UV_THREADPOOL_SIZE: "4" },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        cp.stdout.on("data", (d: Buffer) => {
+          stdout += d.toString("utf8");
+        });
+        cp.stderr.on("data", (d: Buffer) => {
+          stderr += d.toString("utf8");
+        });
+        cp.on("error", reject);
+        cp.on("close", (code) => {
+          if (code !== 0) {
+            reject(new Error(`non-starvation child failed (${code}): ${stderr}`));
+          } else {
+            resolve(stdout);
+          }
+        });
+      });
+
+      const parsed = JSON.parse(out) as { ticks: number; readCount: number; ok: boolean };
+      expect(parsed.ok).toBe(true);
+      expect(parsed.readCount).toBe(8);
+      // 120ms window with 10ms interval should deliver >= 5 ticks cleanly without starvation!
+      expect(parsed.ticks).toBeGreaterThanOrEqual(5);
+      expect(fs.readdirSync(tmpDir)).toEqual(["probe.txt"]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("serializes concurrent releaseXflock races across worker_threads sharing process.pid", async () => {
+    const tmpDir = makeTempDir("xflock-wt-race-");
+    try {
+      const lockPath = path.join(tmpDir, "wtrace.lock");
+      const raceWorkerScript = `
+        import { parentPort, workerData } from "node:worker_threads";
+        const mod = await import(workerData.moduleUrl);
+        const res = await mod.releaseXflock(workerData.lockPath, { token: workerData.token });
+        parentPort.postMessage(res);
+      `;
+
+      // Run 8 rounds where 4 workers + main thread race to release the same token.
+      for (let round = 0; round < 8; round += 1) {
+        const lease = await acquireXflock(lockPath, { timeoutMs: 5000, fsync: false });
+        const workerPromises: Promise<boolean>[] = [];
+        for (let w = 0; w < 4; w += 1) {
+          workerPromises.push(
+            new Promise<boolean>((resolve, reject) => {
+              const worker = new Worker(raceWorkerScript, {
+                eval: true,
+                workerData: {
+                  moduleUrl: builtModuleUrl,
+                  lockPath,
+                  token: lease.token,
+                },
+              });
+              let result: boolean | null = null;
+              worker.on("message", (msg: boolean) => {
+                result = msg;
+              });
+              worker.on("error", reject);
+              worker.on("exit", (code) => {
+                if (code !== 0 || result === null) {
+                  reject(new Error(`race worker exited with code ${code}`));
+                } else {
+                  resolve(result);
+                }
+              });
+            }),
+          );
+        }
+        const mainPromise = releaseXflock(lockPath, { token: lease.token });
+        const outcomes = await Promise.all([mainPromise, ...workerPromises]);
+        const winners = outcomes.filter((x) => x).length;
+        expect(winners).toBe(1);
+        expect(fs.existsSync(lockPath)).toBe(false);
+      }
+
+      // Also race handle.release() concurrently from the same event loop.
+      const h = await acquireXflock(lockPath, { timeoutMs: 5000, fsync: false });
+      const sameHandleResults = await Promise.all([
+        h.release(),
+        h.release(),
+        h.release(),
+        h.release(),
+      ]);
+      expect(sameHandleResults.filter((x) => x).length).toBe(1);
+      expect(h.released).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 25_000);
+});
+
+describe("Seeded deterministic property tests", () => {
+  it("token generation, grammar, and UTC parsing round-trip across 500 generated tokens", () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 500; i += 1) {
+      const tok = newLockToken();
+      expect(isValidToken(tok)).toBe(true);
+      expect(seen.has(tok)).toBe(false);
+      seen.add(tok);
+      const epochS = parseTokenTimestampUtc(tok);
+      expect(epochS).not.toBeNull();
+      expect(epochS!).toBeGreaterThan(1_577_836_800); // > 2020-01-01
+    }
+  });
+
+  it("strict RFC 8259 bigint owner-record serializer/parser round-trips & rejects mutations", () => {
+    const rng = makeRng(0x5eed1234);
+    const highU64Values: bigint[] = [
+      0n,
+      1n,
+      9007199254740991n, // 2^53 - 1
+      9007199254740992n, // 2^53
+      9007199254740993n, // 2^53 + 1 (corrupted by IEEE 754 float!)
+      18446744073709551615n, // u64::MAX
+    ];
+
+    for (let i = 0; i < 200; i += 1) {
+      const tok = newLockToken();
+      const pid = 1 + Math.floor(rng() * 4_000_000_000);
+      const ticks =
+        i < highU64Values.length
+          ? highU64Values[i]!
+          : (BigInt(Math.floor(rng() * 0xffffffff)) << 32n) |
+            BigInt(Math.floor(rng() * 0xffffffff));
+      const createTime = Math.floor(rng() * 2_000_000_000) + Math.round(rng() * 1000) / 1000;
+      const rec: OwnerRecord = {
+        format: LOCK_FORMAT_VERSION,
+        token: tok,
+        lock_name: `prop-${i}.lock`,
+        owner: {
+          host: `host-${i % 17}.local`,
+          pid,
+          machine_id: TEST_MACHINE_ID_HASH,
+          boot_id: TEST_BOOT_UUID,
+          pidns: INITIAL_PIDNS,
+          timens: TEST_TIMENS,
+          start_ticks: ticks,
+          create_time: createTime,
+        },
+      };
+      const bytes = serializeOwnerRecord(rec);
+      const parsed = parseOwnerRecord(bytes, tok);
+      expect(parsed).not.toBeNull();
+      expect(parsed!.token).toBe(tok);
+      expect(parsed!.owner.pid).toBe(pid);
+      expect(parsed!.owner.start_ticks).toBe(ticks);
+      expect(parsed!.owner.create_time).toBe(createTime);
+
+      // Mutating a byte into float syntax or u64 overflow must reject cleanly!
+      const rawStr = Buffer.from(bytes).toString("utf8");
+      const floatPid = rawStr.replace(`"pid":${pid}`, `"pid":${pid}.0`);
+      expect(parseOwnerRecord(Buffer.from(floatPid, "utf8"), tok)).toBeNull();
+      const overflowTicks = rawStr.replace(
+        `"start_ticks":${ticks.toString()}`,
+        `"start_ticks":18446744073709551616`,
+      );
+      expect(parseOwnerRecord(Buffer.from(overflowTicks, "utf8"), tok)).toBeNull();
+    }
+  });
+
+  it("Rule 6 pure evaluator preserves fail-closed safety invariants across 500 random tuples", () => {
+    const rng = makeRng(0xc0ffee42);
+    const platforms = ["linux", "darwin", "win32", "other"] as const;
+    const hosts = ["host-a", "host-b", "(none)"];
+    const mids = [TEST_MACHINE_ID_HASH, "ffffffffffffffffffffffffffffffff", null];
+    const boots = [TEST_BOOT_UUID, "11111111-1111-4111-8111-111111111111", null];
+    const pidnss = [INITIAL_PIDNS, "pid:[4026539999]", null];
+    const timenss = [TEST_TIMENS, "time:[4026539999]", "", null];
+    const probeStates: readonly PidProbeOutcome["state"][] = ["dead", "alive", "unknown"];
+    const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rng() * arr.length)]!;
+
+    for (let i = 0; i < 500; i += 1) {
+      const platform = pick(platforms);
+      const local: LocalLivenessScope = {
+        platform,
+        host: pick(hosts),
+        machineId: pick(mids),
+        bootId: pick(boots),
+        pidns: platform === "linux" ? pick(pidnss) : null,
+        timens: platform === "linux" ? pick(timenss) : null,
+      };
+      const owner: OwnerIdentity = {
+        host: pick(hosts),
+        pid: 1000 + Math.floor(rng() * 50_000),
+        machine_id: pick(mids),
+        boot_id: pick(boots),
+        pidns: pick(pidnss),
+        timens: pick(timenss),
+        start_ticks: rng() > 0.5 ? 500n : null,
+        create_time: rng() > 0.5 ? 1_700_001_000 : null,
+      };
+      const verifiedLocal = rng() > 0.5;
+      const bootTimeUtc = 1_700_000_000;
+      const tokenEpochS = rng() > 0.5 ? 1_600_000_000 : 1_750_000_000;
+
+      const decision = evaluateLivenessScope(owner, local, tokenEpochS);
+
+      // Invariant 1: mismatched machine_id NEVER passes scope.
+      if (owner.machine_id !== local.machineId) {
+        expect(decision.action).toBe("unknown");
+      }
+      // Invariant 2: on Linux, missing or mismatched pidns NEVER passes scope.
+      if (
+        platform === "linux" &&
+        (owner.pidns === null || local.pidns === null || owner.pidns !== local.pidns)
+      ) {
+        expect(decision.action).toBe("unknown");
+      }
+      // Invariant 3: earlier-boot NEVER proves dead unless verifiedLocal && token pre-boot margin!
+      if (decision.action === "need_earlier_boot_check") {
+        expect(platform !== "linux" || local.pidns === INITIAL_PIDNS).toBe(true);
+        const eb = evaluateEarlierBoot({
+          isVerifiedLocalFs: verifiedLocal,
+          bootTimeUtc,
+          tokenUtc: tokenEpochS,
+        });
+        if (!verifiedLocal || tokenEpochS >= bootTimeUtc - 60) {
+          expect(eb).toBe("unknown");
+        } else {
+          expect(eb).toBe("dead");
+        }
+      }
+      // Invariant 4: PID probe NEVER proves dead on "unknown" state or matching ticks.
+      if (decision.action === "need_pid_probe") {
+        const st = pick(probeStates);
+        const verdict = evaluatePidProbe(
+          platform,
+          { state: st, actualStartTicks: 500n, actualCreateTime: 1_700_001_000 },
+          { expectedStartTicks: owner.start_ticks, expectedCreateTime: owner.create_time },
+        );
+        if (st === "dead") {
+          expect(verdict).toBe("dead");
+        } else if (st === "unknown") {
+          expect(verdict).toBeNull();
+        } else {
+          expect(verdict).not.toBe("dead");
+        }
+      }
+    }
+  });
+});
+
+describe("Randomized multi-actor state-machine fuzzer", () => {
+  it("preserves mutual exclusion (activeHolders <= 1) across 250 seeded operations", () => {
+    const rng = makeRng(0xdecafbad);
+    const rt = createFaultRuntime({ verifiedLocal: true });
+    try {
+      const lockPath = path.join(rt.rootDir, "fuzz.lock");
+      interface Actor {
+        readonly id: number;
+        readonly pid: number;
+        alive: boolean;
+        holding: boolean;
+        token: string | null;
+        staleTokens: string[];
+      }
+
+      const actors: Actor[] = Array.from({ length: 5 }, (_, idx) => ({
+        id: idx,
+        pid: 10_000 + idx,
+        alive: true,
+        holding: false,
+        token: null,
+        staleTokens: [],
+      }));
+
+      const makeActorOps = (actor: Actor) => ({
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          getPid: () => actor.pid,
+          platformPidInfo(pid: number) {
+            const target = actors.find((a) => a.pid === pid);
+            if (target !== undefined) {
+              return target.alive
+                ? {
+                    alive: true,
+                    createTime: 1000.0 + target.id,
+                    startTicks: BigInt(100 + target.id),
+                  }
+                : { alive: false, createTime: null, startTicks: null };
+            }
+            return { alive: false, createTime: null, startTicks: null };
+          },
+          killZero(pid: number) {
+            const target = actors.find((a) => a.pid === pid);
+            return target?.alive ? ("alive" as const) : ("dead" as const);
+          },
+        },
+      });
+
+      let onDiskToken: string | null = null;
+      const assertInvariant = (): void => {
+        const liveHolders = actors.filter((a) => a.holding && a.alive);
+        expect(liveHolders.length).toBeLessThanOrEqual(1);
+      };
+
+      for (let step = 0; step < 250; step += 1) {
+        const actor = actors[Math.floor(rng() * actors.length)]!;
+        const op = rng();
+
+        if (!actor.alive) {
+          // Respawn actor (new process without old hold; orphaned token may remain on disk).
+          actor.alive = true;
+          if (actor.token !== null) {
+            actor.staleTokens.push(actor.token);
+          }
+          actor.holding = false;
+          actor.token = null;
+          continue;
+        }
+
+        if (op < 0.4) {
+          // Attempt acquire (reclaimDead=true).
+          const ops = makeActorOps(actor);
+          try {
+            const lease = acquireXflockSyncWithOps(
+              lockPath,
+              { timeoutMs: 0, reclaimDead: true, fsync: false },
+              ops,
+            );
+            // If anyone else was holding, they MUST have been crashed (dead)!
+            for (const other of actors) {
+              if (other.id !== actor.id && other.holding) {
+                expect(other.alive).toBe(false);
+                if (other.token !== null) {
+                  other.staleTokens.push(other.token);
+                }
+                other.holding = false;
+                other.token = null;
+              }
+            }
+            expect(actor.holding).toBe(false);
+            actor.holding = true;
+            actor.token = lease.token;
+            onDiskToken = lease.token;
+          } catch (err) {
+            expect(err).toBeInstanceOf(LockTimeoutError);
+          }
+        } else if (op < 0.68) {
+          // Clean release if holding.
+          if (actor.holding && actor.token !== null) {
+            const ops = makeActorOps(actor);
+            const released = releaseXflockSyncWithOps(lockPath, { token: actor.token }, ops);
+            expect(released).toBe(true);
+            actor.staleTokens.push(actor.token);
+            actor.holding = false;
+            actor.token = null;
+            onDiskToken = null;
+          }
+        } else if (op < 0.8) {
+          // Crash holder (simulating SIGKILL; lock directory stays on disk!).
+          if (actor.holding) {
+            actor.alive = false;
+          }
+        } else if (op < 0.92) {
+          // Stale late release using an old token must NEVER delete a live successor!
+          const staleCandidates = actor.staleTokens.filter((t) => t !== onDiskToken);
+          if (staleCandidates.length > 0) {
+            const staleTok = staleCandidates[Math.floor(rng() * staleCandidates.length)]!;
+            const ops = makeActorOps(actor);
+            const released = releaseXflockSyncWithOps(lockPath, { token: staleTok }, ops);
+            expect(released).toBe(false);
+          }
+        } else {
+          // Periodic sidecar pruning pass.
+          rt.clock.sleepSync(1000);
+          pruneExpiredSidecarsSync(lockPath, 300, {
+            nowS: rt.clock.nowMs() / 1000.0,
+            ops: rt.ops,
+          });
+        }
+
+        assertInvariant();
+      }
+
+      // Clean up any remaining live or orphaned crashed holder on disk.
+      if (onDiskToken !== null) {
+        expect(releaseXflockSyncWithOps(lockPath, { token: onDiskToken }, rt.ops)).toBe(true);
+        onDiskToken = null;
+      }
+      expect(fs.existsSync(lockPath)).toBe(false);
+
+      // Verify one final fresh acquire succeeds via real API.
+      const finalLease = acquireXflockSync(lockPath, { timeoutMs: 0, fsync: false });
+      expect(finalLease.releaseSync()).toBe(true);
+    } finally {
+      rt.cleanup();
+    }
+  });
+});
