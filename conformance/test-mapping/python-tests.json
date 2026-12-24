@@ -1,0 +1,1372 @@
+{
+  "schema_version": 1,
+  "source_file": "python/tests/test_xflock.py",
+  "test_count": 195,
+  "tests": [
+    {
+      "name": "test_locking_is_zero_dependency_stdlib_only",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Every `xflock` module imports only Python stdlib + lower-layer `xflock.*` modules."
+    },
+    {
+      "name": "test_module_layer_dag_boundaries",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Internal `xflock` modules form a strict 4-layer acyclic DAG with no upward edges."
+    },
+    {
+      "name": "test_context_manager_releases_lock_and_leaves_parent_clean",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": ""
+    },
+    {
+      "name": "test_split_lease_release_unlocks_path",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": ""
+    },
+    {
+      "name": "test_split_lease_times_out_with_rich_holder_diagnostics",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": ""
+    },
+    {
+      "name": "test_timeout_says_running_only_for_a_verified_holder",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "\"Running\" needs a live process with the holder's PID and recorded start time; then no"
+    },
+    {
+      "name": "test_timeout_cannot_prove_dead_a_holder_pid_it_cannot_inspect",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A record whose start is earlier than the live process's would prove PID reuse, but a"
+    },
+    {
+      "name": "test_timeout_names_why_a_dead_holder_was_not_reclaimed",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A proven-dead holder that was not reclaimed is reported with the reason: a denied"
+    },
+    {
+      "name": "test_timeout_holder_state_for_a_contended_or_invalid_lock_path",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "No valid lock at timeout: `contended` if it was changing hands, `invalid` if not a lock."
+    },
+    {
+      "name": "test_two_waiters_dead_reclaim_aba_never_admits_two_holders",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Two waiters racing on a dead lock cannot evict the winner's successor."
+    },
+    {
+      "name": "test_evicted_holder_late_release_cannot_delete_successor_lock",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Displaced holder releasing after replacement must not delete the successor's lock."
+    },
+    {
+      "name": "test_symlink_non_dir_and_foreign_dir_refused_fail_closed",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Symlinks and regular files fail loud immediately; non-empty foreign dirs fail closed."
+    },
+    {
+      "name": "test_windows_file_exists_and_permission_error_raise_not_a_dir_immediately",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Windows FileExistsError/PermissionError on file or symlink raises NotADirectoryError immediately."
+    },
+    {
+      "name": "test_windows_ntfs_junction_reparse_point_refused_everywhere",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Windows NTFS directory junction (S_IFDIR + REPARSE_POINT) is never traversed or unlinked."
+    },
+    {
+      "name": "test_malformed_owner_json_huge_ints_and_deep_nesting_fail_closed",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Huge JSON ints (10**400 / 5000 digits) and deep nesting fail closed."
+    },
+    {
+      "name": "test_prepare_stage_dir_nfs_close_error_no_double_close_no_leak",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "NFS close() ENOSPC is not double-closed, not masked by EBADF, and cleans stage_dir."
+    },
+    {
+      "name": "test_windows_inspect_transient_oserror_race_and_owner_size_cap",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Windows fallback re-lstats on OSError and caps owner-<token>.json reads."
+    },
+    {
+      "name": "test_reclaim_dead_policy_and_live_host_stdlib_liveness",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Verify real stdlib process liveness (self, exited child, zombie, recycled, EPERM, scope)."
+    },
+    {
+      "name": "test_stdlib_liveness_edge_cases_and_linux_proc_stat_parser",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Validate malformed/out-of-range PIDs, Linux /proc/pid/stat parsing, unsupported OS, boot_id."
+    },
+    {
+      "name": "test_sidecar_retention_and_scaled_flat_sidecar_pruning",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": ""
+    },
+    {
+      "name": "test_lost_nfs_rename_reply_recovery",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "If os.rename succeeds on the server then raises ENOENT on replay, waiter recognizes win."
+    },
+    {
+      "name": "test_pruned_stage_dir_refreshes_and_recovers",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Active waiter refreshes its stage_dir mtime and recovers cleanly if stage_dir vanishes."
+    },
+    {
+      "name": "test_windows_transient_permission_error_retries_acquire_release_and_cleanup",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": ""
+    },
+    {
+      "name": "test_local_stale_inspection_race_never_synthesizes_unexpected",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A waiter racing across one release and a successor's acquire returns absent, never unexpected."
+    },
+    {
+      "name": "test_lease_release_raises_oserror_on_unreadable_lock_and_owner_file",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "EACCES on lock_path or owner-<token>.json fails closed and raises OSError on release."
+    },
+    {
+      "name": "test_xflock_threaded_and_multiprocess_mutual_exclusion_counter_oracle",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Both multi-thread and multi-process xflock counters lose zero updates."
+    },
+    {
+      "name": "test_windows_ctypes_ffi_signatures_64bit_handles_and_last_error",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Windows kernel32 FFI uses isolated WinDLL(use_last_error=True), 64-bit HANDLE, CloseHandle."
+    },
+    {
+      "name": "test_linux_hidepid2_and_ntp_btime_step_immune",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Linux /proc hidepid=2 falls through to os.kill(pid, 0) and start_ticks resists NTP steps."
+    },
+    {
+      "name": "test_release_and_reclaim_monotonicity_under_windows_retry_and_concurrency",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Windows retry re-inspects without evicting successors; concurrent handle releases serialize."
+    },
+    {
+      "name": "test_post_commit_base_exception_lazy_fs_probe_and_fresh_commit_mtime",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Uncontended acquire skips fs-clock probe, refreshes mtime, and releases on BaseException."
+    },
+    {
+      "name": "test_displaced_release_unexpected_dir_validation_touch_symlink_and_stale_fd_error",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Verify displaced release, empty-dir release, symlink touch, stale-fd error order, and validation."
+    },
+    {
+      "name": "test_pruner_preserves_unrelated_dirs_and_independent_live_locks",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": false,
+      "summary": "Pruner never unlinks unrelated sibling dirs, NFS .nfs* files, or independent live locks."
+    },
+    {
+      "name": "test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Interrupted pruning between unlink and rmdir cannot let paused waiter publish empty dir."
+    },
+    {
+      "name": "test_linux_dual_unknown_pidns_fails_closed_without_probing_pid",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "On Linux, both pidns=None fails closed (None) without calling PID probe."
+    },
+    {
+      "name": "test_interrupt_immediately_after_rename_releases_lock_and_preserves_other_holder",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "KeyboardInterrupt immediately after os.rename releases our lock; pre-rename preserves others."
+    },
+    {
+      "name": "test_fifo_owner_file_respects_zero_timeout_without_blocking",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Named pipe at lock_path/owner-<tok>.json or locktmp/retire-<id>.json never blocks."
+    },
+    {
+      "name": "test_relative_lock_path_anchored_across_chdir",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Relative lock paths anchor at acquisition without resolving final symlinks."
+    },
+    {
+      "name": "test_import_and_xflock_work_without_ctypes",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Importing xflock and acquiring/releasing a lock work when ctypes/_ctypes are unavailable."
+    },
+    {
+      "name": "test_non_self_release_propagates_oserror_on_unwritable_parent_or_erofs",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "release_xflock propagates OSError on unwritable parent/EROFS and preserves lock."
+    },
+    {
+      "name": "test_delayed_self_release_with_subprocess_cannot_delete_successor",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Delayed owner release paused before retire rename cannot displace a successor."
+    },
+    {
+      "name": "test_mixed_case_volume_lock_name_alias_interoperates",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "On case-insensitive volumes, uppercase and lowercase lock path spellings interoperate."
+    },
+    {
+      "name": "test_locktmp_name_max_component_boundary",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": ".<name>.locktmp adds only 9 bytes; 245/246-byte names work end-to-end, 247 fails at acquire."
+    },
+    {
+      "name": "test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Post-rename EIO releases committed orphan; pre-rename EIO preserves existing holder."
+    },
+    {
+      "name": "test_pruner_preserves_unrelated_entries_and_accepts_optional_lock_name",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": false,
+      "summary": "Pruner never deletes non-protocol names or foreign JSON, while valid protocol sidecars"
+    },
+    {
+      "name": "test_release_propagates_eio_from_live_path_check_and_recovers_on_retry",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "EIO from os.lstat inside live-path verification propagates instead of returning False."
+    },
+    {
+      "name": "test_readme_read_modify_write_example_preserves_state_on_read_io_error",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "The README lock example keeps existing state: read errors propagate, fields survive."
+    },
+    {
+      "name": "test_format_version_minor_compatibility_and_major_fail_closed",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Spec v1.0 compatibility: xflock/v1.1 interoperates; xflock/v2.0 and missing format fail closed."
+    },
+    {
+      "name": "test_locktmp_ephemeral_lifecycle_symlink_refusal_and_timestamped_base36_tokens",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Verify ephemeral .<name>.locktmp/ lifecycle, symlink/file refusal, and timestamped base36 IDs."
+    },
+    {
+      "name": "test_locktmp_concurrent_rmdir_race_live_stress_and_fault_injection",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Live 2-thread poll_interval=0.0 stress + injected EINVAL/ESTALE/ENOENT retries."
+    },
+    {
+      "name": "test_lost_nfs_rename_reply_with_inspect_estale_or_eio_reconciles_committed_lock",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Lost NFSv3 RENAME (FileNotFoundError) + transient ESTALE/EIO during recovery releases orphan lock."
+    },
+    {
+      "name": "test_lost_rename_owner_file_io_errors_reconcile_and_preserve_other_holder",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "EIO/ESTALE on owner-<token>.json open/read during lost-rename recovery reconciles orphan lock."
+    },
+    {
+      "name": "test_xflock_context_propagates_release_oserror_and_preserves_body_exception",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "xflock() propagates release OSError on normal exit, preserves body exceptions."
+    },
+    {
+      "name": "test_huge_digit_format_version_fails_closed_in_owner_and_retire",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": false,
+      "summary": "5000-digit format components stay on fail-closed paths and never raise ValueError."
+    },
+    {
+      "name": "test_malformed_retire_nul_and_unrepresentable_lock_name_do_not_crash",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Embedded NUL and surrogate lock_names inside retired records never raise ValueError on prune."
+    },
+    {
+      "name": "test_nested_owner_schema_structure_and_malformed_owner_fail_closed",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Spec v1.0 schema: owner-<token>.json has 8 nested owner keys; flat/malformed records fail closed."
+    },
+    {
+      "name": "test_forked_child_never_releases_parents_lock",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": false,
+      "summary": "A forked child that unwinds `with xflock()` or calls `release()` keeps the parent's lock."
+    },
+    {
+      "name": "test_child_forked_during_another_threads_release_can_release",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "In-process release locks are reset in a forked child, so the child's own release never hangs."
+    },
+    {
+      "name": "test_split_release_refuses_other_process_and_requires_token",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "`XfLock.release()` runs only in the acquiring process; `release_xflock()` needs a token."
+    },
+    {
+      "name": "test_lost_lock_raises_on_normal_exit_and_warns_after_body_exception",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "A lock released or reclaimed under a live `with` block is reported, never silently dropped."
+    },
+    {
+      "name": "test_release_reports_vanished_admin_dir_while_lock_still_held",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Guard #1: a transient `.<name>.locktmp/` vanish mid-retire auto-recovers; persistent"
+    },
+    {
+      "name": "test_malformed_or_impossible_start_time_never_evicts_live_owner",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Only a recorded start strictly before the live process's start proves PID reuse."
+    },
+    {
+      "name": "test_record_lock_name_is_informational_and_never_rejects_on_read",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": false,
+      "summary": "Review Q11: `lock_name` is informational/optional on read \u2014 missing or arbitrary values"
+    },
+    {
+      "name": "test_non_generated_token_is_unexpected_and_fails_closed",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "The generated token grammar is normative for both filenames and JSON bodies."
+    },
+    {
+      "name": "test_timeout_message_neutralizes_hostile_owner_host",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Control characters, lone surrogates, or a huge host never reach the timeout message."
+    },
+    {
+      "name": "test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "A lock may not be named like an admin directory or Windows alias, and every writable name is readable."
+    },
+    {
+      "name": "test_posix_permission_errors_name_the_cross_user_precondition",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "EACCES/EPERM report the same-user precondition; a denied rename onto a held lock waits."
+    },
+    {
+      "name": "test_contention_polling_is_jittered",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Waiters sleep between 0.5x and 1.5x of `poll_interval` so they do not poll in phase."
+    },
+    {
+      "name": "test_ambiguous_commit_recovery_matrix",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Every ambiguous commit ends in a lease, a clean failure, or a fail-closed record we own."
+    },
+    {
+      "name": "test_lock_errors_survive_pickling",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Both exceptions keep their message and keyword-only attributes across pickling."
+    },
+    {
+      "name": "test_lock_timeout_in_a_process_pool_worker_does_not_break_the_pool",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "A `LockTimeoutError` raised in a worker reaches the caller, and the pool stays usable."
+    },
+    {
+      "name": "test_nstgid_decides_whether_procfs_belongs_to_our_pid_namespace",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "One `NStgid` entry equal to our PID means procfs is ours; more entries mean a foreign one."
+    },
+    {
+      "name": "test_foreign_procfs_makes_local_liveness_unknown",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Under a /proc of another PID namespace, nothing is read from it and nothing is reclaimed."
+    },
+    {
+      "name": "test_zombie_thread_group_leader_with_live_threads_is_alive",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "State `Z` proves death only when `num_threads` (field 20) is at most 1."
+    },
+    {
+      "name": "test_release_reentered_from_a_signal_handler_does_not_deadlock",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "A signal handler that releases while its thread is inside `release()` proceeds."
+    },
+    {
+      "name": "test_stage_lost_while_being_built_is_staged_again",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A stage pruned before its record is written, or a retransmitted MKDIR, restages."
+    },
+    {
+      "name": "test_flush_error_is_never_taken_for_a_vanished_stage",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Review N4: a failed flush (of the record, of the stage directory, or on `close()`)"
+    },
+    {
+      "name": "test_zero_length_crash_leftovers_are_pruned_after_retention",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Zero-length `retire-<id>.json` files, and `stage-<tok>` / `clean-<id>` dirs holding an"
+    },
+    {
+      "name": "test_release_whose_rename_reply_is_lost_reports_the_release",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A release rename that committed but reported ENOENT still releases cleanly (Guard #4)."
+    },
+    {
+      "name": "test_unusual_node_name_is_recorded_as_unknown_host",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "An empty or text-invalid OS node name is recorded as `\"(none)\"` and never matches local scope."
+    },
+    {
+      "name": "test_every_record_the_writer_produces_passes_its_reader",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Owner and lock record written here are accepted by the strict readers."
+    },
+    {
+      "name": "test_waiter_sleeps_after_repeated_absent_inspection",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A cached negative lookup of a held lock (NFSv4) does not turn polling into a spin."
+    },
+    {
+      "name": "test_release_retries_transient_denials",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "EACCES, EPERM, and EBUSY from the release rename or `.locktmp/` creation are retried."
+    },
+    {
+      "name": "test_persistent_release_denial_raises_after_bounded_retry",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A denial that outlasts the retry window raises with the hint; the lock stays held."
+    },
+    {
+      "name": "test_reclaim_denial_names_cross_user_only_for_another_users_lock",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A denied reclaim of this user's dead lock is transient; of another user's, it is not."
+    },
+    {
+      "name": "test_contender_fails_fast_on_another_users_lock",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A refused commit onto another user's lock raises at once and leaves no `.locktmp/`."
+    },
+    {
+      "name": "test_owner_from_an_earlier_boot_of_this_host_is_reclaimed",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Same host, verified local FS, earlier token timestamp, and initial PID ns: owner exited."
+    },
+    {
+      "name": "test_earlier_boot_rule_decision_table",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Rule 6.2 proves an earlier boot only where PID namespaces mean the same across boots."
+    },
+    {
+      "name": "test_earlier_boot_rule_takes_only_rfc4122_boot_uuids",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Spec v1.0 Rule 6.2: exact boot IDs are case-insensitive hyphenated RFC 4122 UUIDs"
+    },
+    {
+      "name": "test_this_boot_written_another_way_never_proves_a_live_owner_dead",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "This process's own record is alive in either RFC 4122 hex case, unknown in any non-UUID"
+    },
+    {
+      "name": "test_local_boot_id_is_in_the_canonical_form_rule_6_2_takes",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "The writer records this platform's boot id in the form the reader takes as exact."
+    },
+    {
+      "name": "test_earlier_boot_rule_needs_a_specific_host_name",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Review N5: an empty host, and the generic names that unrelated machines share (among"
+    },
+    {
+      "name": "test_container_still_reclaims_a_dead_owner_of_its_own_boot",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "In a non-initial PID namespace, the same boot's owners are still probed and reclaimed."
+    },
+    {
+      "name": "test_container_never_proves_an_earlier_boot_from_its_pid_namespace",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Review M1, reproduced with real namespaces: containers built from one image share a host"
+    },
+    {
+      "name": "test_initial_pid_namespace_still_reclaims_an_earlier_boot_owner",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "In the initial PID namespace the same driver reclaims a dead owner of an earlier boot."
+    },
+    {
+      "name": "test_waiter_fails_fast_when_it_would_shut_out_another_users_holder",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Waiting on another user's lock is refused unless that user can write into `.locktmp/`."
+    },
+    {
+      "name": "test_same_named_machine_never_takes_a_live_lock",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A second machine with this host name (another boot and machine id) waits."
+    },
+    {
+      "name": "test_windows_scopes_pid_probes_by_machine_id_not_by_boot",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Windows has no exact boot id: a known, equal machine id scopes `(pid, create_time)`."
+    },
+    {
+      "name": "test_windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "A dead owner whose `boot:<seconds>` differs (a reboot or a clock step) is reclaimed."
+    },
+    {
+      "name": "test_machine_id_is_a_keyed_hash_of_the_platform_id",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "`owner.machine_id` is the pinned HMAC derivation, never the raw machine id."
+    },
+    {
+      "name": "test_text_grammar_is_a_fixed_list_of_code_points",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "The text and lock-name rule never depends on the interpreter's Unicode database."
+    },
+    {
+      "name": "test_record_is_durable_before_the_commit_rename",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Default `fsync=True` flushes record (and dir on POSIX) before commit; `fsync=False` opts out."
+    },
+    {
+      "name": "test_flush_ignores_only_filesystems_that_cannot_flush",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Only errors that mean \"flushing is not supported\" are ignored. On Windows `os.fsync()`"
+    },
+    {
+      "name": "test_windows_flushes_a_real_file_through_flush_file_buffers",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": ""
+    },
+    {
+      "name": "test_failed_acquisition_that_may_hold_the_lock_says_so",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "When the cleanup cannot undo a possible commit, the error names the token to release."
+    },
+    {
+      "name": "test_regular_file_at_lock_path_fails_without_release_attempts",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A rename onto a non-directory cannot have committed, so no cleanup release runs."
+    },
+    {
+      "name": "test_early_release_inside_the_with_block_ends_it_cleanly",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "`release()` inside `with xflock()` ends the critical section; the exit skips it."
+    },
+    {
+      "name": "test_root_holder_is_never_shut_out_of_a_waiters_locktmp",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Root can write into any `.locktmp/`, so a waiter on root's lock may wait."
+    },
+    {
+      "name": "test_public_function_signatures_and_trimmed_exports",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Public signatures reflect the v1.0 protocol: token-bound `release_xflock(lock_path, token)`,"
+    },
+    {
+      "name": "test_astra_fork_pid_collision_never_releases_parents_lock",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Astra P1 (`fork` probe): a forked child whose numeric PID collides with its parent"
+    },
+    {
+      "name": "test_astra_fork_real_nested_pidns_pid1_collision",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Real kernel PID-1 collision via nested `unshare --pid --fork` preserves parent's lock."
+    },
+    {
+      "name": "test_astra_stale_name_delayed_operator_never_displaces_successor",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Astra P2 (`stale_name` probe): a delayed operator holding a stale observation of dead"
+    },
+    {
+      "name": "test_astra_windows_path_aliases_rejected_and_token_retirement_excludes_successor",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Astra P3 (`alias` probe):"
+    },
+    {
+      "name": "test_astra_handoff_all_four_cases_fixed",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Astra P4, P6, P8 (`handoff` probe): all 4 handoff defects are fixed:"
+    },
+    {
+      "name": "test_astra_two_operators_strictly_at_most_one_wins",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Astra P7 (`two_operators` probe): two concurrent operators racing to release the same"
+    },
+    {
+      "name": "test_guard_2_detach_first_clean_dir_on_expired_stage_pruning",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Guard #2: third-party pruning of an expired `stage-<token>/` renames it to `clean-<id>/`"
+    },
+    {
+      "name": "test_guard_3_owner_file_mode_0664_and_retire_receipt_max_mtime_ctime_aging",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Guard #3: `owner-<token>.json` is created mode `0o664` (umask-masked), touched best-effort"
+    },
+    {
+      "name": "test_guard_4_lost_nfs_rename_reply_on_commit_empty_same_inode_and_retire_errnos",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Guard #4:"
+    },
+    {
+      "name": "test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pending",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Guard #5 + Audit A:"
+    },
+    {
+      "name": "test_guard_6_in_flight_inspection_transition_and_mismatches",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Guard #6:"
+    },
+    {
+      "name": "test_guard_7_release_on_same_inode_empty_lock_returns_false_not_oserror",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Guard #7: `XfLock.release()` on a same-inode empty `<lock>/` returns `False` (and"
+    },
+    {
+      "name": "test_guard_8_release_ordering_no_open_dir_fds_and_nfs_silly_rename_safety",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Guard #8: Unified path-based release keeps zero open directory fds across `os.rmdir(<lock>)`"
+    },
+    {
+      "name": "test_guard_9_sticky_parent_cross_user_reclaim_guard",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Guard #9: when `lock_path.parent` has the sticky bit (`S_ISVTX`, e.g. `/tmp`) and the"
+    },
+    {
+      "name": "test_audit_a_timeout_zero_no_disk_probe_acl_xattrs_and_macos_gethostuuid",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Audit A fixes:"
+    },
+    {
+      "name": "test_wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Spec v1.0 schema flexibility (`strif-llg2`):"
+    },
+    {
+      "name": "test_early_release_after_external_lock_loss_still_reports_lock_lost_on_exit",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "H1: if a lock is lost externally inside `with xflock()` and `lease.release()` runs"
+    },
+    {
+      "name": "test_retire_lock_caps_retry_window_at_win_retry_s_and_yields_to_poll_interval",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "H2: `_retire_lock()` caps its retry deadline at `_WIN_RETRY_S` so persistent"
+    },
+    {
+      "name": "test_release_retries_estale_on_locktmp_lstat",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "M1: transient `ESTALE` on `os.lstat(locktmp)` inside `_ensure_locktmp_dir()` is retried."
+    },
+    {
+      "name": "test_inspect_recovers_from_stale_readdir_estale_and_raises_on_live_record",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "M2.1 & M2.2: `_inspect_lock_path()` recovers from stale NFS READDIR `ESTALE` on an"
+    },
+    {
+      "name": "test_inspect_win_retries_transient_permission_error_on_owner_record",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "M2.3: `_inspect_lock_path()` retries transient Windows `PermissionError` (sharing"
+    },
+    {
+      "name": "test_commit_posix_ebusy_onto_consecutive_absent_retries_with_backoff_until_deadline",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "L1: POSIX `EBUSY` on `os.rename(stage_dir, lock_path)` onto consecutive `\"absent\"`"
+    },
+    {
+      "name": "test_linux_boot_id_authenticity_rejects_bind_mounts_and_unreadable_mountinfo",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "strif-zmyw: `_linux_boot_id_is_authentic()` rejects bind-mounted `/proc/sys/kernel/random/boot_id`"
+    },
+    {
+      "name": "test_procfs_status_and_stat_split_strictly_on_newline",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "strif-zmyw: `_nstgid_names_only()` and `_linux_boot_time_s()` split strictly on `'\\n'`,"
+    },
+    {
+      "name": "test_linux_timens_distinguishes_enoent_from_eacces_and_prefers_thread_self",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "strif-zmyw: `_local_timens()` reads `/proc/thread-self/ns/time` (fallback `/proc/self/ns/time`"
+    },
+    {
+      "name": "test_win_read_regular_file_kernel32_handle_verification_and_error_mapping",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "strif-ic5k: `_win_read_regular_file()` opens via `CreateFileW` with"
+    },
+    {
+      "name": "test_win_wait_for_single_object_detects_exit_code_259_and_handles_synchronize_denial",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "strif-ic5k: `_platform_pid_info()` on Windows requests `QUERY_LIMITED | SYNCHRONIZE` first"
+    },
+    {
+      "name": "test_win_read_regular_file_live_on_windows",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Exercise real Win32 CreateFileW + GetFileInformationByHandle + ReadFile on Windows."
+    },
+    {
+      "name": "test_lock_and_locktmp_dirs_are_never_world_writable_under_umask_000",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "strif-165v: `0o775` dir creation keeps `.locktmp` and `<lock>` non-world-writable even at umask 0."
+    },
+    {
+      "name": "test_bsd_nofollow_emlink_treated_as_symlink_refusal",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "strif-165v: FreeBSD `EMLINK` (and NetBSD `EFTYPE`) from `O_NOFOLLOW` are treated like `ELOOP`."
+    },
+    {
+      "name": "test_timing_rejects_bool_and_timeout_max_and_does_not_mutate_global_random",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "strif-165v: `_validate_timing()` rejects `bool` and values `> threading.TIMEOUT_MAX`,"
+    },
+    {
+      "name": "test_prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "strif-165v: `_prune_expired_sidecars()` caps per-call work to 64 expired entries."
+    },
+    {
+      "name": "test_serialize_in_process_release_resets_after_native_c_fork",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "strif-165v: `_serialize_in_process_release()` resets `_RELEASE_LOCKS` if PID changed via C fork."
+    },
+    {
+      "name": "test_sticky_parent_reclaim_fails_closed_when_own_uid_equals_linux_overflowuid",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "strif-165v: On Linux under a sticky parent (`S_ISVTX`), `_reclaim_dead_lock()` fails closed"
+    },
+    {
+      "name": "test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_step",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Review Q1: On Linux, a record with `create_time` and `start_ticks=None` may confirm a live"
+    },
+    {
+      "name": "test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Review Q3: Earlier-boot reclaim requires BOTH a verified local non-shared filesystem AND a"
+    },
+    {
+      "name": "test_q5_release_retires_owner_despite_foreign_sibling_entries",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": false,
+      "summary": "Review Q5: Foreign entries inside `<lock>/` must never prevent retiring `owner-<token>.json`."
+    },
+    {
+      "name": "test_q5_release_handles_appledouble_sibling_entry",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Review Q5: AppleDouble `._*` siblings never block retiring `owner-<token>.json`. On macOS,"
+    },
+    {
+      "name": "test_q5_release_returns_true_when_successor_acquires_before_rmdir",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "If `rmdir(<lock>)` hits ENOTEMPTY because a successor already acquired, release returns True."
+    },
+    {
+      "name": "test_q6_preexisting_unwritable_locktmp_falls_back_to_direct_unlink",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Review Q6: If `.<name>.locktmp/` already exists and is unwritable (e.g. mode 0o555 or left"
+    },
+    {
+      "name": "test_q6_full_filesystem_or_inaccessible_locktmp_falls_back_to_direct_unlink",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Review Q6: When creating `.<name>.locktmp/` fails with ENOSPC/EDQUOT/EACCES/EPERM during"
+    },
+    {
+      "name": "test_q6_rename_enospc_into_existing_locktmp_falls_back_and_body_exception_gets_note",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Review Q6: ENOSPC on retire rename into a pre-existing `.locktmp/` falls back to direct"
+    },
+    {
+      "name": "test_q7_release_succeeds_across_remount_or_changed_dev_ino",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Review Q7: `XfLock.release()` and `xflock()` exit must NOT fail with `LockLostError`"
+    },
+    {
+      "name": "test_q10_xflock_public_surface_is_minimal",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Review Q10: `XfLock` publicly exposes ONLY `lock_path`, `token`, `released`, and `release()`."
+    },
+    {
+      "name": "test_q11_lock_name_is_informational_on_read_and_renamed_lock_stays_valid",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "Review Q11: Writers still emit `lock_name` for human readability, but readers treat it as"
+    },
+    {
+      "name": "test_q12_failed_empty_dir_rmdir_sleeps_instead_of_spinning",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Review Q12: When an empty `<lock>` directory cannot be replaced by rename nor removed by"
+    },
+    {
+      "name": "test_q13_inspection_io_error_reports_unknown_not_invalid",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Review Q13: Operational `OSError`s (`EMFILE`, `EIO`, etc.) during lock inspection produce"
+    },
+    {
+      "name": "test_q14_lost_reply_eexist_or_enotempty_completes_own_handoff",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Review Q14: If publish `os.rename(stage, lock_path)` actually committed on disk but raised"
+    },
+    {
+      "name": "test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol_starvation",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Review Q15:"
+    },
+    {
+      "name": "test_q16_process_identity_cached_per_fork_generation_and_ticks_skip_btime",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Review Q16:"
+    },
+    {
+      "name": "test_nfs_negative_dentry_revalidation_in_ensure_locktmp_dir",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "On default-caching Linux NFS, `os.mkdir(locktmp)` can get `FileExistsError` from the server"
+    },
+    {
+      "name": "test_linux_smb_transient_eio_retried_only_on_smb_mounts",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Linux `cifs_rename2` maps transient SMB2 `STATUS_SHARING_VIOLATION` / `STATUS_DELETE_PENDING`"
+    },
+    {
+      "name": "test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Live Linux CIFS/SMB 3.0 regressions:"
+    },
+    {
+      "name": "test_nfs4_estale_on_locktmp_purges_dentry_and_falls_back_on_release",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Live Linux NFSv4.2 regression:"
+    },
+    {
+      "name": "test_linux_smb_transient_non_directory_lstat_is_rechecked",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Live Linux SMB 3.0 `SIGKILL` stress regression: a contended `os.rename(stage, lock)` raised"
+    },
+    {
+      "name": "test_refresh_does_not_list_or_touch_a_local_parent",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Only network drives show stale entries. Listing a large local directory is slow."
+    },
+    {
+      "name": "test_mountinfo_carriage_return_cannot_forge_a_mount",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "The kernel does not escape `\\r` in mount paths, so it must not start a new line."
+    },
+    {
+      "name": "test_linux_smb_acquire_waits_out_a_cached_non_directory",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "An SMB client can cache a wrong file type for `<lock>` for a second. `acquire` must not"
+    },
+    {
+      "name": "test_linux_smb_acquire_waits_out_a_refused_publish",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Samba refuses the publishing rename while another process has the previous `<lock>` open."
+    },
+    {
+      "name": "test_a_wrong_loss_at_the_end_of_a_with_block_can_be_retried",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": ""
+    },
+    {
+      "name": "test_linux_smb_release_outlasts_a_leaked_handle",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A handle leaked by a killed waiter blocks the release rename until the server gives up on"
+    },
+    {
+      "name": "test_linux_smb_waiter_reads_each_record_once_after_a_delay",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Each open of a record by a waiter can leak a server handle if the waiter is killed."
+    },
+    {
+      "name": "test_linux_smb_short_timeout_recovers_a_dead_lock_at_once",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "The read delay must not apply to short timeouts, or they could not recover a lock."
+    },
+    {
+      "name": "test_linux_smb_read_delay_ends_at_the_deadline",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A holder first seen just before the deadline is still read, without a longer wait."
+    },
+    {
+      "name": "test_linux_smb_release_survives_missing_file_errors_between_refusals",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Missing-file errors must not end a release early while the lock is still held. If the"
+    },
+    {
+      "name": "test_linux_smb_phantom_locktmp_is_replaced",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "The Linux SMB client can keep showing a `.locktmp` that is gone on the server. Only a"
+    },
+    {
+      "name": "test_linux_smb_repeated_try_locks_read_the_record_once",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "A try-lock loop must not keep the record open, which would refuse the release rename."
+    },
+    {
+      "name": "test_linux_smb_refused_reclaim_does_not_reopen_the_record",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "Several waiters that reclaim one dead lock must not refuse each other's renames."
+    },
+    {
+      "name": "test_linux_smb_failed_acquire_shares_one_limit_for_its_cleanup",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "An interrupt right after the lock was taken must not wait for the limit three times."
+    },
+    {
+      "name": "test_linux_smb_release_rechecks_transient_non_directory_lstat",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "`strif-13by`: a single transient non-directory `os.lstat` reading on Linux SMB during"
+    },
+    {
+      "name": "test_commit_rename_transient_enoent_revalidates_and_retries",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "strif-zc3f regression: shared/virtualized mounts (such as 9p) can return a transient"
+    },
+    {
+      "name": "test_acquire_recovers_from_stale_cached_locktmp",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": ""
+    },
+    {
+      "name": "test_release_recovers_from_stale_cached_locktmp",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": ""
+    },
+    {
+      "name": "test_acquire_recovers_from_stale_cached_lock_path",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "A dead holder's `<lock>` that this mount sees as absent, `ESTALE`, or (`None`) empty until a"
+    },
+    {
+      "name": "test_release_is_not_lost_if_the_retire_rename_ran_but_reported_an_error",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "The receipt in `.locktmp` proves the release, also if its first read fails."
+    },
+    {
+      "name": "test_release_on_a_full_disk_survives_one_wrong_missing_file_answer",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": ""
+    },
+    {
+      "name": "test_release_survives_two_wrong_missing_file_answers",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": ""
+    },
+    {
+      "name": "test_full_disk_release_finds_the_receipt_of_its_own_rename",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "The retire rename runs but reports `ENOSPC`, and the first read of the receipt fails."
+    },
+    {
+      "name": "test_acquire_never_leaves_its_own_lock_behind_after_a_lost_reply",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "The publishing rename runs but reports `ENOENT`, and the next look at `<lock>` or its parent"
+    },
+    {
+      "name": "test_release_survives_one_wrong_answer_about_the_lock_path",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "Fail each `lstat` or `listdir` of `<lock>` in turn during release. One wrong answer must"
+    },
+    {
+      "name": "test_release_can_be_retried_after_the_parent_was_missing",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": ""
+    },
+    {
+      "name": "test_staging_failure_honors_the_timeout_and_names_the_cause",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": ""
+    },
+    {
+      "name": "test_invalid_lock_message_never_advises_removal",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": ""
+    },
+    {
+      "name": "test_recovers_when_an_existing_locktmp_looks_absent",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": true,
+      "uses_monkeypatch": true,
+      "summary": "`mkdir(.locktmp)` says it exists, `lstat` says absent, until the parent is touched."
+    },
+    {
+      "name": "test_live_host_and_machine_id_reflect_post_snapshot_rotation",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "strif-2on4 regression: a running process (and any forked child) picks up a rotated"
+    },
+    {
+      "name": "test_fqkj_enotdir_after_committed_rename_restage_sleep_and_reentrant_prune_guard",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": true,
+      "summary": "strif-fqkj regressions:"
+    },
+    {
+      "name": "test_ka9m_strict_rfc8259_json_and_u64_start_ticks",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "strif-ka9m cross-language wire parity:"
+    }
+  ]
+}

@@ -1,0 +1,4517 @@
+{
+  "schema_version": 1,
+  "spec_version": "xflock/v1.0",
+  "description": "Residual cross-language test mapping reconciling all 195 functions in python/tests/test_xflock.py across Tier 1 vectors, Tier 2 scenarios, Tier 3 fault catalog, native per-language tests, and reviewed Python-only exclusions.",
+  "mappings": [
+    {
+      "python_test": "test_locking_is_zero_dependency_stdlib_only",
+      "disposition": "excluded",
+      "tier": "python_excluded",
+      "spec_ids": [],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "excluded",
+          "rationale": "Python AST verification that python/src/xflock/*.py imports only Python stdlib.",
+          "counterpart": "cargo tree -p xflock --prefix none dependency floor check"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Python AST verification that python/src/xflock/*.py imports only Python stdlib.",
+          "counterpart": "typescript/package.json dependencies check & publint"
+        }
+      }
+    },
+    {
+      "python_test": "test_module_layer_dag_boundaries",
+      "disposition": "excluded",
+      "tier": "python_excluded",
+      "spec_ids": [],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "excluded",
+          "rationale": "Python AST verification of the 4-layer DAG across python/src/xflock/*.py.",
+          "counterpart": "Rust module privacy and acyclic module dependency check"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Python AST verification of the 4-layer DAG across python/src/xflock/*.py.",
+          "counterpart": "TypeScript ESLint no-restricted-imports / module DAG check"
+        }
+      }
+    },
+    {
+      "python_test": "test_context_manager_releases_lock_and_leaves_parent_clean",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-LAY-01",
+        "XF-PUB-01",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "basic-lifecycle-and-make-parents"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_split_lease_release_unlocks_path",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-LAY-01",
+        "XF-PUB-01",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "split-acquire-release-idempotent"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_split_lease_times_out_with_rich_holder_diagnostics",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-PUB-07",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "timeout-holder-diagnostics-matrix"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_timeout_says_running_only_for_a_verified_holder",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-PUB-07",
+        "XF-LIV-04",
+        "XF-LIV-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "timeout-running-requires-verified-start"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_timeout_cannot_prove_dead_a_holder_pid_it_cannot_inspect",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LIV-05",
+        "XF-LIV-06",
+        "XF-PUB-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "timeout-uninspectable-pid-never-dead"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_timeout_names_why_a_dead_holder_was_not_reclaimed",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-07",
+        "XF-LIV-06"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "timeout-dead-holder-unreclaimed-reason"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_timeout_holder_state_for_a_contended_or_invalid_lock_path",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-INS-01",
+        "XF-PUB-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "timeout-holder-state-contended-or-invalid"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_two_waiters_dead_reclaim_aba_never_admits_two_holders",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-07",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "aba-two-waiters-reclaim"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_evicted_holder_late_release_cannot_delete_successor_lock",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "aba-evicted-holder-late-release"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_symlink_non_dir_and_foreign_dir_refused_fail_closed",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-PUB-03",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "refuse-symlink-file-and-foreign-dir"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_windows_file_exists_and_permission_error_raise_not_a_dir_immediately",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-03",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "win-file-exists-and-eacces-on-non-dir"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_windows_ntfs_junction_reparse_point_refused_everywhere",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-03",
+        "XF-INS-01",
+        "XF-PRN-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "win-ntfs-junction-reparse-refused"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_malformed_owner_json_huge_ints_and_deep_nesting_fail_closed",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-01",
+        "XF-JSN-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-invalid-deep-nesting"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-invalid-create-time-huge-overflow"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-invalid-malformed-json"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_prepare_stage_dir_nfs_close_error_no_double_close_no_leak",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-04",
+        "XF-PUB-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "nfs-close-enospc"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_windows_inspect_transient_oserror_race_and_owner_size_cap",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-JSN-01",
+        "XF-INS-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "win-inspect-transient-oserror-and-size-cap"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_reclaim_dead_policy_and_live_host_stdlib_liveness",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-PUB-07",
+        "XF-LIV-01",
+        "XF-LIV-05",
+        "XF-LIV-06"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "live-process-reclaim-zombie-recycled-scope"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_stdlib_liveness_edge_cases_and_linux_proc_stat_parser",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-LIV-01",
+        "XF-LIV-05",
+        "XF-LIV-06",
+        "XF-JSN-08"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "proc_and_mountinfo"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_sidecar_retention_and_scaled_flat_sidecar_pruning",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-PRN-02",
+        "XF-PRN-03",
+        "XF-PRN-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "sidecar-retention-and-scaled-pruning"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_lost_nfs_rename_reply_recovery",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-02",
+        "XF-PUB-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "lost-nfs3-commit-rename"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_pruned_stage_dir_refreshes_and_recovers",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PRN-02",
+        "XF-LAY-02",
+        "XF-PUB-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "pruned-stage-dir-refresh-and-recovery"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_windows_transient_permission_error_retries_acquire_release_and_cleanup",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-01",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "win-transient-permission-error-retries"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_local_stale_inspection_race_never_synthesizes_unexpected",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-INS-03",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "local-stale-inspection-race-absent"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_lease_release_raises_oserror_on_unreadable_lock_and_owner_file",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-INS-04",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-unreadable-lock-or-owner-raises-oserror"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_xflock_threaded_and_multiprocess_mutual_exclusion_counter_oracle",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-PUB-01",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/tests/ concurrency counter oracle (also backed by Tier 2 interop.py overlap oracle)"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ async + worker_threads + child_process counter oracle (also backed by Tier 2 interop.py)"
+        }
+      }
+    },
+    {
+      "python_test": "test_windows_ctypes_ffi_signatures_64bit_handles_and_last_error",
+      "disposition": "excluded",
+      "tier": "python_excluded",
+      "spec_ids": [],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "excluded",
+          "rationale": "CPython ctypes.WinDLL(use_last_error=True) and c_void_p argtypes/restype verification.",
+          "counterpart": "Compile-time typed windows-sys FFI bindings in rust/src/fs.rs and liveness.rs"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "CPython ctypes.WinDLL(use_last_error=True) and c_void_p argtypes/restype verification.",
+          "counterpart": "Node.js does not use Python ctypes"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_hidepid2_and_ntp_btime_step_immune",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LIV-06",
+        "XF-LIV-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "linux-hidepid2-and-ntp-btime-immune"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_and_reclaim_monotonicity_under_windows_retry_and_concurrency",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01",
+        "XF-PUB-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "win-retry-reclaim-monotonicity-and-concurrency"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_post_commit_base_exception_lazy_fs_probe_and_fresh_commit_mtime",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-05",
+        "XF-PRN-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "post-commit-base-exception-and-lazy-fs-probe"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_displaced_release_unexpected_dir_validation_touch_symlink_and_stale_fd_error",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01",
+        "XF-PUB-03",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "displaced-release-symlink-touch-and-stale-fd-order"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_pruner_preserves_unrelated_dirs_and_independent_live_locks",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-LAY-03",
+        "XF-PRN-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "pruner-preserves-foreign-and-live-locks"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PRN-01",
+        "XF-PUB-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "interrupted-stage-prune-detaches-first"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_dual_unknown_pidns_fails_closed_without_probing_pid",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-LIV-01",
+        "XF-LIV-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s1-linux-both-pidns-none-fails-closed"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_interrupt_immediately_after_rename_releases_lock_and_preserves_other_holder",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-05",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "post-commit-interrupt"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_fifo_owner_file_respects_zero_timeout_without_blocking",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-PUB-03",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "fifo-owner-and-retire-nonblocking"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_relative_lock_path_anchored_across_chdir",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/tests/ relative path anchored at acquire time before set_current_dir"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ relative path anchored at acquire time before process.chdir"
+        }
+      }
+    },
+    {
+      "python_test": "test_import_and_xflock_work_without_ctypes",
+      "disposition": "excluded",
+      "tier": "python_excluded",
+      "spec_ids": [],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "excluded",
+          "rationale": "CPython-specific test verifying xflock works when _ctypes is absent.",
+          "counterpart": "Not applicable in statically compiled Rust"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "CPython-specific test verifying xflock works when _ctypes is absent.",
+          "counterpart": "Not applicable in Node.js / TypeScript"
+        }
+      }
+    },
+    {
+      "python_test": "test_non_self_release_propagates_oserror_on_unwritable_parent_or_erofs",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01",
+        "XF-RET-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "operator-release-unwritable-parent-or-erofs"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_delayed_self_release_with_subprocess_cannot_delete_successor",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "delayed-self-release-subprocess-preserves-successor"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_mixed_case_volume_lock_name_alias_interoperates",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-JSN-06",
+        "XF-TOK-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "mixed-case-volume-alias-interop"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_locktmp_name_max_component_boundary",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "locktmp-name-max-boundary"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-02",
+        "XF-PUB-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "ambiguous-post-rename-eio-reconciles"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_pruner_preserves_unrelated_entries_and_accepts_optional_lock_name",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-LAY-03",
+        "XF-PRN-04",
+        "XF-JSN-06"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "pruner-foreign-json-and-optional-lock-name"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_propagates_eio_from_live_path_check_and_recovers_on_retry",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-INS-04",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-live-path-lstat-eio-propagates-and-retries"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_readme_read_modify_write_example_preserves_state_on_read_io_error",
+      "disposition": "excluded",
+      "tier": "python_excluded",
+      "spec_ids": [],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "excluded",
+          "rationale": "Verifies the Python README code snippet executes safely on read I/O errors.",
+          "counterpart": "rust/README.md rustdoc doctests"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Verifies the Python README code snippet executes safely on read I/O errors.",
+          "counterpart": "typescript/README.md example tests"
+        }
+      }
+    },
+    {
+      "python_test": "test_format_version_minor_compatibility_and_major_fail_closed",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-JSN-02",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "v1x-minor-forward-compat-and-v2-fail-closed"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_locktmp_ephemeral_lifecycle_symlink_refusal_and_timestamped_base36_tokens",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-LAY-02",
+        "XF-PUB-03",
+        "XF-TOK-01",
+        "XF-TOK-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "locktmp-ephemeral-and-symlink-refusal"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_locktmp_concurrent_rmdir_race_live_stress_and_fault_injection",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-02",
+        "XF-PUB-01",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "locktmp-concurrent-rmdir-race"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_lost_nfs_rename_reply_with_inspect_estale_or_eio_reconciles_committed_lock",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-02",
+        "XF-PUB-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "lost-nfs3-commit-rename-with-inspect-estale-eio"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_lost_rename_owner_file_io_errors_reconcile_and_preserve_other_holder",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-02",
+        "XF-PUB-05",
+        "XF-INS-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "lost-rename-owner-read-estale-eio-reconciles"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_xflock_context_propagates_release_oserror_and_preserves_body_exception",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "scoped-exit-propagates-release-oserror-preserves-body"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_huge_digit_format_version_fails_closed_in_owner_and_retire",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-invalid-format-5000-digit-major"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-invalid-format-5000-digit-minor"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_malformed_retire_nul_and_unrepresentable_lock_name_do_not_crash",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-PRN-04",
+        "XF-JSN-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "prune-retire-with-nul-and-surrogate-lock-name"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_nested_owner_schema_structure_and_malformed_owner_fail_closed",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-03",
+        "XF-JSN-06"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-valid-v1.0-full"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-invalid-owner-missing"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-invalid-owner-non-object"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_forked_child_never_releases_parents_lock",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/tests/ Unix pthread_atfork child safety"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Node.js has no POSIX fork(2) sharing live handles; JS tracks process.pid and serializes worker_threads.",
+          "counterpart": "typescript/tests/ worker_threads release serialization"
+        }
+      }
+    },
+    {
+      "python_test": "test_child_forked_during_another_threads_release_can_release",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/tests/ Unix pthread_atfork mutex reset"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Node.js has no POSIX fork(2) across threads.",
+          "counterpart": "typescript/tests/ worker_threads concurrency test"
+        }
+      }
+    },
+    {
+      "python_test": "test_split_release_refuses_other_process_and_requires_token",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-RET-01",
+        "XF-TOK-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "operator-release-token-validation"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_lost_lock_raises_on_normal_exit_and_warns_after_body_exception",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "lost-lock-normal-exit-vs-body-exception"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_reports_vanished_admin_dir_while_lock_still_held",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-02",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-vanished-locktmp-recovery-and-exhaustion"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_malformed_or_impossible_start_time_never_evicts_live_owner",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-05",
+        "XF-LIV-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "start-time-malformed-future-and-recycled"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_record_lock_name_is_informational_and_never_rejects_on_read",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-06"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-valid-informational-lock-name-mismatched"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-valid-informational-lock-name-non-string"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_non_generated_token_is_unexpected_and_fails_closed",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-TOK-01",
+        "XF-JSN-06"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "tokens"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-invalid-token-bad-grammar"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_timeout_message_neutralizes_hostile_owner_host",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-NAM-01",
+        "XF-JSN-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "hostile-owner-host-rejected-or-neutralized"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-NAM-01",
+        "XF-NAM-02",
+        "XF-NAM-03",
+        "XF-NAM-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "names_and_paths"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_posix_permission_errors_name_the_cross_user_precondition",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-01",
+        "XF-LAY-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "posix-eacces-eperm-cross-user-hint"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_contention_polling_is_jittered",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-PUB-01"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/locking.rs poll jitter [0.5x, 1.5x] unit test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ poll jitter [0.5x, 1.5x] unit test"
+        }
+      }
+    },
+    {
+      "python_test": "test_ambiguous_commit_recovery_matrix",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-02",
+        "XF-PUB-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "ambiguous-commit-recovery-matrix"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_lock_errors_survive_pickling",
+      "disposition": "excluded",
+      "tier": "python_excluded",
+      "spec_ids": [],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "excluded",
+          "rationale": "Python pickle (__reduce__) round-trip contract for LockTimeoutError and LockLostError.",
+          "counterpart": "Rust typed LockError enum does not use Python pickle"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Python pickle (__reduce__) round-trip contract for LockTimeoutError and LockLostError.",
+          "counterpart": "TypeScript Error subclasses do not use Python pickle"
+        }
+      }
+    },
+    {
+      "python_test": "test_lock_timeout_in_a_process_pool_worker_does_not_break_the_pool",
+      "disposition": "excluded",
+      "tier": "python_excluded",
+      "spec_ids": [],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "excluded",
+          "rationale": "Python concurrent.futures.ProcessPoolExecutor exception-pickling regression.",
+          "counterpart": "Not applicable outside Python ProcessPoolExecutor"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Python concurrent.futures.ProcessPoolExecutor exception-pickling regression.",
+          "counterpart": "Not applicable outside Python ProcessPoolExecutor"
+        }
+      }
+    },
+    {
+      "python_test": "test_nstgid_decides_whether_procfs_belongs_to_our_pid_namespace",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-09",
+        "XF-LIV-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "proc_and_mountinfo:nstgid-single-match"
+        },
+        {
+          "kind": "vector",
+          "ref": "proc_and_mountinfo:nstgid-container-multi-pid"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_foreign_procfs_makes_local_liveness_unknown",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-JSN-09",
+        "XF-LIV-01",
+        "XF-LIV-05"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/liveness.rs foreign /proc namespace fail-closed test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ foreign /proc namespace fail-closed test"
+        }
+      }
+    },
+    {
+      "python_test": "test_zombie_thread_group_leader_with_live_threads_is_alive",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-06"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "proc_and_mountinfo:stat-zombie-single-thread-dead"
+        },
+        {
+          "kind": "vector",
+          "ref": "proc_and_mountinfo:stat-zombie-multi-thread-alive"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_reentered_from_a_signal_handler_does_not_deadlock",
+      "disposition": "excluded",
+      "tier": "python_excluded",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "excluded",
+          "rationale": "CPython synchronous signal-handler callback reentering release() on the same Python thread; neither Rust nor Node.js runs lock release inside an async POSIX signal handler.",
+          "counterpart": "Rust signal handling uses async-signal-safe flags/channels outside release()"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "CPython synchronous signal-handler callback reentering release() on the same Python thread; neither Rust nor Node.js runs lock release inside an async POSIX signal handler.",
+          "counterpart": "Node.js signal listeners execute on the event loop between ticks, never mid-frame"
+        }
+      }
+    },
+    {
+      "python_test": "test_stage_lost_while_being_built_is_staged_again",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-02",
+        "XF-PUB-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "stage-lost-while-building-restages"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_flush_error_is_never_taken_for_a_vanished_stage",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "flush-error-never-confused-for-vanished-stage"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_zero_length_crash_leftovers_are_pruned_after_retention",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-PRN-01",
+        "XF-PRN-02",
+        "XF-PRN-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "prune-zero-length-crash-leftovers"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_whose_rename_reply_is_lost_reports_the_release",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "lost-nfs3-retire-rename"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_unusual_node_name_is_recorded_as_unknown_host",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-JSN-07",
+        "XF-LIV-01"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/liveness.rs empty/invalid nodename fallback to '(none)' test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ empty/invalid hostname fallback to '(none)' test"
+        }
+      }
+    },
+    {
+      "python_test": "test_every_record_the_writer_produces_passes_its_reader",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-JSN-01",
+        "XF-JSN-02",
+        "XF-JSN-03",
+        "XF-JSN-04",
+        "XF-TOK-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "writer-output-validates-against-reader"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_waiter_sleeps_after_repeated_absent_inspection",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-01",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "nfs4-cached-negative-lookup-sleeps"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_retries_transient_denials",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-retries-transient-denials"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_persistent_release_denial_raises_after_bounded_retry",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "persistent-release-denial-raises-with-hint"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_reclaim_denial_names_cross_user_only_for_another_users_lock",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-07",
+        "XF-LAY-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "reclaim-denial-distinguishes-own-vs-other-uid"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_contender_fails_fast_on_another_users_lock",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-04",
+        "XF-PUB-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "contender-fails-fast-on-other-users-lock"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_owner_from_an_earlier_boot_of_this_host_is_reclaimed",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-PUB-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "earlier-boot-reclaim-verified-local-fs"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_earlier_boot_rule_decision_table",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s1-linux-earlier-boot-eligible"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s1-linux-earlier-boot-rejected-non-init-pidns"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s2a-local-fs-before-60s-margin-dead"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_earlier_boot_rule_takes_only_rfc4122_boot_uuids",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:exact-boot-linux-lower-uuid"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:exact-boot-linux-fallback-false"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s1-earlier-boot-rejected-non-uuid-boot-fallback"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_this_boot_written_another_way_never_proves_a_live_owner_dead",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-01",
+        "XF-LIV-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:boot-match-exact-mixed-case"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s1-linux-same-boot-uuid-case-insensitive"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_local_boot_id_is_in_the_canonical_form_rule_6_2_takes",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-02"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/liveness.rs live boot_id format unit test (also verified live via Tier 2 identity parity)"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ live boot_id format test (also verified live via Tier 2 identity parity)"
+        }
+      }
+    },
+    {
+      "python_test": "test_earlier_boot_rule_needs_a_specific_host_name",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-07",
+        "XF-LIV-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s1-earlier-boot-rejected-generic-localhost"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s1-earlier-boot-rejected-generic-LOCALHOST-upper"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s1-earlier-boot-rejected-generic-none-fallback"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_container_still_reclaims_a_dead_owner_of_its_own_boot",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-LIV-01",
+        "XF-LIV-06"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s1-linux-non-init-pidns-same-boot-probes"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_container_never_proves_an_earlier_boot_from_its_pid_namespace",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-05"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/tests/ Linux unshare --pid --fork non-initial pidns test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ Linux unshare --pid --fork non-initial pidns test"
+        }
+      }
+    },
+    {
+      "python_test": "test_initial_pid_namespace_still_reclaims_an_earlier_boot_owner",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-PUB-07"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/tests/ Linux initial pidns earlier-boot reclaim test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ Linux initial pidns earlier-boot reclaim test"
+        }
+      }
+    },
+    {
+      "python_test": "test_waiter_fails_fast_when_it_would_shut_out_another_users_holder",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-04",
+        "XF-LAY-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "waiter-fails-fast-when-shutting-out-other-user-holder"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_same_named_machine_never_takes_a_live_lock",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-LIV-01",
+        "XF-LIV-05",
+        "XF-PUB-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "same-hostname-different-machine-id-waits"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_windows_scopes_pid_probes_by_machine_id_not_by_boot",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-LIV-01",
+        "XF-LIV-05",
+        "XF-LIV-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s1-win32-same-machine-different-boot-probes"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s1-win32-null-machine-id-fails-closed"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-LIV-01",
+        "XF-LIV-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s1-win32-same-machine-different-boot-probes"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s2b-win32-probe-dead"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_machine_id_is_a_keyed_hash_of_the_platform_id",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "hmac_machine_id"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_text_grammar_is_a_fixed_list_of_code_points",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "names_and_paths:text-forbid-rlo-202e"
+        },
+        {
+          "kind": "vector",
+          "ref": "names_and_paths:text-allow-zwj-200d"
+        },
+        {
+          "kind": "vector",
+          "ref": "names_and_paths:text-255-nonbmp-emoji-valid"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_record_is_durable_before_the_commit_rename",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-04",
+        "XF-PUB-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "record-durable-fsync-before-commit"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_flush_ignores_only_filesystems_that_cannot_flush",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "flush-ignores-only-unsupported-errnos"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_windows_flushes_a_real_file_through_flush_file_buffers",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-PUB-04"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/fs.rs #[cfg(windows)] FlushFileBuffers native test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ Windows fsync native CI test"
+        }
+      }
+    },
+    {
+      "python_test": "test_failed_acquisition_that_may_hold_the_lock_says_so",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "failed-acquire-unreconciled-names-token"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_regular_file_at_lock_path_fails_without_release_attempts",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-03",
+        "XF-PUB-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "regular-file-at-lock-skips-cleanup-release"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_early_release_inside_the_with_block_ends_it_cleanly",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "early-release-inside-scoped-block"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_root_holder_is_never_shut_out_of_a_waiters_locktmp",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-04",
+        "XF-LAY-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "root-holder-not-shut-out-of-waiter-locktmp"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_public_function_signatures_and_trimmed_exports",
+      "disposition": "excluded",
+      "tier": "python_excluded",
+      "spec_ids": [],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "excluded",
+          "rationale": "Python __all__ and inspect.signature API surface contract.",
+          "counterpart": "Rust public lib.rs exports and cargo-semver-checks"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Python __all__ and inspect.signature API surface contract.",
+          "counterpart": "TypeScript index.ts exports, .d.mts declarations, and publint"
+        }
+      }
+    },
+    {
+      "python_test": "test_astra_fork_pid_collision_never_releases_parents_lock",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/tests/ Unix FORK_GEN PID-collision safety test"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Node.js has no POSIX fork(2) PID-namespace collision path.",
+          "counterpart": "typescript/tests/ worker_threads release isolation"
+        }
+      }
+    },
+    {
+      "python_test": "test_astra_fork_real_nested_pidns_pid1_collision",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/tests/ Linux unshare --pid --fork PID-1 collision test"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Node.js cannot fork(2) into a nested PID-1 namespace preserving an open lock handle.",
+          "counterpart": "conformance/scenarios/ + Linux child_process tests"
+        }
+      }
+    },
+    {
+      "python_test": "test_astra_stale_name_delayed_operator_never_displaces_successor",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "delayed-operator-stale-name-preserves-successor"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_astra_windows_path_aliases_rejected_and_token_retirement_excludes_successor",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "win-path-alias-retirement-excludes-successor"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_astra_handoff_all_four_cases_fixed",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-04",
+        "XF-PUB-05",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "handoff-flush-dir-open-and-post-commit-interrupt-matrix"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_astra_two_operators_strictly_at_most_one_wins",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "two-operators-racing-release-at-most-one-wins"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_guard_2_detach_first_clean_dir_on_expired_stage_pruning",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PRN-01",
+        "XF-PRN-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "detach-first-clean-dir-stage-pruning"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_guard_3_owner_file_mode_0664_and_retire_receipt_max_mtime_ctime_aging",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-04",
+        "XF-PRN-03",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "owner-mode-0664-retire-max-mtime-ctime"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_guard_4_lost_nfs_rename_reply_on_commit_empty_same_inode_and_retire_errnos",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-02",
+        "XF-RET-01",
+        "XF-LAY-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "lost-nfs3-commit-empty-same-inode-and-retire-errnos"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pending",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-06",
+        "XF-LAY-01",
+        "XF-PUB-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "empty-lock-recovery-platform-agnostic-and-win-delete-pending"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_guard_6_in_flight_inspection_transition_and_mismatches",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-INS-03",
+        "XF-INS-01",
+        "XF-JSN-06"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "in-flight-inspection-transition-and-mismatches"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_guard_7_release_on_same_inode_empty_lock_returns_false_not_oserror",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-LAY-01",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "release-same-inode-empty-vs-corrupt-owner"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_guard_8_release_ordering_no_open_dir_fds_and_nfs_silly_rename_safety",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01",
+        "XF-LAY-03",
+        "XF-PRN-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-ordering-zero-open-dir-fds-and-nfs-silly-rename"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_guard_9_sticky_parent_cross_user_reclaim_guard",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-07",
+        "XF-LAY-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "sticky-parent-cross-user-reclaim-denied"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_audit_a_timeout_zero_no_disk_probe_acl_xattrs_and_macos_gethostuuid",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-LAY-04",
+        "XF-JSN-05",
+        "XF-PRN-03"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/ timeout=0 skip fs-clock probe & ACL xattr test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ timeout=0 skip fs-clock probe test"
+        }
+      }
+    },
+    {
+      "python_test": "test_wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-02",
+        "XF-JSN-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-valid-minimal-omitted-optionals"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-valid-v1.1-unknown-keys"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_early_release_after_external_lock_loss_still_reports_lock_lost_on_exit",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "early-release-after-external-loss-reports-lost"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_retire_lock_caps_retry_window_at_win_retry_s_and_yields_to_poll_interval",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01",
+        "XF-PUB-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "retire-lock-caps-retry-window-at-win-retry"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_retries_estale_on_locktmp_lstat",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-02",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "estale-locktmp-lstat-retry"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_inspect_recovers_from_stale_readdir_estale_and_raises_on_live_record",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-INS-03",
+        "XF-INS-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "inspect-stale-readdir-estale-recovery-and-live-raise"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_inspect_win_retries_transient_permission_error_on_owner_record",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-INS-03",
+        "XF-INS-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "win-inspect-transient-permission-error-on-owner-record"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_commit_posix_ebusy_onto_consecutive_absent_retries_with_backoff_until_deadline",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-01",
+        "XF-PUB-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "commit-posix-ebusy-consecutive-absent-backoff"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_boot_id_authenticity_rejects_bind_mounts_and_unreadable_mountinfo",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LIV-01",
+        "XF-LIV-02",
+        "XF-LIV-03",
+        "XF-JSN-08"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "linux-boot-id-bind-mount-rejected"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_procfs_status_and_stat_split_strictly_on_newline",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-09",
+        "XF-LIV-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "proc_and_mountinfo:nstgid-cr-spoof-ignored"
+        },
+        {
+          "kind": "vector",
+          "ref": "proc_and_mountinfo:nstgid-u2028-spoof-ignored"
+        },
+        {
+          "kind": "vector",
+          "ref": "proc_and_mountinfo:btime-cr-spoof-ignored"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_timens_distinguishes_enoent_from_eacces_and_prefers_thread_self",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LIV-01",
+        "XF-LIV-05",
+        "XF-JSN-09"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "linux-timens-enoent-vs-eacces"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_win_read_regular_file_kernel32_handle_verification_and_error_mapping",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-03",
+        "XF-JSN-01",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "win-read-regular-file-reparse-and-handle-errors"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_win_wait_for_single_object_detects_exit_code_259_and_handles_synchronize_denial",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LIV-06",
+        "XF-LIV-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "win-wait-for-single-object-still-active-259"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_win_read_regular_file_live_on_windows",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-PUB-03",
+        "XF-INS-01",
+        "XF-JSN-01"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/fs.rs #[cfg(windows)] live CreateFileW regular-file read test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ Windows regular-file read CI test"
+        }
+      }
+    },
+    {
+      "python_test": "test_lock_and_locktmp_dirs_are_never_world_writable_under_umask_000",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-LAY-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "dirs-mode-0775-never-world-writable"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_bsd_nofollow_emlink_treated_as_symlink_refusal",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-03",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "bsd-nofollow-emlink-eftype-symlink-refusal"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_timing_rejects_bool_and_timeout_max_and_does_not_mutate_global_random",
+      "disposition": "excluded",
+      "tier": "python_excluded",
+      "spec_ids": [],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "excluded",
+          "rationale": "Python-specific bool-is-subclass-of-int check, threading.TIMEOUT_MAX bound, and global random state isolation.",
+          "counterpart": "Rust Duration type statically forbids booleans and non-finite values"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Python-specific bool-is-subclass-of-int check, threading.TIMEOUT_MAX bound, and global random state isolation.",
+          "counterpart": "TypeScript runtime finite-number / non-negative validation on timeoutMs and pollIntervalMs"
+        }
+      }
+    },
+    {
+      "python_test": "test_prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-PRN-02",
+        "XF-PRN-04"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/locking.rs 64-entry per-pass prune cap unit test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ 64-entry per-pass prune cap unit test"
+        }
+      }
+    },
+    {
+      "python_test": "test_serialize_in_process_release_resets_after_native_c_fork",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/locking.rs post-fork release lock reset unit test"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Node.js has no native C fork(2) resetting process PID under a live JS heap.",
+          "counterpart": "typescript/tests/ per-path async release serialization"
+        }
+      }
+    },
+    {
+      "python_test": "test_sticky_parent_reclaim_fails_closed_when_own_uid_equals_linux_overflowuid",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-07",
+        "XF-LAY-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "sticky-parent-overflowuid"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_step",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s2b-linux-ct-only-older-never-dead"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s2b-linux-ct-only-within-1s-verified"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03",
+        "XF-LIV-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "proc_and_mountinfo:linux-fs-9p-spoofing-ext4-rejected"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s2a-non-local-fs-fails-closed-unknown"
+        },
+        {
+          "kind": "vector",
+          "ref": "liveness_rule6:s2a-local-fs-exact-60s-boundary-unknown"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q5_release_retires_owner_despite_foreign_sibling_entries",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-INS-02",
+        "XF-RET-01",
+        "XF-RET-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "release-retires-owner-with-foreign-siblings"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q5_release_handles_appledouble_sibling_entry",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-INS-02",
+        "XF-RET-01",
+        "XF-RET-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "release-handles-appledouble-sibling"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q5_release_returns_true_when_successor_acquires_before_rmdir",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-successor-before-rmdir-returns-true"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q6_preexisting_unwritable_locktmp_falls_back_to_direct_unlink",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-RET-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "release-unwritable-locktmp-direct-unlink-fallback"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q6_full_filesystem_or_inaccessible_locktmp_falls_back_to_direct_unlink",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-full-disk-direct-unlink-fallback"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q6_rename_enospc_into_existing_locktmp_falls_back_and_body_exception_gets_note",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-02",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-rename-enospc-fallback-and-body-note"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q7_release_succeeds_across_remount_or_changed_dev_ino",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-succeeds-across-remount-dev-ino"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q10_xflock_public_surface_is_minimal",
+      "disposition": "excluded",
+      "tier": "python_excluded",
+      "spec_ids": [],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "excluded",
+          "rationale": "Python XfLock __dict__/dir() attribute surface contract.",
+          "counterpart": "Rust pub vs pub(crate) visibility audit on XfLock"
+        },
+        "typescript": {
+          "status": "excluded",
+          "rationale": "Python XfLock __dict__/dir() attribute surface contract.",
+          "counterpart": "TypeScript exported XfLock class declaration check"
+        }
+      }
+    },
+    {
+      "python_test": "test_q11_lock_name_is_informational_on_read_and_renamed_lock_stays_valid",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-JSN-06"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "lock-name-informational-renamed-lock-valid"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q12_failed_empty_dir_rmdir_sleeps_instead_of_spinning",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-06"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "failed-empty-dir-rmdir-sleeps-with-jitter"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q13_inspection_io_error_reports_unknown_not_invalid",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-INS-04"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "inspection-io-error-reports-unknown"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q14_lost_reply_eexist_or_enotempty_completes_own_handoff",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "lost-reply-eexist-enotempty-completes-handoff"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol_starvation",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-PRN-02",
+        "XF-PRN-04"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/locking.rs prune throttling & streaming HoL test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ prune throttling & streaming HoL test"
+        }
+      }
+    },
+    {
+      "python_test": "test_q16_process_identity_cached_per_fork_generation_and_ticks_skip_btime",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-LIV-01",
+        "XF-LIV-04"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/liveness.rs identity caching & lazy btime skip test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ identity caching & lazy btime skip test"
+        }
+      }
+    },
+    {
+      "python_test": "test_nfs_negative_dentry_revalidation_in_ensure_locktmp_dir",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "nfs-negative-dentry-revalidation-ensure-locktmp"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_transient_eio_retried_only_on_smb_mounts",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01",
+        "XF-RET-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-transient-eio-retried-only-on-smb"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-03",
+        "XF-INS-01",
+        "XF-PUB-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-synthetic-inode-silly-rename-and-enotdir"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_nfs4_estale_on_locktmp_purges_dentry_and_falls_back_on_release",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-02",
+        "XF-RET-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "estale-locktmp-dentry"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_transient_non_directory_lstat_is_rechecked",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-03",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-transient-non-dir-lstat-rechecked"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_refresh_does_not_list_or_touch_a_local_parent",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-INS-01",
+        "XF-LIV-02"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/fs.rs verified local FS skips parent touch/listdir test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ verified local FS skips parent touch/readdir test"
+        }
+      }
+    },
+    {
+      "python_test": "test_mountinfo_carriage_return_cannot_forge_a_mount",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "proc_and_mountinfo:covers-cr-forged-line-false"
+        },
+        {
+          "kind": "vector",
+          "ref": "proc_and_mountinfo:fstype-cr-forged-mount-id-ignored"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_acquire_waits_out_a_cached_non_directory",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-03",
+        "XF-PUB-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-cached-non-dir-acquire"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_acquire_waits_out_a_refused_publish",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-acquire-waits-out-refused-publish"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_a_wrong_loss_at_the_end_of_a_with_block_can_be_retried",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "with-block-wrong-loss-retryable-by-token"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_release_outlasts_a_leaked_handle",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01",
+        "XF-RET-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-leaked-handle-eio-release"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_waiter_reads_each_record_once_after_a_delay",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-waiter-deferred-single-record-read"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_short_timeout_recovers_a_dead_lock_at_once",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-07",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-short-timeout-reclaims-dead-immediately"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_read_delay_ends_at_the_deadline",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-07",
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-read-delay-ends-at-deadline"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_release_survives_missing_file_errors_between_refusals",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-release-survives-missing-errors-between-refusals"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_phantom_locktmp_is_replaced",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-phantom-locktmp-replaced"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_repeated_try_locks_read_the_record_once",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-INS-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-repeated-try-locks-read-once"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_refused_reclaim_does_not_reopen_the_record",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-07",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-refused-reclaim-does-not-reopen-record"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_failed_acquire_shares_one_limit_for_its_cleanup",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-failed-acquire-cleanup-shares-single-limit"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_linux_smb_release_rechecks_transient_non_directory_lstat",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01",
+        "XF-PUB-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "smb-release-rechecks-transient-non-dir-lstat"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_commit_rename_transient_enoent_revalidates_and_retries",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-01",
+        "XF-PUB-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "commit-rename-transient-enoent-revalidates-and-retries"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_acquire_recovers_from_stale_cached_locktmp",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-02",
+        "XF-PUB-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "acquire-recovers-from-stale-cached-locktmp"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_recovers_from_stale_cached_locktmp",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-02",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-recovers-from-stale-cached-locktmp"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_acquire_recovers_from_stale_cached_lock_path",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-INS-01",
+        "XF-PUB-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "acquire-recovers-from-stale-cached-lock-path"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_is_not_lost_if_the_retire_rename_ran_but_reported_an_error",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-receipt-proves-release-after-error"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_on_a_full_disk_survives_one_wrong_missing_file_answer",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-02",
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "full-disk-release-survives-one-wrong-enoent"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_survives_two_wrong_missing_file_answers",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01",
+        "XF-RET-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-survives-two-wrong-enoent-answers"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_full_disk_release_finds_the_receipt_of_its_own_rename",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01",
+        "XF-RET-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "full-disk-release-finds-own-rename-receipt"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_acquire_never_leaves_its_own_lock_behind_after_a_lost_reply",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-02",
+        "XF-PUB-05"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "acquire-lost-reply-never-leaves-orphan-lock"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_survives_one_wrong_answer_about_the_lock_path",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-RET-01",
+        "XF-INS-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "release-survives-one-wrong-lstat-or-listdir"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_release_can_be_retried_after_the_parent_was_missing",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-RET-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "release-retryable-after-parent-restored"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_staging_failure_honors_the_timeout_and_names_the_cause",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-01",
+        "XF-PUB-07"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "staging-failure-honors-timeout-and-names-cause"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_invalid_lock_message_never_advises_removal",
+      "disposition": "shared",
+      "tier": "tier2_scenario",
+      "spec_ids": [
+        "XF-INS-01",
+        "XF-JSN-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "scenario",
+          "ref": "invalid-lock-message-never-advises-removal"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_recovers_when_an_existing_locktmp_looks_absent",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-LAY-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "existing-locktmp-looks-absent-until-parent-touched"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_live_host_and_machine_id_reflect_post_snapshot_rotation",
+      "disposition": "mapped",
+      "tier": "native_mapped",
+      "spec_ids": [
+        "XF-JSN-05",
+        "XF-JSN-07"
+      ],
+      "conformance_refs": [],
+      "targets": {
+        "rust": {
+          "status": "missing",
+          "planned_area": "rust/src/liveness.rs uncached live host & machine_id rotation test"
+        },
+        "typescript": {
+          "status": "missing",
+          "planned_area": "typescript/tests/ uncached live host & machine_id rotation test"
+        }
+      }
+    },
+    {
+      "python_test": "test_fqkj_enotdir_after_committed_rename_restage_sleep_and_reentrant_prune_guard",
+      "disposition": "shared",
+      "tier": "tier3_fault",
+      "spec_ids": [
+        "XF-PUB-05",
+        "XF-PUB-01",
+        "XF-PRN-01"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "fault",
+          "ref": "enotdir-after-committed-rename-restage-sleep-and-reentrant-prune"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    },
+    {
+      "python_test": "test_ka9m_strict_rfc8259_json_and_u64_start_ticks",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-01",
+        "XF-JSN-03"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-invalid-rfc8259-nan-in-v1.1-unknown-top"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-valid-ticks-2pow53-plus-1"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-valid-ticks-u64-max"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-invalid-ticks-u64-overflow"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-invalid-ticks-float-1.0"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
+    }
+  ]
+}

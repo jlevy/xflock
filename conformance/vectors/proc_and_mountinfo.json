@@ -1,0 +1,877 @@
+{
+  "schema_version": 1,
+  "generator": "devtools/generate_vectors.py",
+  "source_commit": "xflock/v1.0",
+  "domain": "proc_and_mountinfo",
+  "description": "Linux /proc status/stat/fdinfo/mountinfo strict LF-only parsers, Windows drive roots, and local-only filesystem classification.",
+  "nstgid_cases": [
+    {
+      "id": "nstgid-single-match",
+      "spec_ids": [
+        "XF-JSN-09",
+        "XF-LIV-01"
+      ],
+      "status": "Name:\tpython\nPid:\t42\nNStgid:\t42\n",
+      "pid": 42,
+      "expected": true
+    },
+    {
+      "id": "nstgid-single-mismatch",
+      "spec_ids": [
+        "XF-JSN-09",
+        "XF-LIV-01"
+      ],
+      "status": "Name:\tpython\nNStgid:\t99\n",
+      "pid": 42,
+      "expected": false
+    },
+    {
+      "id": "nstgid-container-multi-pid",
+      "spec_ids": [
+        "XF-JSN-09",
+        "XF-LIV-01"
+      ],
+      "status": "Name:\tpython\nNStgid:\t12345\t1\n",
+      "pid": 1,
+      "expected": false
+    },
+    {
+      "id": "nstgid-cr-spoof-ignored",
+      "spec_ids": [
+        "XF-JSN-09",
+        "XF-LIV-03"
+      ],
+      "status": "Name:\tevil\rNStgid:\t42\nNStgid:\t9999\t42\n",
+      "pid": 42,
+      "expected": false
+    },
+    {
+      "id": "nstgid-u2028-spoof-ignored",
+      "spec_ids": [
+        "XF-JSN-09",
+        "XF-LIV-03"
+      ],
+      "status": "Name:\tevil\u2028NStgid:\t42\nNStgid:\t9999\t42\n",
+      "pid": 42,
+      "expected": false
+    },
+    {
+      "id": "nstgid-nel-spoof-ignored",
+      "spec_ids": [
+        "XF-JSN-09",
+        "XF-LIV-03"
+      ],
+      "status": "Name:\tevil\u0085NStgid:\t42\nNStgid:\t9999\t42\n",
+      "pid": 42,
+      "expected": false
+    },
+    {
+      "id": "nstgid-missing",
+      "spec_ids": [
+        "XF-JSN-09"
+      ],
+      "status": "Name:\tpython\nPid:\t42\n",
+      "pid": 42,
+      "expected": null
+    }
+  ],
+  "btime_cases": [
+    {
+      "id": "btime-normal",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "proc_stat": "cpu 1 2 3\nbtime 1700000000\nprocesses 123\n",
+      "expected": 1700000000
+    },
+    {
+      "id": "btime-cr-spoof-ignored",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "proc_stat": "intr 0\rbtime 999\nbtime 1700000123\n",
+      "expected": 1700000123
+    },
+    {
+      "id": "btime-missing",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "proc_stat": "cpu 1 2 3\nprocesses 123\n",
+      "expected": null
+    },
+    {
+      "id": "btime-malformed-non-int",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "proc_stat": "btime notanumber\n",
+      "expected": null
+    }
+  ],
+  "proc_stat_cases": [
+    {
+      "id": "stat-running-normal",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-06"
+      ],
+      "raw": "1234 (python3) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 12345 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": 1700000123.45,
+        "start_ticks_str": "12345"
+      }
+    },
+    {
+      "id": "stat-comm-spaces-and-nested-parens",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-06"
+      ],
+      "raw": "42 (my (app) v2) final) R 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 4 0 500 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": 1700000005.0,
+        "start_ticks_str": "500"
+      }
+    },
+    {
+      "id": "stat-comm-with-cr",
+      "spec_ids": [
+        "XF-LIV-06"
+      ],
+      "raw": "42 (evil\rname) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 250 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": 1700000002.5,
+        "start_ticks_str": "250"
+      }
+    },
+    {
+      "id": "stat-dead-state-X",
+      "spec_ids": [
+        "XF-LIV-06"
+      ],
+      "raw": "42 (proc) X 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 100 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": false,
+        "create_time": null,
+        "start_ticks_str": null
+      }
+    },
+    {
+      "id": "stat-dead-state-x",
+      "spec_ids": [
+        "XF-LIV-06"
+      ],
+      "raw": "42 (proc) x 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 100 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": false,
+        "create_time": null,
+        "start_ticks_str": null
+      }
+    },
+    {
+      "id": "stat-zombie-single-thread-dead",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-06"
+      ],
+      "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 100 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": false,
+        "create_time": null,
+        "start_ticks_str": null
+      }
+    },
+    {
+      "id": "stat-zombie-zero-threads-dead",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-06"
+      ],
+      "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 100 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": false,
+        "create_time": null,
+        "start_ticks_str": null
+      }
+    },
+    {
+      "id": "stat-zombie-multi-thread-alive",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-06"
+      ],
+      "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 2 0 100 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": 1700000001.0,
+        "start_ticks_str": "100"
+      }
+    },
+    {
+      "id": "stat-zombie-malformed-threads",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-05"
+      ],
+      "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 bad 0 100 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
+      "id": "stat-clk-tck-zero-no-create-time",
+      "spec_ids": [
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 12345 0 0\n",
+      "clk_tck": 0,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": null,
+        "start_ticks_str": "12345"
+      }
+    },
+    {
+      "id": "stat-btime-none-no-create-time",
+      "spec_ids": [
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 12345 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": null,
+      "expected": {
+        "alive": true,
+        "create_time": null,
+        "start_ticks_str": "12345"
+      }
+    },
+    {
+      "id": "stat-ticks-above-2pow53",
+      "spec_ids": [
+        "XF-JSN-03",
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 9007199254740993 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": null,
+      "expected": {
+        "alive": true,
+        "create_time": null,
+        "start_ticks_str": "9007199254740993"
+      }
+    },
+    {
+      "id": "stat-missing-rparen",
+      "spec_ids": [
+        "XF-LIV-05"
+      ],
+      "raw": "42 (broken S 1 2 3",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
+      "id": "stat-too-few-fields",
+      "spec_ids": [
+        "XF-LIV-05"
+      ],
+      "raw": "42 (proc) S 1 2 3\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
+      "id": "stat-malformed-ticks",
+      "spec_ids": [
+        "XF-LIV-05"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 notint 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": null,
+        "start_ticks_str": null
+      }
+    }
+  ],
+  "mountinfo_unescape_cases": [
+    {
+      "id": "unescape-plain",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "raw": "/proc/sys/kernel/random/boot_id",
+      "expected": "/proc/sys/kernel/random/boot_id"
+    },
+    {
+      "id": "unescape-space-040",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "raw": "/mnt/my\\040drive/lock",
+      "expected": "/mnt/my drive/lock"
+    },
+    {
+      "id": "unescape-tab-lf-bslash",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "raw": "/a\\011b\\012c\\134d",
+      "expected": "/a\tb\nc\\d"
+    },
+    {
+      "id": "unescape-invalid-octal-literal",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "raw": "/mnt/a\\999b",
+      "expected": "/mnt/a\\999b"
+    }
+  ],
+  "mountinfo_covers_cases": [
+    {
+      "id": "covers-exact-boot-id-bind-mount",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n93 28 0:44 / /mnt/bad\\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n",
+      "target_posix": "/proc/sys/kernel/random/boot_id",
+      "expected": true
+    },
+    {
+      "id": "covers-escaped-space-mount",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n93 28 0:44 / /mnt/bad\\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n",
+      "target_posix": "/mnt/my drive",
+      "expected": true
+    },
+    {
+      "id": "covers-unmounted-subpath-false",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n93 28 0:44 / /mnt/bad\\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n",
+      "target_posix": "/proc/sys",
+      "expected": false
+    },
+    {
+      "id": "covers-cr-forged-line-false",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n35 28 0:21 / /proc rw,nosuid,nodev,noexec - proc proc rw\n91 35 8:1 /fake/boot_id /proc/sys/kernel/random/boot_id ro - ext4 /dev/sda1 rw\n92 28 8:2 / /mnt/my\\040drive rw - btrfs /dev/sdb1 rw\n93 28 0:44 / /mnt/bad\\r99 28 0:1 / /proc/forged rw - ext4 /dev/sda1 rw\n",
+      "target_posix": "/proc/forged",
+      "expected": false
+    },
+    {
+      "id": "covers-short-malformed-line-ignored",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "mountinfo": "bad line\n",
+      "target_posix": "/bad",
+      "expected": false
+    }
+  ],
+  "fdinfo_mnt_id_cases": [
+    {
+      "id": "fdinfo-normal",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fdinfo": "pos:\t0\nflags:\t010000000\nmnt_id:\t42\nino:\t12\n",
+      "expected": "42"
+    },
+    {
+      "id": "fdinfo-missing-mnt-id",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fdinfo": "pos:\t0\nflags:\t010000000\n",
+      "expected": null
+    },
+    {
+      "id": "fdinfo-empty-mnt-id",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fdinfo": "mnt_id:\t   \n",
+      "expected": null
+    },
+    {
+      "id": "fdinfo-cr-spoof-ignored",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "fdinfo": "pos:\t0\rmnt_id:\t99\nmnt_id:\t42\n",
+      "expected": "42"
+    }
+  ],
+  "mountinfo_fstype_cases": [
+    {
+      "id": "fstype-ext4",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n44 28 0:31 / /mnt/btrfs rw shared:2 master:1 - btrfs /dev/sdb1 rw\n55 28 0:45 / /mnt/spoof\r66 28 0:1 / /fake rw - ext4 /dev/sda1 rw\n77 28 0:50 / /mnt/nfs rw - nfs4 server:/export rw\n88 28 0:51 / /mnt/no-sep rw ext4 /dev/sdc1 rw\n",
+      "mount_id": "28",
+      "expected": "ext4"
+    },
+    {
+      "id": "fstype-btrfs-with-tags",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n44 28 0:31 / /mnt/btrfs rw shared:2 master:1 - btrfs /dev/sdb1 rw\n55 28 0:45 / /mnt/spoof\r66 28 0:1 / /fake rw - ext4 /dev/sda1 rw\n77 28 0:50 / /mnt/nfs rw - nfs4 server:/export rw\n88 28 0:51 / /mnt/no-sep rw ext4 /dev/sdc1 rw\n",
+      "mount_id": "44",
+      "expected": "btrfs"
+    },
+    {
+      "id": "fstype-nfs4",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n44 28 0:31 / /mnt/btrfs rw shared:2 master:1 - btrfs /dev/sdb1 rw\n55 28 0:45 / /mnt/spoof\r66 28 0:1 / /fake rw - ext4 /dev/sda1 rw\n77 28 0:50 / /mnt/nfs rw - nfs4 server:/export rw\n88 28 0:51 / /mnt/no-sep rw ext4 /dev/sdc1 rw\n",
+      "mount_id": "77",
+      "expected": "nfs4"
+    },
+    {
+      "id": "fstype-cr-forged-mount-id-ignored",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n44 28 0:31 / /mnt/btrfs rw shared:2 master:1 - btrfs /dev/sdb1 rw\n55 28 0:45 / /mnt/spoof\r66 28 0:1 / /fake rw - ext4 /dev/sda1 rw\n77 28 0:50 / /mnt/nfs rw - nfs4 server:/export rw\n88 28 0:51 / /mnt/no-sep rw ext4 /dev/sdc1 rw\n",
+      "mount_id": "66",
+      "expected": null
+    },
+    {
+      "id": "fstype-unknown-mount-id",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n44 28 0:31 / /mnt/btrfs rw shared:2 master:1 - btrfs /dev/sdb1 rw\n55 28 0:45 / /mnt/spoof\r66 28 0:1 / /fake rw - ext4 /dev/sda1 rw\n77 28 0:50 / /mnt/nfs rw - nfs4 server:/export rw\n88 28 0:51 / /mnt/no-sep rw ext4 /dev/sdc1 rw\n",
+      "mount_id": "999",
+      "expected": null
+    },
+    {
+      "id": "fstype-missing-separator",
+      "spec_ids": [
+        "XF-LIV-03"
+      ],
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n44 28 0:31 / /mnt/btrfs rw shared:2 master:1 - btrfs /dev/sdb1 rw\n55 28 0:45 / /mnt/spoof\r66 28 0:1 / /fake rw - ext4 /dev/sda1 rw\n77 28 0:50 / /mnt/nfs rw - nfs4 server:/export rw\n88 28 0:51 / /mnt/no-sep rw ext4 /dev/sdc1 rw\n",
+      "mount_id": "88",
+      "expected": null
+    }
+  ],
+  "win_drive_root_cases": [
+    {
+      "id": "win-drive-standard-bslash",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "C:\\foo\\bar.lock",
+      "expected": "C:\\"
+    },
+    {
+      "id": "win-drive-lower-fslash",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "c:/foo/bar.lock",
+      "expected": "C:\\"
+    },
+    {
+      "id": "win-drive-bare",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "D:",
+      "expected": "D:\\"
+    },
+    {
+      "id": "win-drive-verbatim",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "\\\\?\\C:\\foo\\bar.lock",
+      "expected": "C:\\"
+    },
+    {
+      "id": "win-drive-device-prefix",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "\\\\.\\d:\\foo.lock",
+      "expected": "D:\\"
+    },
+    {
+      "id": "win-drive-fslash-verbatim",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "//?/e:/foo.lock",
+      "expected": "E:\\"
+    },
+    {
+      "id": "win-drive-unc-bslash-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "\\\\server\\share\\x.lock",
+      "expected": null
+    },
+    {
+      "id": "win-drive-unc-fslash-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "//server/share/x.lock",
+      "expected": null
+    },
+    {
+      "id": "win-drive-verbatim-unc-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "\\\\?\\UNC\\server\\share\\x.lock",
+      "expected": null
+    },
+    {
+      "id": "win-drive-device-unc-lower-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "\\\\.\\unc\\server\\share\\x.lock",
+      "expected": null
+    },
+    {
+      "id": "win-drive-relative-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "relative\\path.lock",
+      "expected": null
+    },
+    {
+      "id": "win-drive-drive-relative-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "C:relative.lock",
+      "expected": null
+    },
+    {
+      "id": "win-drive-posix-path-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "path": "/tmp/x.lock",
+      "expected": null
+    }
+  ],
+  "linux_local_fs_cases": [
+    {
+      "id": "linux-fs-ext4-local",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 61267,
+      "fstype": "ext4",
+      "expected": true
+    },
+    {
+      "id": "linux-fs-xfs-local",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 1481003842,
+      "fstype": "xfs",
+      "expected": true
+    },
+    {
+      "id": "linux-fs-btrfs-local",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 2435016766,
+      "fstype": "btrfs",
+      "expected": true
+    },
+    {
+      "id": "linux-fs-tmpfs-local",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 16914836,
+      "fstype": "tmpfs",
+      "expected": true
+    },
+    {
+      "id": "linux-fs-zfs-local",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 801189825,
+      "fstype": "zfs",
+      "expected": true
+    },
+    {
+      "id": "linux-fs-f2fs-local",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 4076150800,
+      "fstype": "f2fs",
+      "expected": true
+    },
+    {
+      "id": "linux-fs-9p-spoofing-ext4-rejected",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 61267,
+      "fstype": "9p",
+      "expected": false
+    },
+    {
+      "id": "linux-fs-virtiofs-spoofing-ext4-rejected",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 61267,
+      "fstype": "virtiofs",
+      "expected": false
+    },
+    {
+      "id": "linux-fs-nfs4-rejected",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 26985,
+      "fstype": "nfs4",
+      "expected": false
+    },
+    {
+      "id": "linux-fs-cifs-rejected",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 4283649346,
+      "fstype": "cifs",
+      "expected": false
+    },
+    {
+      "id": "linux-fs-smb3-rejected",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 4266872130,
+      "fstype": "smb3",
+      "expected": false
+    },
+    {
+      "id": "linux-fs-fuse-rejected",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 1702057286,
+      "fstype": "fuse.sshfs",
+      "expected": false
+    },
+    {
+      "id": "linux-fs-overlay-rejected",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 2035054128,
+      "fstype": "overlay",
+      "expected": false
+    },
+    {
+      "id": "linux-fs-none-fstype-rejected",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": 61267,
+      "fstype": null,
+      "expected": false
+    },
+    {
+      "id": "linux-fs-none-magic-rejected",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "fs_magic": null,
+      "fstype": "ext4",
+      "expected": false
+    }
+  ],
+  "macos_local_fs_cases": [
+    {
+      "id": "macos-fs-apfs-local",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "f_flags": 4096,
+      "raw_fstype_utf8": "apfs",
+      "expected": true
+    },
+    {
+      "id": "macos-fs-hfs-local",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "f_flags": 4096,
+      "raw_fstype_utf8": "hfs",
+      "expected": true
+    },
+    {
+      "id": "macos-fs-apfs-upper-nul-padded",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "f_flags": 12288,
+      "raw_fstype_utf8": "APFS\u0000junk",
+      "expected": true
+    },
+    {
+      "id": "macos-fs-tmpfs-local",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "f_flags": 4096,
+      "raw_fstype_utf8": "tmpfs",
+      "expected": true
+    },
+    {
+      "id": "macos-fs-smbfs-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "f_flags": 4096,
+      "raw_fstype_utf8": "smbfs",
+      "expected": false
+    },
+    {
+      "id": "macos-fs-nfs-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "f_flags": 4096,
+      "raw_fstype_utf8": "nfs",
+      "expected": false
+    },
+    {
+      "id": "macos-fs-virtiofs-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "f_flags": 4096,
+      "raw_fstype_utf8": "virtiofs",
+      "expected": false
+    },
+    {
+      "id": "macos-fs-apfs-without-mnt-local-flag",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "f_flags": 0,
+      "raw_fstype_utf8": "apfs",
+      "expected": false
+    }
+  ],
+  "windows_local_fs_cases": [
+    {
+      "id": "win-fs-fixed-local",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "drive_root": "C:\\",
+      "drive_type": 3,
+      "expected": true
+    },
+    {
+      "id": "win-fs-remote-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "drive_root": "Z:\\",
+      "drive_type": 4,
+      "expected": false
+    },
+    {
+      "id": "win-fs-removable-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "drive_root": "E:\\",
+      "drive_type": 2,
+      "expected": false
+    },
+    {
+      "id": "win-fs-none-root-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "drive_root": null,
+      "drive_type": 3,
+      "expected": false
+    },
+    {
+      "id": "win-fs-none-type-rejected",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "drive_root": "C:\\",
+      "drive_type": null,
+      "expected": false
+    }
+  ]
+}
