@@ -129,12 +129,14 @@ struct ForkSlot<T> {
 /// calls that bypass `pthread_atfork`) never deadlock on a mutex held by another parent thread.
 pub(crate) struct ForkSafe<T> {
     slot: AtomicPtr<ForkSlot<T>>,
+    _marker: std::marker::PhantomData<T>,
 }
 
-impl<T: Default> ForkSafe<T> {
+impl<T: Default + Send + Sync> ForkSafe<T> {
     pub(crate) const fn new() -> Self {
         Self {
             slot: AtomicPtr::new(std::ptr::null_mut()),
+            _marker: std::marker::PhantomData,
         }
     }
 
@@ -234,7 +236,7 @@ pub(crate) fn local_host() -> String {
         )]
         // SAFETY: On success `uname(2)` populates `uts.nodename` with a NUL-terminated string.
         let cstr = unsafe { std::ffi::CStr::from_ptr(uts.nodename.as_ptr()) };
-        cstr.to_string_lossy().into_owned()
+        cstr.to_str().unwrap_or("").to_owned()
     }
     #[cfg(windows)]
     {
@@ -275,7 +277,7 @@ pub(crate) fn local_host() -> String {
             return String::new();
         }
         buf.truncate(size as usize);
-        String::from_utf16_lossy(&buf)
+        String::from_utf16(&buf).unwrap_or_default()
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -535,8 +537,9 @@ pub(crate) fn local_boot_id() -> Option<String> {
                 )
             };
             if rc2 == 0 {
-                let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-                let val = String::from_utf8_lossy(&buf[..end]).trim().to_owned();
+                let slice = &buf[..sz.min(buf.len())];
+                let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+                let val = String::from_utf8_lossy(&slice[..end]).trim().to_owned();
                 if !val.is_empty() {
                     return Some(val);
                 }
@@ -568,7 +571,7 @@ pub(crate) fn local_boot_id() -> Option<String> {
             clippy::cast_possible_truncation,
             reason = "Boot Unix seconds fit cleanly in i64"
         )]
-        let boot_sec = (now - uptime_s) as i64;
+        let boot_sec = (now - uptime_s).floor() as i64;
         Some(format!("{}{boot_sec}", protocol::BOOT_PREFIX))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -747,6 +750,14 @@ pub(crate) fn platform_pid_info(
         let expected_sz = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
         #[expect(
             unsafe_code,
+            reason = "Clearing thread-local errno before macOS proc_pidinfo"
+        )]
+        // SAFETY: `libc::__error()` returns a valid pointer to this thread's `errno`.
+        unsafe {
+            *libc::__error() = 0;
+        }
+        #[expect(
+            unsafe_code,
             reason = "Querying macOS process state and start time via proc_pidinfo"
         )]
         // SAFETY: `info` is valid mutable memory of size `expected_sz`.
@@ -763,16 +774,27 @@ pub(crate) fn platform_pid_info(
             if info.pbi_status == MACOS_SZOMB {
                 return Some((false, None, None));
             }
-            #[expect(clippy::cast_precision_loss, reason = "Unix timestamps fit in f64")]
-            let ct = (info.pbi_start_tvsec as f64) + (info.pbi_start_tvusec as f64) / 1_000_000.0;
-            return Some((true, Some(ct), None));
+            let ct = if info.pbi_start_tvsec > 0 && info.pbi_start_tvusec < 1_000_000 {
+                #[expect(clippy::cast_precision_loss, reason = "Unix timestamps fit in f64")]
+                {
+                    Some(
+                        (info.pbi_start_tvsec as f64)
+                            + (info.pbi_start_tvusec as f64) / 1_000_000.0,
+                    )
+                }
+            } else {
+                None
+            };
+            return Some((true, ct, None));
         }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::ESRCH) {
-            return Some((false, None, None));
-        }
-        if err.raw_os_error() == Some(libc::EPERM) {
-            return Some((true, None, None));
+        if ret <= 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ESRCH) {
+                return Some((false, None, None));
+            }
+            if err.raw_os_error() == Some(libc::EPERM) {
+                return Some((true, None, None));
+            }
         }
         None
     }
@@ -1214,5 +1236,101 @@ mod tests {
             );
             assert_eq!(decision.action, LivenessAction::Unknown);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[expect(
+        unsafe_code,
+        reason = "Deterministic POSIX pipe/fork test proving ForkSafe resets held parent mutexes"
+    )]
+    fn fork_safe_resets_mutex_held_by_another_thread_across_fork() {
+        const WORKER_ENV: &str = "XFLOCK_FORK_SAFE_HELD_MUTEX_WORKER";
+        static TEST_LOCK: ForkSafe<std::sync::Mutex<u32>> = ForkSafe::new();
+
+        if std::env::var_os(WORKER_ENV).is_none() {
+            let exe = std::env::current_exe().expect("current_exe");
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "liveness::tests::fork_safe_resets_mutex_held_by_another_thread_across_fork",
+                    "--test-threads=1",
+                ])
+                .env(WORKER_ENV, "1")
+                .status()
+                .expect("spawn isolated fork-safe worker");
+            assert!(status.success(), "isolated fork-safe worker failed");
+            return;
+        }
+
+        let mut ready_fds = [0 as libc::c_int; 2];
+        let mut resume_fds = [0 as libc::c_int; 2];
+        // SAFETY: Valid 2-element fd arrays for POSIX pipe(2).
+        assert_eq!(unsafe { libc::pipe(ready_fds.as_mut_ptr()) }, 0);
+        // SAFETY: Valid 2-element fd arrays for POSIX pipe(2).
+        assert_eq!(unsafe { libc::pipe(resume_fds.as_mut_ptr()) }, 0);
+
+        let ready_wr = ready_fds[1];
+        let resume_rd = resume_fds[0];
+        let holder = std::thread::spawn(move || {
+            let _guard = TEST_LOCK.get().lock().expect("lock parent ForkSafe");
+            let mut b: u8 = b'R';
+            // SAFETY: Valid pipe write fd and 1-byte buffer.
+            let _ = unsafe { libc::write(ready_wr, (&raw const b).cast(), 1) };
+            // Block inside the kernel read(2) syscall while holding `TEST_LOCK` (not holding
+            // libc's allocator lock) until parent finishes fork + waitpid.
+            // SAFETY: Valid pipe read fd and 1-byte buffer.
+            let _ = unsafe { libc::read(resume_rd, (&raw mut b).cast(), 1) };
+        });
+
+        let mut sig: u8 = 0;
+        // SAFETY: Valid pipe read fd and 1-byte buffer.
+        assert_eq!(
+            unsafe { libc::read(ready_fds[0], (&raw mut sig).cast(), 1) },
+            1
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+
+        // SAFETY: Holder thread is parked in libc::read(2) holding only `TEST_LOCK`.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork(2) failed");
+        if pid == 0 {
+            // Child MUST observe a fresh unlocked slot from ForkSafe instead of deadlocking on
+            // the parent thread's held mutex.
+            let mut g = TEST_LOCK.get().lock().expect("child ForkSafe lock");
+            *g = 7;
+            // SAFETY: Immediate _exit(2) in forked child.
+            unsafe { libc::_exit(0) };
+        }
+
+        // Wait with a bounded timeout so a regression fails cleanly instead of hanging CI.
+        let mut status: libc::c_int = 0;
+        let mut exited = false;
+        for _ in 0..200 {
+            // SAFETY: Valid child PID returned by fork(2).
+            let rc = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
+            if rc == pid {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        if !exited {
+            // SAFETY: Kill hung child on test failure.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, &raw mut status, 0);
+            }
+        }
+        let go: u8 = b'G';
+        // SAFETY: Valid pipe write fd.
+        let _ = unsafe { libc::write(resume_fds[1], (&raw const go).cast(), 1) };
+        holder.join().expect("join holder thread");
+        for fd in [ready_fds[0], ready_fds[1], resume_fds[0], resume_fds[1]] {
+            // SAFETY: Closing pipe fds created above.
+            let _ = unsafe { libc::close(fd) };
+        }
+        assert!(exited, "forked child deadlocked on held ForkSafe mutex");
+        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
     }
 }

@@ -50,6 +50,7 @@ FORBIDDEN_CRATE_TOP_ENTRIES: frozenset[str] = frozenset(
 
 REQUIRED_CRATE_RELPATHS: tuple[str, ...] = (
     "Cargo.toml",
+    "LICENSE",
     "README.md",
     "src/lib.rs",
     "src/protocol.rs",

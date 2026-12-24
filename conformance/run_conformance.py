@@ -493,7 +493,12 @@ def build_packaged_rust_driver(repo_root: Path = REPO_ROOT) -> Generator[DriverS
             raw=str(driver_bin),
         )
         meta = run_driver_json(spec, ["meta"])[1]
-        artifact = Path(str(meta["artifact"])).resolve()
+        raw_artifact = str(meta["artifact"])
+        if raw_artifact.startswith("\\\\?\\UNC\\"):
+            raw_artifact = "\\\\" + raw_artifact[len("\\\\?\\UNC\\") :]
+        elif raw_artifact.startswith("\\\\?\\"):
+            raw_artifact = raw_artifact[len("\\\\?\\") :]
+        artifact = Path(raw_artifact).resolve()
         if not artifact.is_relative_to(tmp_dir):
             raise RuntimeError(
                 f"packaged rust driver resolved artifact outside isolated unpack: {artifact}"

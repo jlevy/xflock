@@ -181,12 +181,64 @@ pub(crate) fn is_nofollow_or_nonreg_errno(err: &io::Error) -> bool {
     }
 }
 
+#[cfg(all(test, not(unix)))]
+#[derive(Debug)]
+pub(crate) struct SyntheticEio;
+
+#[cfg(all(test, not(unix)))]
+impl std::fmt::Display for SyntheticEio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EIO")
+    }
+}
+
+#[cfg(all(test, not(unix)))]
+impl std::error::Error for SyntheticEio {}
+
+#[cfg(all(test, not(unix)))]
+#[derive(Debug)]
+pub(crate) struct SyntheticEstale;
+
+#[cfg(all(test, not(unix)))]
+impl std::fmt::Display for SyntheticEstale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ESTALE")
+    }
+}
+
+#[cfg(all(test, not(unix)))]
+impl std::error::Error for SyntheticEstale {}
+
+#[cfg(all(test, not(unix)))]
+#[derive(Debug)]
+pub(crate) struct SyntheticPosixEinval;
+
+#[cfg(all(test, not(unix)))]
+impl std::fmt::Display for SyntheticPosixEinval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EINVAL")
+    }
+}
+
+#[cfg(all(test, not(unix)))]
+impl std::error::Error for SyntheticPosixEinval {}
+
+#[cfg(all(test, not(unix)))]
+fn has_synthetic_error<E: std::error::Error + 'static>(err: &io::Error) -> bool {
+    err.get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<E>)
+}
+
 pub(crate) fn is_estale_error(err: &io::Error) -> bool {
     #[cfg(unix)]
     {
         err.raw_os_error() == Some(libc::ESTALE)
     }
-    #[cfg(not(unix))]
+    #[cfg(all(test, not(unix)))]
+    {
+        has_synthetic_error::<SyntheticEstale>(err)
+    }
+    #[cfg(not(any(unix, test)))]
     {
         let _ = err;
         false
@@ -222,7 +274,11 @@ pub(crate) fn is_eio_error(err: &io::Error) -> bool {
     {
         err.raw_os_error() == Some(libc::EIO)
     }
-    #[cfg(not(unix))]
+    #[cfg(all(test, not(unix)))]
+    {
+        has_synthetic_error::<SyntheticEio>(err)
+    }
+    #[cfg(not(any(unix, test)))]
     {
         let _ = err;
         false
@@ -317,10 +373,18 @@ pub(crate) fn is_fsync_unsupported_errno(err: &io::Error) -> bool {
     }
     #[cfg(windows)]
     {
-        matches!(
+        let win_match = matches!(
             err.raw_os_error(),
             Some(WIN_ERROR_INVALID_FUNCTION | WIN_ERROR_NOT_SUPPORTED)
-        )
+        );
+        #[cfg(test)]
+        {
+            win_match || has_synthetic_error::<SyntheticPosixEinval>(err)
+        }
+        #[cfg(not(test))]
+        {
+            win_match
+        }
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -348,10 +412,10 @@ pub(crate) fn is_linux_smb_silly_rename(fs: &dyn FsOps, name: &str, path: &Path)
 /// `.<name>.locktmp/stage-<token>/owner-<token>.json` paths never hit legacy `MAX_PATH` (260).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn normalize_win_verbatim_str(raw: &str) -> String {
-    if raw.starts_with("\\\\?\\") || raw.starts_with("\\\\.\\") {
-        return raw.to_owned();
-    }
     let normalized = raw.replace('/', "\\");
+    if normalized.starts_with("\\\\?\\") || normalized.starts_with("\\\\.\\") {
+        return normalized;
+    }
     if let Some(unc_rest) = normalized.strip_prefix("\\\\") {
         return format!("\\\\?\\UNC\\{unc_rest}");
     }
@@ -750,8 +814,8 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(mtime_s, |d| d.as_secs_f64());
     StatInfo {
-        is_dir: ft.is_dir() && !is_reparse,
-        is_file: ft.is_file() && !is_reparse,
+        is_dir: ft.is_dir(),
+        is_file: ft.is_file(),
         is_symlink_or_reparse: is_reparse,
         dev: 0,
         ino: 0,
@@ -1686,7 +1750,14 @@ impl FsOps for RealFs {
     }
 
     fn realpath(&self, path: &Path) -> PathBuf {
-        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        #[cfg(windows)]
+        {
+            std::fs::canonicalize(to_win_verbatim_path(path)).unwrap_or_else(|_| path.to_path_buf())
+        }
+        #[cfg(not(windows))]
+        {
+            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        }
     }
 
     fn fill_random_bytes(&self, buf: &mut [u8]) -> io::Result<()> {
@@ -1723,7 +1794,10 @@ impl FsOps for RealFs {
                     }
                     return Err(err);
                 }
-                #[expect(clippy::cast_sign_loss, reason = "n >= 0 verified above")]
+                if n == 0 {
+                    return Err(io::Error::other("getrandom(2) returned 0 bytes"));
+                }
+                #[expect(clippy::cast_sign_loss, reason = "n > 0 verified above")]
                 {
                     offset += n as usize;
                 }
@@ -1790,6 +1864,10 @@ mod tests {
         assert_eq!(
             normalize_win_verbatim_str(r"\\?\C:\already\verbatim.lock"),
             r"\\?\C:\already\verbatim.lock"
+        );
+        assert_eq!(
+            normalize_win_verbatim_str(r"\\?\C:/already/forward.lock"),
+            r"\\?\C:\already\forward.lock"
         );
         assert_eq!(
             normalize_win_verbatim_str("relative/app.lock"),

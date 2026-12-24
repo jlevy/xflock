@@ -1,7 +1,8 @@
 # `xflock` (Rust)
 
 Cross-platform, `flock`-free advisory directory mutex implementing the
-[`xflock/v1.0`](../docs/xflock-spec.md) wire specification. Safe across local disks,
+[`xflock/v1.0`](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md) wire
+specification. Safe across local disks,
 VM and container volumes, SMB, FAT/exFAT, and default-option NFSv3/v4, and
 wire-interoperable with the Python and TypeScript implementations.
 
@@ -54,7 +55,7 @@ Top-level `xflock` exports:
 - `LockHolderState` (`Running`, `Contended`, `Unknown`, `Dead`, `Invalid`)
 - `LockError` (`Timeout`, `Lost`, `InvalidInput`, `ParentNotFound`, `NotADirectory`,
   `WrongProcess`, `ForeignEntriesLeftover`, `Io`)
-- `WithLockError<E>` (`Body { source, lock_error }`, `Lock(LockError)`)
+- `WithLockError<E>` (`Body { error, release_error, lock_lost }`, `Lock(LockError)`)
 
 ## Architecture and References
 
@@ -75,10 +76,14 @@ implementation:
 
 See also:
 
-- **Normative wire specification:** [docs/xflock-spec.md](../docs/xflock-spec.md)
-- **Design rationale and boundaries:** [docs/xflock-reference.md](../docs/xflock-reference.md)
-- **Implementation notes:** [docs/xflock-notes.md](../docs/xflock-notes.md)
-- **OS syscall policy matrix:** [conformance/fs-policy-matrix.md](../conformance/fs-policy-matrix.md)
+- **Normative wire specification:**
+  [docs/xflock-spec.md](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md)
+- **Design rationale and boundaries:**
+  [docs/xflock-reference.md](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md)
+- **Implementation notes:**
+  [docs/xflock-notes.md](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md)
+- **OS syscall policy matrix:**
+  [conformance/fs-policy-matrix.md](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md)
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

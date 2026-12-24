@@ -271,10 +271,18 @@ fn cmd_meta() -> ExitCode {
     let artifact = env::current_exe()
         .and_then(fs::canonicalize)
         .unwrap_or_else(|_| env::current_exe().unwrap_or_else(|_| PathBuf::from("unknown")));
+    let raw_artifact = artifact.to_string_lossy();
+    let artifact_str = if let Some(unc) = raw_artifact.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw_artifact.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        raw_artifact.into_owned()
+    };
     emit(&json!({
         "surface": "rust",
         "version": env!("CARGO_PKG_VERSION"),
-        "artifact": artifact.to_string_lossy(),
+        "artifact": artifact_str,
         "pid": process::id(),
         "capabilities": {
             "fork": cfg!(unix),
@@ -420,7 +428,7 @@ fn cmd_acquire(args: &[String]) -> ExitCode {
             if parsed.release_after {
                 match lease.try_release() {
                     Ok(released) => {
-                        let _ = lease.release(); // already released if true
+                        std::mem::forget(lease);
                         emit(&json!({ "ok": true, "token": tok, "released": released }));
                         ExitCode::SUCCESS
                     }

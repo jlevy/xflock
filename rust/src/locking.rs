@@ -2803,24 +2803,19 @@ fn append_note_to_error(err: &mut LockError, note: &str) {
 
 fn rollback_failed_acquire(
     state: &AcquireState,
-    err: Option<&mut LockError>,
+    mut err: Option<&mut LockError>,
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
 ) {
     let give_up_at = clock.monotonic_s() + SMB_LEAKED_HANDLE_WAIT_S;
     if state.rename_attempted && state.stage_stat.is_some() {
         let (released, note) = rollback_token(&state.path, &state.token, give_up_at, fs, clock);
-        if let (Some(n), Some(e)) = (note, err) {
+        if let (Some(n), Some(e)) = (note, err.as_deref_mut()) {
             append_note_to_error(e, &n);
-            return;
         }
         if released {
             return;
         }
-        if let Some(tok) = find_unsettled_token(state, fs, clock) {
-            let _ = rollback_token(&state.path, &tok, give_up_at, fs, clock);
-        }
-        return;
     }
     if let Some(tok) = find_unsettled_token(state, fs, clock) {
         let (_released, note) = rollback_token(&state.path, &tok, give_up_at, fs, clock);
@@ -2849,8 +2844,9 @@ fn inspect_as_waiter(
         });
     }
 
-    let own_token = state.token.clone();
-    let unsettled = state.unsettled_tokens.clone();
+    let path = &state.path;
+    let own_token = state.token.as_str();
+    let unsettled = state.unsettled_tokens.as_slice();
     let timeout = state.timeout;
     let deadline = state.deadline;
     let smb_holder = &mut state.smb_holder;
@@ -2868,13 +2864,13 @@ fn inspect_as_waiter(
         now < (*smb_seen + SMB_READ_DELAY_S).min(deadline)
     };
 
-    inspect_lock_path(&state.path, false, None, Some(&mut defer_fn), fs, clock).unwrap_or_else(
-        |e| LockInspection {
+    inspect_lock_path(path, false, None, Some(&mut defer_fn), fs, clock).unwrap_or_else(|e| {
+        LockInspection {
             kind: InspectionKind::IoError,
             detail: e.to_string(),
             ..LockInspection::absent()
-        },
-    )
+        }
+    })
 }
 
 fn is_own_committed_inspection(

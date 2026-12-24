@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -190,11 +190,31 @@ fn test_threaded_and_multiprocess_mutual_exclusion_counter_oracle() {
     assert!(!lock_path.exists());
 }
 
-static CHDIR_MUTEX: Mutex<()> = Mutex::new(());
+/// Re-exec the current test binary as an isolated single-threaded process (`--test-threads=1`)
+/// before mutating process-global state (`chdir`) or calling POSIX `fork(2)`.
+/// Returns `true` when the parent has already executed and verified the isolated child.
+fn run_in_isolated_process(test_name: &str, env_var: &str) -> bool {
+    if std::env::var_os(env_var).is_some() {
+        return false;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let status = std::process::Command::new(exe)
+        .args(["--exact", test_name, "--test-threads=1"])
+        .env(env_var, "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "isolated test {test_name} failed");
+    true
+}
 
 #[test]
 fn test_relative_lock_path_anchored_across_chdir() {
-    let _guard = CHDIR_MUTEX.lock().unwrap();
+    if run_in_isolated_process(
+        "test_relative_lock_path_anchored_across_chdir",
+        "XFLOCK_ISOLATED_CHDIR_TEST",
+    ) {
+        return;
+    }
     let orig_cwd = std::env::current_dir().unwrap();
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
@@ -223,6 +243,12 @@ fn test_relative_lock_path_anchored_across_chdir() {
 )]
 #[test]
 fn test_forked_child_never_releases_parents_lock() {
+    if run_in_isolated_process(
+        "test_forked_child_never_releases_parents_lock",
+        "XFLOCK_ISOLATED_FORK_PARENT_TEST",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("fork_parent.lock");
     let opts = LockOptions::new()
@@ -230,7 +256,7 @@ fn test_forked_child_never_releases_parents_lock() {
         .fsync(false);
     let lease = acquire_xflock(&lock, &opts).unwrap();
 
-    // SAFETY: Single-threaded test calling POSIX fork(2); child only runs xflock checks and _exit(2).
+    // SAFETY: Isolated `--test-threads=1` test process; child runs xflock checks and `_exit(2)`.
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0, "fork failed");
     if pid == 0 {
@@ -261,21 +287,30 @@ fn test_forked_child_never_releases_parents_lock() {
 )]
 #[test]
 fn test_child_forked_during_another_threads_release_can_release() {
+    // End-to-end public-API post-fork acquire/release on the same warmed lock path in an isolated
+    // single-threaded process (the deterministic held-mutex across-fork proof lives in
+    // `liveness::tests::fork_safe_resets_mutex_held_by_another_thread_across_fork`).
+    if run_in_isolated_process(
+        "test_child_forked_during_another_threads_release_can_release",
+        "XFLOCK_ISOLATED_FORK_RELEASE_TEST",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
-    let child_lock = dir.path().join("fork_child_own.lock");
+    let shared_lock = dir.path().join("fork_shared.lock");
     let opts = LockOptions::new()
         .timeout(Duration::from_secs(2))
         .fsync(false);
 
-    // Warm process-local tables in parent before fork.
-    let warmup = acquire_xflock(dir.path().join("warmup.lock"), &opts).unwrap();
+    // Warm process-local release serialization tables for `shared_lock` in parent before fork.
+    let warmup = acquire_xflock(&shared_lock, &opts).unwrap();
     assert!(warmup.release().unwrap());
 
-    // SAFETY: Calling POSIX fork(2) in test process; child acquires/releases its own lock and _exit(2)s.
+    // SAFETY: Isolated `--test-threads=1` test process calling POSIX fork(2).
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0, "fork failed");
     if pid == 0 {
-        let ok = acquire_xflock(&child_lock, &opts)
+        let ok = acquire_xflock(&shared_lock, &opts)
             .and_then(xflock::XfLock::release)
             .unwrap_or(false);
         // SAFETY: Exiting forked child immediately.
@@ -286,7 +321,7 @@ fn test_child_forked_during_another_threads_release_can_release() {
     // SAFETY: Waiting on valid child PID.
     assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
     assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
-    assert!(!child_lock.exists());
+    assert!(!shared_lock.exists());
 }
 
 #[cfg(unix)]
@@ -296,13 +331,19 @@ fn test_child_forked_during_another_threads_release_can_release() {
 )]
 #[test]
 fn test_serialize_in_process_release_resets_after_native_c_fork() {
+    if run_in_isolated_process(
+        "test_serialize_in_process_release_resets_after_native_c_fork",
+        "XFLOCK_ISOLATED_CFORK_TEST",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("cfork.lock");
     let opts = LockOptions::new()
         .timeout(Duration::from_secs(2))
         .fsync(false);
 
-    // SAFETY: Calling libc::fork() directly; child acquires and releases via operator release_xflock.
+    // SAFETY: Isolated `--test-threads=1` process calling libc::fork() directly.
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0, "fork failed");
     if pid == 0 {
@@ -323,28 +364,109 @@ fn test_serialize_in_process_release_resets_after_native_c_fork() {
 }
 
 #[cfg(target_os = "linux")]
+#[expect(
+    unsafe_code,
+    reason = "Real Linux CLONE_NEWPID nested PID-1 collision test via libc::unshare and libc::fork"
+)]
 #[test]
 fn test_fork_real_nested_pidns_pid1_collision() {
-    // When running on Linux with unprivileged user+pid namespaces available, verify via `unshare`.
-    let output = std::process::Command::new("unshare")
-        .args(["--user", "--map-root-user", "--pid", "--fork", "true"])
-        .output();
-    if !matches!(output, Ok(ref out) if out.status.success()) {
-        // Unprivileged namespaces disabled on this runner; fork-generation collision is
-        // deterministically covered by `native_fork_pid_collision_never_releases_parents_lock`.
+    const INNER_ENV: &str = "XFLOCK_PIDNS_COLLISION_LOCK";
+    if let Ok(lock_str) = std::env::var(INNER_ENV) {
+        // Inside the outer PID namespace we are single-threaded (`--test-threads=1`) and PID 1.
+        assert_eq!(
+            std::process::id(),
+            1,
+            "outer namespace worker must be PID 1"
+        );
+        let lock = std::path::PathBuf::from(lock_str);
+        let opts = LockOptions::new()
+            .timeout(Duration::ZERO)
+            .reclaim_dead(false)
+            .fsync(false);
+        let lease = acquire_xflock(&lock, &opts).unwrap();
+
+        // SAFETY: Single-threaded process creating a nested child PID namespace.
+        if unsafe { libc::unshare(libc::CLONE_NEWPID) } != 0 {
+            let _ = lease.release();
+            // Exit 77 signals nested CLONE_NEWPID is not permitted on this kernel.
+            // SAFETY: Immediate child exit.
+            unsafe { libc::_exit(77) };
+        }
+        // SAFETY: Single-threaded process forking into the new nested PID namespace (child PID == 1).
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "nested fork failed");
+        if pid == 0 {
+            let code = if std::process::id() == 1 {
+                let res = match lease.try_release() {
+                    Err(LockError::WrongProcess { .. }) => 0,
+                    _ => 5,
+                };
+                drop(lease);
+                res
+            } else {
+                4
+            };
+            // SAFETY: Immediate _exit(2) in nested PID-1 child.
+            unsafe { libc::_exit(code) };
+        }
+
+        let mut status: libc::c_int = 0;
+        // SAFETY: Waiting on valid nested child PID.
+        assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
+        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+        // Parent PID 1's owner record must still be intact and releasable by parent.
+        assert!(lock.join(format!("owner-{}.json", lease.token())).is_file());
+        assert!(lease.release().unwrap());
+        assert!(!lock.exists());
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
-    let lock = dir.path().join("pidns.lock");
-    let opts = LockOptions::new()
-        .timeout(Duration::from_secs(2))
-        .fsync(false);
-    let lease = acquire_xflock(&lock, &opts).unwrap();
+
+    let require_ns = std::env::var("XFLOCK_REQUIRE_NAMESPACE_TESTS").is_ok_and(|v| v == "1");
+    let mut base_args: Vec<&str> = vec!["--pid", "--fork"];
+    // SAFETY: `libc::geteuid()` has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        base_args.insert(0, "--map-root-user");
+    }
+
     let probe = std::process::Command::new("unshare")
-        .args(["--user", "--map-root-user", "--pid", "--fork", "test", "-d"])
-        .arg(&lock)
-        .status()
+        .args(&base_args)
+        .arg("true")
+        .output();
+    if !matches!(probe, Ok(ref out) if out.status.success()) {
+        assert!(
+            !require_ns,
+            "XFLOCK_REQUIRE_NAMESPACE_TESTS=1 but unshare {base_args:?} failed: {probe:?}"
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("nested_pid1.lock");
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new("unshare")
+        .args(&base_args)
+        .arg(&exe)
+        .args([
+            "--exact",
+            "test_fork_real_nested_pidns_pid1_collision",
+            "--test-threads=1",
+        ])
+        .env(INNER_ENV, lock.as_os_str())
+        .output()
         .unwrap();
-    assert!(probe.success());
-    assert!(lease.release().unwrap());
+    if out.status.code() == Some(77) {
+        assert!(
+            !require_ns,
+            "XFLOCK_REQUIRE_NAMESPACE_TESTS=1 but nested CLONE_NEWPID unshare was denied"
+        );
+        return;
+    }
+    assert!(
+        out.status.success(),
+        "nested PID-1 collision test failed: status={:?}\nstdout={}\nstderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(!lock.exists());
 }

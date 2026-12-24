@@ -789,17 +789,20 @@ pub(crate) fn encode_base36_96(rand_bytes: [u8; 12]) -> String {
 
 /// Format a normative `xflock/v1.0` token from UTC Unix seconds, microseconds, and 96 random bits.
 pub(crate) fn format_token(unix_secs: i64, micros: u32, rand_bytes: [u8; 12]) -> String {
-    let unix_days = unix_secs.div_euclid(86_400);
-    let secs_of_day = unix_secs.rem_euclid(86_400);
+    // Clamp before civil_from_days so out-of-range synthetic clocks always emit a valid UTC date
+    // in 1970-01-01T00:00:00Z..=9999-12-31T23:59:59Z (never e.g. 19700229 or 99990229).
+    const MAX_UTC_SECS_9999: i64 = 253_402_300_799;
+    let clamped_secs = unix_secs.clamp(0, MAX_UTC_SECS_9999);
+    let unix_days = clamped_secs.div_euclid(86_400);
+    let secs_of_day = clamped_secs.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(unix_days);
     let hour = secs_of_day / 3600;
     let minute = (secs_of_day % 3600) / 60;
     let second = secs_of_day % 60;
-    let clamped_year = year.clamp(1970, 9999);
     let clamped_micros = micros % 1_000_000;
     let b36 = encode_base36_96(rand_bytes);
     format!(
-        "{clamped_year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z-{clamped_micros:06}-{b36}"
+        "{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z-{clamped_micros:06}-{b36}"
     )
 }
 
@@ -898,6 +901,18 @@ pub(crate) fn is_valid_lock_name(raw: &str) -> bool {
     !(raw.starts_with('.') && fold_locktmp_suffix(raw).ends_with(LOCKTMP_SUFFIX))
 }
 
+/// Strip a bare Windows drive prefix (e.g. `C:foo.lock` -> `foo.lock`) when extracting the final
+/// component from a drive-relative path with no path separator.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn strip_win_drive_relative_prefix(segment: &str) -> &str {
+    let bytes = segment.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        &segment[2..]
+    } else {
+        segment
+    }
+}
+
 /// Validate and anchor a lock path against the current working directory without resolving a final
 /// symlink (`XF-NAM-04`).
 pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError> {
@@ -906,7 +921,7 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
             "invalid lock path name: path is not valid UTF-8 / contains unpaired surrogates",
         ));
     };
-    if raw.is_empty() {
+    if raw.is_empty() || raw.contains('\0') {
         return Err(LockError::invalid_input(format!(
             "invalid lock path name: {raw:?}"
         )));
@@ -922,18 +937,26 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
         )));
     }
     let raw_tail = if cfg!(windows) {
-        trimmed
-            .rsplit_once(['/', '\\'])
-            .map_or(trimmed, |(_, tail)| tail)
+        match trimmed.rsplit_once(['/', '\\']) {
+            Some((_, tail)) => tail,
+            None => strip_win_drive_relative_prefix(trimmed),
+        }
     } else {
         trimmed.rsplit_once('/').map_or(trimmed, |(_, tail)| tail)
     };
-    if raw_tail == "." || raw_tail == ".." {
+    if raw_tail.is_empty() || raw_tail == "." || raw_tail == ".." {
         return Err(LockError::invalid_input(format!(
             "invalid lock path name: {raw:?}"
         )));
     }
-    if !is_valid_lock_name(raw_tail) {
+    let path =
+        if cfg!(windows) && (trimmed.starts_with("\\\\?\\") || trimmed.starts_with("\\\\.\\")) {
+            PathBuf::from(trimmed.replace('/', "\\"))
+        } else {
+            PathBuf::from(trimmed)
+        };
+    let final_name = path.file_name().and_then(std::ffi::OsStr::to_str);
+    if final_name != Some(raw_tail) || !is_valid_lock_name(raw_tail) {
         return Err(LockError::invalid_input(format!(
             "invalid lock path name: {raw:?} (the final component must be at most \
              {MAX_TEXT_FIELD_CHARS} characters with no control, line or paragraph separator, \
@@ -942,12 +965,21 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
              '.<name>{LOCKTMP_SUFFIX}' administration-directory pattern in any letter case)"
         )));
     }
-    let path = PathBuf::from(trimmed);
-    if path.is_absolute() {
-        Ok(path)
-    } else {
-        let cwd = std::env::current_dir().map_err(LockError::io)?;
-        Ok(cwd.join(path))
+    #[cfg(windows)]
+    {
+        // `std::path::absolute` calls `GetFullPathNameW` on Windows: anchors `C:foo.lock`,
+        // `\foo.lock`, `./foo.lock`, and `../foo.lock` and collapses `.`/`..` before `\\?\`
+        // verbatim normalization without dereferencing a final symlink/reparse point.
+        std::path::absolute(&path).map_err(LockError::io)
+    }
+    #[cfg(not(windows))]
+    {
+        if path.is_absolute() {
+            Ok(path)
+        } else {
+            let cwd = std::env::current_dir().map_err(LockError::io)?;
+            Ok(cwd.join(path))
+        }
     }
 }
 
@@ -1859,6 +1891,11 @@ pub(crate) fn nstgid_names_only(status: &str, pid: u32) -> Option<bool> {
     let pid_str = pid.to_string();
     for line in status.split('\n') {
         if let Some(rest) = line.strip_prefix("NStgid:") {
+            // Match Python's `line.split()[1:]` which requires whitespace separating `NStgid:`
+            // from the first PID field.
+            if !rest.starts_with(char::is_whitespace) {
+                continue;
+            }
             let mut parts = rest.split_whitespace();
             let first = parts.next();
             let second = parts.next();
@@ -1933,9 +1970,12 @@ pub(crate) fn unescape_mountinfo_path(raw: &str) -> String {
             && (b'0'..=b'7').contains(&bytes[i + 2])
             && (b'0'..=b'7').contains(&bytes[i + 3])
         {
-            let val =
-                ((bytes[i + 1] - b'0') << 6) | ((bytes[i + 2] - b'0') << 3) | (bytes[i + 3] - b'0');
-            out.push(char::from(val));
+            let val = (u32::from(bytes[i + 1] - b'0') << 6)
+                | (u32::from(bytes[i + 2] - b'0') << 3)
+                | u32::from(bytes[i + 3] - b'0');
+            if let Some(ch) = char::from_u32(val) {
+                out.push(ch);
+            }
             i += 4;
         } else {
             // Advance one UTF-8 char.
@@ -3012,5 +3052,48 @@ mod tests {
                 prop_assert_eq!(verdict, EarlierBootVerdict::Dead);
             }
         }
+    }
+
+    #[test]
+    fn protocol_edge_cases_paths_tokens_and_linux_parsers() {
+        // Interior NUL is always rejected.
+        assert!(validate_lock_path(Path::new("/tmp/bad\0name.lock")).is_err());
+        // Drive/UNC roots and drive-relative reserved names must be rejected on Windows.
+        #[cfg(windows)]
+        {
+            for bad in [
+                r"C:\",
+                "C:",
+                r"\\?\C:\",
+                r"\\server\share\",
+                r"\\server\share",
+                "C:nul.lock",
+                "C:.foo.locktmp",
+                "C:.",
+                "C:..",
+            ] {
+                assert!(
+                    validate_lock_path(Path::new(bad)).is_err(),
+                    "expected rejection for {bad:?}"
+                );
+            }
+            let rel = validate_lock_path(Path::new("./app.lock")).expect("dot-relative path");
+            assert!(rel.is_absolute());
+            assert!(!rel.to_string_lossy().contains(r"\.\"));
+            let drv = validate_lock_path(Path::new("C:app.lock")).expect("drive-relative path");
+            assert!(drv.is_absolute());
+        }
+        // Extreme timestamps clamp to valid UTC calendar dates (never e.g. 19700229 or 99990229).
+        let lo = format_token(-999_999_999, 0, [0u8; 12]);
+        assert!(lo.starts_with("19700101T000000Z-"));
+        assert!(parse_token_timestamp_utc(&lo).is_some());
+        let hi = format_token(i64::MAX / 2, 0, [0u8; 12]);
+        assert!(hi.starts_with("99991231T235959Z-"));
+        assert!(parse_token_timestamp_utc(&hi).is_some());
+        // Octal escapes above 0377 decode as Unicode code points without u8 wrap.
+        assert_eq!(unescape_mountinfo_path(r"/a\400b"), "/a\u{100}b");
+        // NStgid requires whitespace after the colon (matching Python `line.split()[1:]`).
+        assert_eq!(nstgid_names_only("NStgid:123\n", 123), None);
+        assert_eq!(nstgid_names_only("NStgid:\t123\n", 123), Some(true));
     }
 }

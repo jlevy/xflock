@@ -509,7 +509,7 @@ fn err_eio() -> io::Error {
     }
     #[cfg(not(unix))]
     {
-        io::Error::other("EIO")
+        io::Error::other(crate::fs::SyntheticEio)
     }
 }
 fn err_estale() -> io::Error {
@@ -519,7 +519,7 @@ fn err_estale() -> io::Error {
     }
     #[cfg(not(unix))]
     {
-        io::Error::new(ErrorKind::NotFound, "ESTALE")
+        io::Error::new(ErrorKind::NotFound, crate::fs::SyntheticEstale)
     }
 }
 fn err_ebusy() -> io::Error {
@@ -579,7 +579,7 @@ fn err_einval() -> io::Error {
     }
     #[cfg(not(unix))]
     {
-        io::Error::new(ErrorKind::InvalidInput, "EINVAL")
+        io::Error::new(ErrorKind::InvalidInput, crate::fs::SyntheticPosixEinval)
     }
 }
 fn err_emfile() -> io::Error {
@@ -981,12 +981,13 @@ fn execute_fault(id: &str) {
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
             let tok = plant_lock(&lock, &live.build_owner_identity());
-            let unlink_owner_called = AtomicBool::new(false);
+            let unlink_owner_called = Arc::new(AtomicBool::new(false));
+            let unlink_owner_flag = Arc::clone(&unlink_owner_called);
             let owner_name = protocol::owner_filename(&tok);
             let owner_path = lock.join(&owner_name);
             fs.hooks.lock().unwrap().unlink = Some(Box::new(move |p, _| {
                 if p == owner_path {
-                    unlink_owner_called.store(true, Ordering::Release);
+                    unlink_owner_flag.store(true, Ordering::Release);
                 }
                 None
             }));
@@ -1000,6 +1001,7 @@ fn execute_fault(id: &str) {
             }));
             assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
             assert!(clock.total_slept() > 1.0);
+            assert!(!unlink_owner_called.load(Ordering::Acquire));
             assert!(
                 !fs.events()
                     .iter()
@@ -1094,14 +1096,12 @@ fn execute_fault(id: &str) {
             let clock = FakeClock::new();
             let locktmp = protocol::locktmp_dir(&lock);
             std::fs::create_dir(&locktmp).unwrap();
-            let phantom_active = AtomicBool::new(true);
             let lt_c1 = locktmp.clone();
             let lt_c2 = locktmp.clone();
             let lt_c3 = locktmp.clone();
             let ph1 = Arc::new(AtomicBool::new(true));
             let ph2 = Arc::clone(&ph1);
             let ph3 = Arc::clone(&ph1);
-            let _ = phantom_active;
             fs.hooks.lock().unwrap().mkdir = Some(Box::new(move |p, _, _| {
                 if p.parent() == Some(lt_c1.as_path()) && ph1.load(Ordering::Acquire) {
                     return Some(Err(err_enoent()));
@@ -1636,6 +1636,18 @@ fn execute_fault(id: &str) {
                 let emlink = io::Error::from_raw_os_error(libc::EMLINK);
                 assert!(is_nofollow_errno(&emlink));
                 assert!(is_nofollow_or_nonreg_errno(&emlink));
+                #[cfg(any(
+                    target_os = "macos",
+                    target_os = "freebsd",
+                    target_os = "netbsd",
+                    target_os = "openbsd",
+                    target_os = "dragonfly"
+                ))]
+                {
+                    let eftype = io::Error::from_raw_os_error(libc::EFTYPE);
+                    assert!(is_nofollow_errno(&eftype));
+                    assert!(is_nofollow_or_nonreg_errno(&eftype));
+                }
                 let fs = FaultFs::new(PlatformOs::Darwin);
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
@@ -2435,6 +2447,35 @@ fn execute_fault(id: &str) {
                 mi_ro_sys,
                 "/proc/sys/kernel/random/boot_id"
             ));
+            #[cfg(target_os = "linux")]
+            {
+                // Exercise `linux_boot_id_is_authentic` directly on real files/symlinks and
+                // synthetic mountinfo: a file on tempfs has mismatched st_dev vs `/proc`, and a
+                // bind-mounted `/proc/sys/kernel/random/boot_id` is rejected.
+                let fake_boot = lock.with_extension("fake_boot_id");
+                std::fs::write(&fake_boot, b"00000000-0000-4000-8000-000000000001\n").unwrap();
+                let mi_file = lock.with_extension("mountinfo");
+                std::fs::write(&mi_file, mi_ro_sys).unwrap();
+                assert!(!crate::liveness::linux_boot_id_is_authentic(
+                    &fake_boot, &mi_file
+                ));
+                let real_boot = Path::new("/proc/sys/kernel/random/boot_id");
+                if real_boot.is_file() {
+                    let sym_boot = lock.with_extension("sym_boot_id");
+                    std::os::unix::fs::symlink(real_boot, &sym_boot).unwrap();
+                    assert!(!crate::liveness::linux_boot_id_is_authentic(
+                        &sym_boot, &mi_file
+                    ));
+                    std::fs::write(&mi_file, mi_bind).unwrap();
+                    assert!(!crate::liveness::linux_boot_id_is_authentic(
+                        real_boot, &mi_file
+                    ));
+                    std::fs::write(&mi_file, mi_ro_sys).unwrap();
+                    assert!(crate::liveness::linux_boot_id_is_authentic(
+                        real_boot, &mi_file
+                    ));
+                }
+            }
         }
 
         "linux-timens-enoent-vs-eacces" => {
@@ -2805,6 +2846,39 @@ fn execute_fault(id: &str) {
             fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_enospc()))));
             assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
             assert!(!lock.exists());
+
+            // Also verify `WithLockError::Body` surfaces the release-error recovery note when
+            // both the critical section and release fail.
+            let fs_body = FaultFs::new(PlatformOs::Linux);
+            let fail_release = Arc::new(AtomicBool::new(false));
+            let fr_ren = Arc::clone(&fail_release);
+            let fr_un = Arc::clone(&fail_release);
+            fs_body.hooks.lock().unwrap().rename = Some(Box::new(move |_, _, _| {
+                if fr_ren.load(Ordering::Acquire) {
+                    return Some(Err(err_eio()));
+                }
+                None
+            }));
+            fs_body.hooks.lock().unwrap().unlink = Some(Box::new(move |_, _| {
+                if fr_un.load(Ordering::Acquire) {
+                    return Some(Err(err_eio()));
+                }
+                None
+            }));
+            let res: Result<(), WithLockError<&'static str>> =
+                with_xflock_with_ops(&lock, &opts_fast(500), &fs_body, &live, &clock, |_| {
+                    fail_release.store(true, Ordering::Release);
+                    Err("body boom")
+                });
+            let err = res.unwrap_err();
+            let rendered = err.to_string();
+            assert!(rendered.contains("body boom"), "got: {rendered}");
+            assert!(
+                rendered.contains("failed to release lock"),
+                "expected release error note in Body Display, got: {rendered}"
+            );
+            fail_release.store(false, Ordering::Release);
+            let _ = std::fs::remove_dir_all(&lock);
         }
 
         "release-succeeds-across-remount-dev-ino" => {
@@ -3009,9 +3083,32 @@ fn execute_fault(id: &str) {
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
             let tok = plant_lock(&lock, &live.build_owner_identity());
-            // Oversized (>64 KiB) owner file fails closed as Unexpected.
+            // 1. Transient Windows delete-pending / sharing-violation error on owner read retries
+            // cleanly and returns the valid owner.
+            let once_perm = AtomicBool::new(false);
+            fs.hooks.lock().unwrap().read_regular = Some(Box::new(move |_, _, _| {
+                if !once_perm.swap(true, Ordering::AcqRel) {
+                    return Some(Err(err_eacces()));
+                }
+                None
+            }));
+            let insp_ok = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
+            assert_eq!(insp_ok.kind, InspectionKind::Valid);
+            assert_eq!(insp_ok.token(), Some(tok.as_str()));
+            // 2. Non-permission transient OSError during owner read when lock concurrently
+            // vanishes re-lstats cleanly as Absent (not false Invalid/Unexpected).
+            let lock_vanish = lock.clone();
+            fs.hooks.lock().unwrap().read_regular = Some(Box::new(move |_, _, _| {
+                let _ = std::fs::remove_dir_all(&lock_vanish);
+                Some(Err(io::Error::other("transient race")))
+            }));
+            let insp_gone = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
+            assert_eq!(insp_gone.kind, InspectionKind::Absent);
+            fs.hooks.lock().unwrap().read_regular = None;
+            // 3. Oversized (>64 KiB) owner file fails closed as Unexpected.
+            let tok2 = plant_lock(&lock, &live.build_owner_identity());
             std::fs::write(
-                lock.join(protocol::owner_filename(&tok)),
+                lock.join(protocol::owner_filename(&tok2)),
                 vec![b' '; 65_537],
             )
             .unwrap();
@@ -3492,4 +3589,60 @@ fn native_live_host_and_machine_id_reflect_snapshot_rotation() {
     );
     assert!(retire_lock(&lock, lease2.token(), None, &fs, &clock).unwrap());
     std::mem::forget(lease2);
+}
+
+#[test]
+fn native_rollback_unsettled_token_preserves_notes() {
+    // Regression for H1: when primary `state.token` rollback fails with an error note AND an
+    // earlier unsettled token (`T1`) actually committed on disk, `rollback_failed_acquire` must
+    // still inspect and roll back `T1` (and preserve any failure note on `err`).
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("unsettled.lock");
+
+    let tok_t1 = plant_lock(&lock, &live.build_owner_identity());
+    let mut state = AcquireState::new(lock.clone(), &opts_fast(500), &clock);
+    state.token = String::from("20261219T143012Z-999999-zzzzzzzzzzzzzzzzzzzz");
+    state.rename_attempted = true;
+    state.stage_stat = Some(fs.lstat(&lock).unwrap());
+    state.unsettled_tokens.push(tok_t1.clone());
+
+    // Exhaust `RECONCILE_ATTEMPTS` (3) on `state.token` with EIO so `rollback_token(state.token)`
+    // returns `(false, Some(note))`, then let `find_unsettled_token` + `rollback_token(T1)` run.
+    let eio_calls = AtomicUsize::new(0);
+    let lock_c = lock.clone();
+    fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
+        if p == lock_c && eio_calls.fetch_add(1, Ordering::AcqRel) < RECONCILE_ATTEMPTS {
+            return Some(Err(err_eio()));
+        }
+        None
+    }));
+    let mut err = LockError::io(err_eio());
+    rollback_failed_acquire(&state, Some(&mut err), &fs, &clock);
+    // Unsettled token `T1` must have been rolled back off disk despite `state.token`'s EIO note!
+    assert!(!lock.exists(), "unsettled token T1 must not be stranded");
+    assert!(
+        err.to_string().contains(&state.token),
+        "expected primary rollback note preserved in error: {err}"
+    );
+
+    // Case 2: when `state.token` returns `(false, None)` and `T1` rollback itself fails, `T1`'s
+    // recovery note must also be appended to `err` (not dropped).
+    let tok_t2 = plant_lock(&lock, &live.build_owner_identity());
+    let mut state2 = AcquireState::new(lock.clone(), &opts_fast(500), &clock);
+    state2.token = String::from("20261219T143012Z-999998-zzzzzzzzzzzzzzzzzzzz");
+    state2.rename_attempted = true;
+    state2.stage_stat = Some(fs.lstat(&lock).unwrap());
+    state2.unsettled_tokens.push(tok_t2.clone());
+    fs.hooks.lock().unwrap().listdir = None;
+    fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eio()))));
+    let mut err2 = LockError::io(err_eio());
+    rollback_failed_acquire(&state2, Some(&mut err2), &fs, &clock);
+    assert!(
+        err2.to_string().contains(&tok_t2),
+        "expected unsettled token recovery note preserved in error: {err2}"
+    );
+    let _ = std::fs::remove_dir_all(&lock);
 }
