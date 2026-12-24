@@ -135,10 +135,10 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["xflock", "devtools"]
+known-first-party = ["xflock", "devtools", "conformance"]
 
 [tool.basedpyright]
-include = ["src", "tests", "../devtools"]
+include = ["src", "tests", "../devtools", "../conformance"]
 extraPaths = [".."]
 pythonVersion = "3.11"
 # Fail CI on bare `# pyright: ignore` comments (missing rule name) or obsolete ones:
