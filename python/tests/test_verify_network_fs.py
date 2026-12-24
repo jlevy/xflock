@@ -229,3 +229,45 @@ def test_driver_hold_and_release_enforce_bounded_timeouts_and_reap_children(tmp_
     with pytest.raises(TimeoutError, match="did not reply"):
         verify_network_fs.release_driver_hold(proc_rel, timeout=0.25)
     assert proc_rel.poll() is not None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="loopback.sh is a Linux/POSIX bash script")
+def test_loopback_script_syntax_and_impl_validation():
+    loopback = REPO_ROOT / "devtools" / "netfs" / "loopback.sh"
+    assert loopback.is_file()
+    assert os.access(loopback, os.X_OK), "devtools/netfs/loopback.sh must stay executable"
+
+    # Syntax check with bash -n.
+    syntax = subprocess.run(
+        ["bash", "-n", str(loopback)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert syntax.returncode == 0, f"bash -n failed: {syntax.stderr}"
+
+    # Invalid XFLOCK_IMPL must fail fast with exit code 2 before touching mounts or sudo.
+    env = dict(os.environ)
+    env["XFLOCK_IMPL"] = "bogus"
+    bad = subprocess.run(
+        ["bash", str(loopback), "nfs", "test"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode == 2
+    assert "unsupported XFLOCK_IMPL='bogus'" in bad.stderr
+
+    # Valid XFLOCK_IMPL with missing/invalid subcommand prints usage and exits 2.
+    for valid_impl in ("python", "rust", "ts", "mixed"):
+        env["XFLOCK_IMPL"] = valid_impl
+        usage = subprocess.run(
+            ["bash", str(loopback)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert usage.returncode == 2
+        assert "XFLOCK_IMPL" in usage.stdout

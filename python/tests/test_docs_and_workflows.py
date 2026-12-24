@@ -9,17 +9,51 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 README_PATH = REPO_ROOT / "README.md"
 PYTHON_README_PATH = REPO_ROOT / "python" / "README.md"
 MAKEFILE_PATH = REPO_ROOT / "Makefile"
-CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-PUBLISH_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "publish.yml"
-VERIFY_NETWORK_FS_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "verify-network-fs.yml"
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+CI_WORKFLOW_PATH = WORKFLOWS_DIR / "ci.yml"
+RELEASE_WORKFLOW_PATH = WORKFLOWS_DIR / "release.yml"
+LEGACY_PUBLISH_WORKFLOW_PATH = WORKFLOWS_DIR / "publish.yml"
+VERIFY_NETWORK_FS_WORKFLOW_PATH = WORKFLOWS_DIR / "verify-network-fs.yml"
 
-EXPECTED_TAG_PUSH_GUARD = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
+EXPECTED_PUBLISH_BASE_GUARD = (
+    "((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) "
+    "|| (github.event_name == 'workflow_dispatch' && inputs.publish == true "
+    "&& startsWith(github.ref, 'refs/tags/v')))"
+)
+
+
+def _expected_channel_guard(channel: str) -> str:
+    return (
+        f"{EXPECTED_PUBLISH_BASE_GUARD} "
+        f"&& (github.event_name == 'push' || inputs.channels == 'all' "
+        f"|| inputs.channels == '{channel}')"
+    )
+
+
+EXPECTED_GITHUB_RELEASE_GUARD = (
+    "${{ !cancelled() && !failure() "
+    "&& needs.build-and-verify.result == 'success' "
+    "&& needs.verify-network-fs.result == 'success' "
+    "&& ((github.event_name == 'workflow_dispatch' && inputs.channels == 'github') "
+    "|| (needs.publish-pypi.result == 'success' "
+    "&& needs.publish-npm.result == 'success' "
+    "&& needs.publish-crates.result == 'success')) "
+    f"&& {_expected_channel_guard('github')} }}}}"
+)
 
 _WRITE_PERMISSION_RE = re.compile(
-    r"^\s+(?:id-token|contents):\s*write(?:\s*(?:#.*))?$",
+    r"^\s+[A-Za-z0-9_-]+:\s*write(?:\s*(?:#.*))?$",
     re.MULTILINE,
 )
 _FENCE_OPEN_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,})python(?:\s.*)?$")
+_BLOCK_SCALAR_HEADER_RE = re.compile(r":\s*[|>][+-]?\d*(?:\s+#.*)?$")
+_USES_RE = re.compile(
+    r"""(?:^[\s{-]+|[{,]\s*)(?:["']?uses["']?)\s*:\s*(?P<quote>["']?)(?P<ref>[^"'\s#,}]+)(?P=quote)"""
+)
+_PINNED_ACTION_RE = re.compile(
+    r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$"
+)
+_LOCAL_WORKFLOW_RE = re.compile(r"^\./\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$")
 
 
 def _extract_python_blocks(markdown: str, source_name: str) -> list[tuple[int, str]]:
@@ -99,41 +133,256 @@ def _extract_job_needs(job_block: str) -> set[str]:
     return {raw}
 
 
-def test_publish_workflow_guards_every_privileged_job_and_checks_main_ancestry():
-    text = PUBLISH_WORKFLOW_PATH.read_text(encoding="utf-8")
-    sections = _split_workflow_top_level_sections(text)
+def _extract_workflow_uses_refs(yaml_text: str) -> list[tuple[int, str]]:
+    """
+    Extract all YAML `uses:` action/workflow references while skipping comments and block scalars.
 
-    # Top-level permissions must remain read-only.
-    top_permissions = sections.get("permissions", "")
-    assert not _WRITE_PERMISSION_RE.search(top_permissions), (
-        "publish.yml top-level permissions must not grant write access"
+    Handles both block-style (`uses: owner/action@sha`) and flow-style (`{ uses: ... }`)
+    mappings without mistaking `uses:` lines inside `run: |` shell scripts for actions.
+    """
+    refs: list[tuple[int, str]] = []
+    block_scalar_indent: int | None = None
+
+    for line_no, raw_line in enumerate(yaml_text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if block_scalar_indent is not None:
+            if not stripped or indent > block_scalar_indent:
+                continue
+            block_scalar_indent = None
+
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        # Remove trailing YAML comment only outside quotes.
+        code_part = re.sub(r"\s+#.*$", "", raw_line)
+        for match in _USES_RE.finditer(code_part):
+            refs.append((line_no, match.group("ref")))
+
+        if _BLOCK_SCALAR_HEADER_RE.search(raw_line):
+            block_scalar_indent = indent
+
+    return refs
+
+
+def _assert_uses_ref_is_pinned(ref: str, *, context: str) -> None:
+    if _LOCAL_WORKFLOW_RE.fullmatch(ref):
+        target = REPO_ROOT / ref.removeprefix("./")
+        assert target.is_file(), f"{context}: local reusable workflow does not exist: {ref!r}"
+        return
+    assert _PINNED_ACTION_RE.fullmatch(ref), (
+        f"{context}: GitHub Action reference {ref!r} must be pinned to a 40-char lowercase hex SHA"
     )
 
+
+def test_uses_pin_parser_rejects_unpinned_tags_and_ignores_block_scalars():
+    sample = textwrap.dedent(
+        """\
+        jobs:
+          demo:
+            steps:
+              - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              - name: Script with fake uses line
+                run: |
+                  echo "uses: actions/checkout@v4"
+                  uses: evil/unpinned@main
+              - { "uses": "actions/setup-node@v7" }
+        """
+    )
+    extracted = _extract_workflow_uses_refs(sample)
+    assert [ref for _, ref in extracted] == [
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "actions/setup-node@v7",
+    ]
+    _assert_uses_ref_is_pinned(extracted[0][1], context="sample")
+    with pytest.raises(AssertionError, match="40-char lowercase hex SHA"):
+        _assert_uses_ref_is_pinned(extracted[1][1], context="sample")
+
+
+def test_all_workflows_pin_every_action_to_full_commit_sha():
+    workflow_files = sorted(
+        p for p in WORKFLOWS_DIR.iterdir() if p.is_file() and p.suffix in {".yml", ".yaml"}
+    )
+    assert {CI_WORKFLOW_PATH, RELEASE_WORKFLOW_PATH, VERIFY_NETWORK_FS_WORKFLOW_PATH} <= set(
+        workflow_files
+    )
+    assert not LEGACY_PUBLISH_WORKFLOW_PATH.exists(), (
+        "Legacy .github/workflows/publish.yml must be removed once release.yml replaces it"
+    )
+
+    total_refs = 0
+    for wf in workflow_files:
+        refs = _extract_workflow_uses_refs(wf.read_text(encoding="utf-8"))
+        assert refs, f"{wf.name} had zero discovered `uses:` references"
+        for line_no, ref in refs:
+            _assert_uses_ref_is_pinned(ref, context=f"{wf.name}:{line_no}")
+            total_refs += 1
+    assert total_refs >= 10
+
+
+def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry():
+    assert not LEGACY_PUBLISH_WORKFLOW_PATH.exists()
+    text = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+    sections = _split_workflow_top_level_sections(text)
+
+    # Top-level permissions must be strictly deny-all (`permissions: {}`).
+    top_permissions = "\n".join(
+        line
+        for line in sections.get("permissions", "").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    )
+    assert top_permissions == "permissions: {}", (
+        f"release.yml must declare top-level `permissions: {{}}`, got {top_permissions!r}"
+    )
+    assert not _WRITE_PERMISSION_RE.search(top_permissions)
+
+    # Release workflows must never restore or save GitHub Actions caches and must serialize per ref.
+    assert "cache-mode: none" in text
+    concurrency = sections.get("concurrency", "")
+    assert "cancel-in-progress: false" in concurrency
+    assert "queue: max" in concurrency
+
+    # Triggers: tag pushes + workflow_dispatch with safe publish=false default and channel selector.
+    on_section = sections.get("on", "")
+    assert 'tags:\n      - "v*"' in on_section
+    assert "workflow_dispatch:" in on_section
+    assert "publish:" in on_section
+    assert "default: false" in on_section
+    assert "channels:" in on_section
+    for channel_opt in ("all", "pypi", "crates", "npm", "github"):
+        assert f"- {channel_opt}" in on_section
+
     jobs = _parse_workflow_jobs(text)
-    assert {"build-and-verify", "verify-network-fs", "publish-pypi", "github-release"} <= set(jobs)
+    expected_jobs = {
+        "build-and-verify",
+        "verify-network-fs",
+        "publish-pypi",
+        "publish-npm",
+        "publish-crates",
+        "github-release",
+    }
+    assert set(jobs) == expected_jobs
+
+    expected_privileged_guards = {
+        "publish-pypi": _expected_channel_guard("pypi"),
+        "publish-npm": _expected_channel_guard("npm"),
+        "publish-crates": _expected_channel_guard("crates"),
+        "github-release": EXPECTED_GITHUB_RELEASE_GUARD,
+    }
 
     privileged_jobs: list[str] = []
     for job_id, block in jobs.items():
         if _WRITE_PERMISSION_RE.search(block):
             privileged_jobs.append(job_id)
-            assert _extract_job_if_condition(block) == EXPECTED_TAG_PUSH_GUARD, (
-                f"Job {job_id!r} requests write permissions without exact tag-push guard"
+            assert job_id in expected_privileged_guards, (
+                f"Unexpected job {job_id!r} requests write permissions"
+            )
+            assert _extract_job_if_condition(block) == expected_privileged_guards[job_id], (
+                f"Job {job_id!r} requests write permissions without the exact canonical publish guard"
+            )
+            assert "timeout-minutes:" in block, (
+                f"Privileged job {job_id!r} must set timeout-minutes"
             )
 
-    assert set(privileged_jobs) == {"publish-pypi", "github-release"}
+    assert set(privileged_jobs) == set(expected_privileged_guards)
 
+    # Job 1: build-and-verify must be strictly read-only, check main ancestry, verify all 3 languages,
+    # run 3-way conformance/interop/diff_fuzz, freeze manifest, and extract notes.
     build_job = jobs["build-and-verify"]
     assert not _WRITE_PERMISSION_RE.search(build_job)
+    assert "timeout-minutes:" in build_job
+    assert "persist-credentials: false" in build_job
+    assert "fetch-depth: 0" in build_job
     assert "git merge-base --is-ancestor" in build_job
-    assert EXPECTED_TAG_PUSH_GUARD in build_job
+    assert "Refusing publish=true on non-tag ref" in build_job
     assert "require-checksums: true" in build_job
+    assert "enable-cache: false" in build_job
+    assert "devtools/lint.py --check" in build_job
+    assert "devtools/check_rust_cross_lint.py --strict" in build_job
+    assert "devtools/generate_vectors.py --check" in build_job
+    assert "devtools/check_spec_coverage.py" in build_job
+    assert "devtools/check_test_mapping.py --check --active-langs rust,typescript" in build_job
+    assert "conformance/diff_fuzz.py" in build_job
+    assert "devtools/verify_package.py --dist-dir release-dist/python" in build_job
+    assert "devtools/verify_rust_package.py" in build_job
+    assert "cargo semver-checks --manifest-path rust/Cargo.toml" in build_job
+    assert "devtools/verify_ts_package.py --pack-dir release-dist/typescript" in build_job
+    assert (
+        "conformance/run_conformance.py --build-python-wheel --build-rust-crate --build-ts-package"
+        in build_job
+    )
+    assert (
+        "conformance/interop.py --build-python-wheel --build-rust-crate --build-ts-package"
+        in build_job
+    )
+    assert "--self-test-broken-lock" in build_job
+    assert "devtools/verify_release_plan.py" in build_job
+    assert "--require-rust" in build_job
+    assert "--artifacts-dir release-dist" in build_job
+    assert "--write-manifest release-dist/release-manifest.json" in build_job
+    assert "--check-main-ancestry" in build_job
+    assert "--extract-notes" in build_job
+    assert "commit-sha: ${{ github.sha }}" in build_job
+    assert "artifact-id:" in build_job
+    assert "version:" in build_job
+    assert "manifest-sha256:" in build_job
 
-    publish_job = jobs["publish-pypi"]
-    assert {"build-and-verify", "verify-network-fs"} <= _extract_job_needs(publish_job)
-    assert "actions/checkout@" not in publish_job, "publish-pypi must remain checkout-free"
-    assert 'UV_NO_CONFIG: "1"' in publish_job
-    assert "require-checksums: true" in publish_job
-    assert "cache-mode: none" in text
+    # Job 2: verify-network-fs caller must be strictly read-only.
+    netfs_caller = jobs["verify-network-fs"]
+    assert not _WRITE_PERMISSION_RE.search(netfs_caller)
+    assert "uses: ./.github/workflows/verify-network-fs.yml" in netfs_caller
+
+    # Checkout-free publish jobs: publish-pypi, publish-npm, github-release.
+    publish_pypi = jobs["publish-pypi"]
+    assert {"build-and-verify", "verify-network-fs"} <= _extract_job_needs(publish_pypi)
+    assert "actions/checkout@" not in publish_pypi, "publish-pypi must remain checkout-free"
+    assert 'UV_NO_CONFIG: "1"' in publish_pypi
+    assert "require-checksums: true" in publish_pypi
+    assert "enable-cache: false" in publish_pypi
+    assert "uv publish --trusted-publishing always release-dist/python/*" in publish_pypi
+    assert "-name '*.whl'" in publish_pypi and "-name '*.tar.gz'" in publish_pypi
+
+    publish_npm = jobs["publish-npm"]
+    assert {"build-and-verify", "verify-network-fs"} <= _extract_job_needs(publish_npm)
+    assert "actions/checkout@" not in publish_npm, "publish-npm must remain checkout-free"
+    assert not re.search(r"^\s+registry-url:", publish_npm, re.MULTILINE), (
+        "publish-npm must not configure registry-url in setup-node (conflicts with OIDC)"
+    )
+    assert "npm publish --provenance --access public" in publish_npm
+    assert "-name '*.tgz'" in publish_npm
+
+    # publish-crates checks out the exact verified commit SHA from build-and-verify.
+    publish_crates = jobs["publish-crates"]
+    assert {"build-and-verify", "verify-network-fs"} <= _extract_job_needs(publish_crates)
+    assert "ref: ${{ needs.build-and-verify.outputs.commit-sha }}" in publish_crates
+    assert "persist-credentials: false" in publish_crates
+    assert "devtools/verify_release_plan.py" in publish_crates
+    assert "--manifest-only" in publish_crates
+    assert "cargo publish" in publish_crates
+    assert "--locked" in publish_crates
+    assert "-name '*.crate'" in publish_crates
+
+    # github-release is checkout-free, depends on build-and-verify, verify-network-fs, and all 3 channels.
+    release_job = jobs["github-release"]
+    assert {
+        "build-and-verify",
+        "verify-network-fs",
+        "publish-pypi",
+        "publish-npm",
+        "publish-crates",
+    } <= _extract_job_needs(release_job)
+    assert "actions/checkout@" not in release_job, "github-release must remain checkout-free"
+    assert "body_path: release-dist/release-notes.md" in release_job
+    assert "release-dist/release-manifest.json" in release_job
+    assert "-name '*.whl'" in release_job and "-name '*.tar.gz'" in release_job
+    assert "-name '*.crate'" in release_job and "-name '*.tgz'" in release_job
+
+    # Every downstream artifact consumer verifies artifact-id and manifest SHA-256.
+    for consumer in (publish_pypi, publish_npm, publish_crates, release_job):
+        assert 'test -n "$ARTIFACT_ID"' in consumer
+        assert 'test -n "$EXPECTED_MANIFEST_SHA256"' in consumer
+        assert "sha256sum" in consumer
 
     # Every job referencing needs.<dep>.outputs.* must declare <dep> as a direct dependency.
     for job_id, block in jobs.items():
@@ -144,15 +393,9 @@ def test_publish_workflow_guards_every_privileged_job_and_checks_main_ancestry()
                 f"{sorted(direct_needs)}"
             )
 
-    release_job = jobs["github-release"]
-    assert {"build-and-verify", "publish-pypi"} <= _extract_job_needs(release_job)
-    for consumer in (publish_job, release_job):
-        assert 'test -n "$ARTIFACT_ID"' in consumer
-        assert "-name '*.whl'" in consumer and "-name '*.tar.gz'" in consumer
-
 
 def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_build():
-    for workflow_path in (CI_WORKFLOW_PATH, PUBLISH_WORKFLOW_PATH, VERIFY_NETWORK_FS_WORKFLOW_PATH):
+    for workflow_path in (CI_WORKFLOW_PATH, RELEASE_WORKFLOW_PATH, VERIFY_NETWORK_FS_WORKFLOW_PATH):
         text = workflow_path.read_text(encoding="utf-8")
         assert "UV_EXCLUDE_NEWER" not in text, (
             f"{workflow_path.name} should rely on python/uv.toml instead of setting UV_EXCLUDE_NEWER"
@@ -167,10 +410,39 @@ def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_
         "verify-network-fs.yml must remain strictly read-only"
     )
     assert "cache-mode: none" in netfs_text
+    assert "publish.yml" not in netfs_text, (
+        "verify-network-fs.yml should reference release.yml instead of legacy publish.yml"
+    )
+    for required_path in (
+        '"python/src/xflock/**"',
+        '"rust/src/**"',
+        '"typescript/src/**"',
+        '"conformance/**"',
+        '"devtools/netfs/**"',
+    ):
+        assert required_path in netfs_text, (
+            f"verify-network-fs.yml pull_request.paths missing {required_path}"
+        )
+
     netfs_jobs = _parse_workflow_jobs(netfs_text)
     assert {"nfs-loopback", "smb-loopback", "disk-formats", "multi-host"} <= set(netfs_jobs)
     for job_id, block in netfs_jobs.items():
         assert "timeout-minutes:" in block, f"{job_id!r} must declare timeout-minutes"
+        assert "persist-credentials: false" in block, (
+            f"{job_id!r} must checkout with persist-credentials: false"
+        )
+    for loopback_job_id, kind in (
+        ("nfs-loopback", "nfs"),
+        ("smb-loopback", "smb"),
+        ("disk-formats", "disks"),
+    ):
+        block = netfs_jobs[loopback_job_id]
+        assert f"devtools/netfs/loopback.sh {kind}" in block
+        assert "XFLOCK_IMPL: mixed" in block, (
+            f"{loopback_job_id!r} must exercise 3-language XFLOCK_IMPL: mixed loopback tests"
+        )
+        assert "cargo fetch --manifest-path rust/Cargo.toml --locked" in block
+        assert "pnpm install --frozen-lockfile" in block
 
     makefile_text = MAKEFILE_PATH.read_text(encoding="utf-8")
     assert re.search(r"^unexport UV_EXCLUDE_NEWER\s*$", makefile_text, re.MULTILINE)
