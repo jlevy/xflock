@@ -6,17 +6,21 @@ Zero internal `xflock` imports and zero `ctypes` imports.
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import hashlib
+import hmac
 import json
 import math
 import os
 import re
 import secrets
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 __all__ = (
     "DEFAULT_LOCK_POLL_INTERVAL_S",
@@ -26,31 +30,78 @@ __all__ = (
     "LockHolderState",
     "LockLostError",
     "LockTimeoutError",
+    "_BOOT_FALLBACK_TOLERANCE_S",
+    "_BOOT_PREFIX",
     "_CLEAN_ENTRY_RE",
+    "_CREATE_TIME_TOLERANCE_S",
     "_CROSS_USER_HINT",
+    "_EARLIER_BOOT_MARGIN_S",
+    "_EXACT_BOOT_ID_RE",
+    "_GENERIC_HOST_NAMES",
+    "_INITIAL_PIDNS",
+    "_LINUX_LOCAL_FSTYPES",
+    "_LINUX_LOCAL_FS_MAGICS",
+    "_LINUX_MACHINE_ID_RE",
+    "_LINUX_SMB_FS_MAGICS",
+    "_LivenessScopeDecision",
+    "_LocalLivenessScope",
     "_LockInspection",
+    "_MACHINE_ID_HEX_CHARS",
+    "_MACHINE_ID_HMAC_MESSAGE",
+    "_MACOS_LOCAL_FS_TYPES",
+    "_MACOS_MNT_LOCAL",
     "_MAX_OWNER_BYTES",
     "_MAX_POSIX_PID",
     "_MAX_WIN_PID",
     "_OWNER_FILE_RE",
+    "_PidIdentityVerdict",
+    "_PidProbeOutcome",
+    "_PlatformOS",
     "_REFERENCE_URL",
     "_RETIRE_ENTRY_RE",
     "_SIDECAR_RETENTION_S",
     "_STAGE_ENTRY_RE",
+    "_TIMENS_UNSUPPORTED",
     "_UNKNOWN_HOST_FALLBACK",
     "_UNSUPPORTED_FORMAT_DETAIL",
+    "_WIN_DRIVE_FIXED",
+    "_boot_ids_match",
+    "_earlier_boot_preconditions_met",
+    "_evaluate_earlier_boot",
+    "_evaluate_liveness_scope",
+    "_evaluate_pid_probe",
+    "_format_macos_machine_id",
+    "_hash_machine_id",
+    "_is_exact_boot_id_for_os",
+    "_is_linux_local_fs",
+    "_is_macos_local_fs",
     "_is_text_field",
     "_is_valid_create_time",
+    "_is_valid_lock_name",
+    "_is_valid_pid_for_os",
     "_is_valid_token",
+    "_is_windows_local_fs",
     "_locktmp_dir",
+    "_mountinfo_covers_path",
+    "_need_create_time_for_probe",
     "_new_lock_token",
+    "_normalize_linux_machine_id",
+    "_normalize_windows_machine_id",
+    "_nstgid_names_only",
     "_optional_text_or_none",
     "_owner_filename",
+    "_owner_pid_probe_args",
+    "_parse_linux_btime",
+    "_parse_linux_fdinfo_mnt_id",
+    "_parse_linux_mountinfo_fstype",
+    "_parse_linux_proc_stat",
     "_parse_owner_record",
     "_parse_owner_record_with_detail",
     "_parse_token_timestamp_utc",
+    "_unescape_mountinfo_path",
     "_validate_lock_path",
     "_validate_timing",
+    "_win_drive_root",
 )
 
 DEFAULT_LOCK_TIMEOUT_S: float = 30.0
@@ -111,6 +162,79 @@ _REFERENCE_URL = "https://github.com/jlevy/xflock/blob/main/docs/xflock-referenc
 _MAX_POSIX_PID = 0x7FFF_FFFF
 _MAX_WIN_PID = 0xFFFF_FFFF
 _MAX_START_TICKS = 0xFFFF_FFFF_FFFF_FFFF
+
+# Scoped process-liveness constants (Rule 6: Linux / macOS / Windows).
+_CREATE_TIME_TOLERANCE_S = 1.0
+_BOOT_FALLBACK_TOLERANCE_S = 5
+_EARLIER_BOOT_MARGIN_S = 60.0
+_BOOT_PREFIX = "boot:"
+# Case-insensitive hyphenated RFC 4122 UUID for exact kernel boot IDs (Linux / macOS).
+_EXACT_BOOT_ID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+# Generic node names shared by unrelated machines (never qualify for earlier-boot proof).
+_GENERIC_HOST_NAMES = frozenset(
+    {"localhost", "localhost.localdomain", "localhost6", "localhost6.localdomain6", "(none)"}
+)
+# Fixed inode number for Linux's initial PID namespace (PROC_PID_INIT_INO / PID_NS_INIT_INO).
+_INITIAL_PIDNS = f"pid:[{0xEFFFFFFC}]"
+# Sentinel returned by `_local_timens()` when Linux reports ENOENT (kernel < 5.6, no timens).
+_TIMENS_UNSUPPORTED = ""
+
+# Keyed machine_id derivation (HMAC-SHA256 truncated to 32 lowercase hex digits).
+_MACHINE_ID_HMAC_MESSAGE = b"xflock/v1.0 machine_id"
+_MACHINE_ID_HEX_CHARS = 32
+_LINUX_MACHINE_ID_RE = re.compile(rb"^[0-9a-f]{32}$")
+
+# Strict allow-lists of verified local, non-shared filesystems for earlier-boot reclaim (Rule 6.2).
+_LINUX_LOCAL_FS_MAGICS: frozenset[int] = frozenset(
+    {
+        0xEF53,  # ext2 / ext3 / ext4
+        0x58465342,  # xfs
+        0x9123683E,  # btrfs
+        0x01021994,  # tmpfs
+        0x2FC12FC1,  # zfs
+        0xF2F52010,  # f2fs
+        0xCA451A4E,  # bcachefs
+        0x52654973,  # reiserfs
+        0x3153464A,  # jfs
+        0x3434,  # nilfs2
+        0x42535041,  # apfs
+    }
+)
+_LINUX_LOCAL_FSTYPES: frozenset[str] = frozenset(
+    {
+        "ext2",
+        "ext3",
+        "ext4",
+        "xfs",
+        "btrfs",
+        "tmpfs",
+        "zfs",
+        "f2fs",
+        "bcachefs",
+        "reiserfs",
+        "jfs",
+        "nilfs2",
+        "apfs",
+    }
+)
+_LINUX_SMB_FS_MAGICS: frozenset[int] = frozenset(
+    {
+        0x517B,  # SMB_SUPER_MAGIC
+        0xFF534D42,  # CIFS_SUPER_MAGIC
+        0xFE534D42,  # SMB2_SUPER_MAGIC
+    }
+)
+_MACOS_MNT_LOCAL = 0x0000_1000
+_MACOS_LOCAL_FS_TYPES: frozenset[bytes] = frozenset(
+    {b"apfs", b"hfs", b"ufs", b"msdos", b"exfat", b"tmpfs"}
+)
+_WIN_DRIVE_FIXED = 3
+_MOUNTINFO_OCTAL_RE = re.compile(r"\\([0-7]{3})")
+
+_PlatformOS = Literal["linux", "darwin", "win32", "other"]
+_PidIdentityVerdict = Literal["verified", "unverified", "dead"] | None
 
 
 LockHolderState = Literal["running", "contended", "unknown", "dead", "invalid"]
@@ -207,7 +331,7 @@ def _parse_format_version(raw: object) -> tuple[int, int] | None:
 
 
 def _new_lock_token() -> str:
-    """Return a `strif`-style UTC-timestamped base36 ID with 96 bits of entropy."""
+    """Return a UTC-timestamped base36 ID with 96 bits of entropy."""
     now = datetime.now(UTC)
     n = secrets.randbits(_TOKEN_RAND_BITS)
     if n == 0:
@@ -456,3 +580,393 @@ class _LockInspection:
     @property
     def owner(self) -> dict[str, object] | None:
         return _validate_owner(self.info.get("owner")) if self.info is not None else None
+
+
+#
+# ---- Pure Machine-ID HMAC, `/proc` & Mountinfo Parsers, and Local-FS Classification ----
+
+
+def _hash_machine_id(platform_id: bytes) -> str:
+    """First 32 lowercase hex digits of HMAC-SHA256(platform_id, b'xflock/v1.0 machine_id')."""
+    digest = hmac.digest(platform_id, _MACHINE_ID_HMAC_MESSAGE, hashlib.sha256)
+    return digest.hex()[:_MACHINE_ID_HEX_CHARS]
+
+
+def _normalize_linux_machine_id(raw: bytes) -> bytes | None:
+    """Normalize Linux `/etc/machine-id` bytes; return `None` if malformed or all zeros."""
+    value = raw.strip()
+    if _LINUX_MACHINE_ID_RE.fullmatch(value) and value.strip(b"0"):
+        return value
+    return None
+
+
+def _format_macos_machine_id(uuid_bytes: bytes) -> bytes | None:
+    """Format 16-byte macOS `gethostuuid()` output as uppercase hyphenated ASCII UUID bytes."""
+    if len(uuid_bytes) != 16 or not any(uuid_bytes):
+        return None
+    h = uuid_bytes.hex().upper()
+    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}".encode("ascii")
+
+
+def _normalize_windows_machine_id(raw: str) -> bytes | None:
+    """Strip trailing NULs and surrounding ASCII whitespace from Windows `MachineGuid`."""
+    stripped = raw.rstrip("\x00").strip(" \t\r\n\x0b\x0c")
+    return stripped.encode("utf-8") if stripped else None
+
+
+def _is_exact_boot_id_for_os(value: str, platform: _PlatformOS) -> bool:
+    """Return `True` iff `value` is a case-insensitive RFC 4122 boot UUID on Linux or macOS."""
+    if platform in {"linux", "darwin"}:
+        return _EXACT_BOOT_ID_RE.fullmatch(value) is not None
+    return False
+
+
+def _boot_ids_match(recorded: str | None, current: str | None) -> bool:
+    """Compare two boot IDs: case-insensitive exact UUIDs, or `boot:<int>` within ±5s."""
+    if recorded is None or current is None:
+        return False
+    if recorded == current:
+        return True
+    if _EXACT_BOOT_ID_RE.fullmatch(recorded) and _EXACT_BOOT_ID_RE.fullmatch(current):
+        return recorded.lower() == current.lower()
+    if recorded.startswith(_BOOT_PREFIX) and current.startswith(_BOOT_PREFIX):
+        with contextlib.suppress(ValueError):
+            delta = abs(int(recorded[len(_BOOT_PREFIX) :]) - int(current[len(_BOOT_PREFIX) :]))
+            return delta <= _BOOT_FALLBACK_TOLERANCE_S
+    return False
+
+
+def _nstgid_names_only(status: str, pid: int) -> bool | None:
+    """Return whether `NStgid:` in `/proc/self/status` lists exactly `[str(pid)]`, else `None`."""
+    for line in status.split("\n"):
+        if line.startswith("NStgid:"):
+            return line.split()[1:] == [str(pid)]
+    return None
+
+
+def _parse_linux_btime(proc_stat: str) -> int | None:
+    """Extract `btime` Unix seconds from `/proc/stat` text (strict LF-only split)."""
+    with contextlib.suppress(ValueError, IndexError):
+        for line in proc_stat.split("\n"):
+            if line.startswith("btime "):
+                return int(line.split()[1])
+    return None
+
+
+def _parse_linux_proc_stat(
+    raw: str, *, clk_tck: int, boot_time_s: int | None
+) -> tuple[bool, float | None, int | None] | None:
+    """Parse `/proc/<pid>/stat` into `(alive, create_time_s, start_ticks)`."""
+    rparen = raw.rfind(")")
+    if rparen < 0:
+        return None
+    fields = raw[rparen + 2 :].split()
+    if len(fields) < 20:
+        return None
+    if fields[0] in {"X", "x"}:
+        return False, None, None
+    if fields[0] == "Z":
+        # State `Z` describes the thread-group leader only; `num_threads > 1` is still alive.
+        try:
+            if int(fields[17]) <= 1:
+                return False, None, None
+        except ValueError:
+            return None
+    try:
+        ticks = int(fields[19])
+    except ValueError:
+        return True, None, None
+    ct = (boot_time_s + ticks / clk_tck) if (boot_time_s is not None and clk_tck > 0) else None
+    return True, ct, ticks
+
+
+def _unescape_mountinfo_path(raw: str) -> str:
+    """Decode octal escapes (e.g. `\\040`) used in `/proc/self/mountinfo` mount points."""
+    return _MOUNTINFO_OCTAL_RE.sub(lambda m: chr(int(m.group(1), 8)), raw)
+
+
+def _mountinfo_covers_path(mountinfo: str, target_posix: str) -> bool:
+    """Return `True` if any mount point in `/proc/self/mountinfo` matches `target_posix`."""
+    for line in mountinfo.split("\n"):
+        if not line:
+            continue
+        fields = line.split(" ", 5)
+        if len(fields) < 5:
+            continue
+        mp = fields[4]
+        if mp == target_posix or _unescape_mountinfo_path(mp) == target_posix:
+            return True
+    return False
+
+
+def _parse_linux_fdinfo_mnt_id(fdinfo: str) -> str | None:
+    """Extract `mnt_id` from `/proc/self/fdinfo/<fd>` text (strict LF-only split)."""
+    for line in fdinfo.split("\n"):
+        key, _, value = line.partition(":")
+        if key == "mnt_id":
+            return value.strip() or None
+    return None
+
+
+def _parse_linux_mountinfo_fstype(mountinfo: str, mount_id: str) -> str | None:
+    """Look up filesystem type for `mount_id` in `/proc/self/mountinfo` (strict LF-only split)."""
+    for line in mountinfo.split("\n"):
+        # mount_id parent_id major:minor root mount_point options [opt...] - fstype source opts
+        fields, _, source = line.partition(" - ")
+        if fields.split(" ", 1)[0] == mount_id:
+            return source.split(" ", 1)[0] or None
+    return None
+
+
+def _win_drive_root(path: str | os.PathLike[str]) -> str | None:
+    """Return `'<DRIVE>:\\'` for a local Windows drive path, rejecting UNC/network paths."""
+    raw = os.fspath(path)
+    upper = raw.upper()
+    if upper.startswith(("\\\\?\\UNC\\", "\\\\.\\UNC\\", "//?/UNC/", "//./UNC/")):
+        return None
+    if raw.startswith(("\\\\?\\", "\\\\.\\", "//?/", "//./")):
+        raw = raw[4:]
+    if raw.startswith(("\\\\", "//")):
+        return None
+    if len(raw) >= 2 and raw[0].isascii() and raw[0].isalpha() and raw[1] == ":":
+        if len(raw) == 2 or raw[2] in {"\\", "/"}:
+            return f"{raw[0].upper()}:\\"
+    return None
+
+
+def _is_linux_local_fs(fs_magic: int | None, fstype: str | None) -> bool:
+    """Return `True` iff both Linux `statfs` magic and `mountinfo` fstype are local-only."""
+    return fs_magic in _LINUX_LOCAL_FS_MAGICS and fstype in _LINUX_LOCAL_FSTYPES
+
+
+def _is_macos_local_fs(f_flags: int, raw_fstype: bytes) -> bool:
+    """Return `True` iff macOS `statfs` flags include `MNT_LOCAL` and fstype is local-only."""
+    if not (f_flags & _MACOS_MNT_LOCAL):
+        return False
+    fstype = raw_fstype.split(b"\x00", 1)[0].lower()
+    return fstype in _MACOS_LOCAL_FS_TYPES
+
+
+def _is_windows_local_fs(drive_root: str | None, drive_type: int | None) -> bool:
+    """Return `True` iff Windows drive root is local and `GetDriveTypeW == DRIVE_FIXED`."""
+    return drive_root is not None and drive_type == _WIN_DRIVE_FIXED
+
+
+def _owner_pid_probe_args(owner: Mapping[str, object]) -> dict[str, Any]:
+    """Return `_pid_identity()` / `_probe_local_pid()` keyword arguments for a validated owner."""
+    raw_ticks = owner.get("start_ticks")
+    raw_ct = owner.get("create_time")
+    return {
+        "expected_create_time": (
+            float(raw_ct)
+            if isinstance(raw_ct, (int, float)) and not isinstance(raw_ct, bool)
+            else None
+        ),
+        "expected_start_ticks": (
+            raw_ticks if isinstance(raw_ticks, int) and not isinstance(raw_ticks, bool) else None
+        ),
+    }
+
+
+#
+# ---- Two-Stage Lazy Pure Rule 6 Liveness Evaluator ----
+
+
+@dataclass(frozen=True)
+class _LocalLivenessScope:
+    """Pure snapshot of local scope inputs for Stage 1 Rule 6 evaluation."""
+
+    platform: _PlatformOS
+    host: str
+    machine_id: str | None
+    pidns: str | None = None
+    boot_id: str | None = None
+    # Linux only: "time:[...]" | _TIMENS_UNSUPPORTED ("") on ENOENT | None on error/EACCES.
+    timens: str | None = None
+
+
+@dataclass(frozen=True)
+class _LivenessScopeDecision:
+    """Stage 1 Rule 6 output instructing Layer 2 which OS probe (if any) to run."""
+
+    action: Literal["unknown", "need_earlier_boot_check", "need_pid_probe"]
+    need_create_time: bool = False
+
+
+@dataclass(frozen=True)
+class _PidProbeOutcome:
+    """Pure OS PID probe result passed to Stage 2b `_evaluate_pid_probe`."""
+
+    state: Literal["alive", "dead", "unknown"]
+    actual_create_time: float | None = None
+    actual_start_ticks: int | None = None
+
+
+def _is_valid_pid_for_os(pid: object, platform: _PlatformOS) -> bool:
+    """Validate that `pid` is a non-bool integer within the platform's legal PID range."""
+    if isinstance(pid, bool) or not isinstance(pid, int):
+        return False
+    max_pid = _MAX_WIN_PID if platform == "win32" else _MAX_POSIX_PID
+    return 0 < pid <= max_pid
+
+
+def _need_create_time_for_probe(
+    platform: _PlatformOS,
+    *,
+    expected_start_ticks: int | None,
+    expected_create_time: float | None,
+) -> bool:
+    """Return whether Layer 2 must compute wall-clock `create_time` (lazy `/proc/stat` btime)."""
+    return platform != "linux" or (
+        expected_start_ticks is None and expected_create_time is not None
+    )
+
+
+def _earlier_boot_preconditions_met(
+    *,
+    platform: _PlatformOS,
+    host: str,
+    machine_id: str | None,
+    pidns: str | None,
+    recorded_boot_id: str,
+    current_boot_id: str,
+    token_utc: float | None,
+) -> bool:
+    """Pure Rule 6.2 preconditions checked before any filesystem or boot-time OS probe."""
+    if (
+        not _is_text_field(host, allow_empty=False)
+        or machine_id is None
+        or host.lower() in _GENERIC_HOST_NAMES
+    ):
+        return False
+    if platform == "linux" and pidns != _INITIAL_PIDNS:
+        return False
+    if not (
+        _is_exact_boot_id_for_os(recorded_boot_id, platform)
+        and _is_exact_boot_id_for_os(current_boot_id, platform)
+    ):
+        return False
+    if recorded_boot_id.lower() == current_boot_id.lower():
+        return False
+    return token_utc is not None and math.isfinite(token_utc)
+
+
+def _evaluate_liveness_scope(
+    owner: Mapping[str, object],
+    local: _LocalLivenessScope,
+    *,
+    token_utc: float | None = None,
+) -> _LivenessScopeDecision:
+    """
+    Stage 1 pure Rule 6 scope evaluator (zero OS syscalls).
+
+    Decides whether `owner` fails closed (`"unknown"`), requires the verified-local-FS +
+    boot-time check (`"need_earlier_boot_check"`), or qualifies for a local PID probe
+    (`"need_pid_probe"` with `need_create_time` indicating lazy `btime` requirement).
+    """
+    if not _is_text_field(local.host, allow_empty=False):
+        return _LivenessScopeDecision("unknown")
+    rec_host = owner.get("host")
+    if not (
+        isinstance(rec_host, str)
+        and rec_host == local.host
+        and owner.get("machine_id") == local.machine_id
+    ):
+        return _LivenessScopeDecision("unknown")
+    linux = local.platform == "linux"
+    raw_pidns = owner.get("pidns")
+    rec_pidns = raw_pidns if isinstance(raw_pidns, str) else None
+    if linux:
+        if rec_pidns is None or local.pidns is None or rec_pidns != local.pidns:
+            return _LivenessScopeDecision("unknown")
+    elif rec_pidns != local.pidns:
+        return _LivenessScopeDecision("unknown")
+    if local.platform == "win32":
+        if local.machine_id is None:
+            return _LivenessScopeDecision("unknown")
+        if not _is_valid_pid_for_os(owner.get("pid"), local.platform):
+            return _LivenessScopeDecision("unknown")
+        return _LivenessScopeDecision("need_pid_probe", need_create_time=True)
+    raw_boot = owner.get("boot_id")
+    rec_boot = raw_boot if isinstance(raw_boot, str) else None
+    if local.boot_id is None or rec_boot is None:
+        return _LivenessScopeDecision("unknown")
+    if not _boot_ids_match(rec_boot, local.boot_id):
+        if _earlier_boot_preconditions_met(
+            platform=local.platform,
+            host=rec_host,
+            machine_id=local.machine_id,
+            pidns=local.pidns,
+            recorded_boot_id=rec_boot,
+            current_boot_id=local.boot_id,
+            token_utc=token_utc,
+        ):
+            return _LivenessScopeDecision("need_earlier_boot_check")
+        return _LivenessScopeDecision("unknown")
+    if linux:
+        if local.timens is None:
+            return _LivenessScopeDecision("unknown")
+        expected_timens = None if local.timens == _TIMENS_UNSUPPORTED else local.timens
+        if owner.get("timens") != expected_timens:
+            return _LivenessScopeDecision("unknown")
+    if not _is_valid_pid_for_os(owner.get("pid"), local.platform):
+        return _LivenessScopeDecision("unknown")
+    args = _owner_pid_probe_args(owner)
+    return _LivenessScopeDecision(
+        "need_pid_probe",
+        need_create_time=_need_create_time_for_probe(local.platform, **args),
+    )
+
+
+def _evaluate_earlier_boot(
+    *,
+    is_verified_local_fs: bool,
+    boot_time_utc: float | None,
+    token_utc: float | None,
+) -> Literal["dead", "unknown"]:
+    """Stage 2a pure Rule 6.2 decision after checking local FS and current boot time."""
+    if (
+        not is_verified_local_fs
+        or boot_time_utc is None
+        or token_utc is None
+        or not (math.isfinite(boot_time_utc) and math.isfinite(token_utc))
+    ):
+        return "unknown"
+    return "dead" if token_utc < (boot_time_utc - _EARLIER_BOOT_MARGIN_S) else "unknown"
+
+
+def _evaluate_pid_probe(
+    platform: _PlatformOS,
+    outcome: _PidProbeOutcome,
+    *,
+    expected_create_time: float | None = None,
+    expected_start_ticks: int | None = None,
+) -> _PidIdentityVerdict:
+    """
+    Stage 2b pure Rule 6.3 / 6.4 PID-identity classifier.
+
+    Returns `"verified"` (alive and start identity matched), `"unverified"` (alive without
+    comparable start identity), `"dead"` (proven dead or PID reused), or `None` (`unknown`).
+    """
+    if outcome.state == "unknown":
+        return None
+    if outcome.state == "dead":
+        return "dead"
+    if expected_start_ticks is not None and outcome.actual_start_ticks is not None:
+        if expected_start_ticks == outcome.actual_start_ticks:
+            return "verified"
+        return "dead" if expected_start_ticks < outcome.actual_start_ticks else None
+    if expected_create_time is not None and outcome.actual_create_time is not None:
+        if not (math.isfinite(expected_create_time) and math.isfinite(outcome.actual_create_time)):
+            return None
+        if abs(expected_create_time - outcome.actual_create_time) <= _CREATE_TIME_TOLERANCE_S:
+            return "verified"
+        if platform == "linux":
+            # On Linux `actual_ct = btime + start_ticks / CLK_TCK`, and `/proc/stat` `btime`
+            # shifts with forward NTP/wall-clock steps. Without `start_ticks`, a `create_time`
+            # mismatch can never prove a live Linux process dead; fail closed (`None` / unknown).
+            return None
+        if expected_create_time < outcome.actual_create_time - _CREATE_TIME_TOLERANCE_S:
+            return "dead"
+        return None
+    return "unverified"

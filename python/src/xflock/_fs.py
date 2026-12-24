@@ -11,7 +11,6 @@ import contextlib
 import errno
 import functools
 import os
-import re
 import stat
 import struct
 import sys
@@ -75,62 +74,19 @@ _WIN_RETRY_POLL_S = 0.01
 _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 # Strict allow-lists of verified local, non-shared filesystems for earlier-boot reclaim (Rule 6.2).
-# Shared/virtualized mounts (NFS, SMB/CIFS, FUSE, virtiofs, 9p, overlayfs, Ceph, etc.) are excluded.
-_LINUX_LOCAL_FS_MAGICS: frozenset[int] = frozenset(
-    {
-        0xEF53,  # ext2 / ext3 / ext4
-        0x58465342,  # xfs
-        0x9123683E,  # btrfs
-        0x01021994,  # tmpfs
-        0x2FC12FC1,  # zfs
-        0xF2F52010,  # f2fs
-        0xCA451A4E,  # bcachefs
-        0x52654973,  # reiserfs
-        0x3153464A,  # jfs
-        0x3434,  # nilfs2
-        0x42535041,  # apfs
-    }
-)
-# Matching Linux `/proc/self/mountinfo` filesystem type allow-list (Rule 6.2).
-# Passthrough filesystems such as `9p` (`v9fs`) forward the host server's `statfs.f_type`
-# (e.g. `EXT4_SUPER_MAGIC`), so Linux must verify BOTH `statfs` magic AND mount `fstype`.
-_LINUX_LOCAL_FSTYPES: frozenset[str] = frozenset(
-    {
-        "ext2",
-        "ext3",
-        "ext4",
-        "xfs",
-        "btrfs",
-        "tmpfs",
-        "zfs",
-        "f2fs",
-        "bcachefs",
-        "reiserfs",
-        "jfs",
-        "nilfs2",
-        "apfs",
-    }
-)
-# Linux CIFS/SMB kernel magics where `cifs_rename2` maps transient SMB2
-# `STATUS_SHARING_VIOLATION` / `STATUS_DELETE_PENDING` collisions to `EIO`.
-_LINUX_SMB_FS_MAGICS: frozenset[int] = frozenset(
-    {
-        0x517B,  # SMB_SUPER_MAGIC
-        0xFF534D42,  # CIFS_SUPER_MAGIC
-        0xFE534D42,  # SMB2_SUPER_MAGIC
-    }
-)
+# Pure constants and parsers live in `xflock._protocol`; re-exported here for test compatibility.
+_LINUX_LOCAL_FS_MAGICS = _protocol._LINUX_LOCAL_FS_MAGICS
+_LINUX_LOCAL_FSTYPES = _protocol._LINUX_LOCAL_FSTYPES
+_LINUX_SMB_FS_MAGICS = _protocol._LINUX_SMB_FS_MAGICS
 
-_MACOS_MNT_LOCAL = 0x0000_1000
+_MACOS_MNT_LOCAL = _protocol._MACOS_MNT_LOCAL
 _MACOS_STATFS64_SIZE = 2168
 _MACOS_STATFS64_FLAGS_OFFSET = 64
 _MACOS_STATFS64_FSTYPE_OFFSET = 72
 _MACOS_STATFS64_FSTYPE_LEN = 16
-_MACOS_LOCAL_FS_TYPES: frozenset[bytes] = frozenset(
-    {b"apfs", b"hfs", b"ufs", b"msdos", b"exfat", b"tmpfs"}
-)
+_MACOS_LOCAL_FS_TYPES = _protocol._MACOS_LOCAL_FS_TYPES
 
-_WIN_DRIVE_FIXED = 3
+_WIN_DRIVE_FIXED = _protocol._WIN_DRIVE_FIXED
 _WIN_ERROR_DIR_NOT_EMPTY = 145
 _WIN_GENERIC_READ = 0x8000_0000
 _WIN_FILE_SHARE_ALL = 0x0000_0001 | 0x0000_0002 | 0x0000_0004
@@ -147,7 +103,8 @@ _WIN_ERROR_NOT_SUPPORTED = 50
 _WIN_ERROR_INVALID_PARAMETER = 87
 
 _LINUX_MOUNTINFO_PATH = Path("/proc/self/mountinfo")
-_MOUNTINFO_OCTAL_RE = re.compile(r"\\([0-7]{3})")
+_unescape_mountinfo_path = _protocol._unescape_mountinfo_path
+_win_drive_root = _protocol._win_drive_root
 
 _FSYNC_UNSUPPORTED_ERRNOS = frozenset(
     {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, getattr(errno, "ENOSYS", errno.EINVAL)}
@@ -417,22 +374,6 @@ def _read_regular_file(
 # ---- Filesystem Classification & Mountinfo ----
 
 
-def _win_drive_root(path: Path) -> str | None:
-    """Return `'<DRIVE>:\\'` for a local Windows drive path, rejecting UNC/network paths."""
-    raw = os.fspath(path)
-    upper = raw.upper()
-    if upper.startswith(("\\\\?\\UNC\\", "\\\\.\\UNC\\", "//?/UNC/", "//./UNC/")):
-        return None
-    if raw.startswith(("\\\\?\\", "\\\\.\\", "//?/", "//./")):
-        raw = raw[4:]
-    if raw.startswith(("\\\\", "//")):
-        return None
-    if len(raw) >= 2 and raw[0].isascii() and raw[0].isalpha() and raw[1] == ":":
-        if len(raw) == 2 or raw[2] in {"\\", "/"}:
-            return f"{raw[0].upper()}:\\"
-    return None
-
-
 def _linux_statfs_magic(path: Path) -> int | None:
     """Return Linux `struct statfs.f_type` magic for `path`, or `None` if unavailable."""
     if not sys.platform.startswith("linux"):
@@ -484,11 +425,6 @@ def _is_linux_smb_silly_rename(name: str, path: Path) -> bool:
     return name.startswith(".__smb") and _is_linux_smb_filesystem(path)
 
 
-def _unescape_mountinfo_path(raw: str) -> str:
-    """Decode octal escapes (e.g. `\\040`) used in `/proc/self/mountinfo` mount points."""
-    return _MOUNTINFO_OCTAL_RE.sub(lambda m: chr(int(m.group(1), 8)), raw)
-
-
 def _read_proc_mountinfo() -> str | None:
     """Read `/proc/self/mountinfo` on Linux, returning `None` if unavailable."""
     try:
@@ -511,11 +447,7 @@ def _linux_mount_id(path: Path) -> str | None:
         return None
     finally:
         os.close(fd)
-    for line in info.split("\n"):
-        key, _, value = line.partition(":")
-        if key == "mnt_id":
-            return value.strip()
-    return None
+    return _protocol._parse_linux_fdinfo_mnt_id(info)
 
 
 def _linux_mount_fstype(path: Path) -> str | None:
@@ -531,12 +463,7 @@ def _linux_mount_fstype(path: Path) -> str | None:
     raw = _read_proc_mountinfo()
     if mount_id is None or raw is None:
         return None
-    for line in raw.split("\n"):
-        # mount_id parent_id major:minor root mount_point options [opt...] - fstype source opts
-        fields, _, source = line.partition(" - ")
-        if fields.split(" ", 1)[0] == mount_id:
-            return source.split(" ", 1)[0] or None
-    return None
+    return _protocol._parse_linux_mountinfo_fstype(raw, mount_id)
 
 
 def _is_verified_local_filesystem(path: Path) -> bool:
@@ -556,7 +483,7 @@ def _is_verified_local_filesystem(path: Path) -> bool:
         fs_magic = _linux_statfs_magic(path)
         if fs_magic not in _LINUX_LOCAL_FS_MAGICS:
             return False
-        return _linux_mount_fstype(path) in _LINUX_LOCAL_FSTYPES
+        return _protocol._is_linux_local_fs(fs_magic, _linux_mount_fstype(path))
 
     if sys.platform == "darwin":
         libc = _macos_libc()
@@ -577,14 +504,11 @@ def _is_verified_local_filesystem(path: Path) -> bool:
             if statfs_fn(os.fsencode(path), buf) != 0:
                 return False
             f_flags = struct.unpack_from("@I", buf, _MACOS_STATFS64_FLAGS_OFFSET)[0]
-            if not (f_flags & _MACOS_MNT_LOCAL):
-                return False
             raw_fstype = buf.raw[
                 _MACOS_STATFS64_FSTYPE_OFFSET : _MACOS_STATFS64_FSTYPE_OFFSET
                 + _MACOS_STATFS64_FSTYPE_LEN
             ]
-            fstype = raw_fstype.split(b"\x00", 1)[0].lower()
-            return fstype in _MACOS_LOCAL_FS_TYPES
+            return _protocol._is_macos_local_fs(f_flags, raw_fstype)
         except (OSError, AttributeError, ValueError, struct.error):
             return False
 
@@ -596,7 +520,7 @@ def _is_verified_local_filesystem(path: Path) -> bool:
         if k32 is None or not hasattr(k32, "GetDriveTypeW"):
             return False
         try:
-            return int(k32.GetDriveTypeW(root)) == _WIN_DRIVE_FIXED
+            return _protocol._is_windows_local_fs(root, int(k32.GetDriveTypeW(root)))
         except (OSError, AttributeError, ValueError):
             return False
 

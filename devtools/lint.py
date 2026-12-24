@@ -13,6 +13,7 @@ DOC_PATHS = [
     "AGENTS.md",
     "SUPPLY-CHAIN-SECURITY.md",
     "docs",
+    "conformance/fs-policy-matrix.md",
     "python/README.md",
     "rust/README.md",
     "typescript/README.md",
