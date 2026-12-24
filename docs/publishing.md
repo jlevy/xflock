@@ -1,87 +1,181 @@
 # Publishing Releases
 
-Publish the Python `xflock` package to [**PyPI**](https://pypi.org/) from GitHub
-Actions, using [uv-dynamic-versioning](https://github.com/ninoseki/uv-dynamic-versioning/)
-and [`.github/workflows/publish.yml`](../.github/workflows/publish.yml).
+`xflock` publishes synchronized Python (**PyPI**), Rust (**crates.io**), and TypeScript
+(**npm**) releases plus a matching GitHub Release from one unified GitHub Actions
+workflow: [`.github/workflows/release.yml`](../.github/workflows/release.yml).
 
-Pushing a `vX.Y.Z` tag on `main` triggers an isolated read-only release build, validates
-the wheel and sdist, runs the full network-filesystem verification suite
-([`.github/workflows/verify-network-fs.yml`](../.github/workflows/verify-network-fs.yml)),
-promotes the exact verified bytes to PyPI via OIDC Trusted Publishing in a checkout-free
-job, and creates the matching GitHub Release.
-Manual `workflow_dispatch` rehearses `build-and-verify` and `verify-network-fs` without
-publishing.
+## Single Version Authority and Artifact Manifests
 
-## First-Time PyPI Setup
+Root [`VERSION`](../VERSION) is the single version authority (tentative decision
+`xf-x4ze`) shared across all three ecosystems:
 
-1. Sign in to [pypi.org](https://pypi.org/).
-2. Register `jlevy/xflock` under
-   [PyPI Trusted Publisher Management](https://pypi.org/manage/account/publishing/):
-   - PyPI project name: `xflock`
-   - Owner: `jlevy`
-   - Repository: `xflock`
-   - Workflow name: `publish.yml`
-   - Environment name: leave blank until a `pypi` GitHub Environment is configured and
-     uncommented in `.github/workflows/publish.yml`.
+- **Git tag:** `v<VERSION>` (for example, `v0.1.0`)
+- **Python (`python/pyproject.toml`):** derived dynamically via `uv-dynamic-versioning`
+- **Rust (`rust/Cargo.toml`):** `[package].version` matches `VERSION`
+- **TypeScript (`typescript/package.json` and `typescript/src/index.ts`):** `version`
+  and exported `VERSION` match `VERSION`
+- **Release notes ([`CHANGELOG.md`](../CHANGELOG.md)):** contains a non-empty
+  `## [<VERSION>]` section
+
+[`devtools/verify_release_plan.py`](../devtools/verify_release_plan.py) enforces this
+contract and cleanly separates **immutable build-and-validation artifact manifests**
+(`xflock-artifact-manifest/v1`, recording exact SHA-256 digests and sizes of every
+`.whl`, `.tar.gz`, `.crate`, and `.tgz` artifact, and rejecting any publication-status
+fields) from **per-channel publication evidence**:
+
+```shell
+# Verify version agreement, tag, main ancestry, Rust manifest, and CHANGELOG.md:
+UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
+  python devtools/verify_release_plan.py \
+  --require-rust --expect-tag "v$(cat VERSION)" --check-main-ancestry
+
+# Build-stage manifest generation (after building all artifacts into release-dist/):
+UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
+  python devtools/verify_release_plan.py \
+  --require-rust --expect-tag "v$(cat VERSION)" \
+  --artifacts-dir release-dist --write-manifest artifact-manifest.json
+
+# Checkout-free publish-stage verification against the frozen manifest:
+python3 devtools/verify_release_plan.py --manifest-only \
+  --require-rust --expect-tag "v$(cat VERSION)" \
+  --artifacts-dir release-dist --verify-manifest artifact-manifest.json
+
+# Extract the exact GitHub Release body from CHANGELOG.md:
+UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
+  python devtools/verify_release_plan.py --extract-notes "$(cat VERSION)"
+```
+
+## Workflow Modes (`.github/workflows/release.yml`)
+
+The workflow runs with top-level read-only permissions and `cache-mode: none`, gating
+every publish job on verified artifacts, 3-way conformance/interop, and the live
+network-filesystem suite
+([`.github/workflows/verify-network-fs.yml`](../.github/workflows/verify-network-fs.yml)):
+
+- **Rehearsal mode (`workflow_dispatch`, default `publish=false`):** Read-only full
+  rehearsal that runs `verify_release_plan.py`, builds and verifies the Python wheel and
+  sdist (`verify_package.py`), Rust `.crate` (`verify_rust_package.py` and
+  `cargo-semver-checks` gated on an existing crates.io baseline), and npm `.tgz`
+  (`verify_ts_package.py` and `publint`), writes and verifies the SHA-256 artifact
+  manifest, executes 3-way conformance and interop, and runs `verify-network-fs.yml`
+  without publishing to any registry.
+- **Publish mode (`push` tag `v*` on `main`, or `workflow_dispatch` with
+  `publish=true` and `channels=all|pypi|crates|npm|github`):** Runs the same
+  verification gates and then executes the selected publication channel(s):
+  - **`pypi`:** Promotes the exact verified wheel and sdist bytes in a checkout-free job
+    via OIDC Trusted Publishing.
+  - **`crates`:** Runs checkout-pinned `cargo publish --locked` on the verified commit
+    (Cargo repackages from the verified tree) via crates.io Trusted Publishing.
+  - **`npm`:** Promotes the exact verified `.tgz` bytes in a checkout-free job via npm
+    OIDC Trusted Publishing with provenance.
+  - **`github`:** Creates the GitHub Release attaching the verified artifacts and
+    extracted `CHANGELOG.md` notes.
+
+Selecting a single channel (`channels=pypi`, `channels=crates`, `channels=npm`, or
+`channels=github`) under `workflow_dispatch` with `publish=true` enables independent
+per-channel recovery if one registry experiences a transient failure.
+
+## Pre-`v0.1.0` Trusted-Publisher Bootstrap Checklist
+
+Complete these one-time registry bootstrap steps before cutting the first synchronized
+`v0.1.0` release:
+
+1. **PyPI (`xf-gk07`):**
+   - Sign in to [pypi.org](https://pypi.org/) and register `jlevy/xflock` under
+     [PyPI Trusted Publisher Management](https://pypi.org/manage/account/publishing/)
+     (Pending Publisher for project `xflock`, owner `jlevy`, repository `xflock`,
+     workflow `release.yml`, environment `pypi`).
+   - Configure the `pypi` GitHub Environment on `jlevy/xflock` matching the environment
+     referenced in `.github/workflows/release.yml`.
+2. **crates.io:**
+   - Because crates.io requires a crate to exist before binding a Trusted Publisher,
+     perform the initial `v0.1.0` publish of `xflock` using a short-lived crate-scoped
+     `publish-new` bootstrap token.
+   - Immediately bind the crates.io Trusted Publisher for `jlevy/xflock` (`release.yml`)
+     and revoke the bootstrap token.
+   - `cargo-semver-checks` is gated automatically on an existing published crates.io
+     baseline so `v0.1.0` passes cleanly and subsequent releases enforce SemVer checks.
+3. **npm:**
+   - Because npm requires a package to exist before binding Trusted Publishing, perform
+     the initial `v0.1.0` publish of `xflock` using a short-lived granular automation
+     token.
+   - Immediately bind npm Trusted Publishing (OIDC with provenance) for `jlevy/xflock`
+     (`release.yml`) and revoke the bootstrap token.
 
 ## Pre-Release Checklist
 
-1. Confirm `main` is up to date and clean:
+1. Confirm `main` is up to date, clean, and has aligned `VERSION`, manifests, and
+   `CHANGELOG.md`:
 
    ```shell
    git checkout main
    git pull origin main
    git status
+   UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
+     python devtools/verify_release_plan.py --require-rust --check-main-ancestry
    ```
 
-2. Run the full local verification and package rehearsal:
+2. Run the full local verification, 3-way conformance, differential fuzzing, and
+   offline packaged-artifact checks:
 
    ```shell
    make check
+   make conformance
+   make diff-fuzz
    make verify-package
    git diff --exit-code
    ```
 
-3. Run the network-filesystem release checks described in
-   [network-fs-qa.md](network-fs-qa.md#before-a-release) (or rehearse `publish.yml` via
-   `workflow_dispatch` on `main`).
+3. Run the network-filesystem release checks in
+   [network-fs-qa.md](network-fs-qa.md#before-a-release) (or trigger a `release.yml`
+   rehearsal via `workflow_dispatch` with `publish=false` on `main`).
 4. Confirm CI is green on `main`:
 
    ```shell
    gh run list --branch main --limit 3
    ```
 
-5. Tag and push using [semantic versioning](https://semver.org/) (beginning with
-   `v0.1.0`):
+5. Tag and push using [Semantic Versioning](https://semver.org/) matching `VERSION`
+   (beginning with `v0.1.0`):
 
    ```shell
-   NEW_TAG="v0.1.0"
-   git tag "${NEW_TAG}"
+   NEW_TAG="v$(cat VERSION)"
+   git tag -a "${NEW_TAG}" -m "Release ${NEW_TAG}"
    git push origin "${NEW_TAG}"
    ```
 
-6. Watch the release workflow and verify the published package in an isolated clean
-   environment:
+6. Watch `release.yml` and verify all three published packages in clean isolated
+   environments:
 
    ```shell
-   gh run list --workflow=publish.yml --limit 1
+   gh run list --workflow=release.yml --limit 1
    gh run watch
-   uv run --isolated --no-project --exclude-newer-package xflock=false --with "xflock==0.1.0" \
+
+   # Python (PyPI):
+   uv run --isolated --no-project --exclude-newer-package xflock=false \
+     --with "xflock==$(cat VERSION)" \
      python -c "import xflock; print(xflock.__version__)"
+
+   # Rust (crates.io):
+   cargo info xflock
+
+   # TypeScript (npm):
+   npm view xflock version
    ```
 
 ## Recovery
 
-- **Build or verification failed (nothing published):** Fix on `main` and cut a new
-  commit. Only delete and recreate a tag if nothing was published.
-- **Transient publish or GitHub Release failure:** `build-and-verify` retains `dist/` for
-  7 days. Use **Re-run failed jobs** in GitHub Actions to retry with the exact verified
-  artifacts; never move a tag after publication.
-- **Defective artifact already published:** Yank the defective version on PyPI, note it
-  in the GitHub Release, fix on `main`, and cut a patch release (`vX.Y.(Z+1)`).
-
-*(Future Rust crates.io and TypeScript npm release channels will follow the same
-build-once, verified-artifact, OIDC trusted-publishing model.)*
+- **Build, conformance, or network-FS verification failed (nothing published):** Fix on
+  `main` and cut a new commit. Delete and recreate a tag only when zero channels have
+  published.
+- **Transient single-channel or GitHub Release failure:** Never move or delete a tag
+  after any channel publishes. Re-run only the failed channel by invoking `release.yml`
+  via `workflow_dispatch` on the release tag with `publish=true` and
+  `channels=pypi|crates|npm|github` (or use **Re-run failed jobs** while verified
+  workflow artifacts remain retained).
+- **Defective artifact already published:** Yank the defective version on PyPI and
+  crates.io, deprecate it on npm, note it in the GitHub Release, fix on `main`, bump
+  `VERSION` and `CHANGELOG.md`, and cut a patch release (`vX.Y.(Z+1)`).
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

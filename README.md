@@ -31,15 +31,20 @@ language-neutral `xflock/v1.0` wire specification, see
 
 | Language | Directory | Status | LOC | Runtime Dependencies |
 | --- | --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) | Implemented (`xflock/v1.0`) | ~4.6k (~11.5k tests) | 0 (stdlib only) |
-| Rust *(planned)* | [rust/](rust/) | Planned (`xf-t1q8`) | — | Minimal OS bindings (`libc`, `windows-sys`) |
-| TypeScript *(planned)* | [typescript/](typescript/) | Planned (`xf-qtim`) | — | 0 (Node.js built-ins only) |
+| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock/v1.0`) | ~5.3k (~13.4k tests) | 0 (stdlib only) |
+| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock/v1.0`) | ~8.8k (~6.0k tests) | OS bindings only (`libc`, `windows-sys`) |
+| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock/v1.0`) | ~6.8k (~9.1k tests) | 0 (Node.js built-ins only) |
+| Conformance Suite | [conformance/](conformance/) | Active (Tiers 1–3) | ~3.3k harness (~16.8k vectors) | 0 (stdlib only) |
 
-All language implementations conform to one normative on-disk wire specification
-([docs/xflock-spec.md](docs/xflock-spec.md)) so processes in Python, Rust, and
-TypeScript can safely share the same lock paths.
-See [docs/development.md](docs/development.md#repository-layout) for the repository
-layout and roadmap.
+All three implementations conform to one normative on-disk wire specification
+([docs/xflock-spec.md](docs/xflock-spec.md)) and pass the shared
+[conformance/](conformance/) vector, parity, differential-fuzzing, and live
+cross-language interoperability suite so Python, Rust, and TypeScript processes safely
+share the same lock paths.
+See [python/README.md](python/README.md), [rust/README.md](rust/README.md),
+[typescript/README.md](typescript/README.md), and
+[docs/development.md](docs/development.md#repository-layout) for package usage and
+repository layout.
 
 ## Python Quick Start
 
@@ -103,12 +108,16 @@ Recommended `.gitignore` entries (for locks named `*.lock`):
 - [docs/xflock-spec.md](docs/xflock-spec.md): Normative, language-neutral RFC 2119
   `xflock/v1.0` wire and interoperability specification
 - [docs/xflock-notes.md](docs/xflock-notes.md): Living non-normative implementation
-  notes (CPython, Rust, TypeScript), verification boundary, and Python API surface
-- [docs/development.md](docs/development.md): Repository layout, roadmap, local
-  workflows (`uv`, `Makefile`), testing, and supply-chain controls
-- [docs/network-fs-qa.md](docs/network-fs-qa.md): Loopback NFS/SMB, disk-format, and
-  multi-host QEMU VM QA runbook
-- [docs/publishing.md](docs/publishing.md): Tag-driven OIDC PyPI release process
+  notes (CPython, Rust, TypeScript), verification boundary, and public API notes
+- [conformance/fs-policy-matrix.md](conformance/fs-policy-matrix.md): Layer 1 and Layer 2
+  OS and filesystem policy matrix across Python, Rust, and TypeScript
+- [docs/development.md](docs/development.md): Repository layout, multi-language
+  workflows (`Makefile`, `uv`, `cargo`, `pnpm`), maintenance modes, and supply-chain
+  controls
+- [docs/network-fs-qa.md](docs/network-fs-qa.md): Loopback NFS/SMB, disk-format,
+  power-cut durability, and multi-host QEMU VM QA runbook
+- [docs/publishing.md](docs/publishing.md): Synchronized multi-channel release process
+  for PyPI, crates.io, and npm
 - [SUPPLY-CHAIN-SECURITY.md](SUPPLY-CHAIN-SECURITY.md): 14-day dependency cool-off and
   lockfile policy
 
