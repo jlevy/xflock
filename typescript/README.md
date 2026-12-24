@@ -10,7 +10,7 @@ This directory will hold the wire-compatible TypeScript/Node.js implementation o
 - **TypeScript port notes:**
   [Implementing `xflock/v1.0` in TypeScript](../docs/xflock-notes.md#implementing-xflockv10-in-typescript)
 - **Design rationale and boundaries:** [docs/xflock-reference.md](../docs/xflock-reference.md)
-- **Repository architecture:** [docs/architecture.md](../docs/architecture.md)
+- **Repository layout and roadmap:** [docs/development.md](../docs/development.md#repository-layout)
 - **Tracking bead:** `xf-qtim` (plus cross-language interoperability suite `xf-obj2`)
 
 ## Target Quality Floor

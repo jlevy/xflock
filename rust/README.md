@@ -11,7 +11,7 @@ This directory will hold the wire-compatible Rust implementation of `xflock`.
   (covering Win32 `MoveFileExW(..., 0)`, direct `libc::fsync` on macOS, explicit
   `close(2)` error checks on Unix NFS, and `\\?\` long-path handling)
 - **Design rationale and boundaries:** [docs/xflock-reference.md](../docs/xflock-reference.md)
-- **Repository architecture:** [docs/architecture.md](../docs/architecture.md)
+- **Repository layout and roadmap:** [docs/development.md](../docs/development.md#repository-layout)
 - **Tracking bead:** `xf-t1q8` (plus cross-language interoperability suite `xf-obj2`)
 
 ## Target Quality Floor

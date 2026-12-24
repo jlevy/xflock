@@ -38,8 +38,8 @@ language-neutral `xflock/v1.0` wire specification, see
 All language implementations conform to one normative on-disk wire specification
 ([docs/xflock-spec.md](docs/xflock-spec.md)) so processes in Python, Rust, and
 TypeScript can safely share the same lock paths.
-See [docs/architecture.md](docs/architecture.md) for the repository layout and
-cross-language design.
+See [docs/development.md](docs/development.md#repository-layout) for the repository
+layout and roadmap.
 
 ## Python Quick Start
 
@@ -104,10 +104,8 @@ Recommended `.gitignore` entries (for locks named `*.lock`):
   `xflock/v1.0` wire and interoperability specification
 - [docs/xflock-notes.md](docs/xflock-notes.md): Living non-normative implementation
   notes (CPython, Rust, TypeScript), verification boundary, and Python API surface
-- [docs/architecture.md](docs/architecture.md): Multi-language repository layout and
-  cross-language roadmap
-- [docs/development.md](docs/development.md): Local workflows (`uv`, `Makefile`),
-  testing, and supply-chain controls
+- [docs/development.md](docs/development.md): Repository layout, roadmap, local
+  workflows (`uv`, `Makefile`), testing, and supply-chain controls
 - [docs/network-fs-qa.md](docs/network-fs-qa.md): Loopback NFS/SMB, disk-format, and
   multi-host QEMU VM QA runbook
 - [docs/publishing.md](docs/publishing.md): Tag-driven OIDC PyPI release process

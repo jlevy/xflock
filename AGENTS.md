@@ -79,14 +79,15 @@ make verify-package  # build + sdist hygiene, sdist pytest, isolated venv smoke 
 See [docs/development.md](docs/development.md) and
 [docs/network-fs-qa.md](docs/network-fs-qa.md) for network-filesystem QA commands.
 
-## Architecture Overview
+## Repository Overview
 
 `xflock` is a symmetric multi-language repository (`python/`, `rust/`, `typescript/`)
 implementing one language-neutral, `flock`-free atomic directory mutex specification
 ([docs/xflock-spec.md](docs/xflock-spec.md)), accompanied by design rationale and
 operational boundaries ([docs/xflock-reference.md](docs/xflock-reference.md)) and
 living implementation notes ([docs/xflock-notes.md](docs/xflock-notes.md)).
-See [docs/architecture.md](docs/architecture.md) for the layout and roadmap.
+See [docs/development.md](docs/development.md#repository-layout) for the layout and
+roadmap.
 
 ## Documentation and Supply Chain
 
