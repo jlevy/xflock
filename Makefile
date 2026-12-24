@@ -15,6 +15,7 @@ export UV_CONFIG_FILE
 unexport UV_EXCLUDE_NEWER
 
 PYTHON_DIR := python
+RUST_DIR := rust
 TS_DIR := typescript
 DIST_DIR := dist
 
@@ -22,6 +23,7 @@ DIST_DIR := dist
 	conformance generate-vectors-check check-spec-coverage check-test-mapping \
 	python-install python-install-locked python-lint python-lint-check python-test python-check \
 	python-upgrade python-build python-verify-package \
+	rust-lint rust-lint-check rust-cross-lint rust-test rust-check rust-build rust-verify-package \
 	ts-install ts-install-locked ts-lint ts-lint-check ts-test ts-check ts-build ts-verify-package
 
 default: install lint test
@@ -31,15 +33,15 @@ install: python-install ts-install
 # Locked sync for verification and build targets; fails instead of rewriting lockfiles.
 install-locked: python-install-locked ts-install-locked
 
-lint: python-lint ts-lint
+lint: python-lint rust-lint ts-lint
 
 # Check-only lint, matching CI (does not modify files or lockfiles).
-lint-check: python-lint-check ts-lint-check
+lint-check: python-lint-check rust-lint-check ts-lint-check
 
-test: python-test ts-test
+test: python-test rust-test ts-test
 
 # Verify-only handoff gate, matching CI (does not modify files or lockfiles).
-check: python-check ts-check generate-vectors-check check-spec-coverage check-test-mapping
+check: python-check rust-check ts-check generate-vectors-check check-spec-coverage check-test-mapping
 	uv run --project $(PYTHON_DIR) --locked pytest conformance/tests
 
 generate-vectors-check:
@@ -53,15 +55,15 @@ check-test-mapping:
 
 conformance:
 	uv run --project $(PYTHON_DIR) --locked pytest conformance/tests
-	uv run --project $(PYTHON_DIR) --locked python conformance/run_conformance.py --build-python-wheel --build-ts-package
-	uv run --project $(PYTHON_DIR) --locked python conformance/interop.py --build-python-wheel --build-ts-package
-	uv run --project $(PYTHON_DIR) --locked python conformance/interop.py --build-python-wheel --build-ts-package --self-test-broken-lock
+	uv run --project $(PYTHON_DIR) --locked python conformance/run_conformance.py --build-python-wheel --build-rust-crate --build-ts-package
+	uv run --project $(PYTHON_DIR) --locked python conformance/interop.py --build-python-wheel --build-rust-crate --build-ts-package
+	uv run --project $(PYTHON_DIR) --locked python conformance/interop.py --build-python-wheel --build-rust-crate --build-ts-package --self-test-broken-lock
 
 upgrade: python-upgrade
 
-build: python-build ts-build
+build: python-build rust-build ts-build
 
-verify-package: python-verify-package ts-verify-package
+verify-package: python-verify-package rust-verify-package ts-verify-package
 
 # ---- Python targets (simple-modern-uv) ----
 
@@ -99,6 +101,31 @@ python-build:
 python-verify-package: python-build
 	uv run --project $(PYTHON_DIR) --locked python devtools/verify_package.py --dist-dir $(DIST_DIR)
 
+# ---- Rust targets (Edition 2024, MSRV 1.85) ----
+
+rust-lint:
+	cargo fmt --manifest-path $(RUST_DIR)/Cargo.toml --all
+
+rust-lint-check:
+	cargo fmt --manifest-path $(RUST_DIR)/Cargo.toml --all -- --check
+	cargo clippy --manifest-path $(RUST_DIR)/Cargo.toml --locked --all-targets -- -D warnings
+	RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path $(RUST_DIR)/Cargo.toml --locked --no-deps
+	cargo deny --manifest-path $(RUST_DIR)/Cargo.toml --locked check
+
+rust-cross-lint:
+	uv run --project $(PYTHON_DIR) --locked python devtools/check_rust_cross_lint.py
+
+rust-test:
+	XFLOCK_CONFORMANCE_DIR="$(CURDIR)/conformance" cargo test --manifest-path $(RUST_DIR)/Cargo.toml --locked
+
+rust-check: rust-lint-check rust-cross-lint rust-test
+
+rust-build:
+	cargo build --manifest-path $(RUST_DIR)/Cargo.toml --locked --release
+
+rust-verify-package:
+	uv run --project $(PYTHON_DIR) --locked python devtools/verify_rust_package.py
+
 # ---- TypeScript targets (pnpm, zero runtime deps) ----
 
 ts-install:
@@ -135,6 +162,7 @@ clean:
 	-rm -rf $(PYTHON_DIR)/dist/
 	-rm -rf $(PYTHON_DIR)/*.egg-info/
 	-rm -rf $(PYTHON_DIR)/.pytest_cache/
+	-rm -rf $(RUST_DIR)/target/
 	-rm -rf $(TS_DIR)/dist/
 	-rm -rf $(TS_DIR)/coverage/
 	-rm -rf .pytest_cache/

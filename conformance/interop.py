@@ -48,6 +48,7 @@ from conformance.run_conformance import (  # noqa: E402
     _spawn_guaranteed_dead_pid,  # pyright: ignore[reportPrivateUsage]
     _terminate_proc,  # pyright: ignore[reportPrivateUsage]
     build_packaged_python_driver,
+    build_packaged_rust_driver,
     build_packaged_ts_driver,
     resolve_drivers,
     run_driver_json,
@@ -601,6 +602,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Build Python wheel offline into an isolated venv and add it as the `python` driver.",
     )
     parser.add_argument(
+        "--build-rust-crate",
+        action="store_true",
+        help="Package Rust .crate, unpack outside checkout, build example driver, and add `rust`.",
+    )
+    parser.add_argument(
         "--build-ts-package",
         action="store_true",
         help="Pack TypeScript npm tarball offline into an isolated dir and add it as the `typescript` driver.",
@@ -625,6 +631,8 @@ def main(argv: list[str] | None = None) -> int:
         extra: list[DriverSpec] = []
         if args.build_python_wheel:
             extra.append(stack.enter_context(build_packaged_python_driver()))
+        if args.build_rust_crate:
+            extra.append(stack.enter_context(build_packaged_rust_driver()))
         if args.build_ts_package:
             extra.append(stack.enter_context(build_packaged_ts_driver()))
         drivers = resolve_drivers(args.driver, extra_drivers=extra)
