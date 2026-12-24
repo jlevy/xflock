@@ -63,6 +63,37 @@ Recorded 2026-12-24.
 <!-- END TBD POLICY GRANTS -->
 <!-- END TBD INTEGRATION -->
 
+## Build and Test
+
+```shell
+make install         # sync Python environment from python/uv.toml
+make lint            # fix-mode lint/format (codespell, ruff, basedpyright)
+make lint-check      # verify-only lint matching CI
+make test            # run pytest against locked python/uv.lock
+make check           # verify-only handoff gate: uv lock --check, lint-check, test
+make build           # offline locked wheel/sdist build into dist/
+make verify-package  # build + sdist hygiene, sdist pytest, isolated venv smoke test
+```
+
+`make check` is the required handoff gate; if it passes locally, CI should pass.
+See [docs/development.md](docs/development.md) and
+[docs/network-fs-qa.md](docs/network-fs-qa.md) for network-filesystem QA commands.
+
+## Architecture Overview
+
+`xflock` is a symmetric multi-language repository (`python/`, `rust/`, `typescript/`)
+implementing one language-neutral, `flock`-free atomic directory mutex specification
+([docs/mkdir-lock-reference.md](docs/mkdir-lock-reference.md)).
+See [docs/architecture.md](docs/architecture.md) for the layout and roadmap.
+
+## Documentation and Supply Chain
+
+- Follow `tbd guidelines common-doc-guidelines` on every durable Markdown file and keep
+  the required footer at the bottom of each document.
+- Follow [SUPPLY-CHAIN-SECURITY.md](SUPPLY-CHAIN-SECURITY.md) and
+  `tbd guidelines supply-chain-hardening` before adding or upgrading any dependency
+  (14-day cool-off, committed lockfiles, SHA-pinned GitHub Actions).
+
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
 -->

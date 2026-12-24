@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Node / TypeScript
+node_modules/
+*.tsbuildinfo
+
+# Lock directories and ephemeral sidecar directories
+*.lock/
+.*.locktmp/

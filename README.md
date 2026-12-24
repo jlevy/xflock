@@ -1,0 +1,114 @@
+# `xflock`
+
+Cross-platform, `flock`-free advisory file locking safe across local disks, VM/container
+volumes, SMB, FAT/exFAT, and default-option NFSv3/v4—designed for interoperable
+implementations in **Python**, **Rust**, and **TypeScript**.
+
+## Why `xflock`
+
+Simple, portable file locking has been a messy systems problem for decades:
+
+1. **Network drives are normal infrastructure:** NFS, SMB, and cloud/enterprise shared
+   volumes routinely sit behind ordinary user paths.
+2. **OS advisory locks (`flock` / `fcntl` / `LockFileEx`) fail silently on shared
+   mounts:** They degrade to host-local locks, wedge on crashed clients, or break across
+   mounts.
+3. **Ad-hoc FUSE mounts over object stores or SFTP (`gcsfuse`, `s3fs`, `rclone mount`,
+   `sshfs`) are unsupported:** They lack atomic directory semantics and POSIX cache
+   guarantees under concurrent workloads.
+4. **`xflock` uses standard atomic directory operations instead:** Acquirers stage
+   `.<name>.locktmp/stage-<token>/owner-<token>.json`, flush it by default
+   (`fsync=True`), publish it to `<lock>` in one atomic rename, and retire only
+   `owner-<token>.json` on release or dead-owner reclaim—eliminating ABA races by
+   construction with zero unlocked clutter and **fail-closed** safety across hosts.
+
+For first-principles design rationale, kernel evidence, an 8-alternative comparison, and
+the language-neutral `mkdir_lock/v1.0` wire specification, see the
+[lock reference](docs/mkdir-lock-reference.md).
+
+## Multi-Language Repository
+
+| Language | Directory | Status | Runtime Dependencies |
+| --- | --- | --- | --- |
+| Python (`>=3.11`) | [python/](python/) | Implemented (exact port of `mkdir_lock/v1.0`) | 0 (stdlib only) |
+| Rust *(planned)* | [rust/](rust/) | Planned (`xf-t1q8`) | Minimal OS bindings (`libc`, `windows-sys`) |
+| TypeScript *(planned)* | [typescript/](typescript/) | Planned (`xf-qtim`) | 0 (Node.js built-ins only) |
+
+All language implementations conform to one normative on-disk wire specification
+([docs/mkdir-lock-reference.md](docs/mkdir-lock-reference.md)) so processes in Python,
+Rust, and TypeScript can safely share the same lock paths.
+See [docs/architecture.md](docs/architecture.md) for the repository layout and
+cross-language design.
+
+## Python Quick Start
+
+```python
+import json
+from pathlib import Path
+
+from xflock import acquire_mkdir_lock, mkdir_lock
+
+# Portable cross-process lock:
+index_path = Path("state/index.json")
+with mkdir_lock("state/index.lock", timeout=15.0, make_parents=True):
+    try:
+        data = json.loads(index_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {"count": 0}
+    data["count"] += 1
+    index_path.write_text(json.dumps(data), encoding="utf-8")
+
+# Split acquire/release with a bound MkdirLock handle (Git-style operator-only mode):
+lock = acquire_mkdir_lock("state/index.lock", timeout=15.0, reclaim_dead=False)
+try:
+    data = json.loads(index_path.read_text(encoding="utf-8"))
+    data["count"] += 1
+    index_path.write_text(json.dumps(data), encoding="utf-8")
+finally:
+    lock.release()
+```
+
+Recommended `.gitignore` entries (for locks named `*.lock`):
+
+```gitignore
+# xflock lock directories and ephemeral sidecar directories
+*.lock/
+.*.locktmp/
+```
+
+## Choosing a Lock
+
+| Feature | `xflock` | `filelock.FileLock` | `filelock.SoftFileLock` | `filelock.StrictSoftFileLock` | SQLite WAL |
+| --- | --- | --- | --- | --- | --- |
+| Safe on local Linux, macOS, Windows | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Safe on default-option NFS (v3/v4) | ✅ | ❌ | ❌ | ⚠️ (`noac` only) | ❌ |
+| Safe on SMB and FAT/exFAT | ✅ | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
+| Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
+| Auto-recovers after local `SIGKILL` / crash | ✅ | ✅ (kernel) | ⚠️ (local only) | ❌ (manual) | ✅ |
+| ABA-safe reclaim and zero unlocked clutter | ✅ | ❌ (stays) | ⚠️ (local only) | ⚠️ (`.filelock/`) | ❌ (DB files) |
+| Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ✅ |
+| Runtime dependencies | 0 | 0 | 0 | 0 | 0 (stdlib) |
+
+- **Hot local state:** Prefer **SQLite (WAL mode)**, another transactional database, or
+  a single-writer daemon; for dedicated host-local regular files, kernel advisory locks
+  (`filelock.FileLock`) are faster.
+- **Everyday CLI, dev-tool, and agent-app locking:** Use `xflock` whenever user-chosen
+  paths may span local disks, VM/container volumes, SMB, FAT/exFAT, or NFSv3/v4.
+
+## Documentation
+
+- [docs/mkdir-lock-reference.md](docs/mkdir-lock-reference.md) — First-principles
+  rationale, normative wire specification, Python reference notes, and Rust port notes
+- [docs/architecture.md](docs/architecture.md) — Multi-language repository layout and
+  cross-language roadmap
+- [docs/development.md](docs/development.md) — Local workflows (`uv`, `Makefile`),
+  testing, and supply-chain controls
+- [docs/network-fs-qa.md](docs/network-fs-qa.md) — Loopback NFS/SMB, disk-format, and
+  multi-host QEMU VM QA runbook
+- [docs/publishing.md](docs/publishing.md) — Tag-driven OIDC PyPI release process
+- [SUPPLY-CHAIN-SECURITY.md](SUPPLY-CHAIN-SECURITY.md) — 14-day dependency cool-off and
+  lockfile policy
+
+<!-- This document follows common-doc-guidelines.md.
+See github.com/jlevy/practical-prose and review guidelines before editing.
+-->
