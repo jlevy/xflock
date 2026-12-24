@@ -1,0 +1,347 @@
+r"""
+Standalone public-API Tier 5 outer-tier hardening tests for `xflock`.
+
+Designed to pass both inside the repository and inside an isolated unpacked sdist tarball
+with zero private `xflock._*` imports and zero dependency on `conformance/`.
+
+Covers:
+1. Foreign-sibling matrix (`._owner.json`, `.DS_Store`, `Thumbs.db`, `.nfs00000001`)
+   across live acquire/contend/release, dead-owner reclaim, and `.<name>.locktmp/` sidecars.
+2. POSIX non-UTF-8 parent directory bytes (with valid UTF-8 lock basename) on Linux/POSIX
+   (skipping cleanly only on macOS APFS where the kernel rejects non-UTF-8 filenames).
+3. Windows native NTFS directory junctions (`cmd /c mklink /J`) and `\\?\` verbatim
+   paths strictly exceeding `MAX_PATH` (260 chars).
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from xflock import (
+    LockTimeoutError,
+    XfLock,
+    acquire_xflock,
+    release_xflock,
+    xflock,
+)
+
+FOREIGN_SIBLINGS: tuple[str, ...] = (
+    "._owner.json",
+    ".DS_Store",
+    "Thumbs.db",
+    ".nfs00000001",
+)
+_SAMPLE_TOKEN = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n"
+
+
+def _spawn_abandoned_lock_holder(lock_path: Path) -> str:
+    """Acquire `lock_path` in a short-lived child process that exits without releasing."""
+    script = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "from xflock import acquire_xflock\n"
+        "lk = acquire_xflock(Path(sys.argv[1]), timeout=2.0, fsync=False)\n"
+        "sys.stdout.write(lk.token + '\\n')\n"
+        "sys.stdout.flush()\n"
+        "os._exit(0)\n"
+    )
+    res = subprocess.run(
+        [sys.executable, "-c", script, str(lock_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    token = res.stdout.strip()
+    assert token, f"child did not emit lock token; stderr={res.stderr!r}"
+    assert (lock_path / f"owner-{token}.json").is_file()
+    return token
+
+
+# ---- 1. Foreign-Sibling Matrix ----
+
+
+@pytest.mark.parametrize("foreign_name", FOREIGN_SIBLINGS)
+def test_foreign_sibling_in_lock_dir_contend_and_release(tmp_path: Path, foreign_name: str) -> None:
+    """
+    A foreign sibling inside `<lock>/` must never be deleted during inspection/contention,
+    must never block retiring `owner-<token>.json`, and must leave `<lock>/` recoverable once
+    the foreign entry disappears.
+    """
+    sentinel = b"foreign-sibling-sentinel"
+    lock_path = tmp_path / f"live_{foreign_name.lstrip('.')}.lock"
+    lease = acquire_xflock(lock_path, timeout=1.0, fsync=False)
+    owner_file = lock_path / f"owner-{lease.token}.json"
+    foreign_path = lock_path / foreign_name
+    foreign_path.write_bytes(sentinel)
+
+    # Contention fails closed without deleting either the live owner record or foreign sibling.
+    with pytest.raises(LockTimeoutError) as contend_exc:
+        acquire_xflock(lock_path, timeout=0.0, fsync=False)
+    assert contend_exc.value.holder_state == "invalid"
+    assert contend_exc.value.holder_token is None
+    assert owner_file.is_file()
+    assert foreign_path.read_bytes() == sentinel
+
+    # Release retires `owner-<token>.json` cleanly. On macOS APFS, kernel `rmdir()` auto-cleans
+    # AppleDouble `._*` entries; on all other combinations, release raises OSError naming the
+    # foreign sibling and leaves the foreign sibling intact.
+    if sys.platform == "darwin" and foreign_name.startswith("._"):
+        try:
+            released = lease.release()
+        except OSError as exc:
+            assert foreign_name in str(exc)
+            assert lease.released is True
+            assert not owner_file.exists()
+            assert foreign_path.read_bytes() == sentinel
+            foreign_path.unlink()
+        else:
+            assert released is True
+            assert lease.released is True
+            assert not lock_path.exists()
+    else:
+        with pytest.raises(OSError) as rel_exc:
+            lease.release()
+        assert foreign_name in str(rel_exc.value)
+        assert lease.released is True
+        assert not owner_file.exists()
+        assert foreign_path.read_bytes() == sentinel
+        assert lease.release() is False
+        foreign_path.unlink()
+
+    # Empty `<lock>/` self-heals on next acquire once transient foreign sibling vanishes.
+    with xflock(lock_path, timeout=1.0, fsync=False) as reacquired:
+        assert isinstance(reacquired, XfLock)
+        assert (lock_path / f"owner-{reacquired.token}.json").is_file()
+    assert not lock_path.exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("foreign_name", FOREIGN_SIBLINGS)
+def test_foreign_sibling_with_dead_holder_and_locktmp_sidecar(
+    tmp_path: Path, foreign_name: str
+) -> None:
+    """
+    Dead-owner reclaim respects foreign siblings:
+    - A foreign sibling inside `<lock>/` blocks silent auto-reclaim (fail-closed) without
+      deleting the foreign sibling; operator `release_xflock(token=...)` still retires the
+      dead owner record cleanly while preserving the foreign sibling.
+    - A foreign sibling inside `.<name>.locktmp/` is preserved untouched across acquire,
+      contention, dead-owner reclaim, and release.
+    """
+    sentinel = b"preserve-foreign-data"
+
+    # Part A: dead holder + foreign sibling inside `<lock>/`.
+    lock_a = tmp_path / f"dead_{foreign_name.lstrip('.')}.lock"
+    dead_tok = _spawn_abandoned_lock_holder(lock_a)
+    dead_owner_file = lock_a / f"owner-{dead_tok}.json"
+    foreign_a = lock_a / foreign_name
+    foreign_a.write_bytes(sentinel)
+
+    with pytest.raises(LockTimeoutError) as reclaim_exc:
+        acquire_xflock(lock_a, timeout=0.0, reclaim_dead=True, fsync=False)
+    assert reclaim_exc.value.holder_state == "invalid"
+    assert dead_owner_file.is_file()
+    assert foreign_a.read_bytes() == sentinel
+
+    if sys.platform == "darwin" and foreign_name.startswith("._"):
+        try:
+            op_released = release_xflock(lock_a, token=dead_tok)
+        except OSError as exc:
+            assert foreign_name in str(exc)
+            assert not dead_owner_file.exists()
+            assert foreign_a.read_bytes() == sentinel
+            foreign_a.unlink()
+        else:
+            assert op_released is True
+            assert not lock_a.exists()
+    else:
+        with pytest.raises(OSError) as op_exc:
+            release_xflock(lock_a, token=dead_tok)
+        assert foreign_name in str(op_exc.value)
+        assert not dead_owner_file.exists()
+        assert foreign_a.read_bytes() == sentinel
+        foreign_a.unlink()
+
+    recovered = acquire_xflock(lock_a, timeout=1.0, fsync=False)
+    assert recovered.release() is True
+    assert not lock_a.exists()
+
+    # Part B: foreign sibling inside `.<name>.locktmp/` across acquire/contend/reclaim/release.
+    lock_b = tmp_path / f"sidecar_{foreign_name.lstrip('.')}.lock"
+    locktmp_b = tmp_path / f".{lock_b.name}.locktmp"
+    locktmp_b.mkdir()
+    sidecar_foreign = locktmp_b / foreign_name
+    sidecar_foreign.write_bytes(sentinel)
+
+    def _assert_sidecar_respected() -> None:
+        # On macOS APFS, kernel `rmdir()` auto-cleans orphaned AppleDouble `._*` entries when
+        # removing an otherwise empty `.<name>.locktmp/`; on every other OS/name, the foreign
+        # sidecar file must remain completely untouched.
+        if sys.platform == "darwin" and foreign_name.startswith("._"):
+            if sidecar_foreign.exists():
+                assert sidecar_foreign.read_bytes() == sentinel
+            else:
+                assert not locktmp_b.exists()
+        else:
+            assert sidecar_foreign.read_bytes() == sentinel
+
+    # Live acquire -> contend -> release respects sidecar foreign sibling.
+    live = acquire_xflock(lock_b, timeout=1.0, fsync=False)
+    with pytest.raises(LockTimeoutError) as live_exc:
+        acquire_xflock(lock_b, timeout=0.0, fsync=False)
+    assert live_exc.value.holder_state == "running"
+    assert live_exc.value.holder_token == live.token
+    _assert_sidecar_respected()
+    assert live.release() is True
+    _assert_sidecar_respected()
+
+    # Dead-owner reclaim -> release respects sidecar foreign sibling.
+    if not locktmp_b.exists():
+        locktmp_b.mkdir()
+        sidecar_foreign.write_bytes(sentinel)
+    _spawn_abandoned_lock_holder(lock_b)
+    reclaimed = acquire_xflock(lock_b, timeout=2.0, reclaim_dead=True, fsync=False)
+    _assert_sidecar_respected()
+    assert reclaimed.release() is True
+    _assert_sidecar_respected()
+    assert not lock_b.exists()
+
+
+# ---- 2. Non-UTF-8 POSIX Parent Directory Path ----
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX non-UTF-8 parent path test")
+def test_non_utf8_posix_parent_directory_and_basename_rejection(tmp_path: Path) -> None:
+    """
+    Valid UTF-8 lock basenames inside a POSIX non-UTF-8 parent directory acquire, contend,
+    and release cleanly on filesystems accepting raw byte names (Linux); invalid non-UTF-8
+    lock basenames are always rejected up front with `ValueError` per `XF-NAM-01`.
+    """
+    # Non-UTF-8 lock basename is rejected before any filesystem syscall on all POSIX platforms.
+    bad_lock_path = tmp_path / os.fsdecode(b"bad_\xff_name.lock")
+    with pytest.raises(ValueError, match="invalid lock path name"):
+        acquire_xflock(bad_lock_path, timeout=0.0, fsync=False)
+
+    non_utf8_parent = tmp_path / os.fsdecode(b"parent_\xff_dir")
+    try:
+        os.mkdir(non_utf8_parent)
+    except OSError as exc:
+        if sys.platform == "darwin" and exc.errno in {errno.EILSEQ, errno.EINVAL}:
+            pytest.skip("macOS APFS rejects non-UTF-8 POSIX filenames at the kernel level")
+        raise
+
+    lock_path = non_utf8_parent / "valid.lock"
+    lease = acquire_xflock(lock_path, timeout=1.0, fsync=False)
+    assert (lock_path / f"owner-{lease.token}.json").is_file()
+
+    with pytest.raises(LockTimeoutError) as exc_info:
+        acquire_xflock(lock_path, timeout=0.0, fsync=False)
+    assert exc_info.value.holder_state == "running"
+    assert exc_info.value.holder_token == lease.token
+
+    assert lease.release() is True
+    assert not lock_path.exists()
+
+    with xflock(lock_path, timeout=1.0, fsync=False) as ctx_lease:
+        assert (lock_path / f"owner-{ctx_lease.token}.json").is_file()
+    assert os.listdir(non_utf8_parent) == []
+
+
+# ---- 3. Windows Native NTFS Junction & Verbatim >260-Char Path ----
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows native NTFS junction and verbatim >260-char path test",
+)
+def test_windows_native_ntfs_junction_and_verbatim_long_path(tmp_path: Path) -> None:
+    """
+    On native Windows NTFS:
+    - Real directory junctions (`cmd /c mklink /J`) at `<lock>` or `.<name>.locktmp` are
+      refused with `NotADirectoryError` without clobbering the junction or its target.
+    - `\\\\?\\` verbatim lock paths strictly exceeding `MAX_PATH` (260 chars) acquire,
+      contend, and release cleanly.
+    """
+    reparse_attr = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+    # 1. Native NTFS directory junction (`cmd /c mklink /J`).
+    target_dir = tmp_path / "junction_target"
+    target_dir.mkdir()
+    sentinel = target_dir / "keep.txt"
+    sentinel.write_text("untouched", encoding="utf-8")
+
+    junction_lock = tmp_path / "junction.lock"
+    junction_tmp = tmp_path / ".jtmp.lock.locktmp"
+    lock_with_jtmp = tmp_path / "jtmp.lock"
+    try:
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junction_lock), str(target_dir)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with pytest.raises(NotADirectoryError):
+            acquire_xflock(junction_lock, timeout=0.0, fsync=False)
+        with pytest.raises(NotADirectoryError):
+            release_xflock(junction_lock, token=_SAMPLE_TOKEN)
+        jstat = os.lstat(junction_lock)
+        assert (getattr(jstat, "st_file_attributes", 0) & reparse_attr) != 0
+        assert sentinel.read_text(encoding="utf-8") == "untouched"
+
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junction_tmp), str(target_dir)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        with pytest.raises(NotADirectoryError):
+            acquire_xflock(lock_with_jtmp, timeout=0.0, fsync=False)
+        assert not lock_with_jtmp.exists()
+        assert sentinel.read_text(encoding="utf-8") == "untouched"
+    finally:
+        for jp in (junction_lock, junction_tmp):
+            if jp.exists() or jp.is_symlink():
+                os.rmdir(jp)
+
+    # 2. `\\?\` verbatim path strictly > 260 chars.
+    base_str = str(tmp_path.resolve())
+    verbatim_base = Path(base_str if base_str.startswith("\\\\?\\") else f"\\\\?\\{base_str}")
+    long_root = verbatim_base / "longpath_root"
+    deep_parent = long_root
+    idx = 0
+    while len(str(deep_parent)) < 275:
+        deep_parent = deep_parent / f"seg_{idx:02d}_0123456789abcdef0123456789"
+        idx += 1
+
+    try:
+        os.makedirs(deep_parent, exist_ok=True)
+        long_lock = deep_parent / "verbatim_long.lock"
+        plain_len = len(str(long_lock).removeprefix("\\\\?\\"))
+        assert plain_len > 260, f"expected >260 char lock path, got {plain_len}"
+
+        lease = acquire_xflock(long_lock, timeout=2.0, fsync=False)
+        assert (long_lock / f"owner-{lease.token}.json").is_file()
+
+        with pytest.raises(LockTimeoutError) as contend_exc:
+            acquire_xflock(long_lock, timeout=0.0, fsync=False)
+        assert contend_exc.value.holder_state == "running"
+        assert contend_exc.value.holder_token == lease.token
+
+        assert lease.release() is True
+        assert not long_lock.exists()
+
+        with xflock(long_lock, timeout=2.0, fsync=False) as ctx_lease:
+            assert (long_lock / f"owner-{ctx_lease.token}.json").is_file()
+        assert not long_lock.exists()
+        assert list(deep_parent.iterdir()) == []
+    finally:
+        if long_root.exists():
+            shutil.rmtree(long_root)

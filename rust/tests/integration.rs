@@ -550,3 +550,140 @@ fn test_fork_real_nested_pidns_pid1_collision() {
     );
     assert!(!lock.exists());
 }
+
+#[cfg(windows)]
+#[test]
+fn test_windows_native_ntfs_junction_and_long_path() {
+    use std::os::windows::fs::MetadataExt;
+    use std::path::PathBuf;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    let dir = tempfile::tempdir().unwrap();
+    let zero_opts = LockOptions::new().timeout(Duration::ZERO).fsync(false);
+    let opts = LockOptions::new()
+        .timeout(Duration::from_secs(2))
+        .fsync(false);
+
+    // 1. Native NTFS directory junction (`cmd /C mklink /J`) at `<lock>` and at `.<name>.locktmp`.
+    let target_dir = dir.path().join("junction_target");
+    fs::create_dir(&target_dir).unwrap();
+    let sentinel = target_dir.join("keep.txt");
+    fs::write(&sentinel, b"untouched").unwrap();
+
+    let junction_lock = dir.path().join("junction.lock");
+    let mk_lock = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction_lock)
+        .arg(&target_dir)
+        .output()
+        .unwrap();
+    assert!(
+        mk_lock.status.success(),
+        "mklink /J failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&mk_lock.stdout),
+        String::from_utf8_lossy(&mk_lock.stderr),
+    );
+
+    assert!(matches!(
+        acquire_xflock(&junction_lock, &zero_opts),
+        Err(LockError::NotADirectory { .. })
+    ));
+    assert!(matches!(
+        release_xflock(
+            &junction_lock,
+            "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n"
+        ),
+        Err(LockError::NotADirectory { .. })
+    ));
+    let jmeta = fs::symlink_metadata(&junction_lock).unwrap();
+    assert_ne!(
+        jmeta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT,
+        0,
+        "NTFS junction must remain intact and un-clobbered"
+    );
+    assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
+
+    let lock_with_junction_tmp = dir.path().join("jtmp.lock");
+    let junction_tmp = dir.path().join(".jtmp.lock.locktmp");
+    let mk_tmp = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction_tmp)
+        .arg(&target_dir)
+        .output()
+        .unwrap();
+    assert!(
+        mk_tmp.status.success(),
+        "mklink /J for locktmp failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&mk_tmp.stdout),
+        String::from_utf8_lossy(&mk_tmp.stderr),
+    );
+    assert!(matches!(
+        acquire_xflock(&lock_with_junction_tmp, &zero_opts),
+        Err(LockError::NotADirectory { .. })
+    ));
+    assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
+    assert!(!lock_with_junction_tmp.exists());
+
+    // Remove junctions cleanly before proceeding (removes reparse point only, not target).
+    fs::remove_dir(&junction_lock).unwrap();
+    fs::remove_dir(&junction_tmp).unwrap();
+    assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
+
+    // 2. `\\?\` verbatim lock path strictly exceeding Windows MAX_PATH (260 chars).
+    let base_abs = fs::canonicalize(dir.path()).unwrap();
+    let base_str = base_abs.to_string_lossy();
+    let verbatim_base = if base_str.starts_with(r"\\?\") {
+        PathBuf::from(base_str.as_ref())
+    } else {
+        PathBuf::from(format!(r"\\?\{base_str}"))
+    };
+    let long_root = verbatim_base.join("longpath_root");
+    let mut deep_parent = long_root.clone();
+    let mut idx = 0u32;
+    while deep_parent.to_string_lossy().len() < 275 {
+        deep_parent = deep_parent.join(format!("seg_{idx:02}_0123456789abcdef0123456789"));
+        idx += 1;
+    }
+    fs::create_dir_all(&deep_parent).unwrap();
+    let long_lock = deep_parent.join("verbatim_long.lock");
+    let plain_len = long_lock
+        .to_string_lossy()
+        .strip_prefix(r"\\?\")
+        .map_or_else(|| long_lock.to_string_lossy().len(), str::len);
+    assert!(
+        plain_len > 260,
+        "expected lock path > 260 chars without \\\\?\\ prefix, got {plain_len}"
+    );
+
+    let lease = acquire_xflock(&long_lock, &opts).unwrap();
+    assert!(
+        long_lock
+            .join(format!("owner-{}.json", lease.token()))
+            .is_file()
+    );
+    match acquire_xflock(&long_lock, &zero_opts) {
+        Err(LockError::Timeout {
+            holder_state,
+            holder_token,
+            ..
+        }) => {
+            assert_eq!(holder_state, LockHolderState::Running);
+            assert_eq!(holder_token.as_deref(), Some(lease.token()));
+        }
+        other => panic!("expected Timeout(Running) on long path, got {other:?}"),
+    }
+    assert!(lease.release().unwrap());
+    assert!(!long_lock.exists());
+
+    let scoped: Result<u32, WithLockError<std::io::Error>> =
+        with_xflock(&long_lock, &opts, |held| {
+            assert!(held.lock_path().is_dir());
+            Ok(7)
+        });
+    assert_eq!(scoped.unwrap(), 7);
+    assert!(!long_lock.exists());
+
+    // Remove the >260-char tree via verbatim path so `tempfile::TempDir` drop succeeds cleanly.
+    fs::remove_dir_all(&long_root).unwrap();
+}

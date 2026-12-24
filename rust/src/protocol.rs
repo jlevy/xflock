@@ -3470,4 +3470,414 @@ mod tests {
         assert_eq!(nstgid_names_only("NStgid:123\n", 123), None);
         assert_eq!(nstgid_names_only("NStgid:\t123\n", 123), Some(true));
     }
+
+    fn encode_hex(bytes: &[u8]) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for &b in bytes {
+            out.push(char::from(HEX[(b >> 4) as usize]));
+            out.push(char::from(HEX[(b & 0x0F) as usize]));
+        }
+        out
+    }
+
+    fn eval_diff_fuzz_case(case: &Value) -> Value {
+        let family = case["family"].as_str().expect("missing family");
+        let inp = &case["input"];
+        match family {
+            "token" => {
+                let raw = inp["raw"].as_str().expect("token.raw");
+                let valid = is_valid_token(raw);
+                let ts = parse_token_timestamp_utc(raw);
+                serde_json::json!({
+                    "valid": valid,
+                    "timestamp_utc": ts,
+                })
+            }
+            "name" => {
+                let raw = inp["raw"].as_str().expect("name.raw");
+                serde_json::json!({
+                    "valid_lock_name": is_valid_lock_name(raw),
+                    "text_non_empty": is_text_field(raw, false),
+                    "text_allow_empty": is_text_field(raw, true),
+                })
+            }
+            "owner_json" => {
+                let raw = decode_hex(inp["raw_hex"].as_str().expect("owner_json.raw_hex"));
+                let filename_token = inp["filename_token"].as_str();
+                match parse_owner_record_with_detail(&raw, "owner record", filename_token) {
+                    Ok(rec) => serde_json::json!({
+                        "valid": true,
+                        "unsupported_format": false,
+                        "format": rec.format,
+                        "token": rec.token,
+                        "owner": {
+                            "host": rec.owner.host,
+                            "pid": rec.owner.pid,
+                            "machine_id": rec.owner.machine_id,
+                            "boot_id": rec.owner.boot_id,
+                            "pidns": rec.owner.pidns,
+                            "timens": rec.owner.timens,
+                            "start_ticks_str": rec.owner.start_ticks.map(|v| v.to_string()),
+                            "create_time": rec.owner.create_time,
+                        },
+                    }),
+                    Err(detail) => serde_json::json!({
+                        "valid": false,
+                        "unsupported_format": detail.starts_with(UNSUPPORTED_FORMAT_DETAIL),
+                    }),
+                }
+            }
+            "hmac" => match inp["op"].as_str().expect("hmac.op") {
+                "hash" => {
+                    let raw = decode_hex(inp["raw_hex"].as_str().expect("hmac.raw_hex"));
+                    serde_json::json!({
+                        "machine_id": hash_machine_id(&raw),
+                    })
+                }
+                "linux" => {
+                    let raw = decode_hex(inp["raw_hex"].as_str().expect("hmac.linux.raw_hex"));
+                    match normalize_linux_machine_id(&raw) {
+                        Some(norm) => serde_json::json!({
+                            "normalized_hex": encode_hex(&norm),
+                            "machine_id": hash_machine_id(&norm),
+                        }),
+                        None => serde_json::json!({
+                            "normalized_hex": Value::Null,
+                            "machine_id": Value::Null,
+                        }),
+                    }
+                }
+                "windows" => {
+                    let raw = inp["raw"].as_str().expect("hmac.windows.raw");
+                    match normalize_windows_machine_id(raw) {
+                        Some(norm) => serde_json::json!({
+                            "normalized_hex": encode_hex(&norm),
+                            "machine_id": hash_machine_id(&norm),
+                        }),
+                        None => serde_json::json!({
+                            "normalized_hex": Value::Null,
+                            "machine_id": Value::Null,
+                        }),
+                    }
+                }
+                "macos" => {
+                    let raw = decode_hex(inp["uuid_hex"].as_str().expect("hmac.macos.uuid_hex"));
+                    match format_macos_machine_id(&raw) {
+                        Some(fmt) => serde_json::json!({
+                            "formatted_hex": encode_hex(&fmt),
+                            "machine_id": hash_machine_id(&fmt),
+                        }),
+                        None => serde_json::json!({
+                            "formatted_hex": Value::Null,
+                            "machine_id": Value::Null,
+                        }),
+                    }
+                }
+                other => panic!("unknown hmac op {other:?}"),
+            },
+            "proc_mount" => match inp["op"].as_str().expect("proc_mount.op") {
+                "proc_stat" => {
+                    let raw = inp["raw"].as_str().expect("proc_stat.raw");
+                    let clk_tck = inp["clk_tck"].as_i64().expect("proc_stat.clk_tck");
+                    let boot_time_s = inp["boot_time_s"].as_i64();
+                    match parse_linux_proc_stat(raw, clk_tck, boot_time_s) {
+                        Some((alive, ct, ticks)) => serde_json::json!({
+                            "parsed": {
+                                "alive": alive,
+                                "create_time": ct,
+                                "start_ticks_str": ticks.map(|v| v.to_string()),
+                            },
+                        }),
+                        None => serde_json::json!({ "parsed": Value::Null }),
+                    }
+                }
+                "nstgid" => {
+                    let status = inp["status"].as_str().expect("nstgid.status");
+                    let pid = u32::try_from(inp["pid"].as_u64().expect("nstgid.pid"))
+                        .expect("nstgid.pid fits in u32");
+                    serde_json::json!({
+                        "result": nstgid_names_only(status, pid),
+                    })
+                }
+                "btime" => {
+                    let proc_stat = inp["proc_stat"].as_str().expect("btime.proc_stat");
+                    serde_json::json!({
+                        "btime": parse_linux_btime(proc_stat),
+                    })
+                }
+                "unescape" => {
+                    let raw = inp["raw"].as_str().expect("unescape.raw");
+                    serde_json::json!({
+                        "unescaped": unescape_mountinfo_path(raw),
+                    })
+                }
+                "covers" => {
+                    let mountinfo = inp["mountinfo"].as_str().expect("covers.mountinfo");
+                    let target = inp["target_posix"].as_str().expect("covers.target_posix");
+                    serde_json::json!({
+                        "covered": mountinfo_covers_path(mountinfo, target),
+                    })
+                }
+                other => panic!("unknown proc_mount op {other:?}"),
+            },
+            "rule6" => match inp["op"].as_str().expect("rule6.op") {
+                "scope" => {
+                    let raw_owner = &inp["owner"];
+                    let pid = u32::try_from(raw_owner["pid"].as_i64().unwrap_or(0)).unwrap_or(0);
+                    let owner = OwnerIdentity {
+                        host: raw_owner["host"].as_str().expect("owner.host").to_owned(),
+                        pid,
+                        machine_id: raw_owner["machine_id"].as_str().map(str::to_owned),
+                        boot_id: raw_owner["boot_id"].as_str().map(str::to_owned),
+                        pidns: raw_owner["pidns"].as_str().map(str::to_owned),
+                        timens: raw_owner["timens"].as_str().map(str::to_owned),
+                        start_ticks: parse_opt_u64_str(&raw_owner["start_ticks_str"]),
+                        create_time: raw_owner["create_time"].as_f64(),
+                    };
+                    let loc = &inp["local"];
+                    let local = LocalLivenessScope {
+                        platform: parse_platform(loc["platform"].as_str().expect("local.platform")),
+                        host: loc["host"].as_str().expect("local.host"),
+                        machine_id: loc["machine_id"].as_str(),
+                        pidns: loc["pidns"].as_str(),
+                        boot_id: loc["boot_id"].as_str(),
+                        timens: loc["timens"].as_str(),
+                    };
+                    let dec = evaluate_liveness_scope(&owner, &local, inp["token_utc"].as_f64());
+                    let action = match dec.action {
+                        LivenessAction::Unknown => "unknown",
+                        LivenessAction::NeedEarlierBootCheck => "need_earlier_boot_check",
+                        LivenessAction::NeedPidProbe => "need_pid_probe",
+                    };
+                    serde_json::json!({
+                        "action": action,
+                        "need_create_time": dec.need_create_time,
+                    })
+                }
+                "earlier_boot" => {
+                    let verdict = evaluate_earlier_boot(
+                        inp["is_verified_local_fs"]
+                            .as_bool()
+                            .expect("is_verified_local_fs"),
+                        inp["boot_time_utc"].as_f64(),
+                        inp["token_utc"].as_f64(),
+                    );
+                    let label = match verdict {
+                        EarlierBootVerdict::Dead => "dead",
+                        EarlierBootVerdict::Unknown => "unknown",
+                    };
+                    serde_json::json!({ "verdict": label })
+                }
+                "pid_probe" => {
+                    let out = &inp["outcome"];
+                    let state = match out["state"].as_str().expect("outcome.state") {
+                        "alive" => PidProbeState::Alive,
+                        "dead" => PidProbeState::Dead,
+                        "unknown" => PidProbeState::Unknown,
+                        other => panic!("unknown probe state {other:?}"),
+                    };
+                    let outcome = PidProbeOutcome {
+                        state,
+                        actual_create_time: out["actual_create_time"].as_f64(),
+                        actual_start_ticks: parse_opt_u64_str(&out["actual_start_ticks_str"]),
+                    };
+                    let verdict = evaluate_pid_probe(
+                        parse_platform(inp["platform"].as_str().expect("pid_probe.platform")),
+                        outcome,
+                        inp["expected_create_time"].as_f64(),
+                        parse_opt_u64_str(&inp["expected_start_ticks_str"]),
+                    );
+                    let label: Value = match verdict {
+                        PidIdentityVerdict::Verified => Value::String(String::from("verified")),
+                        PidIdentityVerdict::Unverified => Value::String(String::from("unverified")),
+                        PidIdentityVerdict::Dead => Value::String(String::from("dead")),
+                        PidIdentityVerdict::Unknown => Value::Null,
+                    };
+                    serde_json::json!({ "verdict": label })
+                }
+                "boot_match" => {
+                    let plat = parse_platform(inp["platform"].as_str().expect("boot_match.plat"));
+                    let recorded = inp["recorded"].as_str();
+                    let current = inp["current"].as_str();
+                    serde_json::json!({
+                        "matched": boot_ids_match(recorded, current),
+                        "recorded_exact": recorded.is_some_and(|v| is_exact_boot_id_for_os(v, plat)),
+                        "current_exact": current.is_some_and(|v| is_exact_boot_id_for_os(v, plat)),
+                    })
+                }
+                other => panic!("unknown rule6 op {other:?}"),
+            },
+            other => panic!("unknown diff_fuzz family {other:?}"),
+        }
+    }
+
+    #[test]
+    fn diff_fuzz_layer0_batch() {
+        let input_env = std::env::var("XFLOCK_DIFF_FUZZ_INPUT").ok();
+        let output_env = std::env::var("XFLOCK_DIFF_FUZZ_OUTPUT").ok();
+
+        match (input_env, output_env) {
+            (Some(in_path), Some(out_path)) => {
+                let raw = std::fs::read_to_string(&in_path)
+                    .unwrap_or_else(|e| panic!("failed reading {in_path}: {e}"));
+                let mut lines_out = String::new();
+                let mut count = 0usize;
+                for line in raw.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let case: Value = serde_json::from_str(trimmed)
+                        .unwrap_or_else(|e| panic!("invalid JSONL input line {count}: {e}"));
+                    let cid = case["id"].as_str().expect("case.id");
+                    let family = case["family"].as_str().expect("case.family");
+                    let output = eval_diff_fuzz_case(&case);
+                    let record = serde_json::json!({
+                        "id": cid,
+                        "family": family,
+                        "output": output,
+                    });
+                    lines_out.push_str(&serde_json::to_string(&record).expect("serialize output"));
+                    lines_out.push('\n');
+                    count += 1;
+                }
+                assert!(count > 0, "diff_fuzz input batch must not be empty");
+                std::fs::write(&out_path, lines_out)
+                    .unwrap_or_else(|e| panic!("failed writing {out_path}: {e}"));
+            }
+            (None, None) => {
+                // Built-in 20-case deterministic Layer 0 smoke batch (zero silent skip).
+                let tok = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n";
+                let valid_rec = format!(
+                    "{{\"format\":\"xflock/v1.0\",\"token\":\"{tok}\",\"owner\":{{\"host\":\"worker-01\",\"pid\":42,\"start_ticks\":18446744073709551615}}}}"
+                );
+                let v2_rec = format!(
+                    "{{\"format\":\"xflock/v2.0\",\"token\":\"{tok}\",\"owner\":{{\"host\":\"worker-01\",\"pid\":42}}}}"
+                );
+                let smoke_cases: Vec<(Value, Value)> = vec![
+                    // 1-3: token
+                    (
+                        serde_json::json!({"id":"s01","family":"token","input":{"raw":tok}}),
+                        serde_json::json!({"valid":true,"timestamp_utc":1_797_690_612.481_92}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s02","family":"token","input":{"raw":"20250229T000000Z-000000-a"}}),
+                        serde_json::json!({"valid":true,"timestamp_utc":Value::Null}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s03","family":"token","input":{"raw":"20261219T143012Z-481920-BAD"}}),
+                        serde_json::json!({"valid":false,"timestamp_utc":Value::Null}),
+                    ),
+                    // 4-7: name
+                    (
+                        serde_json::json!({"id":"s04","family":"name","input":{"raw":"app.lock"}}),
+                        serde_json::json!({"valid_lock_name":true,"text_non_empty":true,"text_allow_empty":true}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s05","family":"name","input":{"raw":"CON .lock"}}),
+                        serde_json::json!({"valid_lock_name":false,"text_non_empty":true,"text_allow_empty":true}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s06","family":"name","input":{"raw":".foo.loc\u{212a}tmp"}}),
+                        serde_json::json!({"valid_lock_name":false,"text_non_empty":true,"text_allow_empty":true}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s07","family":"name","input":{"raw":""}}),
+                        serde_json::json!({"valid_lock_name":false,"text_non_empty":false,"text_allow_empty":true}),
+                    ),
+                    // 8-9: owner_json
+                    (
+                        serde_json::json!({"id":"s08","family":"owner_json","input":{"raw_hex":encode_hex(valid_rec.as_bytes()),"filename_token":tok}}),
+                        serde_json::json!({
+                            "valid":true,
+                            "unsupported_format":false,
+                            "format":"xflock/v1.0",
+                            "token":tok,
+                            "owner":{
+                                "host":"worker-01",
+                                "pid":42,
+                                "machine_id":Value::Null,
+                                "boot_id":Value::Null,
+                                "pidns":Value::Null,
+                                "timens":Value::Null,
+                                "start_ticks_str":"18446744073709551615",
+                                "create_time":Value::Null
+                            }
+                        }),
+                    ),
+                    (
+                        serde_json::json!({"id":"s09","family":"owner_json","input":{"raw_hex":encode_hex(v2_rec.as_bytes()),"filename_token":tok}}),
+                        serde_json::json!({"valid":false,"unsupported_format":true}),
+                    ),
+                    // 10-12: hmac
+                    (
+                        serde_json::json!({"id":"s10","family":"hmac","input":{"op":"hash","raw_hex":encode_hex(b"0123456789abcdef0123456789abcdef")}}),
+                        serde_json::json!({"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57"}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s11","family":"hmac","input":{"op":"linux","raw_hex":encode_hex(b"  0123456789abcdef0123456789abcdef\n")}}),
+                        serde_json::json!({"normalized_hex":encode_hex(b"0123456789abcdef0123456789abcdef"),"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57"}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s12","family":"hmac","input":{"op":"windows","raw":"  B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B\0\0"}}),
+                        serde_json::json!({"normalized_hex":encode_hex(b"B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B"),"machine_id":"187a414fec730e88463cc477533e4a54"}),
+                    ),
+                    // 13-16: proc_mount
+                    (
+                        serde_json::json!({"id":"s13","family":"proc_mount","input":{"op":"proc_stat","raw":"42 (app (1)) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 2 0 500 0 0\n","clk_tck":100,"boot_time_s":1_700_000_000}}),
+                        serde_json::json!({"parsed":{"alive":true,"create_time":1_700_000_005.0,"start_ticks_str":"500"}}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s14","family":"proc_mount","input":{"op":"nstgid","status":"Name:\tapp\nNStgid:\t42\n","pid":42}}),
+                        serde_json::json!({"result":true}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s15","family":"proc_mount","input":{"op":"btime","proc_stat":"cpu 1 2\nbtime 1700000000\n"}}),
+                        serde_json::json!({"btime":1_700_000_000}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s16","family":"proc_mount","input":{"op":"unescape","raw":"/mnt/my\\040disk\\134a\\400"}}),
+                        serde_json::json!({"unescaped":"/mnt/my disk\\a\u{100}"}),
+                    ),
+                    // 17-20: rule6
+                    (
+                        serde_json::json!({"id":"s17","family":"proc_mount","input":{"op":"covers","mountinfo":"22 1 0:21 / /proc\\040x rw - proc proc rw\n","target_posix":"/proc x"}}),
+                        serde_json::json!({"covered":true}),
+                    ),
+                    (
+                        serde_json::json!({
+                            "id":"s18","family":"rule6",
+                            "input":{
+                                "op":"scope",
+                                "owner":{"host":"worker-01","pid":42,"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":INITIAL_PIDNS,"timens":Value::Null,"start_ticks_str":"500","create_time":Value::Null},
+                                "local":{"platform":"linux","host":"worker-01","machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","pidns":INITIAL_PIDNS,"boot_id":"550e8400-e29b-41d4-a716-446655440000","timens":""},
+                                "token_utc":1_700_000_000.0
+                            }
+                        }),
+                        serde_json::json!({"action":"need_pid_probe","need_create_time":false}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s19","family":"rule6","input":{"op":"earlier_boot","is_verified_local_fs":true,"boot_time_utc":1_700_000_100.0,"token_utc":1_700_000_039.5}}),
+                        serde_json::json!({"verdict":"dead"}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s20","family":"rule6","input":{"op":"pid_probe","platform":"linux","outcome":{"state":"alive","actual_create_time":2000.0,"actual_start_ticks_str":Value::Null},"expected_create_time":1000.0,"expected_start_ticks_str":Value::Null}}),
+                        serde_json::json!({"verdict":Value::Null}),
+                    ),
+                ];
+                assert_eq!(smoke_cases.len(), 20);
+                for (case, expected) in smoke_cases {
+                    let cid = case["id"].as_str().expect("smoke id");
+                    assert_eq!(eval_diff_fuzz_case(&case), expected, "smoke case {cid}");
+                }
+            }
+            (in_e, out_e) => {
+                panic!(
+                    "XFLOCK_DIFF_FUZZ_INPUT ({in_e:?}) and XFLOCK_DIFF_FUZZ_OUTPUT ({out_e:?}) \
+                     must both be set or both unset"
+                );
+            }
+        }
+    }
 }
