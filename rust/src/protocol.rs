@@ -1994,9 +1994,9 @@ pub(crate) fn nstgid_names_only(status: &str, pid: u32) -> Option<bool> {
     for line in status.split('\n') {
         if let Some(rest) = line.strip_prefix("NStgid:") {
             // Match Python's `line.split()[1:]` which requires whitespace separating `NStgid:`
-            // from the first PID field.
+            // from the first PID field (returning `Some(false)` when malformed, not `None`).
             if !rest.starts_with(char::is_whitespace) {
-                continue;
+                return Some(false);
             }
             let mut parts = rest.split_whitespace();
             let first = parts.next();
@@ -3467,7 +3467,8 @@ mod tests {
         // Octal escapes above 0377 decode as Unicode code points without u8 wrap.
         assert_eq!(unescape_mountinfo_path(r"/a\400b"), "/a\u{100}b");
         // NStgid requires whitespace after the colon (matching Python `line.split()[1:]`).
-        assert_eq!(nstgid_names_only("NStgid:123\n", 123), None);
+        assert_eq!(nstgid_names_only("NStgid:123\n", 123), Some(false));
+        assert_eq!(nstgid_names_only("NStgid:\n", 123), Some(false));
         assert_eq!(nstgid_names_only("NStgid:\t123\n", 123), Some(true));
     }
 

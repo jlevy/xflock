@@ -516,15 +516,22 @@ jobs:
         working-directory: typescript
         run: pnpm install --frozen-lockfile
 
-      - name: Verify Tier 1 vector freshness, spec coverage, and test mapping
+      - name: Verify Tier 1 vector freshness, spec coverage, test mapping, and release plan
         shell: bash
         run: |
           uv run --project python --locked python devtools/generate_vectors.py --check
           uv run --project python --locked python devtools/check_spec_coverage.py
           uv run --project python --locked python devtools/check_test_mapping.py
+          uv run --project python --locked python devtools/verify_release_plan.py --require-rust
 
       - name: Run conformance meta-tests
         run: uv run --project python --locked pytest -rs conformance/tests
+
+      - name: Run 3-way Layer 0 differential fuzzer
+        shell: bash
+        run: |
+          uv run --project python --locked python conformance/diff_fuzz.py --count 1200
+          uv run --project python --locked python conformance/diff_fuzz.py --count 120 --self-test-detect-divergence
 
       - name: Run 3-way packaged Tier 2 parity and interop (Linux and macOS)
         if: runner.os != 'Windows'
