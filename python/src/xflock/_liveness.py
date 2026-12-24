@@ -41,11 +41,8 @@ __all__ = (
 # process forks into a new PID namespace (child PID == 1).
 _fork_generation: object = object()
 
-# Scoped process-liveness constants & pure parsers live in `xflock._protocol`;
+# Scoped process-liveness constants and pure parsers live in `xflock._protocol`;
 # re-exported here for backwards-compatible test and caller access.
-_CREATE_TIME_TOLERANCE_S = _protocol._CREATE_TIME_TOLERANCE_S
-_BOOT_FALLBACK_TOLERANCE_S = _protocol._BOOT_FALLBACK_TOLERANCE_S
-_EARLIER_BOOT_MARGIN_S = _protocol._EARLIER_BOOT_MARGIN_S
 _BOOT_PREFIX = _protocol._BOOT_PREFIX
 _INITIAL_PIDNS = _protocol._INITIAL_PIDNS
 _TIMENS_UNSUPPORTED = _protocol._TIMENS_UNSUPPORTED
@@ -697,6 +694,14 @@ def _probe_owner_liveness(
     if not (isinstance(host, str) and host == local_host and owner.get("machine_id") == machine_id):
         return None
     cur_pidns = cached_ident.pidns if cached_ident is not None else _local_pidns()
+    raw_pidns = owner.get("pidns")
+    if raw_pidns is not None and not isinstance(raw_pidns, str):
+        return None
+    if plat == "linux":
+        if raw_pidns is None or cur_pidns is None or raw_pidns != cur_pidns:
+            return None
+    elif raw_pidns is not None or cur_pidns is not None:
+        return None
     cur_boot = (
         None
         if plat == "win32"

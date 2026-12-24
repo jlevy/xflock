@@ -76,7 +76,6 @@ _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x
 # Strict allow-lists of verified local, non-shared filesystems for earlier-boot reclaim (Rule 6.2).
 # Pure constants and parsers live in `xflock._protocol`; re-exported here for test compatibility.
 _LINUX_LOCAL_FS_MAGICS = _protocol._LINUX_LOCAL_FS_MAGICS
-_LINUX_LOCAL_FSTYPES = _protocol._LINUX_LOCAL_FSTYPES
 _LINUX_SMB_FS_MAGICS = _protocol._LINUX_SMB_FS_MAGICS
 
 _MACOS_MNT_LOCAL = _protocol._MACOS_MNT_LOCAL
@@ -84,7 +83,6 @@ _MACOS_STATFS64_SIZE = 2168
 _MACOS_STATFS64_FLAGS_OFFSET = 64
 _MACOS_STATFS64_FSTYPE_OFFSET = 72
 _MACOS_STATFS64_FSTYPE_LEN = 16
-_MACOS_LOCAL_FS_TYPES = _protocol._MACOS_LOCAL_FS_TYPES
 
 _WIN_DRIVE_FIXED = _protocol._WIN_DRIVE_FIXED
 _WIN_ERROR_DIR_NOT_EMPTY = 145

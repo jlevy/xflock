@@ -710,6 +710,8 @@ def _parse_linux_fdinfo_mnt_id(fdinfo: str) -> str | None:
 
 def _parse_linux_mountinfo_fstype(mountinfo: str, mount_id: str) -> str | None:
     """Look up filesystem type for `mount_id` in `/proc/self/mountinfo` (strict LF-only split)."""
+    if not mount_id:
+        return None
     for line in mountinfo.split("\n"):
         # mount_id parent_id major:minor root mount_point options [opt...] - fstype source opts
         fields, _, source = line.partition(" - ")
@@ -756,12 +758,12 @@ def _owner_pid_probe_args(owner: Mapping[str, object]) -> dict[str, Any]:
     """Return `_pid_identity()` / `_probe_local_pid()` keyword arguments for a validated owner."""
     raw_ticks = owner.get("start_ticks")
     raw_ct = owner.get("create_time")
+    expected_ct: float | None = None
+    if isinstance(raw_ct, (int, float)) and not isinstance(raw_ct, bool):
+        with contextlib.suppress(OverflowError):
+            expected_ct = float(raw_ct)
     return {
-        "expected_create_time": (
-            float(raw_ct)
-            if isinstance(raw_ct, (int, float)) and not isinstance(raw_ct, bool)
-            else None
-        ),
+        "expected_create_time": expected_ct,
         "expected_start_ticks": (
             raw_ticks if isinstance(raw_ticks, int) and not isinstance(raw_ticks, bool) else None
         ),
@@ -875,11 +877,13 @@ def _evaluate_liveness_scope(
         return _LivenessScopeDecision("unknown")
     linux = local.platform == "linux"
     raw_pidns = owner.get("pidns")
-    rec_pidns = raw_pidns if isinstance(raw_pidns, str) else None
+    if raw_pidns is not None and not isinstance(raw_pidns, str):
+        return _LivenessScopeDecision("unknown")
+    rec_pidns = raw_pidns
     if linux:
         if rec_pidns is None or local.pidns is None or rec_pidns != local.pidns:
             return _LivenessScopeDecision("unknown")
-    elif rec_pidns != local.pidns:
+    elif rec_pidns is not None or local.pidns is not None:
         return _LivenessScopeDecision("unknown")
     if local.platform == "win32":
         if local.machine_id is None:

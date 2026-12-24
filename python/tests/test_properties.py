@@ -22,7 +22,7 @@ _SAFE_TEXT_ALPHABET = st.characters(
     min_codepoint=0x20,
     max_codepoint=0x10FFFF,
     blacklist_categories=("Cc", "Cs"),
-    blacklist_characters="\x7f\u0080\u0085\u009f\u061c\u200e\u200f\u2028\u2029"
+    blacklist_characters="\u061c\u200e\u200f\u2028\u2029"
     "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069",
 )
 
@@ -70,6 +70,12 @@ def test_property_impossible_calendar_tokens_fail_closed_utc(
     tok = f"{year:04d}{month:02d}{day:02d}T000000Z-000000-{rand}"
     assert proto._is_valid_token(tok)
     assert proto._parse_token_timestamp_utc(tok) is None
+
+
+@settings(max_examples=150, derandomize=True)
+@given(value=st.text(alphabet=_SAFE_TEXT_ALPHABET, min_size=1, max_size=255))
+def test_property_safe_unicode_text_accepted_up_to_255_codepoints(value: str) -> None:
+    assert proto._is_text_field(value, allow_empty=False)
 
 
 @settings(max_examples=150, derandomize=True)
