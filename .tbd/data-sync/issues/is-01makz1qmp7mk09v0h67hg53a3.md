@@ -5,14 +5,16 @@ title: Refactor python/src/xflock/locking.py into 4 acyclic modules (_protocol, 
 kind: task
 status: in_progress
 priority: 1
-version: 2
+version: 3
 delegate: antigravity-1138dfab@spud10.local
 labels: []
-dependencies: []
+dependencies:
+  - type: blocks
+    target: is-01mam4g3fkxkgdde3rfna720bn
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
 hold: null
 hold_until: null
 created_at: 2026-12-24T12:05:10.421Z
-updated_at: 2026-12-24T12:05:11.452Z
+updated_at: 2026-12-24T13:54:27.044Z
 started_at: 2026-12-24T12:05:11.451Z
 ---
