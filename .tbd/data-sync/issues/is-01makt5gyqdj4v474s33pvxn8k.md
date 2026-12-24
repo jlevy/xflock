@@ -1,0 +1,19 @@
+---
+type: is
+id: is-01makt5gyqdj4v474s33pvxn8k
+title: Set up xflock multi-language repository and Python port
+kind: epic
+status: open
+priority: 1
+version: 6
+labels: []
+dependencies: []
+child_order_hints:
+  - is-01makt5h7df8tmn4g8ep55hpvs
+  - is-01makt5hg9yrj2shvdvrmgzpfm
+  - is-01makt5hrwn885bay64h7mheqp
+  - is-01makt5j1s5vfck603t9n07n8m
+  - is-01makt5jaqtmk4hn8jvcfxb1tb
+created_at: 2026-12-24T10:39:51.767Z
+updated_at: 2026-12-24T10:39:53.174Z
+---
