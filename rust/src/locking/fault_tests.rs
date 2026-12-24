@@ -519,7 +519,7 @@ fn err_estale() -> io::Error {
     }
     #[cfg(not(unix))]
     {
-        io::Error::new(ErrorKind::NotFound, crate::fs::SyntheticEstale)
+        io::Error::other(crate::fs::SyntheticEstale)
     }
 }
 fn err_ebusy() -> io::Error {
