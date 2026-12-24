@@ -1,15 +1,17 @@
-# `xflock` (Rust) — Planned Port
+# `xflock` (Rust)—Planned Port
 
 This directory will hold the wire-compatible Rust implementation of `xflock`.
 
 ## Design and Implementation References
 
-- **Normative wire specification:** [docs/xflock-reference.md](../docs/xflock-reference.md)
-  (Part 2: Normative Wire and Interoperability Contract)
-- **Rust syscall and platform notes:** [Appendix: Implementing in Rust](../docs/xflock-reference.md#appendix-implementing-xflockv10-in-rust)
+- **Normative wire specification:** [docs/xflock-spec.md](../docs/xflock-spec.md)
+  (`xflock/v1.0` Wire and Interoperability Specification)
+- **Rust syscall and platform notes:**
+  [Implementing `xflock/v1.0` in Rust](../docs/xflock-notes.md#implementing-xflockv10-in-rust)
   (covering Win32 `MoveFileExW(..., 0)`, direct `libc::fsync` on macOS, explicit
   `close(2)` error checks on Unix NFS, and `\\?\` long-path handling)
-- **Repository architecture:** [docs/architecture.md](../docs/architecture.md)
+- **Design rationale and boundaries:** [docs/xflock-reference.md](../docs/xflock-reference.md)
+- **Repository layout and roadmap:** [docs/development.md](../docs/development.md#repository-layout)
 - **Tracking bead:** `xf-t1q8` (plus cross-language interoperability suite `xf-obj2`)
 
 ## Target Quality Floor

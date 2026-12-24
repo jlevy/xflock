@@ -1,5 +1,5 @@
 # Makefile for xflock multi-language development workflows.
-# See docs/development.md and docs/architecture.md for details.
+# See docs/development.md for repository layout and workflow details.
 # Note: GitHub Actions call toolchains directly, not this Makefile.
 
 .DEFAULT_GOAL := default

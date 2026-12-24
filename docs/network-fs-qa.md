@@ -4,7 +4,8 @@ How to test `xflock` on NFS, SMB, 9p, and real network drives.
 
 Every test here is a command you can run yourself.
 CI only calls the same commands, so nothing depends on it.
-For what the lock guarantees, see the [lock reference](xflock-reference.md).
+For what the lock guarantees, see the [lock reference](xflock-reference.md) and
+[wire specification](xflock-spec.md).
 
 ## Choose a Test
 
@@ -115,9 +116,8 @@ The drives are mounted at `/mnt/nfs4`, `/mnt/nfs3`, and `/mnt/9p`.
 ### Known Failure
 
 - **`snapshot-clone`** is not part of `all`. VMs restored from one snapshot look like
-  the same machine in the same boot, so one can reclaim the other’s live lock
-  (`strif-s8au`). The lock reference requires unique machine IDs or `reclaim_dead=False`
-  there.
+  the same machine in the same boot, so one can reclaim the other’s live lock. The lock
+  reference requires unique machine IDs or `reclaim_dead=False` there.
 
 ## Test Your Own Hosts on a Real Drive
 
@@ -169,9 +169,9 @@ Mount the drive on two or more Linux hosts, with this repository checked out on 
 
 Include the commit, `uname -a`, the `findmnt` line, the exact commands, and the hold,
 kill, and violation counts for each host.
-Record a new filesystem type in the lock reference’s
-[Verification Boundary](xflock-reference.md#verification-boundary), listing only
-what was run.
+Record a new filesystem type in the implementation notes’
+[Verification Boundary](xflock-notes.md#verification-boundary), listing only what was
+run.
 
 ## Before a Release
 

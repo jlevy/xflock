@@ -1,13 +1,16 @@
-# `xflock` (TypeScript) — Planned Port
+# `xflock` (TypeScript)—Planned Port
 
 This directory will hold the wire-compatible TypeScript/Node.js implementation of
 `xflock`.
 
 ## Design and Implementation References
 
-- **Normative wire specification:** [docs/xflock-reference.md](../docs/xflock-reference.md)
-  (Part 2: Normative Wire and Interoperability Contract)
-- **Repository architecture:** [docs/architecture.md](../docs/architecture.md)
+- **Normative wire specification:** [docs/xflock-spec.md](../docs/xflock-spec.md)
+  (`xflock/v1.0` Wire and Interoperability Specification)
+- **TypeScript port notes:**
+  [Implementing `xflock/v1.0` in TypeScript](../docs/xflock-notes.md#implementing-xflockv10-in-typescript)
+- **Design rationale and boundaries:** [docs/xflock-reference.md](../docs/xflock-reference.md)
+- **Repository layout and roadmap:** [docs/development.md](../docs/development.md#repository-layout)
 - **Tracking bead:** `xf-qtim` (plus cross-language interoperability suite `xf-obj2`)
 
 ## Target Quality Floor
