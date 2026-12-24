@@ -1524,7 +1524,9 @@ def evaluate_python_batch(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # Split strictly on LF so Unicode line separators (U+2028, U+2029, U+0085) inside JSON
+    # strings never split a record across lines.
+    for line in path.read_text(encoding="utf-8").split("\n"):
         stripped = line.strip()
         if stripped:
             records.append(cast("dict[str, Any]", json.loads(stripped)))
@@ -1767,7 +1769,7 @@ def evaluate_languages(
         work_dir = Path(tmp_str)
         input_jsonl = work_dir / "input.jsonl"
         if "rust" in langs or "typescript" in langs:
-            lines = [json.dumps(c, separators=(",", ":"), ensure_ascii=False) for c in cases]
+            lines = [json.dumps(c, separators=(",", ":"), ensure_ascii=True) for c in cases]
             input_jsonl.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
         if "python" in langs:
@@ -1857,7 +1859,18 @@ def main(argv: list[str] | None = None) -> int:
         mutated_records, mutated_case_id = _inject_synthetic_mutation(
             per_lang[target_lang], case_index=min(len(cases) - 1, len(cases) // 3)
         )
-        mutated_per_lang[target_lang] = mutated_records
+        # Round-trip the mutated output through JSONL serialization + `_read_jsonl` so the
+        # negative probe exercises the real on-disk deserialization boundary as well.
+        with tempfile.TemporaryDirectory(prefix="xflock-diff-fuzz-probe-") as probe_tmp:
+            mutated_jsonl = Path(probe_tmp) / f"{target_lang}_mutated_out.jsonl"
+            mutated_jsonl.write_text(
+                "\n".join(
+                    json.dumps(r, separators=(",", ":"), ensure_ascii=True) for r in mutated_records
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            mutated_per_lang[target_lang] = _read_jsonl(mutated_jsonl)
         probe_rc, probe_msg = _run_comparison_outcome(
             seed=args.seed, cases=cases, per_lang=mutated_per_lang, langs=langs
         )

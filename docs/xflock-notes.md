@@ -471,6 +471,11 @@ declarations, `engines.node >= 20`, zero runtime dependencies under tentative de
 Full per-operation parity and boundaries are tracked in
 [`conformance/fs-policy-matrix.md`](../conformance/fs-policy-matrix.md):
 
+- **libuv unnamed POSIX errnos (`getErrnoCode` in `fs.ts`):** Node.js/libuv has no name
+  for some errnos, such as `ESTALE` and `EDQUOT`, and throws
+  `code: "Unknown system error -<N>"`. `getErrnoCode()` looks the number up in
+  `os.constants.errno`, so NFS `ESTALE` recovery, the `EDQUOT` fallback of Rule 4, and
+  `fsync` classification work under Node.js.
 - **Linux:** Uses pure `node:fs` (`statfsSync`, `/proc/self/fdinfo`,
   `/proc/self/mountinfo`, `/proc/<pid>/stat`, `O_NOFOLLOW | O_NONBLOCK`, `O_DIRECTORY`,
   `/etc/machine-id`) and cached `getconf CLK_TCK` when `needCreateTime` is required.

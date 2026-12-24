@@ -308,13 +308,13 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
     assert "devtools/verify_rust_package.py" in build_job
     assert "cargo semver-checks --manifest-path rust/Cargo.toml" in build_job
     assert "devtools/verify_ts_package.py --pack-dir release-dist/typescript" in build_job
-    assert (
-        "conformance/run_conformance.py --build-python-wheel --build-rust-crate --build-ts-package"
-        in build_job
-    )
-    assert (
-        "conformance/interop.py --build-python-wheel --build-rust-crate --build-ts-package"
-        in build_job
+    assert "conformance/run_conformance.py" in build_job
+    assert "conformance/interop.py" in build_job
+    assert '--driver "python=$py_driver"' in build_job
+    assert '--driver "rust=$rs_driver"' in build_job
+    assert '--driver "typescript=$ts_driver"' in build_job
+    assert "--build-python-wheel" not in build_job, (
+        "release.yml must test the exact built artifacts in release-dist/ rather than rebuilding"
     )
     assert "--self-test-broken-lock" in build_job
     assert "devtools/verify_release_plan.py" in build_job
@@ -358,6 +358,8 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
     assert "ref: ${{ needs.build-and-verify.outputs.commit-sha }}" in publish_crates
     assert "persist-credentials: false" in publish_crates
     assert "devtools/verify_release_plan.py" in publish_crates
+    assert '--expect-commit "$EXPECTED_COMMIT_SHA"' in publish_crates
+    assert '--expect-version "$EXPECTED_VERSION"' in publish_crates
     assert "--manifest-only" in publish_crates
     assert "cargo publish" in publish_crates
     assert "--locked" in publish_crates

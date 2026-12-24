@@ -136,7 +136,8 @@ make lint-check
 make test
 
 # Full verify-only handoff gate matching CI: lockfile checks, lint-check, tests,
-# vector provenance check, spec XF-* coverage, test mapping, and conformance meta-tests:
+# vector provenance check, spec XF-* coverage, test mapping, release-plan verification,
+# 3-way Layer 0 diff-fuzz, and conformance meta-tests:
 make check
 
 # Run full Tier 2 packaged-artifact 3-way scenario parity, live interop, and broken-lock probe:
@@ -170,8 +171,9 @@ Run a single ecosystem directly when iterating:
 - **TypeScript:** `make ts-install`, `make ts-install-locked`, `make ts-lint`,
   `make ts-lint-check`, `make ts-test`, `make ts-check`, `make ts-build`,
   `make ts-verify-package`
-- **Conformance checks:** `make generate-vectors-check`, `make check-spec-coverage`,
-  `make check-test-mapping`, `make conformance`, `make diff-fuzz`
+- **Conformance and release checks:** `make generate-vectors-check`,
+  `make check-spec-coverage`, `make check-test-mapping`, `make verify-release-plan`,
+  `make conformance`, `make diff-fuzz`
 
 To run one targeted test directly:
 

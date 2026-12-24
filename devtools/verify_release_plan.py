@@ -451,7 +451,12 @@ def _strip_trailing_html_comments(lines: list[str]) -> list[str]:
             break
         start_idx: int | None = None
         for idx in range(len(trimmed) - 1, -1, -1):
-            if trimmed[idx].lstrip().startswith("<!--"):
+            stripped = trimmed[idx].strip()
+            if idx < len(trimmed) - 1 and "-->" in stripped:
+                # An earlier comment already closed before the final line, so the final line's
+                # `-->` is an inline trailing comment rather than a standalone footer block.
+                break
+            if stripped.startswith("<!--"):
                 start_idx = idx
                 break
         if start_idx is None:
@@ -548,7 +553,16 @@ def _sha256_file(path: Path) -> tuple[int, str]:
     return size, hasher.hexdigest()
 
 
-def _inspect_python_wheel(path: Path, relpath: str, expected_pep440: str) -> ArtifactRecord:
+EXPECTED_PACKAGE_NAME = "xflock"
+
+
+def _inspect_python_wheel(
+    path: Path,
+    relpath: str,
+    expected_pep440: str,
+    *,
+    expected_package_name: str = EXPECTED_PACKAGE_NAME,
+) -> ArtifactRecord:
     try:
         with zipfile.ZipFile(path, "r") as zf:
             metadata_members = [
@@ -572,6 +586,11 @@ def _inspect_python_wheel(path: Path, relpath: str, expected_pep440: str) -> Art
     pkg_version = parsed.get("Version")
     if not pkg_name or not pkg_version:
         raise ReleasePlanError(f"Wheel {relpath} METADATA is missing Name or Version")
+    if pkg_name != expected_package_name:
+        raise ReleasePlanError(
+            f"Wheel {relpath} METADATA Name mismatch: found {pkg_name!r}, "
+            f"expected {expected_package_name!r}"
+        )
     if pkg_version != expected_pep440:
         raise ReleasePlanError(
             f"Wheel {relpath} METADATA Version drift: found {pkg_version!r}, "
@@ -579,10 +598,14 @@ def _inspect_python_wheel(path: Path, relpath: str, expected_pep440: str) -> Art
         )
 
     wheel_parts = path.stem.split("-")
-    if len(wheel_parts) < 5 or wheel_parts[1] != expected_pep440:
+    if (
+        len(wheel_parts) < 5
+        or wheel_parts[0] != expected_package_name
+        or wheel_parts[1] != expected_pep440
+    ):
         raise ReleasePlanError(
-            f"Wheel filename {path.name!r} does not match expected PEP 440 version "
-            f"{expected_pep440!r}"
+            f"Wheel filename {path.name!r} does not match expected package "
+            f"{expected_package_name!r} and PEP 440 version {expected_pep440!r}"
         )
 
     size_bytes, digest = _sha256_file(path)
@@ -598,7 +621,13 @@ def _inspect_python_wheel(path: Path, relpath: str, expected_pep440: str) -> Art
     )
 
 
-def _inspect_python_sdist(path: Path, relpath: str, expected_pep440: str) -> ArtifactRecord:
+def _inspect_python_sdist(
+    path: Path,
+    relpath: str,
+    expected_pep440: str,
+    *,
+    expected_package_name: str = EXPECTED_PACKAGE_NAME,
+) -> ArtifactRecord:
     try:
         with tarfile.open(path, "r:gz") as tf:
             pkg_info_members = [
@@ -627,15 +656,25 @@ def _inspect_python_sdist(path: Path, relpath: str, expected_pep440: str) -> Art
     pkg_version = parsed.get("Version")
     if not pkg_name or not pkg_version:
         raise ReleasePlanError(f"Python sdist {relpath} PKG-INFO is missing Name or Version")
+    if pkg_name != expected_package_name:
+        raise ReleasePlanError(
+            f"Python sdist {relpath} PKG-INFO Name mismatch: found {pkg_name!r}, "
+            f"expected {expected_package_name!r}"
+        )
     if pkg_version != expected_pep440:
         raise ReleasePlanError(
             f"Python sdist {relpath} PKG-INFO Version drift: found {pkg_version!r}, "
             f"expected {expected_pep440!r}"
         )
-    if not root_dir.endswith(f"-{expected_pep440}"):
+    expected_root = f"{expected_package_name}-{expected_pep440}"
+    if root_dir != expected_root:
         raise ReleasePlanError(
-            f"Python sdist {relpath} root directory {root_dir!r} does not end with "
-            f"'-{expected_pep440}'"
+            f"Python sdist {relpath} root directory {root_dir!r} does not match {expected_root!r}"
+        )
+    expected_filename = f"{expected_root}.tar.gz"
+    if path.name != expected_filename:
+        raise ReleasePlanError(
+            f"Python sdist filename {path.name!r} does not match expected {expected_filename!r}"
         )
 
     size_bytes, digest = _sha256_file(path)
@@ -651,7 +690,13 @@ def _inspect_python_sdist(path: Path, relpath: str, expected_pep440: str) -> Art
     )
 
 
-def _inspect_npm_tarball(path: Path, relpath: str, expected_version: str) -> ArtifactRecord:
+def _inspect_npm_tarball(
+    path: Path,
+    relpath: str,
+    expected_version: str,
+    *,
+    expected_package_name: str = EXPECTED_PACKAGE_NAME,
+) -> ArtifactRecord:
     try:
         with tarfile.open(path, "r:gz") as tf:
             pkg_members = [
@@ -679,10 +724,20 @@ def _inspect_npm_tarball(path: Path, relpath: str, expected_version: str) -> Art
     pkg_version = pkg_dict.get("version")
     if not isinstance(pkg_name, str) or not pkg_name:
         raise ReleasePlanError(f"npm tarball {relpath} package/package.json is missing name")
+    if pkg_name != expected_package_name:
+        raise ReleasePlanError(
+            f"npm tarball {relpath} package/package.json name mismatch: found {pkg_name!r}, "
+            f"expected {expected_package_name!r}"
+        )
     if not isinstance(pkg_version, str) or pkg_version != expected_version:
         raise ReleasePlanError(
             f"npm tarball {relpath} package/package.json version drift: found {pkg_version!r}, "
             f"expected {expected_version!r}"
+        )
+    expected_filename = f"{expected_package_name}-{expected_version}.tgz"
+    if path.name != expected_filename:
+        raise ReleasePlanError(
+            f"npm tarball filename {path.name!r} does not match expected {expected_filename!r}"
         )
 
     size_bytes, digest = _sha256_file(path)
@@ -698,7 +753,13 @@ def _inspect_npm_tarball(path: Path, relpath: str, expected_version: str) -> Art
     )
 
 
-def _inspect_rust_crate(path: Path, relpath: str, expected_version: str) -> ArtifactRecord:
+def _inspect_rust_crate(
+    path: Path,
+    relpath: str,
+    expected_version: str,
+    *,
+    expected_package_name: str = EXPECTED_PACKAGE_NAME,
+) -> ArtifactRecord:
     try:
         with tarfile.open(path, "r:gz") as tf:
             cargo_members = [
@@ -728,6 +789,11 @@ def _inspect_rust_crate(path: Path, relpath: str, expected_version: str) -> Arti
     pkg_name = pkg.get("name")
     if not isinstance(pkg_name, str) or not pkg_name:
         raise ReleasePlanError(f"Rust crate {relpath} Cargo.toml is missing [package].name")
+    if pkg_name != expected_package_name:
+        raise ReleasePlanError(
+            f"Rust crate {relpath} Cargo.toml [package].name mismatch: found {pkg_name!r}, "
+            f"expected {expected_package_name!r}"
+        )
 
     pkg_version = _extract_cargo_package_version(cargo_data, f"Rust crate {relpath} Cargo.toml")
     if pkg_version != expected_version:
@@ -735,10 +801,15 @@ def _inspect_rust_crate(path: Path, relpath: str, expected_version: str) -> Arti
             f"Rust crate {relpath} Cargo.toml version drift: found {pkg_version!r}, "
             f"expected {expected_version!r}"
         )
-    expected_root = f"{pkg_name}-{expected_version}"
+    expected_root = f"{expected_package_name}-{expected_version}"
     if root_dir != expected_root:
         raise ReleasePlanError(
             f"Rust crate {relpath} root directory {root_dir!r} does not match {expected_root!r}"
+        )
+    expected_filename = f"{expected_root}.crate"
+    if path.name != expected_filename:
+        raise ReleasePlanError(
+            f"Rust crate filename {path.name!r} does not match expected {expected_filename!r}"
         )
 
     size_bytes, digest = _sha256_file(path)
@@ -820,18 +891,32 @@ def inspect_artifacts(
             f"No release artifacts (.whl, .tar.gz, .tgz, .crate) found in {artifacts_dir}"
         )
 
-    if require_rust and not any(r.artifact_type == "rust_crate" for r in records):
+    counts_by_type: dict[str, int] = {}
+    for rec in records:
+        counts_by_type[rec.artifact_type] = counts_by_type.get(rec.artifact_type, 0) + 1
+    duplicates = sorted(t for t, c in counts_by_type.items() if c > 1)
+    if duplicates:
+        raise ReleasePlanError(
+            f"Duplicate release artifact type(s) found in {artifacts_dir}: {duplicates}"
+        )
+
+    if require_rust and counts_by_type.get("rust_crate", 0) != 1:
         raise ReleasePlanError(
             f"Missing required Rust .crate artifact (--require-rust) in {artifacts_dir}"
         )
 
-    present_channels = {r.channel for r in records}
-    missing_channels = require_channels - present_channels
-    if missing_channels:
-        raise ReleasePlanError(
-            f"Artifacts directory {artifacts_dir} is missing required channel(s): "
-            f"{sorted(missing_channels)}"
-        )
+    required_types_by_channel: dict[str, tuple[str, ...]] = {
+        "pypi": ("python_wheel", "python_sdist"),
+        "npm": ("npm_tarball",),
+        "crates.io": ("rust_crate",),
+    }
+    for channel in sorted(require_channels):
+        for required_type in required_types_by_channel[channel]:
+            if counts_by_type.get(required_type, 0) != 1:
+                raise ReleasePlanError(
+                    f"Artifacts directory {artifacts_dir} is missing required channel "
+                    f"{channel!r} artifact {required_type!r}"
+                )
 
     records.sort(key=lambda r: r.relpath)
     return tuple(records)
@@ -1029,6 +1114,32 @@ def verify_artifact_manifest(
         seen_relpaths.add(record.relpath)
         manifest_records.append(record)
 
+    if not artifacts_dir.is_dir():
+        raise ReleasePlanError(f"Artifacts directory does not exist: {artifacts_dir}")
+
+    # Compare discovered artifact relpaths against the manifest before deep archive inspection so
+    # missing or unmanifested files always produce crisp manifest-drift errors.
+    discovered_relpaths: set[str] = set()
+    for candidate in sorted(artifacts_dir.rglob("*")):
+        if _classify_artifact(candidate) is None:
+            continue
+        if candidate.is_symlink():
+            raise ReleasePlanError(f"Refusing symlink artifact in {artifacts_dir}: {candidate}")
+        if candidate.is_file():
+            discovered_relpaths.add(candidate.relative_to(artifacts_dir).as_posix())
+
+    expected_by_relpath = {r.relpath: r for r in manifest_records}
+    missing_on_disk = sorted(expected_by_relpath.keys() - discovered_relpaths)
+    if missing_on_disk:
+        raise ReleasePlanError(
+            f"Artifact(s) listed in manifest are missing from {artifacts_dir}: {missing_on_disk}"
+        )
+    extra_on_disk = sorted(discovered_relpaths - expected_by_relpath.keys())
+    if extra_on_disk:
+        raise ReleasePlanError(
+            f"Unmanifested artifact(s) present in {artifacts_dir}: {extra_on_disk}"
+        )
+
     actual_records = inspect_artifacts(
         artifacts_dir,
         release_version,
@@ -1036,18 +1147,6 @@ def verify_artifact_manifest(
         require_channels=require_channels,
     )
     actual_by_relpath = {r.relpath: r for r in actual_records}
-    expected_by_relpath = {r.relpath: r for r in manifest_records}
-
-    missing_on_disk = sorted(expected_by_relpath.keys() - actual_by_relpath.keys())
-    if missing_on_disk:
-        raise ReleasePlanError(
-            f"Artifact(s) listed in manifest are missing from {artifacts_dir}: {missing_on_disk}"
-        )
-    extra_on_disk = sorted(actual_by_relpath.keys() - expected_by_relpath.keys())
-    if extra_on_disk:
-        raise ReleasePlanError(
-            f"Unmanifested artifact(s) present in {artifacts_dir}: {extra_on_disk}"
-        )
 
     for relpath, expected in sorted(expected_by_relpath.items()):
         actual = actual_by_relpath[relpath]
@@ -1082,6 +1181,8 @@ def verify_release_plan(
     repo_root: Path = REPO_ROOT,
     *,
     expect_tag: str | None = None,
+    expect_version: str | None = None,
+    expect_commit: str | None = None,
     check_main_ancestry: bool = False,
     commit_ref: str = "HEAD",
     main_ref: str = "origin/main",
@@ -1102,6 +1203,12 @@ def verify_release_plan(
 
     version = read_version_file(repo_root / "VERSION")
     checked_targets: list[str] = ["VERSION"]
+    if expect_version is not None:
+        validate_semver(expect_version)
+        if expect_version != version:
+            raise ReleasePlanError(
+                f"--expect-version {expect_version!r} does not match root VERSION {version!r}"
+            )
 
     resolved_tag: str | None = None
     if expect_tag is not None:
@@ -1145,6 +1252,7 @@ def verify_release_plan(
                 artifacts_dir,
                 expected_version=version,
                 expected_tag=resolved_tag,
+                expected_commit=expect_commit,
                 require_rust=require_rust,
                 require_channels=require_channels,
             )
@@ -1202,6 +1310,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--expect-tag",
         default=None,
         help="Optional Git release tag (e.g. v0.1.0) that must equal v<VERSION>.",
+    )
+    parser.add_argument(
+        "--expect-version",
+        default=None,
+        help="Optional expected SemVer release version (e.g. 0.1.0) to enforce against manifests.",
+    )
+    parser.add_argument(
+        "--expect-commit",
+        default=None,
+        help="Optional expected Git source_commit SHA to enforce when verifying an artifact manifest.",
     )
     parser.add_argument(
         "--check-main-ancestry",
@@ -1288,7 +1406,9 @@ def main(argv: list[str] | None = None) -> int:
             manifest, manifest_sha256 = verify_artifact_manifest(
                 args.verify_manifest,
                 args.artifacts_dir,
+                expected_version=args.expect_version,
                 expected_tag=args.expect_tag,
+                expected_commit=args.expect_commit,
                 require_rust=args.require_rust,
                 require_channels=require_channels,
             )
@@ -1316,6 +1436,8 @@ def main(argv: list[str] | None = None) -> int:
         result = verify_release_plan(
             args.repo_root,
             expect_tag=args.expect_tag,
+            expect_version=args.expect_version,
+            expect_commit=args.expect_commit,
             check_main_ancestry=args.check_main_ancestry,
             commit_ref=args.commit,
             main_ref=args.main_ref,

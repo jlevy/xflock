@@ -315,6 +315,8 @@ devtools/netfs/loopback.sh nfs
 devtools/netfs/loopback.sh smb
 devtools/netfs/loopback.sh disks
 XFLOCK_IMPL=mixed devtools/netfs/loopback.sh nfs
+XFLOCK_IMPL=mixed devtools/netfs/loopback.sh smb
+XFLOCK_IMPL=mixed devtools/netfs/loopback.sh disks
 sudo python3 devtools/netfs/multihost_lab.py build
 sudo python3 devtools/netfs/multihost_lab.py run all
 ```

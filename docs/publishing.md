@@ -35,9 +35,12 @@ UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
   --require-rust --expect-tag "v$(cat VERSION)" \
   --artifacts-dir release-dist --write-manifest artifact-manifest.json
 
-# Checkout-free publish-stage verification against the frozen manifest:
+# Checkout-pinned publish-stage verification against the frozen manifest (as run by
+# `publish-crates`; checkout-free jobs `publish-pypi`, `publish-npm`, and `github-release`
+# run the equivalent SHA-256 and metadata checks with stdlib Python inline):
 python3 devtools/verify_release_plan.py --manifest-only \
   --require-rust --expect-tag "v$(cat VERSION)" \
+  --expect-version "$(cat VERSION)" --expect-commit "$(git rev-parse HEAD)" \
   --artifacts-dir release-dist --verify-manifest artifact-manifest.json
 
 # Extract the exact GitHub Release body from CHANGELOG.md:
@@ -80,27 +83,30 @@ per-channel recovery if one registry experiences a transient failure.
 Complete these one-time registry bootstrap steps before cutting the first synchronized
 `v0.1.0` release:
 
-1. **PyPI (`xf-gk07`):**
+1. **GitHub `release` Environment and PyPI (`xf-gk07`):**
+   - Configure the `release` GitHub Environment on `jlevy/xflock` (with required
+     reviewers and deployment-branch/tag protection) and uncomment `environment: release`
+     on the four privileged publish jobs in `.github/workflows/release.yml` before
+     tagging `v0.1.0`.
    - Sign in to [pypi.org](https://pypi.org/) and register `jlevy/xflock` under
      [PyPI Trusted Publisher Management](https://pypi.org/manage/account/publishing/)
      (Pending Publisher for project `xflock`, owner `jlevy`, repository `xflock`,
-     workflow `release.yml`, environment `pypi`).
-   - Configure the `pypi` GitHub Environment on `jlevy/xflock` matching the environment
-     referenced in `.github/workflows/release.yml`.
+     workflow `release.yml`, environment `release`).
 2. **crates.io:**
    - Because crates.io requires a crate to exist before binding a Trusted Publisher,
-     perform the initial `v0.1.0` publish of `xflock` using a short-lived crate-scoped
-     `publish-new` bootstrap token.
-   - Immediately bind the crates.io Trusted Publisher for `jlevy/xflock` (`release.yml`)
-     and revoke the bootstrap token.
+     store a short-lived crate-scoped `publish-new` bootstrap token as the
+     `CARGO_REGISTRY_TOKEN` secret on the `release` GitHub Environment for the initial
+     `v0.1.0` publish of `xflock`.
+   - Immediately bind the crates.io Trusted Publisher for `jlevy/xflock` (`release.yml`,
+     environment `release`) and revoke/delete `CARGO_REGISTRY_TOKEN`.
    - `cargo-semver-checks` is gated automatically on an existing published crates.io
      baseline so `v0.1.0` passes cleanly and subsequent releases enforce SemVer checks.
 3. **npm:**
-   - Because npm requires a package to exist before binding Trusted Publishing, perform
-     the initial `v0.1.0` publish of `xflock` using a short-lived granular automation
-     token.
+   - Because npm requires a package to exist before binding Trusted Publishing, store a
+     short-lived granular automation token as the `NPM_TOKEN` secret on the `release`
+     GitHub Environment for the initial `v0.1.0` publish of `xflock`.
    - Immediately bind npm Trusted Publishing (OIDC with provenance) for `jlevy/xflock`
-     (`release.yml`) and revoke the bootstrap token.
+     (`release.yml`, environment `release`) and revoke/delete `NPM_TOKEN`.
 
 ## Pre-Release Checklist
 

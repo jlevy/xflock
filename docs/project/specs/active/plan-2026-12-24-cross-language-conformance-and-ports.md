@@ -989,32 +989,41 @@ general-testing-rules` and `ci-and-gates-rules`:
      `.crate` binary, and packed npm `.tgz` tarball outside the source tree.
 5. **Fast inner loop vs. explicit outer tiers:**
    - `make check` runs lockfile checks, verify-only lint/format/typecheck, unit and
-     property tests, Tier 1 JSON vectors (`generate_vectors.py --check`), Tier 2 local
-     scenarios and interop, Tier 3 fault catalogs and pinned `diff_fuzz.py`,
-     `check_spec_coverage.py`, and `check_test_mapping.py` in one local command
-     matching `ci.yml` (while merged multi-OS coverage runs across the CI OS matrix).
+     property tests, Tier 1 JSON vectors (`generate_vectors.py --check`), Tier 3 fault
+     catalogs, pinned `diff_fuzz.py`, `verify_release_plan.py --require-rust`,
+     `check_spec_coverage.py`, `check_test_mapping.py`, and conformance meta-tests in
+     one local command matching `ci.yml` (`make conformance` runs the packaged Tier 2
+     3-way scenarios and live interop, while merged multi-OS coverage runs across the CI
+     OS matrix).
    - Heavyweight kernel NFS/SMB/disk-format tests and multi-host QEMU VMs stay isolated
      in `verify-network-fs.yml` (triggered on lock/driver PR changes, weekly, on demand,
      and as a mandatory pre-release gate).
 
 ## Rollout Plan
 
-1. **Python `v0.1.0` (`xf-gk07`):** Register `jlevy/xflock` as a PyPI Pending Trusted
-   Publisher and configure the `pypi` GitHub Environment, run `publish.yml` rehearsal via
-   `workflow_dispatch` on `main` (exercising the multi-host VM suite on GitHub runners),
-   and tag `v0.1.0` when ready (see [Open Question 4](#open-questions)).
-2. **Rust (`xflock` on crates.io) at Phase 2 completion:** Because crates.io does not
-   allow binding a Trusted Publisher before a crate exists, perform the initial publish
-   using a short-lived crate-scoped `publish-new` bootstrap token, immediately bind the
-   crates.io Trusted Publisher for `jlevy/xflock` (`release.yml` and `release`
-   environment), revoke the bootstrap token, and enable `cargo-semver-checks` against
-   the published baseline for all subsequent releases.
-3. **TypeScript (`xflock` on npm) at Phase 3 completion:** Confirm npm package name
-   availability (see [Open Question 2](#open-questions)), perform the initial publish
-   with a short-lived granular automation token (since npm requires the package to exist
-   before binding Trusted Publishing), immediately bind npm Trusted Publishing with OIDC
-   provenance, revoke the bootstrap token, and release synchronized versions across
-   PyPI, crates.io, and npm via `release.yml`.
+All three ecosystems ship together as a **synchronized multi-language `v0.1.0`** via
+[`.github/workflows/release.yml`](../../../../.github/workflows/release.yml) once
+one-time registry Trusted Publisher setup (`xf-gk07`) is complete:
+
+1. **GitHub `release` Environment and Rehearsal (`xf-gk07`):** Configure the protected
+   `release` GitHub Environment on `jlevy/xflock`, uncomment `environment: release` on
+   the four privileged jobs in `.github/workflows/release.yml`, and run a `release.yml`
+   rehearsal (`workflow_dispatch`, `publish=false`) on `main` (exercising 3-way
+   conformance and the live multi-host QEMU VM suite).
+2. **Registry Bootstrap for `v0.1.0`:**
+   - **PyPI:** Register `jlevy/xflock` as a PyPI Pending Trusted Publisher bound to
+     workflow `release.yml` and environment `release` (zero bootstrap token needed).
+   - **crates.io:** Supply a short-lived crate-scoped `publish-new` bootstrap token via
+     the `CARGO_REGISTRY_TOKEN` environment secret for `v0.1.0`; immediately bind the
+     crates.io Trusted Publisher (`release.yml`, environment `release`) and revoke the
+     token. Subsequent releases automatically activate `cargo-semver-checks` against the
+     published crates.io baseline.
+   - **npm:** Supply a short-lived granular automation token via the `NPM_TOKEN`
+     environment secret for `v0.1.0`; immediately bind npm Trusted Publishing with OIDC
+     provenance (`release.yml`, environment `release`) and revoke the token.
+3. **Cut `v0.1.0`:** Push annotated tag `v0.1.0` on `main` to publish synchronized
+   Python, Rust, and TypeScript packages plus the GitHub Release and freeze
+   `conformance/compat/v0.1.0/`.
 
 ## Open Questions
 

@@ -653,3 +653,116 @@ def test_cli_error_exit_codes_and_json_output(tmp_path: Path, capsys: pytest.Cap
         assert rc == 1
         err = capsys.readouterr().err
         assert err.startswith("error: ")
+
+
+def test_artifact_filename_package_name_channel_completeness_and_commit_checks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    # 1. Wrong archive filename (version mismatch on sdist/npm/crate) fails loudly.
+    bad_sdist_dir = tmp_path / "bad_sdist_name"
+    sdist_010 = _make_sdist(bad_sdist_dir, root_version="0.1.0", metadata_version="0.1.0")
+    sdist_010.rename(bad_sdist_dir / "xflock-9.9.9.tar.gz")
+    with pytest.raises(vrp.ReleasePlanError, match="sdist filename"):
+        vrp.inspect_artifacts(bad_sdist_dir, "0.1.0")
+
+    bad_npm_dir = tmp_path / "bad_npm_name"
+    _make_npm_tarball(bad_npm_dir, filename_version="9.9.9", pkg_version="0.1.0")
+    with pytest.raises(vrp.ReleasePlanError, match="npm tarball filename"):
+        vrp.inspect_artifacts(bad_npm_dir, "0.1.0")
+
+    bad_crate_dir = tmp_path / "bad_crate_name"
+    crate_010 = _make_rust_crate(bad_crate_dir, root_version="0.1.0", cargo_version="0.1.0")
+    crate_010.rename(bad_crate_dir / "xflock-9.9.9.crate")
+    with pytest.raises(vrp.ReleasePlanError, match="Rust crate filename"):
+        vrp.inspect_artifacts(bad_crate_dir, "0.1.0")
+
+    # 2. Wrong package name inside metadata fails loudly.
+    wrong_pkg_dir = tmp_path / "wrong_pkg"
+    _make_npm_tarball(wrong_pkg_dir, pkg_name="evilpkg", filename_version="0.1.0")
+    with pytest.raises(vrp.ReleasePlanError, match="name mismatch"):
+        vrp.inspect_artifacts(wrong_pkg_dir, "0.1.0")
+
+    # 3. `--require-channels pypi` requires BOTH wheel AND sdist (wheel-only fails).
+    wheel_only_dir = tmp_path / "wheel_only"
+    _make_wheel(wheel_only_dir, filename_version="0.1.0")
+    with pytest.raises(vrp.ReleasePlanError, match="python_sdist"):
+        vrp.inspect_artifacts(wheel_only_dir, "0.1.0", require_channels=frozenset({"pypi"}))
+
+    # 4. Duplicate artifact type (two wheels with distinct platform tags) fails loudly.
+    dup_dir = tmp_path / "dup_wheels"
+    _make_wheel(dup_dir / "a", filename_version="0.1.0")
+    whl_b = _make_wheel(dup_dir / "b", filename_version="0.1.0")
+    whl_b.rename(dup_dir / "b" / "xflock-0.1.0-py3-none-linux_x86_64.whl")
+    with pytest.raises(vrp.ReleasePlanError, match="Duplicate release artifact type"):
+        vrp.inspect_artifacts(dup_dir, "0.1.0")
+
+    # 5. `--manifest-only --expect-commit` and `--expect-version` catch commit/version drift.
+    full_dir = tmp_path / "full_dist"
+    _make_wheel(full_dir, filename_version="0.1.0")
+    _make_sdist(full_dir, root_version="0.1.0")
+    _make_npm_tarball(full_dir, filename_version="0.1.0")
+    _make_rust_crate(full_dir, root_version="0.1.0")
+    records = vrp.inspect_artifacts(
+        full_dir,
+        "0.1.0",
+        require_rust=True,
+        require_channels=frozenset({"pypi", "npm", "crates.io"}),
+    )
+    manifest_path = tmp_path / "release-manifest.json"
+    vrp.write_artifact_manifest(
+        vrp.build_artifact_manifest("0.1.0", records, source_commit="a" * 40, release_tag="v0.1.0"),
+        manifest_path,
+    )
+    assert (
+        vrp.main(
+            [
+                "--manifest-only",
+                "--artifacts-dir",
+                str(full_dir),
+                "--verify-manifest",
+                str(manifest_path),
+                "--expect-tag",
+                "v0.1.0",
+                "--expect-version",
+                "0.1.0",
+                "--expect-commit",
+                "a" * 40,
+                "--require-rust",
+                "--require-channels",
+                "pypi,npm,crates.io",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (
+        vrp.main(
+            [
+                "--manifest-only",
+                "--artifacts-dir",
+                str(full_dir),
+                "--verify-manifest",
+                str(manifest_path),
+                "--expect-commit",
+                "b" * 40,
+            ]
+        )
+        == 1
+    )
+    assert "source_commit" in capsys.readouterr().err
+
+    # 6. Inline trailing HTML comment after an earlier standalone comment preserves content.
+    changelog = (
+        "# Changelog\n\n"
+        "## [0.1.0]\n\n"
+        "<!-- section note -->\n"
+        "- Important release item\n"
+        "- Another item <!-- inline note -->\n\n"
+        "<!-- This document follows common-doc-guidelines.md.\n"
+        "See github.com/jlevy/practical-prose and review guidelines before editing.\n"
+        "-->\n"
+    )
+    notes = vrp.extract_changelog_notes(changelog, "0.1.0")
+    assert "Important release item" in notes
+    assert "Another item <!-- inline note -->" in notes
+    assert "common-doc-guidelines.md" not in notes
