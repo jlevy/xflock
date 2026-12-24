@@ -3,9 +3,9 @@ type: is
 id: is-01makt5hg9yrj2shvdvrmgzpfm
 title: Systematically rename mkdir_lock -> xflock, MkdirLock -> XfLock, and mkdir_lock/v1.0 -> xflock/v1.0 using repren
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 4
+version: 5
 delegate: antigravity-1138dfab@spud10.local
 labels: []
 dependencies:
@@ -16,7 +16,12 @@ dependencies:
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-24T10:39:52.328Z
-updated_at: 2026-12-24T10:58:58.821Z
+updated_at: 2026-12-24T11:41:34.467Z
 started_at: 2026-12-24T10:58:58.820Z
+closed_at: 2026-12-24T11:41:34.467Z
+close_reason: "Systematically renamed mkdir_lock -> xflock, MkdirLock -> XfLock, mkdir_lock/v1.0 -> xflock/v1.0 via repren, verified make check + make verify-package, opened PR #3"
+resolution: null
+duplicate_of: null
 ---
