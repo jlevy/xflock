@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, TextIO, final
 
 import xflock
-from xflock import locking
+from xflock import _fs
 
 # How long to wait for a killed holder's connection to drop before calling an overlap real.
 DROP_GRACE_S = 10.0
@@ -266,7 +266,7 @@ def cmd_info(args: argparse.Namespace) -> int:
     parent = lock.parent
     info: dict[str, object] = {
         "fstype": mount_fstype(parent),
-        "verified_local": locking._is_verified_local_filesystem(parent),  # pyright: ignore[reportPrivateUsage]
+        "verified_local": _fs._is_verified_local_filesystem(parent),
         "entries": sorted(os.listdir(lock)) if lock.exists() else None,
     }
     print(json.dumps(info))
