@@ -9884,6 +9884,7 @@ def test_linux_smb_acquire_waits_out_a_cached_non_directory(
     real_lstat = os.lstat
     real_rename = os.rename
     stale_until = [0.0]
+    stale_duration = [0.3]
 
     def stale_lstat(p: Any, *, dir_fd: int | None = None) -> os.stat_result:
         if Path(p) == lock_path and time.monotonic() < stale_until[0]:
@@ -9892,7 +9893,7 @@ def test_linux_smb_acquire_waits_out_a_cached_non_directory(
 
     def refuse_once(src: Any, dst: Any, **kwargs: Any) -> None:
         if Path(dst) == lock_path and stale_until[0] == 0.0:
-            stale_until[0] = time.monotonic() + 0.3
+            stale_until[0] = time.monotonic() + stale_duration[0]
             raise OSError(refusal, os.strerror(refusal), str(src), None, str(dst))
         real_rename(src, dst, **kwargs)
 
@@ -9902,6 +9903,7 @@ def test_linux_smb_acquire_waits_out_a_cached_non_directory(
     with mkdir_lock(lock_path, timeout=5.0):
         assert time.monotonic() >= stale_until[0] > 0.0
 
+    stale_duration[0] = 5.0
     for timeout in (0.0, 0.2):
         stale_until[0] = 0.0
         began = time.monotonic()
@@ -9910,6 +9912,7 @@ def test_linux_smb_acquire_waits_out_a_cached_non_directory(
         assert caught.value.holder_state == "unknown"
         assert time.monotonic() - began < timeout + 1.0, "the recheck ignored the timeout"
         assert not getattr(caught.value, "__notes__", [])
+    stale_duration[0] = 0.3
     stale_until[0] = 0.0
     assert acquire_mkdir_lock(lock_path, timeout=5.0).release() is True
 

@@ -6,7 +6,7 @@ on:
   push:
     # Restrict push validation to the default branch so PR branches do not run
     # duplicate push + pull_request workflows.
-    branches: ["main", "master"]
+    branches: ["main"]
   # Run on all pull requests (including stacked PRs targeting feature bases).
   pull_request:
 
@@ -129,7 +129,13 @@ jobs:
       - name: Install dependencies
         run: uv sync --project python --locked --all-extras --all-groups
 
+      - name: Enable unprivileged user namespaces (Linux)
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Run tests
+        env:
+          STRIF_REQUIRE_NAMESPACE_TESTS: ${{ runner.os == 'Linux' && '1' || '' }}
         run: uv run --project python --locked pytest python/tests
 
   package:

@@ -1,7 +1,7 @@
 """
 Look for lock operations that get stuck because one mount trusts a stale cached directory.
 
-    uv run python devtools/netfs/stale_cache_fuzz.py [--seconds N] [--seed N] DIR_A DIR_B
+    uv run --project python --locked python devtools/netfs/stale_cache_fuzz.py [--seconds N] [--seed N] DIR_A DIR_B
 
 DIR_A and DIR_B are the same directory seen through two mounts with separate client caches.
 Each step runs one operation through one of them: lock and release, die while holding, die

@@ -1,7 +1,7 @@
 # Cross-Platform File Locking and Filesystem Concurrency
 
 This document is the design rationale, wire-format specification, and CPython
-implementation reference for [`strif.mkdir_locking`](../src/strif/mkdir_locking.py).
+implementation reference for [`xflock.mkdir_locking`](../python/src/xflock/mkdir_locking.py).
 
 Simple, portable cross-process file locking is a notoriously messy problem that has
 tripped up systems programmers for decades.
@@ -81,8 +81,8 @@ three concrete advantages:
   port.
 
 This document’s URL
-(`https://github.com/jlevy/strif/blob/master/docs/mkdir-lock-reference.md`) is stable
-from `v4.0.0` on; docstrings and error messages link to it directly.
+(`https://github.com/jlevy/xflock/blob/main/docs/mkdir-lock-reference.md`) is stable;
+docstrings and error messages link to it directly.
 
 * * *
 
@@ -1238,7 +1238,7 @@ pinned-directory-fd and path-based layers:
 ## Verification Boundary
 
 - **Local OS CI (`ci.yml`):** Linux (ext4; Python 3.11–3.15), macOS (APFS), and Windows
-  (NTFS). [`tests/test_mkdir_locking.py`](../tests/test_mkdir_locking.py) runs
+  (NTFS). [`python/tests/test_mkdir_locking.py`](../python/tests/test_mkdir_locking.py) runs
   multi-thread and multi-process counter oracles, real dead-owner reclaim, real Linux
   PID namespaces via `unshare` (`STRIF_REQUIRE_NAMESPACE_TESTS=1`), independent
   machine-ID cross-checks (`/etc/machine-id`, `ioreg`, `reg query`), fork-into-new-PID-1

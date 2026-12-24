@@ -69,8 +69,10 @@ python-check:
 python-upgrade:
 	uv sync --project $(PYTHON_DIR) --upgrade --all-extras --all-groups
 
-# python-install-locked verifies python/uv.lock; --no-sync reuses that synced interpreter for the build.
-python-build: python-install-locked
+# Install only the locked build group so `--no-build-isolation` cannot silently
+# drift from `[build-system].requires` (matching CI).
+python-build:
+	uv sync --project $(PYTHON_DIR) --locked --only-group build
 	py="$$(uv run --project $(PYTHON_DIR) --no-sync python -c 'import sys; sys.stdout.write(sys.executable)')" && \
 		uv build --clear --no-build-isolation --offline --python "$$py" --out-dir $(DIST_DIR) $(PYTHON_DIR)
 	rm -f $(DIST_DIR)/.gitignore

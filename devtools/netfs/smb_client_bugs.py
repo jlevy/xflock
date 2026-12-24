@@ -1,7 +1,7 @@
 """
 Trigger two known bugs of the Linux SMB client on purpose, and check that locks survive them.
 
-    uv run python devtools/netfs/smb_client_bugs.py --server-dir DIR --smb-conf FILE DIR_A DIR_B
+    uv run --project python --locked python devtools/netfs/smb_client_bugs.py --server-dir DIR --smb-conf FILE DIR_A DIR_B
 
 DIR_A and DIR_B are one share, mounted twice with separate sessions. DIR is the same
 directory on the server, and FILE the configuration of its Samba server. Both must be on this

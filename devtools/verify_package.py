@@ -31,6 +31,8 @@ FORBIDDEN_SDIST_ENTRIES = (
     "Makefile",
     "devtools",
     "attic",
+    "uv.lock",
+    "uv.toml",
 )
 
 FORBIDDEN_SDIST_RELPATHS = (
@@ -142,7 +144,16 @@ def smoke_test_wheel(wheel_path: Path, expected_version: str) -> None:
 
         # Install built wheel into the empty isolated venv with zero dependencies.
         subprocess.run(
-            ["uv", "pip", "install", "--python", str(venv_python), "--no-deps", str(wheel_abs)],
+            [
+                "uv",
+                "pip",
+                "install",
+                "--offline",
+                "--python",
+                str(venv_python),
+                "--no-deps",
+                str(wheel_abs),
+            ],
             cwd=tmp_dir,
             env=install_env,
             check=True,
