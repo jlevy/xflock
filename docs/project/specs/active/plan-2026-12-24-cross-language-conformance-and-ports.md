@@ -731,8 +731,7 @@ xflock/
 │   ├── xflock-spec.md                    # Normative xflock/v1.0 spec with XF-* IDs
 │   ├── xflock-reference.md               # Background, rationale, boundaries, recovery
 │   ├── xflock-notes.md                   # CPython, Rust, and TypeScript notes
-│   ├── architecture.md
-│   ├── development.md
+│   ├── development.md                    # Repository layout, roadmap, and dev workflows
 │   ├── network-fs-qa.md
 │   └── publishing.md
 ├── CHANGELOG.md                          # Added in Phase 4 for release-notes extraction
@@ -931,10 +930,10 @@ remaining Tier 5 outer-tier proofs.
   >260-char CI tests, AppleDouble `._*` foreign-sibling matrix, frozen
   `conformance/compat/v0.1.0/` wire baseline once `v0.1.0` ships, and optional Linux
   `dm-flakey` or FUSE simulated power-cut durability probe in `docs/network-fs-qa.md`.
-- [ ] Update `docs/architecture.md`, `docs/development.md` (including Mode A
-  stabilization versus Mode B cross-language sync checklists), `docs/publishing.md`,
-  and `docs/xflock-notes.md` to document the completed multi-language commands and
-  release checklist.
+- [ ] Update `docs/development.md` (repository layout, roadmap, multi-language
+  commands, and Mode A stabilization versus Mode B cross-language sync checklists),
+  `docs/publishing.md`, and `docs/xflock-notes.md` to document the completed
+  multi-language workflows and release checklist.
 
 ## Testing Strategy
 
@@ -1044,8 +1043,8 @@ general-testing-rules` and `ci-and-gates-rules`:
   `xflock/v1.0` normative wire contract, CPython reference notes, and Rust syscall
   appendix (split into `xflock-reference.md`, `xflock-spec.md`, and `xflock-notes.md`
   in PR #5)
-- [docs/architecture.md](../../../architecture.md): Multi-language repository layout
-  and epic `xf-gwxu` roadmap
+- [docs/development.md](../../../development.md): Multi-language repository layout,
+  epic `xf-gwxu` roadmap, and local workflows
 - [docs/network-fs-qa.md](../../../network-fs-qa.md): Loopback NFS/SMB, disk-format,
   and QEMU multi-host VM QA runbook
 - [SUPPLY-CHAIN-SECURITY.md](../../../../SUPPLY-CHAIN-SECURITY.md): Repository-wide
