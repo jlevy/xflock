@@ -23,19 +23,19 @@ Simple, portable file locking has been a messy systems problem for decades:
    construction with zero unlocked clutter and **fail-closed** safety across hosts.
 
 For first-principles design rationale, kernel evidence, an 8-alternative comparison, and
-the language-neutral `mkdir_lock/v1.0` wire specification, see the
-[lock reference](docs/mkdir-lock-reference.md).
+the language-neutral `xflock/v1.0` wire specification, see the
+[lock reference](docs/xflock-reference.md).
 
 ## Multi-Language Repository
 
 | Language | Directory | Status | Runtime Dependencies |
 | --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) | Implemented (exact port of `mkdir_lock/v1.0`) | 0 (stdlib only) |
+| Python (`>=3.11`) | [python/](python/) | Implemented (`xflock/v1.0`) | 0 (stdlib only) |
 | Rust *(planned)* | [rust/](rust/) | Planned (`xf-t1q8`) | Minimal OS bindings (`libc`, `windows-sys`) |
 | TypeScript *(planned)* | [typescript/](typescript/) | Planned (`xf-qtim`) | 0 (Node.js built-ins only) |
 
 All language implementations conform to one normative on-disk wire specification
-([docs/mkdir-lock-reference.md](docs/mkdir-lock-reference.md)) so processes in Python,
+([docs/xflock-reference.md](docs/xflock-reference.md)) so processes in Python,
 Rust, and TypeScript can safely share the same lock paths.
 See [docs/architecture.md](docs/architecture.md) for the repository layout and
 cross-language design.
@@ -46,11 +46,11 @@ cross-language design.
 import json
 from pathlib import Path
 
-from xflock import acquire_mkdir_lock, mkdir_lock
+from xflock import acquire_xflock, xflock
 
 # Portable cross-process lock:
 index_path = Path("state/index.json")
-with mkdir_lock("state/index.lock", timeout=15.0, make_parents=True):
+with xflock("state/index.lock", timeout=15.0, make_parents=True):
     try:
         data = json.loads(index_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -58,8 +58,8 @@ with mkdir_lock("state/index.lock", timeout=15.0, make_parents=True):
     data["count"] += 1
     index_path.write_text(json.dumps(data), encoding="utf-8")
 
-# Split acquire/release with a bound MkdirLock handle (Git-style operator-only mode):
-lock = acquire_mkdir_lock("state/index.lock", timeout=15.0, reclaim_dead=False)
+# Split acquire/release with a bound XfLock handle (Git-style operator-only mode):
+lock = acquire_xflock("state/index.lock", timeout=15.0, reclaim_dead=False)
 try:
     data = json.loads(index_path.read_text(encoding="utf-8"))
     data["count"] += 1
@@ -97,7 +97,7 @@ Recommended `.gitignore` entries (for locks named `*.lock`):
 
 ## Documentation
 
-- [docs/mkdir-lock-reference.md](docs/mkdir-lock-reference.md) — First-principles
+- [docs/xflock-reference.md](docs/xflock-reference.md) — First-principles
   rationale, normative wire specification, Python reference notes, and Rust port notes
 - [docs/architecture.md](docs/architecture.md) — Multi-language repository layout and
   cross-language roadmap

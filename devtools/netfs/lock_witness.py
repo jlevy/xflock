@@ -1,5 +1,5 @@
 """
-Cross-host checks for ``xflock.mkdir_lock``. Standard library plus ``xflock`` only.
+Cross-host checks for ``xflock.xflock``. Standard library plus ``xflock`` only.
 
 ``verify_network_fs.py`` compares ``CLOCK_MONOTONIC`` times, which only works on one host.
 Here a TCP witness orders events instead, so no clocks are compared. A worker sends "enter"
@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, TextIO, final
 
 import xflock
-from xflock import mkdir_locking
+from xflock import locking
 
 # How long to wait for a killed holder's connection to drop before calling an overlap real.
 DROP_GRACE_S = 10.0
@@ -164,7 +164,7 @@ def _worker(args: argparse.Namespace, deadline: float, errors: Path) -> None:
         lock: contextlib.AbstractContextManager[Any] = (
             contextlib.nullcontext()
             if args.broken_lock
-            else xflock.mkdir_lock(args.lock, timeout=args.timeout, poll_interval=0.02)
+            else xflock.xflock(args.lock, timeout=args.timeout, poll_interval=0.02)
         )
         try:
             with lock:
@@ -229,7 +229,7 @@ def cmd_work(args: argparse.Namespace) -> int:
         # Only this host can reclaim a worker that died holding the lock near the end, and
         # the other hosts may be waiting for it.
         try:
-            with xflock.mkdir_lock(args.lock, timeout=args.timeout, poll_interval=0.02):
+            with xflock.xflock(args.lock, timeout=args.timeout, poll_interval=0.02):
                 pass
         except Exception as exc:  # noqa: BLE001
             with errors.open("a", encoding="utf-8") as fh:
@@ -240,7 +240,7 @@ def cmd_work(args: argparse.Namespace) -> int:
 
 
 def cmd_hold(args: argparse.Namespace) -> int:
-    held = xflock.acquire_mkdir_lock(args.lock, timeout=args.timeout)
+    held = xflock.acquire_xflock(args.lock, timeout=args.timeout)
     print(json.dumps({"held": held.token, "pid": os.getpid()}), flush=True)
     time.sleep(args.seconds)
     print(json.dumps({"released": held.release()}), flush=True)
@@ -250,7 +250,7 @@ def cmd_hold(args: argparse.Namespace) -> int:
 def cmd_try(args: argparse.Namespace) -> int:
     result: dict[str, Any]
     try:
-        held = xflock.acquire_mkdir_lock(args.lock, timeout=args.timeout)
+        held = xflock.acquire_xflock(args.lock, timeout=args.timeout)
         held.release()
         result = {"result": "acquired"}
     except xflock.LockTimeoutError as exc:
@@ -266,7 +266,7 @@ def cmd_info(args: argparse.Namespace) -> int:
     parent = lock.parent
     info: dict[str, object] = {
         "fstype": mount_fstype(parent),
-        "verified_local": mkdir_locking._is_verified_local_filesystem(parent),  # pyright: ignore[reportPrivateUsage]
+        "verified_local": locking._is_verified_local_filesystem(parent),  # pyright: ignore[reportPrivateUsage]
         "entries": sorted(os.listdir(lock)) if lock.exists() else None,
     }
     print(json.dumps(info))
@@ -316,7 +316,7 @@ def main() -> int:
             print(summary)
             return 1 if json.loads(summary)["violations"] else 0
         case "release":
-            print(json.dumps({"released": xflock.release_mkdir_lock(args.lock, token=args.token)}))
+            print(json.dumps({"released": xflock.release_xflock(args.lock, token=args.token)}))
         case "work":
             return cmd_work(args)
         case "hold":

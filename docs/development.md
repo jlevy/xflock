@@ -57,7 +57,7 @@ etc.) run the Python subset explicitly; future Rust and TypeScript ports will re
 To run `pytest` directly on one test file:
 
 ```shell
-UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked pytest python/tests/test_mkdir_locking.py -k basic
+UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked pytest python/tests/test_xflock.py -k basic
 ```
 
 ## Supply-Chain Hardening

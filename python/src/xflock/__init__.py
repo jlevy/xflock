@@ -1,13 +1,13 @@
 from importlib.metadata import PackageNotFoundError, version
 
-from xflock.mkdir_locking import (
+from xflock.locking import (
     LockHolderState,
     LockLostError,
     LockTimeoutError,
-    MkdirLock,
-    acquire_mkdir_lock,
-    mkdir_lock,
-    release_mkdir_lock,
+    XfLock,
+    acquire_xflock,
+    release_xflock,
+    xflock,
 )
 
 __all__ = (
@@ -15,10 +15,10 @@ __all__ = (
     "LockHolderState",
     "LockLostError",
     "LockTimeoutError",
-    "MkdirLock",
-    "acquire_mkdir_lock",
-    "release_mkdir_lock",
-    "mkdir_lock",
+    "XfLock",
+    "acquire_xflock",
+    "release_xflock",
+    "xflock",
 )
 
 try:

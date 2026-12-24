@@ -4,9 +4,9 @@ This directory will hold the wire-compatible Rust implementation of `xflock`.
 
 ## Design and Implementation References
 
-- **Normative wire specification:** [docs/mkdir-lock-reference.md](../docs/mkdir-lock-reference.md)
+- **Normative wire specification:** [docs/xflock-reference.md](../docs/xflock-reference.md)
   (Part 2: Normative Wire and Interoperability Contract)
-- **Rust syscall and platform notes:** [Appendix: Implementing in Rust](../docs/mkdir-lock-reference.md#appendix-implementing-mkdir_lockv10-in-rust)
+- **Rust syscall and platform notes:** [Appendix: Implementing in Rust](../docs/xflock-reference.md#appendix-implementing-xflockv10-in-rust)
   (covering Win32 `MoveFileExW(..., 0)`, direct `libc::fsync` on macOS, explicit
   `close(2)` error checks on Unix NFS, and `\\?\` long-path handling)
 - **Repository architecture:** [docs/architecture.md](../docs/architecture.md)

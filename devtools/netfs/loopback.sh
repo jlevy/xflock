@@ -1,5 +1,5 @@
 #!/bin/bash
-# Test xflock.mkdir_lock on loopback NFS or SMB mounts, or on local disk formats, on this
+# Test xflock.xflock on loopback NFS or SMB mounts, or on local disk formats, on this
 # Linux machine.
 #
 #   devtools/netfs/loopback.sh nfs          # set up, test, and tear down
@@ -78,7 +78,7 @@ nfs_test() {
         harness --expect-non-local --holds 1 --sigkill-seconds 6 \
             "$base/nfs4a/$run-v4" "$base/nfs4b/$run-v4"
     done
-    uv run --project python --locked pytest python/tests/test_mkdir_locking.py --basetemp="$base/nfs4a/$run-pytest" \
+    uv run --project python --locked pytest python/tests/test_xflock.py --basetemp="$base/nfs4a/$run-pytest" \
         -k "not real_namespace and not different_boot_id and not earlier_boot" -rs
 }
 
@@ -164,7 +164,7 @@ disks_test() {
     done
     # FAT has no symlinks, modes, or FIFOs, which much of the test suite needs.
     for t in btrfs xfs tmpfs overlay; do
-        uv run --project python --locked pytest python/tests/test_mkdir_locking.py -q --basetemp="$base/disk-$t/$run-pytest"
+        uv run --project python --locked pytest python/tests/test_xflock.py -q --basetemp="$base/disk-$t/$run-pytest"
     done
 }
 

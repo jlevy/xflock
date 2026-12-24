@@ -1,7 +1,7 @@
 # Cross-Platform File Locking and Filesystem Concurrency
 
 This document is the design rationale, wire-format specification, and CPython
-implementation reference for [`xflock.mkdir_locking`](../python/src/xflock/mkdir_locking.py).
+implementation reference for [`xflock.locking`](../python/src/xflock/locking.py).
 
 Simple, portable cross-process file locking is a notoriously messy problem that has
 tripped up systems programmers for decades.
@@ -29,22 +29,22 @@ should not get lost in the protocol details:
    locks. They are fine for light single-client access, not for production concurrency or
    lock paths (use native conditional writes on object storage, or a real local/NFS/SMB
    volume or database).
-4. **Atomic directory operations (`strif.mkdir_lock`) cover the common ground cleanly:**
-   `strif.mkdir_lock` provides a drop-in zero-dependency mutex for everyday
+4. **Atomic directory operations (`xflock`) cover the common ground cleanly:**
+   `xflock` provides a drop-in zero-dependency mutex for everyday
    lower-bandwidth cross-process locking (CLIs, developer tools, coding-agent apps)
    across local disks, VM/container volumes, SMB, FAT/exFAT, and default-option
    NFSv3/v4, paired with the primary-source justification and language-neutral
-   `mkdir_lock/v1.0` specification so humans and coding agents can validate or adapt it
+   `xflock/v1.0` specification so humans and coding agents can validate or adapt it
    without rediscovering the same pitfalls.
 
 It intentionally chooses a **fail-closed** point in the design space (blocking rather
 than guessing a holder is dead): automatic crash and reboot recovery for proven-dead
 local holders with zero unlocked clutter, while a crashed holder on another host stays
 fail-closed until an operator explicitly releases its token via
-`release_mkdir_lock(path, token=...)`.
+`release_xflock(path, token=...)`.
 
 Relative to the closest prior art (`filelock.SoftFileLock` 4.7.0, `flufl.lock` 10.0,
-`proper-lockfile` 4.1, Mercurial 7.2, and Git `lockfile.c`), `mkdir_lock/v1.0` provides
+`proper-lockfile` 4.1, Mercurial 7.2, and Git `lockfile.c`), `xflock/v1.0` provides
 three concrete advantages:
 
 1. **ABA-safe reclaim on shared mounts:** Retirement and dead-owner reclaim cannot fall
@@ -62,26 +62,26 @@ three concrete advantages:
    or kernel creation times, and zombie thread-group checks.
 
 - **Part 1: First-Principles Design Rationale and Lock Selection**—how to choose among
-  lock-free replacement, `strif.mkdir_lock`, SQLite WAL (write-ahead log mode) or
+  lock-free replacement, `xflock`, SQLite WAL (write-ahead log mode) or
   databases, and host-local kernel locks; primary-source evidence on shared-mount
   failures; prior-art comparison; first-principles derivation of the token-named
   owner-file design; operational boundaries, durability, and operator recovery.
 - **Part 2: Normative Wire and Interoperability Contract
-  (`mkdir_lock/v1.0`)**—language-neutral RFC 2119 specification covering on-disk layout,
+  (`xflock/v1.0`)**—language-neutral RFC 2119 specification covering on-disk layout,
   naming and token grammar, JSON owner schema, atomic state transitions, bounded sidecar
   pruning, conservative process liveness, and format versioning.
 - **Part 3: Non-Normative CPython Reference Implementation Notes
-  (`strif.mkdir_locking`)**—CPython implementation choices (`fsync=True` default, single
+  (`xflock.locking`)**—CPython implementation choices (`fsync=True` default, single
   path-based filesystem operations, error classification, prune throttling, identity
   caching, fork and signal ownership), platform verification boundary, and the public
   Python API surface.
-- **Appendix: Implementing `mkdir_lock/v1.0` in Rust**—critical Rust standard-library
+- **Appendix: Implementing `xflock/v1.0` in Rust**—critical Rust standard-library
   syscall traps (`std::fs::rename` on Windows, `File::sync_all()` on macOS, `File::drop`
   on NFS), fork/async guidance, and minimal crate footprint for a wire-interoperable
   port.
 
 This document’s URL
-(`https://github.com/jlevy/xflock/blob/main/docs/mkdir-lock-reference.md`) is stable;
+(`https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md`) is stable;
 docstrings and error messages link to it directly.
 
 * * *
@@ -120,7 +120,7 @@ Match the concurrency mechanism to the workload and mount topology:
      broad `except` or `Path.exists()`). Retry `ESTALE`/`ENOENT` on NFS readers and
      `EPERM`/`EACCES`/`EBUSY` on Windows writers facing handles opened without
      `FILE_SHARE_DELETE`.
-2. **Portable directory mutex (`strif.mkdir_lock`):** The right default for **everyday
+2. **Portable directory mutex (`xflock`):** The right default for **everyday
    lower-bandwidth cross-process file locking**—CLIs, developer tools, coding-agent
    apps, repositories, workspaces, and `$HOME`—where local disks and virtualized or
    network-backed mounts (VM and container volumes, SMB, FAT/exFAT, AWS EFS, GCP
@@ -227,9 +227,9 @@ or wedge:
 
 Choosing a file lock depends on which filesystems your users actually run on and whether
 you prefer fail-closed mutual exclusion over timer-based leases.
-Here is how `strif.mkdir_lock` compares with the major alternatives:
+Here is how `xflock` compares with the major alternatives:
 
-| Feature | `strif.mkdir_lock` | `filelock.FileLock` | `filelock.SoftFileLock` (4.7) | `filelock.StrictSoftFileLock` (4.7) | `flufl.lock` (10.0) | `proper-lockfile` (4.1) | Git `.lock` | SQLite WAL |
+| Feature | `xflock` | `filelock.FileLock` | `filelock.SoftFileLock` (4.7) | `filelock.StrictSoftFileLock` (4.7) | `flufl.lock` (10.0) | `proper-lockfile` (4.1) | Git `.lock` | SQLite WAL |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Safe on local Linux, macOS, Windows | ✅ | ✅ | ✅ | ✅ | ⚠️ (Win unlink) | ✅ | ✅ | ✅ |
 | Safe on default-option NFS (v3/v4) | ✅ | ❌ | ❌ | ⚠️ (`noac` only) | ⚠️ (TTL / ABA) | ❌ | ⚠️ (lost reply) | ❌ |
@@ -243,11 +243,11 @@ Here is how `strif.mkdir_lock` compares with the major alternatives:
 | Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ❌ | ❌ | ⚠️ | ✅ |
 | Async, reentrant, or sticky-`/tmp` multi-user | ❌ | ✅ | ✅ | ⚠️ (async/sticky) | ❌ | ⚠️ (async) | ❌ | ❌ |
 | Safe on object-store FUSE (`gcsfuse`/`s3fs`) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Source size (LOC) | ~4.4k (`mkdir_locking.py`; core `strif` ~2.7k) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~0.7k (2 files) | ~0.5k (4 files) | ~1.4k C (internal) | Stdlib C engine |
+| Source size (LOC) | ~4.6k (`locking.py`) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~0.7k (2 files) | ~0.5k (4 files) | ~1.4k C (internal) | Stdlib C engine |
 | Runtime dependencies | 0 | 0 | 0 | 0 | 2 (`psutil`, `atpublic`) | 3 (npm) | Internal to Git | 0 (stdlib) |
 | Design | Staged `rename` of `<lock>/owner-<token>.json`; release moves only the token file out before `rmdir`. | Kernel advisory lock (`flock` / `LockFileEx`) on a dedicated regular file. | `O_CREAT \| O_EXCL` marker file with local `RENAME_EXCHANGE` dead-PID takeover. | Multi-file `os.link` Lamport doorway (Windows `FileRenameInfo`) under `.filelock/claims/`. | `link(2)` claim file with client-clock `utime` TTL lease expiry. | Empty `mkdir` directory refreshed by a periodic `utimes` mtime heartbeat. | `O_CREAT \| O_EXCL` `<target>.lock` committed atomically via `rename`. | Local ACID database using `fcntl` byte-range locks and WAL shared memory. |
-| Maturity | New (Dec 2026; `strif` 11+ yrs) | ~13 yrs (since 2014) | ~11 yrs base; v4 reclaim ~2 mos | ~5 mos (since Jul 2026) | 16+ yrs (since 2010) | ~12 yrs (inactive since 2021) | 20+ yrs (since 2006) | 16+ yrs (WAL since 2010) |
-| Project link | [jlevy/strif](https://github.com/jlevy/strif) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [warsaw/flufl.lock](https://gitlab.com/warsaw/flufl.lock) | [moxystudio/node-proper-lockfile](https://github.com/moxystudio/node-proper-lockfile) | [git/git](https://github.com/git/git) | [sqlite.org/wal](https://www.sqlite.org/wal.html) |
+| Maturity | New (Dec 2026; extracted from `strif`) | ~13 yrs (since 2014) | ~11 yrs base; v4 reclaim ~2 mos | ~5 mos (since Jul 2026) | 16+ yrs (since 2010) | ~12 yrs (inactive since 2021) | 20+ yrs (since 2006) | 16+ yrs (WAL since 2010) |
+| Project link | [jlevy/xflock](https://github.com/jlevy/xflock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [warsaw/flufl.lock](https://gitlab.com/warsaw/flufl.lock) | [moxystudio/node-proper-lockfile](https://github.com/moxystudio/node-proper-lockfile) | [git/git](https://github.com/git/git) | [sqlite.org/wal](https://www.sqlite.org/wal.html) |
 
 *(Verified firsthand against `tox-dev/filelock` v4.7.0 `4e5a605`, `flufl.lock` 10.0.0
 `12d06149`, `node-proper-lockfile` v4.1.2 `9f8c303c`, Mercurial 7.2, and Git
@@ -300,7 +300,7 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml` — see
   a live holder paused by `SIGSTOP`, GC, or laptop sleep without a fencing token.
   `SoftFileLock` is safe only when its optional `lifetime=` parameter is unset.
 - **“Auto-recovers after local `SIGKILL` / crash”** and **“ABA-safe release and
-  reclaim”**: `strif.mkdir_lock` reclaims proven-dead same-host holders (checking host,
+  reclaim”**: `xflock` reclaims proven-dead same-host holders (checking host,
   `machine_id`, `boot_id`, PID namespace, and start time/ticks—plus local-FS earlier
   boots) by moving only `owner-<token>.json`, so a delayed reclaimer can never delete a
   successor. `SoftFileLock` (4.7) performs local dead-PID reclaim via `RENAME_EXCHANGE`
@@ -311,12 +311,12 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml` — see
   checks only hostname and PID namespace.)
 - **“Source size (LOC) and Runtime dependencies”** measures shipping implementation code
   (excluding test suites).
-  `strif.mkdir_lock` is a single self-contained, zero-dependency module (~4.4k LOC in
-  `mkdir_locking.py`, alongside ~2.7k LOC across 5 files for core `strif`)—just over a
+  `xflock` is a single self-contained, zero-dependency module (~4.4k LOC in
+  `locking.py`)—just over a
   quarter of `filelock` 4.7.0’s ~16.1k LOC across 69 files, while avoiding native
   C-extension dependencies like `flufl.lock`’s `psutil`.
 - **“Maturity”** is verified from repository and release history as of December 2026:
-  `strif.mkdir_lock` itself is brand new (`v4.0`, Dec 2026, inside `strif`, which dates
+  `xflock` itself is brand new (Dec 2026, originally developed inside `strif`, which dates
   to Sep 2015). By comparison, `filelock.FileLock` (~13 yrs, Feb 2014), `flufl.lock`
   (16+ yrs, `2.0` Nov 2010 with earlier Bazaar history), SQLite WAL (16+ yrs, Jul 2010),
   and Git `lockfile.c` (20+ yrs, Jun 2006) have over a decade of production deployment;
@@ -328,7 +328,7 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml` — see
 
 **When to use each:**
 
-- **`strif.mkdir_lock`**: The default for everyday lower-bandwidth cross-process file
+- **`xflock`**: The default for everyday lower-bandwidth cross-process file
   locking (CLIs, developer tools, coding-agent apps) whose paths may span local
   POSIX/Windows disks, VM/container volumes, SMB, FAT/exFAT, and default-option
   NFSv3/v4—giving you ABA-safe shared-mount reclaim, a record complete at birth, tighter
@@ -350,7 +350,7 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml` — see
 Directory `rename(2)` and `rmdir(2)` are server-atomic across Linux, macOS, Windows NTFS
 (`MoveFileExW` without replace), SMB, and NFSv3/v4, require no `link(2)`, and exclude
 threads in one process.
-Two missing OS primitives determine the `mkdir_lock/v1.0` design:
+Two missing OS primitives determine the `xflock/v1.0` design:
 
 ### 1. Born Non-Empty via Staged Directory Rename
 
@@ -378,7 +378,7 @@ Blocking that race under directory-rename release requires deterministic tombsto
 directories, hazard-pointer guard files, guard-owner liveness checks, and 300-second
 post-release clutter.
 
-`mkdir_lock/v1.0` eliminates ABA **by construction** by **never renaming `<lock>` on
+`xflock/v1.0` eliminates ABA **by construction** by **never renaming `<lock>` on
 release or dead-owner reclaim**. Every retirement moves **only** the token-named owner
 file out of `<lock>`, removes `<lock>` if empty, and deletes the receipt:
 
@@ -452,9 +452,9 @@ onto an existing empty directory fails), an acquirer observing an empty director
 verifies it is not a symlink or Windows junction/reparse point, calls `rmdir(<lock>)`,
 and retries `rename`. Non-empty unrelated directories remain strictly protected
 (`ENOTEMPTY` / invalid).
-Consequently, `mkdir_lock` must never share `lock_path` with bare-`mkdir` callers:
+Consequently, `xflock` must never share `lock_path` with bare-`mkdir` callers:
 migrating an existing lock path requires a **non-rolling cutover** (stop all
-old-protocol callers and clear leftover files before the first `mkdir_lock` caller
+old-protocol callers and clear leftover files before the first `xflock` caller
 runs).
 
 * * *
@@ -484,7 +484,7 @@ runs).
   `concurrencyPolicy: Forbid` and `podReplacementPolicy: Failed`—allow overlap in
   upstream controller edge cases (manual runs, missed status sync, force-deleted pods),
   so deployment exclusivity cannot be safely assumed inside a filesystem library.
-  Because `mkdir_lock/v1.x` ignores unknown JSON keys, an explicit-only extension
+  Because `xflock/v1.x` ignores unknown JSON keys, an explicit-only extension
   remains possible in a future `v1.x` minor release if a genuinely fenced runtime needs
   it.
 - **Unique machine IDs and cloned images:** Cloned Linux and macOS VMs, container
@@ -574,15 +574,15 @@ runs).
 
 ### Performance, Durability, and Timeouts
 
-- **Durability (`fsync=True` default in `strif`) and measured cost:** Unlike
+- **Durability (`fsync=True` default in `xflock`) and measured cost:** Unlike
   `strif.atomic_write_text()` (which overwrites an *existing* file, triggering ext4’s
-  `auto_da_alloc` data flush on rename), `mkdir_lock` publishes by renaming a staging
+  `auto_da_alloc` data flush on rename), `xflock` publishes by renaming a staging
   directory onto a *non-existent* `<lock>` path.
   On delayed-allocation filesystems such as default-mount ext4 (which can record a
   rename in the journal before flushing new file bytes to disk), skipping `fsync` lets a
   power cut roughly 6–36 seconds into a hold leave a 0-byte `owner-<token>.json` inside
   `<lock>/` that fails closed forever as `"invalid"`, defeating earlier-boot recovery.
-  `strif.mkdir_lock()` and `acquire_mkdir_lock()` therefore default to `fsync=True`
+  `xflock()` and `acquire_xflock()` therefore default to `fsync=True`
   (with `fsync=False` available as an explicit opt-out for latency-sensitive local
   try-lock loops). On Linux virtio ext4, an uncontended cycle measures ~2.25 ms with
   `fsync=True` versus ~1.31 ms with `fsync=False` (~0.9–2 ms extra paid **once per
@@ -592,7 +592,7 @@ runs).
   of 0.25–1.0 s on network mounts.
   Caveat on macOS: `fsync()` transfers data to the drive without flushing its volatile
   write cache; only `fcntl(F_FULLFSYNC)` orders across power loss, at tens of
-  milliseconds per call, which `strif` does not invoke (matching SQLite’s default
+  milliseconds per call, which `xflock` does not invoke (matching SQLite’s default
   `fullfsync=OFF`). Zero-length sidecars in `.<name>.locktmp/` are pruned after
   retention expires; releases are not flushed.
 - **Timeout semantics:** `timeout` must be finite and non-negative.
@@ -629,7 +629,7 @@ until an operator releases them by token.
 
 1. **Valid record, holder gone:** Confirm out of band that `host` and `pid` in
    `owner-<token>.json` have exited, then call
-   `release_mkdir_lock(lock_path, token="<checked token>")`. Always pass the token of
+   `release_xflock(lock_path, token="<checked token>")`. Always pass the token of
    the holder you verified—never a token re-read at release time (a fresh read can name
    a new live successor).
    Stale or duplicate calls return `False` harmlessly.
@@ -643,10 +643,10 @@ until an operator releases them by token.
    Only for a real leftover, stop every caller using `lock_path`, then remove
    `<lock_path>/` and `.<name>.locktmp/`.
 3. **Failed acquisition rollback or release failure after body exception:** If
-   `acquire_mkdir_lock()` raises after a commit attempt and bounded rollback fails, or
-   if context-manager exit fails to release while propagating a body exception, `strif`
+   `acquire_xflock()` raises after a commit attempt and bounded rollback fails, or
+   if context-manager exit fails to release while propagating a body exception, `xflock`
    logs a warning and attaches an exception note (`__notes__`) naming `token` and the
-   `release_mkdir_lock(...)` call; local contenders with `reclaim_dead=True` can also
+   `release_xflock(...)` call; local contenders with `reclaim_dead=True` can also
    reclaim it once that process exits.
 
 * * *
@@ -684,10 +684,10 @@ until an operator releases them by token.
 
 * * *
 
-# Part 2: Normative Wire and Interoperability Contract (`mkdir_lock/v1.0`)
+# Part 2: Normative Wire and Interoperability Contract (`xflock/v1.0`)
 
 This part is the language-neutral wire and interoperability specification for
-`mkdir_lock/v1.0`. Independent implementations in Python, TypeScript, Go, Rust, or other
+`xflock/v1.0`. Independent implementations in Python, TypeScript, Go, Rust, or other
 languages that satisfy Part 2 interoperate safely on shared lock paths.
 
 The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, **SHOULD NOT**, and
@@ -721,7 +721,7 @@ For a lock at `<parent>/<name>`:
 - **Recommended `.gitignore` entries:** Name lock paths `*.lock` and ignore both:
 
 ```gitignore
-# mkdir_lock/v1.0 lock directories and sidecar directories
+# xflock/v1.0 lock directories and sidecar directories
 *.lock/
 .*.locktmp/
 ```
@@ -786,7 +786,7 @@ Before performing filesystem mutations, implementations MUST validate the lock p
 
 ## 2.2 Owner Record JSON Schema and Versioning
 
-`owner-<token>.json` is the sole JSON record format in `mkdir_lock/v1.0`: a strict RFC
+`owner-<token>.json` is the sole JSON record format in `xflock/v1.0`: a strict RFC
 8259 UTF-8 JSON object (no non-standard `NaN`, `Infinity`, or `-Infinity` tokens
 anywhere, including unknown keys) whose serialized byte length MUST NOT exceed **64
 KiB** (65,536 bytes).
@@ -795,13 +795,13 @@ JSON, or non-object top-level values.
 
 ```json
 {
-  "format": "mkdir_lock/v1.0",
+  "format": "xflock/v1.0",
   "lock_name": "index.lock",
   "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
   "owner": {
     "host": "worker-01.example",
     "pid": 12345,
-    "machine_id": "5a9a182042c56695cf713a69f79b8cd2",
+    "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
     "boot_id": "550e8400-e29b-41d4-a716-446655440000",
     "pidns": "pid:[4026531836]",
     "timens": "time:[4026531834]",
@@ -814,10 +814,10 @@ JSON, or non-object top-level values.
 ### Top-Level Fields and Versioning
 
 - **`format` (REQUIRED):** String matching
-  `^mkdir_lock/v([1-9][0-9]{0,8})\.([0-9]{1,9})$`. Writers conforming to this
-  specification emit `"mkdir_lock/v1.0"`.
-  - **Minor versions (`major == 1`, such as `mkdir_lock/v1.1`):** Strictly additive.
-    Readers MUST accept any `mkdir_lock/v1.<minor>` record and MUST ignore unknown
+  `^xflock/v([1-9][0-9]{0,8})\.([0-9]{1,9})$`. Writers conforming to this
+  specification emit `"xflock/v1.0"`.
+  - **Minor versions (`major == 1`, such as `xflock/v1.1`):** Strictly additive.
+    Readers MUST accept any `xflock/v1.<minor>` record and MUST ignore unknown
     top-level and `owner` keys.
   - **Unsupported major versions (`v2.*`) or missing/malformed `format`:** Readers MUST
     fail closed (treat the record as invalid; never reclaim or prune).
@@ -855,7 +855,7 @@ Writers MUST emit `null` for `start_ticks` or `create_time` unless computed accu
   `boot:<seconds>` and non-UUID strings are never exact kernel UUIDs.
 - **`machine_id` derivation (normative):** Strip surrounding ASCII whitespace from the
   raw platform identifier bytes and encode the first 32 lowercase hex digits of
-  `HMAC-SHA256(key=identifier_bytes, msg=UTF8("strif.mkdir_lock/v1.0 machine_id"))`:
+  `HMAC-SHA256(key=identifier_bytes, msg=UTF8("xflock/v1.0 machine_id"))`:
   - **Linux:** `/etc/machine-id`, falling through to `/var/lib/dbus/machine-id` if
     `/etc/machine-id` is missing, unreadable, malformed, uninitialized, or all zeros (32
     lowercase hex digits, not all zeros).
@@ -865,8 +865,8 @@ Writers MUST emit `null` for `start_ticks` or `create_time` unless computed accu
     registry view, read as `REG_SZ`, stripping any trailing NULs and surrounding ASCII
     whitespace, preserving case verbatim, encoded as UTF-8).
   - **Test vectors:** `0123456789abcdef0123456789abcdef` →
-    `5a9a182042c56695cf713a69f79b8cd2`; `B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B` →
-    `fd8f00f2013789e0b3f44fe997729a41`.
+    `37c7ebc6409b69a8a2a7a1d716905d57`; `B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B` →
+    `187a414fec730e88463cc477533e4a54`.
 - **Linux `/proc` own-PID-namespace rule:** `/proc` matches the caller’s PID namespace
   only when `NStgid:` in `/proc/self/status` (split strictly on LF `\n`, never `\r` or
   Unicode line separators, so embedded line breaks in task names cannot forge fields)
@@ -923,7 +923,7 @@ On a filesystem not verified as local, a waiter may set the timestamps of `<lock
 - **Absent (`ENOENT`):** Unlocked.
 - **Symlink, reparse point, or non-directory:** Fail immediately as not a directory.
 - **0 entries:** Empty (unlocked or in-transition).
-- **Regular file `owner-<token>.json` (`<= 64 KiB`, valid `mkdir_lock/v1.<minor>` JSON,
+- **Regular file `owner-<token>.json` (`<= 64 KiB`, valid `xflock/v1.<minor>` JSON,
   matching `<token>`, valid `owner` schema):**
   - If it is the **sole** entry in `<lock>/`: valid held lock.
   - If **foreign non-owner entries** (such as `.DS_Store`, `._*`, `Thumbs.db`, or
@@ -1088,22 +1088,22 @@ Evaluate in order:
 
 * * *
 
-# Part 3: Non-Normative CPython Reference Implementation Notes (`strif.mkdir_locking`)
+# Part 3: Non-Normative CPython Reference Implementation Notes (`xflock.locking`)
 
 > **Non-Normative:** This part documents implementation choices and the public API of
-> the `strif.mkdir_locking` CPython reference implementation.
-> Independent `mkdir_lock/v1.0` implementations are bound only by Part 2.
+> the `xflock.locking` CPython reference implementation.
+> Independent `xflock/v1.0` implementations are bound only by Part 2.
 
 ## Default Durability (`fsync=True`)
 
-`mkdir_lock()` and `acquire_mkdir_lock()` default to `fsync=True` (with `fsync=False` as
+`xflock()` and `acquire_xflock()` default to `fsync=True` (with `fsync=False` as
 an explicit opt-out), intentionally differing from
 `strif.atomic_write_text(fsync=False)`:
 
 - **Why the defaults differ:** `atomic_write_text()` renames a staged file over an
   *existing* file, which triggers ext4’s `auto_da_alloc` implicit data flush; even if a
   data file were lost, only that file is affected.
-  `mkdir_lock` renames a staging directory onto a *non-existent* `<lock>` path, which
+  `xflock` renames a staging directory onto a *non-existent* `<lock>` path, which
   does not trigger `auto_da_alloc`. In loopback ext4 power-cut experiments with
   `fsync=False`, holds aged 6–36 seconds left a 0-byte `owner-<token>.json` on disk that
   failed closed forever as `"invalid"`, disabling earlier-boot recovery for every
@@ -1111,7 +1111,7 @@ an explicit opt-out), intentionally differing from
   complete, automatically reclaimable record.
 - **Cost and flush mechanics:** The flush costs ~0.9–2 ms paid **once per acquisition**
   (not once per poll).
-  On POSIX, `strif` calls `os.fsync()` on `owner-<token>.json`, detaches the fd before
+  On POSIX, `xflock` calls `os.fsync()` on `owner-<token>.json`, detaches the fd before
   `close()` so NFS close-time flush errors are never masked, and calls `os.fsync()` on
   `stage-<token>/`. On Windows, it calls Win32 `FlushFileBuffers` via lazy `ctypes`,
   falling back to `_commit()` only if `ctypes` is unavailable.
@@ -1121,8 +1121,8 @@ an explicit opt-out), intentionally differing from
 
 ## Single Path-Based Implementation and Handle Design
 
-Because every mutation in `mkdir_lock/v1.0` targets an explicit `owner-<token>.json`
-filename, `strif.mkdir_locking` uses one path-based implementation rather than parallel
+Because every mutation in `xflock/v1.0` targets an explicit `owner-<token>.json`
+filename, `xflock.locking` uses one path-based implementation rather than parallel
 pinned-directory-fd and path-based layers:
 
 - **POSIX:** `lstat` checks plus `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` (refusing
@@ -1134,7 +1134,7 @@ pinned-directory-fd and path-based layers:
   `FILE_FLAG_OPEN_REPARSE_POINT`, and `FILE_FLAG_BACKUP_SEMANTICS`, verifying
   `GetFileInformationByHandle` on the open handle to reject reparse points and
   directories.
-- **Minimal public handle:** `MkdirLock` exposes only `lock_path`, `token`, `released`,
+- **Minimal public handle:** `XfLock` exposes only `lock_path`, `token`, `released`,
   and `release()` publicly; it does not expose or bind `(st_dev, st_ino)` or `pid`.
 
 ## Runtime Behavior, Performance, and Ownership
@@ -1170,22 +1170,22 @@ pinned-directory-fd and path-based layers:
   jitter source that does not mutate global `random` state.
 - **Process, thread, fork, and signal ownership:**
   - Per-path retirement is serialized in-process by a reentrant `threading.RLock`. Each
-    `MkdirLock` also guards its own release state with a reentrant `threading.RLock`, so
-    calling `lock.release()` early inside `with mkdir_lock(...) as lock:`—or from a
+    `XfLock` also guards its own release state with a reentrant `threading.RLock`, so
+    calling `lock.release()` early inside `with xflock(...) as lock:`—or from a
     same-thread signal handler—completes without deadlocking and skips duplicate release
     on `with`-block exit without raising a spurious `LockLostError`.
   - Fork safety combines `os.register_at_fork(after_in_child=...)` (rotating an internal
     fork-generation token and resetting per-path `RLock`s) with an `os.getpid()` check
     (guarding against native C `fork()` calls that bypass Python at-fork hooks).
-    Inherited handles fail in forked children (`MkdirLock.release()` raises
-    `RuntimeError`; exiting `with mkdir_lock()` is a no-op) even when a PID-1 process
+    Inherited handles fail in forked children (`XfLock.release()` raises
+    `RuntimeError`; exiting `with xflock()` is a no-op) even when a PID-1 process
     forks into a new PID namespace where the child also has PID 1.
   - Normal `with` exit raises `LockLostError` if release returns `False` and propagates
     `OSError`. If the block raised, release loss or failure is logged as a warning and
     annotated on the propagating exception (`exc.add_note(...)`) naming `token` and
-    `release_mkdir_lock(...)`. Nested acquire of the same path times out with
+    `release_xflock(...)`. Nested acquire of the same path times out with
     `holder_state == "running"`.
-- **Standard library only and pickling:** `ctypes` is imported lazily so `import strif`
+- **Standard library only and pickling:** `ctypes` is imported lazily so `import xflock`
   works without `_ctypes`, and macOS `libc.gethostuuid` declares explicit `argtypes` and
   `restype`. `LockTimeoutError` and `LockLostError` inherit from `RuntimeError` (not
   `OSError`) and implement `__reduce__` so attributes survive `multiprocessing` and
@@ -1238,9 +1238,9 @@ pinned-directory-fd and path-based layers:
 ## Verification Boundary
 
 - **Local OS CI (`ci.yml`):** Linux (ext4; Python 3.11–3.15), macOS (APFS), and Windows
-  (NTFS). [`python/tests/test_mkdir_locking.py`](../python/tests/test_mkdir_locking.py) runs
+  (NTFS). [`python/tests/test_xflock.py`](../python/tests/test_xflock.py) runs
   multi-thread and multi-process counter oracles, real dead-owner reclaim, real Linux
-  PID namespaces via `unshare` (`STRIF_REQUIRE_NAMESPACE_TESTS=1`), independent
+  PID namespaces via `unshare` (`XFLOCK_REQUIRE_NAMESPACE_TESTS=1`), independent
   machine-ID cross-checks (`/etc/machine-id`, `ioreg`, `reg query`), fork-into-new-PID-1
   ownership checks, and deterministic fault-injection replays (lost NFSv3 `RENAME`,
   `ESTALE`, stale directory views, one wrong answer at each release step, `.locktmp`
@@ -1324,16 +1324,16 @@ pinned-directory-fd and path-based layers:
   the protocol invariants above, fault-injection coverage, and external multi-host
   verification runs.
 
-## Public Python API Surface (`strif` v4.0.0)
+## Public Python API Surface (`xflock`)
 
-- **Top-level `strif` exports (7 symbols):** `mkdir_lock`, `acquire_mkdir_lock`,
-  `release_mkdir_lock`, `MkdirLock`, `LockTimeoutError`, `LockLostError`,
+- **Top-level `xflock` exports (7 symbols):** `xflock`, `acquire_xflock`,
+  `release_xflock`, `XfLock`, `LockTimeoutError`, `LockLostError`,
   `LockHolderState`.
-- **`strif.mkdir_locking` module constants:**
+- **`xflock.locking` module constants:**
 
 ```python
 LOCK_OWNER_FILE_PREFIX: str = "owner-"
-LOCK_FORMAT_VERSION: str = "mkdir_lock/v1.0"
+LOCK_FORMAT_VERSION: str = "xflock/v1.0"
 DEFAULT_LOCK_TIMEOUT_S: float = 30.0
 DEFAULT_LOCK_POLL_INTERVAL_S: float = 0.05
 ```
@@ -1343,7 +1343,7 @@ DEFAULT_LOCK_POLL_INTERVAL_S: float = 0.05
 ```python
 LockHolderState = Literal["running", "contended", "unknown", "dead", "invalid"]
 
-def mkdir_lock(
+def xflock(
     lock_path: str | os.PathLike[str],
     *,
     timeout: float = DEFAULT_LOCK_TIMEOUT_S,
@@ -1351,9 +1351,9 @@ def mkdir_lock(
     reclaim_dead: bool = True,
     make_parents: bool = False,
     fsync: bool = True,
-) -> Generator[MkdirLock, None, None]: ...
+) -> Generator[XfLock, None, None]: ...
 
-def acquire_mkdir_lock(
+def acquire_xflock(
     lock_path: str | os.PathLike[str],
     *,
     timeout: float = DEFAULT_LOCK_TIMEOUT_S,
@@ -1361,15 +1361,15 @@ def acquire_mkdir_lock(
     reclaim_dead: bool = True,
     make_parents: bool = False,
     fsync: bool = True,
-) -> MkdirLock: ...
+) -> XfLock: ...
 
-def release_mkdir_lock(
+def release_xflock(
     lock_path: str | os.PathLike[str],
     *,
     token: str,
 ) -> bool: ...
 
-class MkdirLock:
+class XfLock:
     lock_path: Path
     token: str
     @property
@@ -1388,10 +1388,10 @@ class LockLostError(RuntimeError):
 
 * * *
 
-# Appendix: Implementing `mkdir_lock/v1.0` in Rust
+# Appendix: Implementing `xflock/v1.0` in Rust
 
 > **Non-Normative:** Notes for a wire-interoperable Rust crate implementing Part 2 so
-> Rust and Python (`strif`) processes can share the same lock directories safely on
+> Rust and Python (`xflock`) processes can share the same lock directories safely on
 > Linux, macOS, Windows, NFS, and SMB.
 
 Part 2 is language-neutral: no `v1.0` wire-format changes are required for a Rust port.
@@ -1402,7 +1402,7 @@ optionally `serde_json` and `getrandom`).
 ## Critical Rust Standard-Library Syscall Traps
 
 Audited against Rust’s `library/std/src/sys/fs/{windows,unix}.rs` (`rustc 1.100.1`),
-three `std::fs` defaults diverge silently from `mkdir_lock/v1.0` requirements and MUST
+three `std::fs` defaults diverge silently from `xflock/v1.0` requirements and MUST
 be bypassed with direct OS calls:
 
 1. **Do NOT use `std::fs::rename` on Windows (`sys/fs/windows.rs`):** Python’s
@@ -1448,8 +1448,8 @@ be bypassed with direct OS calls:
   strictly on `b'\n'`.
 - **Drop and unwinding safety:** Never panic inside `Drop` (panicking during unwind
   aborts the process).
-  Expose consuming `MkdirLock::release(self) -> Result<bool, ...>`, a closure helper
-  `with_mkdir_lock(path, opts, |lock| ...)` matching Python’s context manager
+  Expose consuming `XfLock::release(self) -> Result<bool, ...>`, a closure helper
+  `with_xflock(path, opts, |lock| ...)` matching Python’s context manager
   (`LockLostError` on normal return; preserving body errors/panics on failure), and a
   best-effort non-panicking `Drop`.
 - **Fork safety (`pthread_atfork`):** Register one `pthread_atfork` child handler via
@@ -1457,7 +1457,7 @@ be bypassed with direct OS calls:
   `FORK_GEN.fetch_add(1, Ordering::Release)`—never lock a `Mutex` or allocate inside the
   child handler. Key process-local caches and release-lock tables by `(fork_gen, pid)`
   and replace stale entries lazily after fork.
-- **Async runtimes:** If wrapping `mkdir_lock` for `tokio` or another async runtime, do
+- **Async runtimes:** If wrapping `xflock` for `tokio` or another async runtime, do
   not sleep inside `spawn_blocking` across the retry loop (which risks blocking-pool
   starvation under high contention, as seen in
   [`astral-sh/uv#22348`](https://github.com/astral-sh/uv/issues/22348)); run short

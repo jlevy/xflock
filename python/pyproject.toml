@@ -2,7 +2,7 @@
 
 [project.urls]
 Repository = "https://github.com/jlevy/xflock"
-Documentation = "https://github.com/jlevy/xflock/blob/main/docs/mkdir-lock-reference.md"
+Documentation = "https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md"
 
 [project]
 name = "xflock"

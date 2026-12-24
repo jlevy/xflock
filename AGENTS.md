@@ -83,7 +83,7 @@ See [docs/development.md](docs/development.md) and
 
 `xflock` is a symmetric multi-language repository (`python/`, `rust/`, `typescript/`)
 implementing one language-neutral, `flock`-free atomic directory mutex specification
-([docs/mkdir-lock-reference.md](docs/mkdir-lock-reference.md)).
+([docs/xflock-reference.md](docs/xflock-reference.md)).
 See [docs/architecture.md](docs/architecture.md) for the layout and roadmap.
 
 ## Documentation and Supply Chain
