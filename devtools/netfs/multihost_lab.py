@@ -1,5 +1,5 @@
 """
-Multi-host NFS and 9p tests for ``xflock.mkdir_lock``, using small QEMU virtual machines.
+Multi-host NFS and 9p tests for ``xflock.xflock``, using small QEMU virtual machines.
 
 One VM runs the kernel NFS server and two more are clients. Each has its own kernel, clock,
 process table, hostname, machine ID, and boot ID, which a loopback mount cannot provide.

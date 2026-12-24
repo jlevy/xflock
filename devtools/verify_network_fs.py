@@ -1,7 +1,7 @@
 """
-Self-contained network-filesystem verification harness for ``xflock.mkdir_lock``.
+Self-contained network-filesystem verification harness for ``xflock.xflock``.
 
-Exercises ``xflock.mkdir_lock`` across one or more mount paths pointing to the same
+Exercises ``xflock.xflock`` across one or more mount paths pointing to the same
 underlying directory (for example, two independent loopback NFS ``nosharecache``
 mounts, two CIFS/SMB mounts, or a live cloud network drive):
 
@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any
 
 import xflock
-from xflock import mkdir_locking
+from xflock import locking
 
 
 @dataclass(frozen=True)
@@ -125,7 +125,7 @@ def _overlap_worker(
     intervals: list[tuple[float, float]] = []
     rng = random.Random(os.getpid() ^ int(time.monotonic_ns()))
     ring = _RingLogHandler()
-    ml_logger = logging.getLogger("xflock.mkdir_locking")
+    ml_logger = logging.getLogger("xflock.locking")
     ml_logger.setLevel(logging.DEBUG)
     ml_logger.addHandler(ring)
 
@@ -138,7 +138,7 @@ def _overlap_worker(
                     leave = time.monotonic()
                     intervals.append((enter, leave))
                 else:
-                    with xflock.mkdir_lock(
+                    with xflock.xflock(
                         lock_path,
                         timeout=acquire_timeout,
                         poll_interval=0.01,
@@ -245,7 +245,7 @@ def _sigkill_worker(
     with log_path.open("a", encoding="utf-8", buffering=1) as log_fh:
         while not stop_file.exists():
             try:
-                with xflock.mkdir_lock(
+                with xflock.xflock(
                     lock_path,
                     timeout=acquire_timeout,
                     poll_interval=0.01,
@@ -461,7 +461,7 @@ def run_sigkill_stress(
         try:
             with (
                 _trace_os_calls(trace),
-                xflock.mkdir_lock(mount / lock_name, timeout=10.0, poll_interval=0.01, fsync=fsync),
+                xflock.xflock(mount / lock_name, timeout=10.0, poll_interval=0.01, fsync=fsync),
             ):
                 pass
         except Exception as exc:  # noqa: BLE001
@@ -509,7 +509,7 @@ def _measure_cycle_ms(lock_path: Path, *, fsync: bool, iterations: int = 15) -> 
     samples: list[float] = []
     for _ in range(iterations):
         t0 = time.perf_counter()
-        with xflock.mkdir_lock(lock_path, timeout=10.0, fsync=fsync):
+        with xflock.xflock(lock_path, timeout=10.0, fsync=fsync):
             pass
         samples.append((time.perf_counter() - t0) * 1000.0)
     return round(statistics.median(samples), 3)
@@ -520,7 +520,7 @@ def run_invariant_checks(mount: Path, *, expect_non_local: bool = False) -> Inva
     run_id = uuid.uuid4().hex[:10]
     probe_lock = mount / f"xflock-inv-{run_id}.lock"
 
-    local_checker = getattr(mkdir_locking, "_is_verified_local_filesystem", None)
+    local_checker = getattr(locking, "_is_verified_local_filesystem", None)
     if local_checker is None:
         return InvariantResult(
             mount=str(mount),
@@ -530,7 +530,7 @@ def run_invariant_checks(mount: Path, *, expect_non_local: bool = False) -> Inva
             operator_release_ok=False,
             median_fsync_true_ms=0.0,
             median_fsync_false_ms=0.0,
-            error="Missing _is_verified_local_filesystem helper on xflock.mkdir_locking",
+            error="Missing _is_verified_local_filesystem helper on xflock.locking",
         )
 
     is_local = bool(local_checker(mount))
@@ -540,7 +540,7 @@ def run_invariant_checks(mount: Path, *, expect_non_local: bool = False) -> Inva
 
     # Q5: Foreign sibling inside <lock>/ must NOT block owner-<token>.json retirement.
     foreign_retired = False
-    handle = xflock.acquire_mkdir_lock(probe_lock, timeout=10.0)
+    handle = xflock.acquire_xflock(probe_lock, timeout=10.0)
     foreign_file = probe_lock / ".DS_Store"
     foreign_file.write_bytes(b"junk")
     try:
@@ -558,11 +558,11 @@ def run_invariant_checks(mount: Path, *, expect_non_local: bool = False) -> Inva
 
     # Operator token release.
     op_ok = False
-    op_handle = xflock.acquire_mkdir_lock(probe_lock, timeout=10.0)
+    op_handle = xflock.acquire_xflock(probe_lock, timeout=10.0)
     try:
-        op_ok = bool(xflock.release_mkdir_lock(probe_lock, token=op_handle.token))
+        op_ok = bool(xflock.release_xflock(probe_lock, token=op_handle.token))
         if not op_ok and error is None:
-            error = "Operator release_mkdir_lock(token=...) returned False"
+            error = "Operator release_xflock(token=...) returned False"
     finally:
         if probe_lock.exists():
             shutil.rmtree(probe_lock, ignore_errors=True)
@@ -585,7 +585,7 @@ def run_invariant_checks(mount: Path, *, expect_non_local: bool = False) -> Inva
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify xflock.mkdir_lock mutual exclusion, crash recovery, and mount invariants."
+        description="Verify xflock.xflock mutual exclusion, crash recovery, and mount invariants."
     )
     parser.add_argument(
         "mounts",
@@ -684,7 +684,7 @@ def main(argv: list[str] | None = None) -> int:
         sigkill: SigkillResult | None = None
         sigkill_ok = True
         if args.sigkill_seconds > 0 and os.name != "nt":
-            if mkdir_locking._is_linux_smb_filesystem(  # pyright: ignore[reportPrivateUsage]
+            if locking._is_linux_smb_filesystem(  # pyright: ignore[reportPrivateUsage]
                 mounts[0] / "x"
             ):
                 # Waiters read a new holder's record only after 2 s there, so they must live

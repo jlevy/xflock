@@ -47,7 +47,7 @@ def die(*_args: object, **_kwargs: object) -> NoReturn:
 def lock_step(step: str, directory: Path, mounts: list[Path]) -> str | None:
     """Run one lock operation. Return a problem, or None."""
     try:
-        held = xflock.acquire_mkdir_lock(directory / "x", timeout=TIMEOUT_S, poll_interval=0.01)
+        held = xflock.acquire_xflock(directory / "x", timeout=TIMEOUT_S, poll_interval=0.01)
         if step == "die":
             die()
         if step == "live":

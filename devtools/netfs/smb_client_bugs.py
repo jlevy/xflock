@@ -59,9 +59,9 @@ def exited_cleanly(pid: int) -> bool:
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
 
 
-def try_to_leak(dir_a: Path, dir_b: Path, name: str, delay_ms: float) -> xflock.MkdirLock:
+def try_to_leak(dir_a: Path, dir_b: Path, name: str, delay_ms: float) -> xflock.XfLock:
     """Take a lock through one mount and kill a process that opens its record in the other."""
-    lock = xflock.acquire_mkdir_lock(dir_a / name, timeout=30)
+    lock = xflock.acquire_xflock(dir_a / name, timeout=30)
     record = f"{name}/owner-{lock.token}.json"
     # An open for writing makes the server ask this client before it answers the other one.
     fd = os.open(dir_a / record, os.O_RDWR)
@@ -89,10 +89,10 @@ def open_on_server(smb_conf: Path) -> str:
 
 def check_leaked_handle(args: argparse.Namespace) -> bool | None:
     end = time.monotonic() + args.seconds
-    leaked: list[xflock.MkdirLock] = []
+    leaked: list[xflock.XfLock] = []
     tries = 0
     while not leaked and time.monotonic() < end:
-        locks: list[xflock.MkdirLock] = []
+        locks: list[xflock.XfLock] = []
         for delay_ms in KILL_DELAYS_MS:
             locks.append(try_to_leak(args.dir_a, args.dir_b, f"leak{tries}.lock", delay_ms))
             tries += 1
@@ -110,7 +110,7 @@ def check_leaked_handle(args: argparse.Namespace) -> bool | None:
 
     def wait_for_lock(directory: Path) -> None:
         path = directory / lock.lock_path.name
-        with xflock.mkdir_lock(path, timeout=WAIT_LIMIT_S, poll_interval=0.01):
+        with xflock.xflock(path, timeout=WAIT_LIMIT_S, poll_interval=0.01):
             pass
 
     waiters = [
@@ -172,7 +172,7 @@ def check_phantom_directory(args: argparse.Namespace) -> bool | None:
                 continue
             began = time.monotonic()
             try:
-                released = xflock.acquire_mkdir_lock(mount / name, timeout=15).release()
+                released = xflock.acquire_xflock(mount / name, timeout=15).release()
                 detail = f"released={released} after {time.monotonic() - began:.1f} s"
             except (OSError, RuntimeError) as exc:
                 released, detail = False, f"{type(exc).__name__}: {exc}"

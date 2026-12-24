@@ -1,5 +1,5 @@
 """
-Zero-dependency, cross-platform advisory directory mutex (`mkdir_lock/v1.0`).
+Zero-dependency, cross-platform advisory directory mutex (`xflock/v1.0`).
 
 Designed for everyday lower-bandwidth cross-process file locking in CLIs, developer tools,
 and coding-agent apps, where local disks and virtualized or network-backed mounts
@@ -8,7 +8,7 @@ ordinary user paths. For hot local state, prefer SQLite (WAL mode), another tran
 database, or a single-writer daemon; for dedicated host-local regular files, kernel
 advisory locks (`filelock.FileLock`) are faster.
 
-`mkdir_lock()` (or `acquire_mkdir_lock()` with `MkdirLock.release()`) holds an exclusive
+`xflock()` (or `acquire_xflock()` with `XfLock.release()`) holds an exclusive
 lock at a directory path without OS advisory locks (`flock`/`fcntl`/`LockFileEx`).
 Acquirers stage `.<name>.locktmp/stage-<token>/owner-<token>.json`, flush it by default
 (`fsync=True`), publish it to `lock_path` in one atomic `os.rename()`, and remove
@@ -45,13 +45,13 @@ Contract in brief (full specification in the reference below):
 - The parent directory must exist unless `make_parents=True`.
 - The library exclusively owns `lock_path`, `<lock_path>/owner-<token>.json`, and
   `.<name>.locktmp/`; never create, edit, or delete entries there by hand. Operators
-  release a stuck lock with `release_mkdir_lock(lock_path, token=...)`.
+  release a stuck lock with `release_xflock(lock_path, token=...)`.
 - Not for object-store FUSE mounts (`gcsfuse`, `s3fs`, `rclone mount`) or SFTP FUSE mounts
   (`sshfs`), which lack atomic directory rename or POSIX status/cache guarantees.
 
-Design rationale, the `mkdir_lock/v1.0` specification, semantics and limits, and the
+Design rationale, the `xflock/v1.0` specification, semantics and limits, and the
 verification boundary:
-    https://github.com/jlevy/xflock/blob/main/docs/mkdir-lock-reference.md
+    https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md
 """
 
 from __future__ import annotations
@@ -88,10 +88,10 @@ __all__ = (
     "LockHolderState",
     "LockLostError",
     "LockTimeoutError",
-    "MkdirLock",
-    "acquire_mkdir_lock",
-    "release_mkdir_lock",
-    "mkdir_lock",
+    "XfLock",
+    "acquire_xflock",
+    "release_xflock",
+    "xflock",
 )
 
 log = logging.getLogger(__name__)
@@ -105,14 +105,14 @@ DEFAULT_LOCK_POLL_INTERVAL_S: float = 0.05
 LOCK_OWNER_FILE_PREFIX: str = "owner-"
 """Filename prefix of the token-named owner record `<lock>/owner-<token>.json`."""
 
-LOCK_FORMAT_VERSION: str = "mkdir_lock/v1.0"
+LOCK_FORMAT_VERSION: str = "xflock/v1.0"
 """Self-identifying wire format version for `owner-<token>.json` records (Spec v1.0)."""
 
 _SIDECAR_RETENTION_S = 300.0
 """Minimum seconds to retain abandoned sidecars inside `.<name>.locktmp/` before pruning."""
 
 _LOCK_FORMAT_MAJOR = 1
-_LOCK_FORMAT_RE = re.compile(r"^mkdir_lock/v([1-9][0-9]{0,8})\.([0-9]{1,9})$")
+_LOCK_FORMAT_RE = re.compile(r"^xflock/v([1-9][0-9]{0,8})\.([0-9]{1,9})$")
 _MAX_TEXT_FIELD_CHARS = 255
 # Fixed code-point ban so the text rule never depends on the interpreter's Unicode database:
 # C0 controls, DEL and C1 controls, surrogates, line/paragraph separators, and bidi controls.
@@ -213,7 +213,7 @@ def _after_fork_in_child() -> None:
     """
     Rotate `_fork_generation` and reset process-local caches and locks in a forked child.
 
-    Rotating `_fork_generation` invalidates inherited `MkdirLock` handles even under
+    Rotating `_fork_generation` invalidates inherited `XfLock` handles even under
     numeric PID collisions (PID 1 forking into a nested PID namespace). Fresh release
     and prune locks ensure a lock held by another thread at `fork()` time never deadlocks
     in the child, and clearing `_self_identity_cache` forces the child to recompute its
@@ -238,7 +238,7 @@ _CROSS_USER_HINT = (
     "every process sharing a lock must run as the same user, or share a group with "
     "umask 002 on a setgid, non-sticky parent directory"
 )
-_REFERENCE_URL = "https://github.com/jlevy/xflock/blob/main/docs/mkdir-lock-reference.md"
+_REFERENCE_URL = "https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md"
 
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -334,7 +334,7 @@ _LINUX_MOUNTINFO_PATH = Path("/proc/self/mountinfo")
 _MOUNTINFO_OCTAL_RE = re.compile(r"\\([0-7]{3})")
 
 # Keyed machine_id derivation (HMAC-SHA256 truncated to 32 lowercase hex digits).
-_MACHINE_ID_HMAC_MESSAGE = b"strif.mkdir_lock/v1.0 machine_id"
+_MACHINE_ID_HMAC_MESSAGE = b"xflock/v1.0 machine_id"
 _MACHINE_ID_HEX_CHARS = 32
 _LINUX_MACHINE_ID_PATHS = ("/etc/machine-id", "/var/lib/dbus/machine-id")
 _LINUX_MACHINE_ID_RE = re.compile(rb"^[0-9a-f]{32}$")
@@ -378,7 +378,7 @@ def _owner_filename(token: str) -> str:
 
 
 def _parse_format_version(raw: object) -> tuple[int, int] | None:
-    """Parse `mkdir_lock/v<MAJOR>.<MINOR>` into `(major, minor)`, or `None` if invalid."""
+    """Parse `xflock/v<MAJOR>.<MINOR>` into `(major, minor)`, or `None` if invalid."""
     if not isinstance(raw, str):
         return None
     m = _LOCK_FORMAT_RE.fullmatch(raw)
@@ -775,7 +775,7 @@ def _platform_machine_id() -> bytes | None:
 
 
 def _hash_machine_id(platform_id: bytes) -> str:
-    """First 32 lowercase hex digits of HMAC-SHA256(platform_id, b'strif.mkdir_lock/v1.0 machine_id')."""
+    """First 32 lowercase hex digits of HMAC-SHA256(platform_id, b'xflock/v1.0 machine_id')."""
     digest = hmac.digest(platform_id, _MACHINE_ID_HMAC_MESSAGE, hashlib.sha256)
     return digest.hex()[:_MACHINE_ID_HEX_CHARS]
 
@@ -1464,7 +1464,7 @@ def _cached_procfs_is_own_pidns() -> bool:
 
 def _build_owner_identity() -> dict[str, object]:
     """
-    Build the current process's `owner` object with all eight `mkdir_lock/v1.0` keys.
+    Build the current process's `owner` object with all eight `xflock/v1.0` keys.
 
     Process-constant fields (`boot_id`, `pidns`, `timens`, `start_ticks`, `create_time`)
     are cached per `(_fork_generation, os.getpid())`, while `host` and `machine_id` are
@@ -1493,7 +1493,7 @@ def _build_owner_identity() -> dict[str, object]:
 
 
 #
-# ---- Strict Record Validation (`mkdir_lock/v1.x`) ----
+# ---- Strict Record Validation (`xflock/v1.x`) ----
 
 
 def _is_int(raw: object) -> bool:
@@ -1535,7 +1535,7 @@ def _is_valid_token(raw: object) -> bool:
 
 def _validate_owner(raw_owner: object) -> dict[str, object] | None:
     """
-    Validate a `mkdir_lock/v1.x` `"owner"` object, returning a normalized copy or `None`.
+    Validate an `xflock/v1.x` `"owner"` object, returning a normalized copy or `None`.
 
     Required keys: `host` (non-empty text) and `pid` (`int` in `[1, 2**32 - 1]`).
     Optional nullable keys default to `None` when omitted (`machine_id`, `boot_id`,
@@ -1680,14 +1680,14 @@ class LockTimeoutError(RuntimeError):
 
 class LockLostError(RuntimeError):
     """
-    Raised by `mkdir_lock()` on a normal exit from its `with` block when the lock was
+    Raised by `xflock()` on a normal exit from its `with` block when the lock was
     no longer held by this acquisition at release time.
 
     The critical section may not have been exclusive. When the block itself raised,
     the loss is logged as a warning instead so the original exception propagates.
 
     Repeated wrong answers from a network filesystem can also cause this error. The lock may
-    then still be held: `release_mkdir_lock(exc.lock_path, token=exc.token)` is safe to call
+    then still be held: `release_xflock(exc.lock_path, token=exc.token)` is safe to call
     either way.
 
     Attributes:
@@ -1710,15 +1710,15 @@ class _ForeignEntriesLeftoverError(OSError):
 
 
 @dataclass(frozen=True)
-class MkdirLock:
+class XfLock:
     """
-    Handle returned by `acquire_mkdir_lock()` for split acquire/release lock flows,
+    Handle returned by `acquire_xflock()` for split acquire/release lock flows,
     bound to the acquisition's `token` and the acquiring process.
 
     Public attributes are `lock_path`, `token`, and `released`. A forked child neither
     holds nor releases its parent's lock, even when a PID-1 process forks into a nested
     PID namespace whose child also has PID 1. For deliberate cross-process operator
-    recovery, call `release_mkdir_lock(lock_path, token=...)`.
+    recovery, call `release_xflock(lock_path, token=...)`.
     """
 
     lock_path: Path
@@ -1745,7 +1745,7 @@ class MkdirLock:
         """
         Release this acquisition if `lock_path` still holds it.
 
-        Inside `with mkdir_lock(...)`, an early or signal-handler `release()` ends the
+        Inside `with xflock(...)`, an early or signal-handler `release()` ends the
         critical section cleanly and prevents a duplicate release or spurious
         `LockLostError` on `with`-block exit.
 
@@ -1765,7 +1765,7 @@ class MkdirLock:
             raise RuntimeError(
                 f"refusing to release lock {self.lock_path} from pid {os.getpid()}: it was "
                 f"acquired by pid {self._owner_pid}, and a forked child never owns its parent's "
-                f"lock (use release_mkdir_lock(lock_path, token=...) for a deliberate "
+                f"lock (use release_xflock(lock_path, token=...) for a deliberate "
                 f"cross-process release)"
             )
         with self._lock:
@@ -2300,7 +2300,7 @@ def _parse_owner_record_with_detail(
     filename_token: str | None = None,
 ) -> tuple[dict[str, object] | None, str]:
     """
-    Parse and validate a `mkdir_lock/v1.x` owner JSON record.
+    Parse and validate an `xflock/v1.x` owner JSON record.
 
     `lock_name` is informational and optional on read (emitted by writers for human
     readability, never a reason to reject a record if missing or renamed).
@@ -2759,7 +2759,7 @@ def _prepare_stage_dir(
                 _ensure_locktmp_dir(lock_path, deadline=deadline)
             except OSError as exc:
                 if _is_locktmp_race_error(exc) and lock_path.parent.is_dir():
-                    # Do not nest 64x64 retries here; let `acquire_mkdir_lock` check deadline.
+                    # Do not nest 64x64 retries here; let `acquire_xflock` check deadline.
                     raise _StageVanishedError(exc) from exc
                 raise
             try:
@@ -3270,7 +3270,7 @@ def _format_timeout_message(
             f"held by pid={owner.get('pid', '?')} host={shown_host!r} token={insp.token} "
             f"age={max(0.0, now_s - insp.mtime):.1f}s"
         )
-        release = f"release_mkdir_lock({str(lock_path)!r}, token={insp.token!r})"
+        release = f"release_xflock({str(lock_path)!r}, token={insp.token!r})"
         if verdict == "self":
             action = (
                 "this process holds the lock, and the lock is not reentrant: acquiring it "
@@ -3533,7 +3533,7 @@ def _retire_lock(
     retry_deadline: float | None = None,
 ) -> bool:
     """
-    Unified retirement protocol (Rule 4) for `MkdirLock.release()`, `release_mkdir_lock()`,
+    Unified retirement protocol (Rule 4) for `XfLock.release()`, `release_xflock()`,
     and dead-owner reclaim.
 
     Moves `<lock>/owner-<token>.json` to `.<name>.locktmp/retire-<attempt_id>.json`,
@@ -3981,13 +3981,13 @@ def _build_timeout_error(state: _AcquireState, insp: _LockInspection | None) -> 
     )
 
 
-def _finish_acquisition(state: _AcquireState) -> MkdirLock:
+def _finish_acquisition(state: _AcquireState) -> XfLock:
     """
     Complete post-commit handoff while keeping `state.rename_attempted = True` armed so any
-    exception or interrupt before `acquire_mkdir_lock()` returns enters outer rollback.
+    exception or interrupt before `acquire_xflock()` returns enters outer rollback.
     """
     state.stage_consumed = True
-    lease = MkdirLock(lock_path=state.path, token=state.token)
+    lease = XfLock(lock_path=state.path, token=state.token)
     _touch_dir_nofollow(state.path)
     _maybe_prune_expired_sidecars(state)
     _try_remove_empty_locktmp(state.path)
@@ -4038,7 +4038,7 @@ def _rollback_token(path: Path, token: str, exc: BaseException, *, give_up_at: f
     note = (
         f"lock {path} may still hold this process's record (token={token}): "
         f"other processes wait until this process exits, or until "
-        f"release_mkdir_lock({str(path)!r}, token={token!r}) releases it"
+        f"release_xflock({str(path)!r}, token={token!r}) releases it"
     )
     log.warning("Could not undo a failed acquisition: %s (%s)", note, cleanup_error)
     exc.add_note(note)
@@ -4291,7 +4291,7 @@ def _handle_contention(
         )
 
     if insp.kind == "unread":
-        # `acquire_mkdir_lock()` does not time out on this result: past the deadline, the next
+        # `acquire_xflock()` does not time out on this result: past the deadline, the next
         # inspection reads the record.
         return "sleep", insp
 
@@ -4335,7 +4335,7 @@ def _handle_contention(
     return "sleep", insp
 
 
-def acquire_mkdir_lock(
+def acquire_xflock(
     lock_path: str | os.PathLike[str],
     *,
     timeout: float = DEFAULT_LOCK_TIMEOUT_S,
@@ -4343,9 +4343,9 @@ def acquire_mkdir_lock(
     reclaim_dead: bool = True,
     make_parents: bool = False,
     fsync: bool = True,
-) -> MkdirLock:
+) -> XfLock:
     """
-    Acquire an exclusive directory lock at `lock_path` and return a bound `MkdirLock`.
+    Acquire an exclusive directory lock at `lock_path` and return a bound `XfLock`.
 
     Stages `.<name>.locktmp/stage-<token>/owner-<token>.json`, flushes it to storage by
     default (`fsync=True`), publishes it to `lock_path` in one atomic `os.rename()`,
@@ -4353,7 +4353,7 @@ def acquire_mkdir_lock(
     when `timeout=0`), and removes `.<name>.locktmp/` whenever empty. The lock is not
     reentrant. For hot local state, prefer SQLite (WAL mode), another transactional
     database, or a single-writer daemon; see:
-    https://github.com/jlevy/xflock/blob/main/docs/mkdir-lock-reference.md
+    https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md
 
     Args:
         lock_path: Target directory path representing the mutex.
@@ -4380,7 +4380,7 @@ def acquire_mkdir_lock(
             opt out in fast try-lock loops.
 
     Returns:
-        A `MkdirLock` handle (`lock_path`, `token`, `released`) bound to this acquisition
+        An `XfLock` handle (`lock_path`, `token`, `released`) bound to this acquisition
         and process.
 
     Raises:
@@ -4462,7 +4462,7 @@ def acquire_mkdir_lock(
             _try_remove_empty_locktmp(state.path)
 
 
-def release_mkdir_lock(lock_path: str | os.PathLike[str], *, token: str) -> bool:
+def release_xflock(lock_path: str | os.PathLike[str], *, token: str) -> bool:
     """
     Release the acquisition of `lock_path` identified by `token`.
 
@@ -4478,7 +4478,7 @@ def release_mkdir_lock(lock_path: str | os.PathLike[str], *, token: str) -> bool
     `False` without touching any successor. If unexpected foreign entries remain inside
     `<lock_path>`, `owner-<token>.json` is still retired cleanly before raising `OSError`
     listing the leftovers. Full specification:
-    https://github.com/jlevy/xflock/blob/main/docs/mkdir-lock-reference.md
+    https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md
 
     Args:
         lock_path: Directory lock path to release.
@@ -4502,7 +4502,7 @@ def release_mkdir_lock(lock_path: str | os.PathLike[str], *, token: str) -> bool
 
 
 @contextlib.contextmanager
-def mkdir_lock(
+def xflock(
     lock_path: str | os.PathLike[str],
     *,
     timeout: float = DEFAULT_LOCK_TIMEOUT_S,
@@ -4510,20 +4510,20 @@ def mkdir_lock(
     reclaim_dead: bool = True,
     make_parents: bool = False,
     fsync: bool = True,
-) -> Generator[MkdirLock, None, None]:
+) -> Generator[XfLock, None, None]:
     """
     Hold an exclusive advisory directory lock at `lock_path` for the `with` block.
 
     Built for everyday lower-bandwidth cross-process file locking in CLIs, developer
     tools, and coding-agent apps across local and shared/virtualized mounts; for hot local
-    state, prefer SQLite (WAL mode) or a transactional database. Yields a `MkdirLock`
+    state, prefer SQLite (WAL mode) or a transactional database. Yields an `XfLock`
     (`lock_path`, `token`, `released`, `release()`); calling `release()` early inside the
     block (or from a same-thread signal handler) ends the critical section cleanly without
     a duplicate release or spurious `LockLostError` on block exit. A forked child skips
     release on block unwind, leaving the parent's lock intact. If the `with` body raises
     and release also fails with `OSError`, the body's exception propagates with a recovery
     note attached via `add_note()`. Full specification:
-    https://github.com/jlevy/xflock/blob/main/docs/mkdir-lock-reference.md
+    https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md
 
     Args:
         lock_path: Target directory path representing the mutex.
@@ -4549,7 +4549,7 @@ def mkdir_lock(
         LockLostError: On normal exit if the lock was lost externally.
         OSError: On filesystem errors during acquisition or normal-exit release.
     """
-    lease = acquire_mkdir_lock(
+    lease = acquire_xflock(
         lock_path,
         timeout=timeout,
         poll_interval=poll_interval,
@@ -4572,7 +4572,7 @@ def mkdir_lock(
             body_exc.add_note(
                 f"failed to release lock {lease.lock_path} (token={lease.token}) after the "
                 f"exception above ({exc}); if the lock remains held, release it with "
-                f"release_mkdir_lock({str(lease.lock_path)!r}, token={lease.token!r})"
+                f"release_xflock({str(lease.lock_path)!r}, token={lease.token!r})"
             )
         else:
             if not released:

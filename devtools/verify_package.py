@@ -169,7 +169,7 @@ def smoke_test_wheel(wheel_path: Path, expected_version: str) -> None:
             "assert xflock.__version__ == expected, f'{xflock.__version__!r} != {expected!r}'\n"
             "lock_path = Path('smoke.lock')\n"
             "out = Path('smoke.txt')\n"
-            "with xflock.mkdir_lock(lock_path) as held:\n"
+            "with xflock.xflock(lock_path) as held:\n"
             "    assert held.lock_path.name == 'smoke.lock'\n"
             "    assert not held.released\n"
             "    out.write_text('packaged-ok', encoding='utf-8')\n"

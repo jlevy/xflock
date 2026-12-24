@@ -13,7 +13,7 @@ on:
     # keeping everyday PR CI fast while verifying live kernel NFS/SMB on lock changes.
     paths:
       - "python/src/xflock/**"
-      - "python/tests/test_mkdir_locking.py"
+      - "python/tests/test_xflock.py"
       - "devtools/verify_network_fs.py"
       - "devtools/netfs/**"
       - ".github/workflows/verify-network-fs.yml"

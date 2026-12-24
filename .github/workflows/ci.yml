@@ -135,7 +135,7 @@ jobs:
 
       - name: Run tests
         env:
-          STRIF_REQUIRE_NAMESPACE_TESTS: ${{ runner.os == 'Linux' && '1' || '' }}
+          XFLOCK_REQUIRE_NAMESPACE_TESTS: ${{ runner.os == 'Linux' && '1' || '' }}
         run: uv run --project python --locked pytest python/tests
 
   package:

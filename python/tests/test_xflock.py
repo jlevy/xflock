@@ -1,4 +1,4 @@
-"""Tests for zero-dependency `mkdir_lock` directory mutex and stdlib liveness."""
+"""Tests for zero-dependency `xflock` directory mutex and stdlib liveness."""
 
 from __future__ import annotations
 
@@ -30,17 +30,17 @@ from typing import Any, Literal, NoReturn, cast, final
 
 import pytest
 
-import xflock
+import xflock as xflock_pkg
 from xflock import (
     LockHolderState,
     LockLostError,
     LockTimeoutError,
-    MkdirLock,
-    acquire_mkdir_lock,
-    mkdir_lock,
-    release_mkdir_lock,
+    XfLock,
+    acquire_xflock,
+    release_xflock,
+    xflock,
 )
-from xflock.mkdir_locking import (
+from xflock.locking import (
     DEFAULT_LOCK_POLL_INTERVAL_S,
     DEFAULT_LOCK_TIMEOUT_S,
     LOCK_FORMAT_VERSION,
@@ -48,7 +48,7 @@ from xflock.mkdir_locking import (
     _LockInspection,  # pyright: ignore[reportPrivateUsage]
 )
 
-ml: Any = importlib.import_module("xflock.mkdir_locking")
+ml: Any = importlib.import_module("xflock.locking")
 
 
 def _locktmp(lock_path: Path) -> Path:
@@ -86,7 +86,7 @@ def _operator_release(lock_path: Path) -> bool:
                     token = raw_token
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return release_mkdir_lock(lock_path, token=token)
+    return release_xflock(lock_path, token=token)
 
 
 def _dead_owner_identity(**overrides: object) -> dict[str, object]:
@@ -138,8 +138,8 @@ def _dead_owner_record(
 
 def _subproc_env() -> dict[str, str]:
     env = os.environ.copy()
-    assert xflock.__file__ is not None
-    src_dir = str(Path(xflock.__file__).resolve().parent.parent)
+    assert xflock_pkg.__file__ is not None
+    src_dir = str(Path(xflock_pkg.__file__).resolve().parent.parent)
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing}" if existing else src_dir
     return env
@@ -161,9 +161,9 @@ def fresh_platform_caches() -> Iterator[None]:
     ml._LAST_PRUNE_MONO.clear()
 
 
-def test_mkdir_locking_is_zero_dependency_stdlib_only() -> None:
-    """mkdir_locking.py imports only Python stdlib and matches the trimmed v4.0.0 export surface."""
-    assert xflock.__file__ is not None
+def test_locking_is_zero_dependency_stdlib_only() -> None:
+    """locking.py imports only Python stdlib and matches the trimmed v1.0 export surface."""
+    assert xflock_pkg.__file__ is not None
     assert ml.__file__ is not None
     source_path = Path(ml.__file__)
     source = source_path.read_text(encoding="utf-8")
@@ -188,10 +188,10 @@ def test_mkdir_locking_is_zero_dependency_stdlib_only() -> None:
         "LockHolderState",
         "LockLostError",
         "LockTimeoutError",
-        "MkdirLock",
-        "acquire_mkdir_lock",
-        "release_mkdir_lock",
-        "mkdir_lock",
+        "XfLock",
+        "acquire_xflock",
+        "release_xflock",
+        "xflock",
     )
     submodule_constants = (
         "DEFAULT_LOCK_TIMEOUT_S",
@@ -201,27 +201,27 @@ def test_mkdir_locking_is_zero_dependency_stdlib_only() -> None:
     )
     assert set(ml.__all__) == set(top_level_locking_exports) | set(submodule_constants)
     for name in top_level_locking_exports:
-        assert name in xflock.__all__
-        assert hasattr(xflock, name)
-        assert getattr(xflock, name) is getattr(ml, name)
+        assert name in xflock_pkg.__all__
+        assert hasattr(xflock_pkg, name)
+        assert getattr(xflock_pkg, name) is getattr(ml, name)
     for const_name in submodule_constants:
-        assert const_name not in xflock.__all__
-        assert not hasattr(xflock, const_name)
+        assert const_name not in xflock_pkg.__all__
+        assert not hasattr(xflock_pkg, const_name)
         assert hasattr(ml, const_name)
 
     # Obsolete v0 / pre-refactor symbols must be absent.
     for removed in ("LOCK_INFO_FILE_NAME", "LOCK_INSTANCE_ID_ENV"):
         assert not hasattr(ml, removed)
-        assert not hasattr(xflock, removed)
+        assert not hasattr(xflock_pkg, removed)
 
-    # The submodule name differs from every export, so `import xflock.mkdir_locking` binds the
-    # module and `xflock.mkdir_lock` is unambiguously the context manager function.
-    import xflock.mkdir_locking as mkdir_locking_module
+    # The submodule name differs from every export, so `import xflock.locking` binds the
+    # module and `xflock.xflock` is unambiguously the context manager function.
+    import xflock.locking as locking_module
 
-    assert mkdir_locking_module is ml
-    assert callable(xflock.mkdir_lock)
-    assert xflock.mkdir_lock is ml.mkdir_lock
-    assert LOCK_FORMAT_VERSION == "mkdir_lock/v1.0"
+    assert locking_module is ml
+    assert callable(xflock_pkg.xflock)
+    assert xflock_pkg.xflock is ml.xflock
+    assert LOCK_FORMAT_VERSION == "xflock/v1.0"
     assert LOCK_OWNER_FILE_PREFIX == "owner-"
     assert LockHolderState is ml.LockHolderState
 
@@ -246,12 +246,12 @@ def test_context_manager_releases_lock_and_leaves_parent_clean(tmp_path: Path) -
             return str(self._inner)
 
     with pytest.raises(FileNotFoundError, match="make_parents=True"):
-        with mkdir_lock(str(lock_path)):
+        with xflock(str(lock_path)):
             pytest.fail("acquired a lock under a missing parent directory")
     assert not lock_path.parent.exists()
 
-    with mkdir_lock(str(lock_path), make_parents=True) as lease:
-        assert isinstance(lease, MkdirLock)
+    with xflock(str(lock_path), make_parents=True) as lease:
+        assert isinstance(lease, XfLock)
         assert lease.lock_path == lock_path
         assert not hasattr(lease, "dev") and not hasattr(lease, "ino") and not hasattr(lease, "pid")
         assert lock_path.is_dir()
@@ -267,7 +267,7 @@ def test_context_manager_releases_lock_and_leaves_parent_clean(tmp_path: Path) -
     assert not lock_path.exists()
     assert list(lock_path.parent.iterdir()) == []
 
-    with mkdir_lock(_PathWrapper(lock_path)):
+    with xflock(_PathWrapper(lock_path)):
         assert lock_path.is_dir()
     assert not lock_path.exists()
 
@@ -275,8 +275,8 @@ def test_context_manager_releases_lock_and_leaves_parent_clean(tmp_path: Path) -
 def test_split_lease_release_unlocks_path(tmp_path: Path) -> None:
     lock_path = tmp_path / "resource.lock"
 
-    lease = acquire_mkdir_lock(lock_path)
-    assert isinstance(lease, MkdirLock)
+    lease = acquire_xflock(lock_path)
+    assert isinstance(lease, XfLock)
     assert lock_path.is_dir()
     assert lease.token is not None
     assert lease.release() is True
@@ -288,8 +288,8 @@ def test_split_lease_release_unlocks_path(tmp_path: Path) -> None:
 def test_split_lease_times_out_with_rich_holder_diagnostics(tmp_path: Path) -> None:
     lock_path = tmp_path / "resource.lock"
 
-    with mkdir_lock(lock_path) as held, pytest.raises(LockTimeoutError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.05, poll_interval=0.01)
+    with xflock(lock_path) as held, pytest.raises(LockTimeoutError) as exc_info:
+        acquire_xflock(lock_path, timeout=0.05, poll_interval=0.01)
 
     msg = str(exc_info.value)
     assert "0.05s" in msg
@@ -301,7 +301,7 @@ def test_split_lease_times_out_with_rich_holder_diagnostics(tmp_path: Path) -> N
     # reentrant, not "wait for it", and offers no release of a lock in use.
     assert "this process holds the lock, and the lock is not reentrant" in msg
     assert "wait for it" not in msg
-    assert "release_mkdir_lock" not in msg
+    assert "release_xflock" not in msg
     assert "removing it" not in msg
     assert exc_info.value.lock_path == lock_path
     assert exc_info.value.holder_token == held.token
@@ -314,10 +314,10 @@ def test_split_lease_times_out_with_rich_holder_diagnostics(tmp_path: Path) -> N
         lock_path, _dead_owner_record(remote, owner_overrides={"host": "elsewhere.example"})
     )
     with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     msg = str(exc_info.value)
     assert "cannot prove that the holder has exited" in msg
-    assert f"release_mkdir_lock({str(lock_path)!r}, token={remote!r})" in msg
+    assert f"release_xflock({str(lock_path)!r}, token={remote!r})" in msg
     assert "removing it" not in msg
     assert exc_info.value.holder_state == "unknown"
     assert _operator_release(lock_path) is True
@@ -326,11 +326,11 @@ def test_split_lease_times_out_with_rich_holder_diagnostics(tmp_path: Path) -> N
     dead = _tok("diagnostics-dead")
     _write_owner_record(lock_path, _dead_owner_record(dead))
     with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.0, reclaim_dead=False)
+        acquire_xflock(lock_path, timeout=0.0, reclaim_dead=False)
     msg = str(exc_info.value)
     assert "the holder is not running" in msg
     assert "reclaim_dead=False" in msg
-    assert f"release_mkdir_lock({str(lock_path)!r}, token={dead!r})" in msg
+    assert f"release_xflock({str(lock_path)!r}, token={dead!r})" in msg
     assert exc_info.value.holder_state == "dead"
     assert _operator_release(lock_path) is True
 
@@ -384,11 +384,11 @@ def test_timeout_says_running_only_for_a_verified_holder(tmp_path: Path) -> None
             ),
         )
         with pytest.raises(LockTimeoutError) as exc_info:
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         msg = str(exc_info.value)
         assert "the holder is running on this machine" in msg
         assert "wait for it, or pass a longer timeout" in msg
-        assert "release_mkdir_lock" not in msg
+        assert "release_xflock" not in msg
         assert exc_info.value.holder_state == "running"
         assert _operator_release(lock_path) is True
 
@@ -403,12 +403,12 @@ def test_timeout_says_running_only_for_a_verified_holder(tmp_path: Path) -> None
             ),
         )
         with pytest.raises(LockTimeoutError) as exc_info:
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         msg = str(exc_info.value)
         assert "a process with the holder's PID exists on this machine" in msg
         assert "cannot prove that the holder has exited" in msg
         assert "the holder is running" not in msg
-        assert f"release_mkdir_lock({str(lock_path)!r}, token={token!r})" in msg
+        assert f"release_xflock({str(lock_path)!r}, token={token!r})" in msg
         assert exc_info.value.holder_state == "unknown"
         assert lock_path.is_dir()
         assert _operator_release(lock_path) is True
@@ -450,13 +450,13 @@ def test_timeout_cannot_prove_dead_a_holder_pid_it_cannot_inspect(
         ),
     )
     with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     msg = str(exc_info.value)
     if sys.platform.startswith("linux") or sys.platform == "darwin":
         assert "a process with the holder's PID exists on this machine" in msg
     assert "cannot prove that the holder has exited" in msg
     assert "the holder is running" not in msg
-    assert f"release_mkdir_lock({str(lock_path)!r}, token={token!r})" in msg
+    assert f"release_xflock({str(lock_path)!r}, token={token!r})" in msg
     assert exc_info.value.holder_state == "unknown"
     assert lock_path.is_dir()
     assert _operator_release(lock_path) is True
@@ -483,13 +483,13 @@ def test_timeout_names_why_a_dead_holder_was_not_reclaimed(
 
         with monkeypatch.context() as patched, pytest.raises(LockTimeoutError) as exc_info:
             patched.setattr(ml, "_reclaim_dead_lock", fixed_outcome)
-            acquire_mkdir_lock(lock_path, timeout=0.05, poll_interval=0.01)
+            acquire_xflock(lock_path, timeout=0.05, poll_interval=0.01)
         msg = str(exc_info.value)
         assert "the holder is not running" in msg
         assert expected in msg
         if outcome == "denied":
             assert "before the timeout" not in msg
-        assert f"release_mkdir_lock({str(lock_path)!r}, token={token!r})" in msg
+        assert f"release_xflock({str(lock_path)!r}, token={token!r})" in msg
         assert exc_info.value.holder_state == "dead"
         assert _operator_release(lock_path) is True
 
@@ -510,7 +510,7 @@ def test_timeout_holder_state_for_a_contended_or_invalid_lock_path(
 
     with monkeypatch.context() as patched, pytest.raises(LockTimeoutError) as exc_info:
         patched.setattr(os, "rename", contended_rename)
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert "contended by another process" in str(exc_info.value)
     assert exc_info.value.holder_token is None
     assert exc_info.value.holder_state == "contended"
@@ -519,7 +519,7 @@ def test_timeout_holder_state_for_a_contended_or_invalid_lock_path(
     lock_path.mkdir()
     (lock_path / "foreign.txt").write_text("not a lock record", encoding="utf-8")
     with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert "is not a valid" in str(exc_info.value)
     assert exc_info.value.holder_token is None
     assert exc_info.value.holder_state == "invalid"
@@ -535,7 +535,7 @@ def test_two_waiters_dead_reclaim_aba_never_admits_two_holders(
     w2_paused = threading.Event()
     w1_acquired = threading.Event()
     w2_finished = threading.Event()
-    acquired: list[MkdirLock] = []
+    acquired: list[XfLock] = []
     errors: list[Exception] = []
     results_lock = threading.Lock()
     real_reclaim = ml._reclaim_dead_lock
@@ -561,7 +561,7 @@ def test_two_waiters_dead_reclaim_aba_never_admits_two_holders(
 
     def waiter2() -> None:
         try:
-            lease = acquire_mkdir_lock(lock_path, timeout=0.15, poll_interval=0.01)
+            lease = acquire_xflock(lock_path, timeout=0.15, poll_interval=0.01)
             with results_lock:
                 acquired.append(lease)
         except LockTimeoutError as exc:
@@ -574,7 +574,7 @@ def test_two_waiters_dead_reclaim_aba_never_admits_two_holders(
     t2.start()
     assert w2_paused.wait(timeout=5.0)
 
-    w1 = acquire_mkdir_lock(lock_path, timeout=0.5, poll_interval=0.01)
+    w1 = acquire_xflock(lock_path, timeout=0.5, poll_interval=0.01)
     with results_lock:
         acquired.append(w1)
     w1_acquired.set()
@@ -598,16 +598,16 @@ def test_evicted_holder_late_release_cannot_delete_successor_lock(tmp_path: Path
     """Displaced holder releasing after replacement must not delete the successor's lock."""
     lock_path = tmp_path / "resource.lock"
 
-    holder1 = acquire_mkdir_lock(lock_path, timeout=0.1)
+    holder1 = acquire_xflock(lock_path, timeout=0.1)
     assert _operator_release(lock_path) is True
-    holder2 = acquire_mkdir_lock(lock_path, timeout=0.1)
+    holder2 = acquire_xflock(lock_path, timeout=0.1)
 
     try:
         assert holder1.release() is False
         assert lock_path.is_dir(), "displaced holder deleted successor's lock directory"
 
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
     finally:
         assert holder2.release() is True
 
@@ -623,32 +623,32 @@ def test_symlink_non_dir_and_foreign_dir_refused_fail_closed(tmp_path: Path) -> 
     symlink_lock.symlink_to(target, target_is_directory=True)
 
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(symlink_lock, timeout=0.2, poll_interval=0.02)
+        acquire_xflock(symlink_lock, timeout=0.2, poll_interval=0.02)
     assert symlink_lock.is_symlink()
     assert sentinel.read_text(encoding="utf-8") == "precious"
     assert not _locktmp(symlink_lock).exists()
 
     with pytest.raises(OSError, match="symlink"):
-        release_mkdir_lock(symlink_lock, token=_tok("any"))
+        release_xflock(symlink_lock, token=_tok("any"))
     assert sentinel.read_text(encoding="utf-8") == "precious"
 
     regular = tmp_path / "file.lock"
     regular.write_text("not a dir", encoding="utf-8")
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(regular, timeout=0.2, poll_interval=0.01)
+        acquire_xflock(regular, timeout=0.2, poll_interval=0.01)
     assert regular.read_text(encoding="utf-8") == "not a dir"
     with pytest.raises(OSError, match="not a directory"):
-        release_mkdir_lock(regular, token=_tok("any"))
+        release_xflock(regular, token=_tok("any"))
 
     nested_lock = tmp_path / "nested.lock"
     (nested_lock / "foreign_subdir").mkdir(parents=True)
     keep = nested_lock / "foreign_subdir" / "data.txt"
     keep.write_text("intact", encoding="utf-8")
     with pytest.raises(LockTimeoutError, match="unexpected entry"):
-        acquire_mkdir_lock(nested_lock, timeout=0.04, poll_interval=0.01)
+        acquire_xflock(nested_lock, timeout=0.04, poll_interval=0.01)
     assert keep.read_text(encoding="utf-8") == "intact"
     with pytest.raises(OSError, match="unexpected entry"):
-        release_mkdir_lock(nested_lock, token=_tok("any"))
+        release_xflock(nested_lock, token=_tok("any"))
 
 
 def test_windows_file_exists_and_permission_error_raise_not_a_dir_immediately(
@@ -681,7 +681,7 @@ def test_windows_file_exists_and_permission_error_raise_not_a_dir_immediately(
     for bad_target in (regular, sym):
         t0 = time.monotonic()
         with pytest.raises(NotADirectoryError):
-            acquire_mkdir_lock(bad_target, timeout=5.0, poll_interval=0.05)
+            acquire_xflock(bad_target, timeout=5.0, poll_interval=0.05)
         assert (time.monotonic() - t0) < 1.0, "spun instead of raising NotADirectoryError"
 
     # Also verify exhausted PermissionError against a non-directory raises NotADirectoryError.
@@ -698,7 +698,7 @@ def test_windows_file_exists_and_permission_error_raise_not_a_dir_immediately(
 
     monkeypatch.setattr("os.rename", win_perm_denied)
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(regular, timeout=0.02, poll_interval=0.005)
+        acquire_xflock(regular, timeout=0.02, poll_interval=0.005)
 
 
 def test_windows_ntfs_junction_reparse_point_refused_everywhere(
@@ -757,7 +757,7 @@ def test_windows_ntfs_junction_reparse_point_refused_everywhere(
     assert ml._inspect_lock_path(junction_lock).kind == "not_a_dir"
     assert ml._touch_dir_nofollow(junction_lock) is False
     with pytest.raises(NotADirectoryError):
-        release_mkdir_lock(junction_lock, token=_tok("any"))
+        release_xflock(junction_lock, token=_tok("any"))
     assert victim_owner.is_file()
 
 
@@ -785,19 +785,19 @@ def test_malformed_owner_json_huge_ints_and_deep_nesting_fail_closed(tmp_path: P
     }
     overflow_file = _write_owner_record(overflow_lock, live_overflow_rec)
     with pytest.raises(LockTimeoutError, match="invalid owner"):
-        acquire_mkdir_lock(overflow_lock, timeout=0.0)
+        acquire_xflock(overflow_lock, timeout=0.0)
     with pytest.raises(OSError, match="invalid owner"):
         _operator_release(overflow_lock)
     assert overflow_file.is_file()
 
     # 2. 5000-digit integer JSON triggers ValueError (int_max_str_digits) in json.loads.
-    bigint_bytes = b'{"format":"mkdir_lock/v1.0","token":"bigint-tok","x":' + (b"9" * 5000) + b"}"
+    bigint_bytes = b'{"format":"xflock/v1.0","token":"bigint-tok","x":' + (b"9" * 5000) + b"}"
     assert ml._parse_owner_record(bigint_bytes) is None
     bigint_lock = tmp_path / "bigint.lock"
     bigint_lock.mkdir()
     _owner_file(bigint_lock, _tok("bigint-tok")).write_bytes(bigint_bytes)
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(bigint_lock, timeout=0.0)
+        acquire_xflock(bigint_lock, timeout=0.0)
 
     # 3. Deeply nested JSON triggers RecursionError unless caught.
     nested_bytes = (b"[" * 5000) + (b"]" * 5000)
@@ -858,7 +858,7 @@ def test_windows_inspect_transient_oserror_race_and_owner_size_cap(
 ) -> None:
     """Windows fallback re-lstats on OSError and caps owner-<token>.json reads."""
     lock_path = tmp_path / "winrace.lock"
-    h1 = acquire_mkdir_lock(lock_path, timeout=0.5)
+    h1 = acquire_xflock(lock_path, timeout=0.5)
     real_read = ml._read_regular_file
     injected = False
 
@@ -916,11 +916,11 @@ def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> No
         lock_path, _dead_owner_record(_tok("dead-no-reclaim"), lock_name=lock_path.name)
     )
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=0.0, reclaim_dead=False)
+        acquire_xflock(lock_path, timeout=0.0, reclaim_dead=False)
     assert lock_path.is_dir()
 
     # 2. Same dead local PID with reclaim_dead=True (default) -> reclaimed immediately.
-    lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+    lease = acquire_xflock(lock_path, timeout=0.0)
     assert lease.release() is True
 
     # 3. Live subprocess -> NOT reclaimed; once exited (even while zombie/unreaped) -> reclaimed.
@@ -975,7 +975,7 @@ def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> No
         },
     )
     try:
-        lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+        lease = acquire_xflock(lock_path, timeout=0.0)
         assert lease.release() is True
     finally:
         child.stdout.close()
@@ -1009,7 +1009,7 @@ def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> No
     old = time.time() - 7200
     os.utime(lock_path, (old, old))
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert _operator_release(lock_path) is True
 
     # 5. Recycled PID: on Linux `start_ticks` proves reuse (while `create_time`-only fails closed
@@ -1034,7 +1034,7 @@ def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> No
             },
         )
         with pytest.raises(LockTimeoutError) as ct_only_exc:
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         assert ct_only_exc.value.holder_state == "unknown"
         assert _operator_release(lock_path) is True
         if my_start_ticks is not None and my_start_ticks > 0:
@@ -1056,7 +1056,7 @@ def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> No
                     },
                 },
             )
-            lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+            lease = acquire_xflock(lock_path, timeout=0.0)
             assert lease.release() is True
     else:
         _write_owner_record(
@@ -1077,7 +1077,7 @@ def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> No
                 },
             },
         )
-        lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+        lease = acquire_xflock(lock_path, timeout=0.0)
         assert lease.release() is True
 
     # 6. Other-user live PID (PID 1 on POSIX, EPERM) -> fail-closed alive (True).
@@ -1102,7 +1102,7 @@ def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> No
         )
         _write_owner_record(lock_path, record)
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         assert _operator_release(lock_path) is True
 
 
@@ -1194,7 +1194,7 @@ def test_stdlib_liveness_edge_cases_and_linux_proc_stat_parser(
 
     monkeypatch.setattr(ml, "_local_pidns", init_pidns)
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert _operator_release(lock_path) is True
 
     _write_owner_record(
@@ -1216,11 +1216,11 @@ def test_stdlib_liveness_edge_cases_and_linux_proc_stat_parser(
         },
     )
     if sys.platform == "win32":
-        lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+        lease = acquire_xflock(lock_path, timeout=0.0)
         assert lease.release() is True
     else:
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         assert _operator_release(lock_path) is True
 
 
@@ -1255,7 +1255,7 @@ def test_sidecar_retention_and_scaled_flat_sidecar_pruning(tmp_path: Path) -> No
     symlink_sidecar = locktmp / f"stage-{ml._new_lock_token()}"
     symlink_sidecar.symlink_to(external_target, target_is_directory=True)
 
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease = acquire_xflock(lock_path, timeout=0.5)
     try:
         assert not expired_stage.exists()
         assert not expired_cleanup.exists()
@@ -1276,7 +1276,7 @@ def test_sidecar_retention_and_scaled_flat_sidecar_pruning(tmp_path: Path) -> No
     os.utime(long_expired, (time.time() - 950, time.time() - 950))
 
     ml._LAST_PRUNE_MONO.clear()
-    with mkdir_lock(lock_path, timeout=600.0):
+    with xflock(lock_path, timeout=600.0):
         assert long_kept.is_dir()
         assert not long_expired.exists()
 
@@ -1301,7 +1301,7 @@ def test_lost_nfs_rename_reply_recovery(tmp_path: Path, monkeypatch: pytest.Monk
             raise FileNotFoundError("simulated lost NFSv3 RENAME reply on retransmit")
 
     monkeypatch.setattr("os.rename", drop_first_reply)
-    lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+    lease = acquire_xflock(lock_path, timeout=0.0)
     monkeypatch.setattr("os.rename", real_rename)
     try:
         assert dropped_once is True
@@ -1332,7 +1332,7 @@ def test_pruned_stage_dir_refreshes_and_recovers(
         return stage, st
 
     monkeypatch.setattr(ml, "_prepare_stage_dir", vanish_once)
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5, poll_interval=0.01)
+    lease = acquire_xflock(lock_path, timeout=0.5, poll_interval=0.01)
     monkeypatch.setattr(ml, "_prepare_stage_dir", real_prepare)
     try:
         assert vanished_once is True
@@ -1340,7 +1340,7 @@ def test_pruned_stage_dir_refreshes_and_recovers(
     finally:
         assert lease.release() is True
 
-    holder = acquire_mkdir_lock(lock_path, timeout=0.5)
+    holder = acquire_xflock(lock_path, timeout=0.5)
     stage_dirs: list[Path] = []
     refreshed_event = threading.Event()
     real_touch = ml._touch_dir_nofollow
@@ -1370,7 +1370,7 @@ def test_pruned_stage_dir_refreshes_and_recovers(
 
     t = threading.Thread(target=release_after_refresh)
     t.start()
-    refreshed_lease = acquire_mkdir_lock(lock_path, timeout=5.0, poll_interval=0.01)
+    refreshed_lease = acquire_xflock(lock_path, timeout=5.0, poll_interval=0.01)
     t.join(timeout=5.0)
     assert not t.is_alive()
     try:
@@ -1418,7 +1418,7 @@ def test_windows_transient_permission_error_retries_acquire_release_and_cleanup(
     monkeypatch.setattr("os.rename", flaky_rename)
     monkeypatch.setattr("os.rmdir", flaky_rmdir)
 
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5, poll_interval=0.01)
+    lease = acquire_xflock(lock_path, timeout=0.5, poll_interval=0.01)
     assert acquire_attempts == 2
     assert lease.release() is True
     assert release_attempts == 2
@@ -1438,7 +1438,7 @@ def test_windows_transient_permission_error_retries_acquire_release_and_cleanup(
 
     monkeypatch.setattr("os.rename", always_denied)
     with pytest.raises(LockTimeoutError, match="transient permission error"):
-        acquire_mkdir_lock(lock_path, timeout=0.04, poll_interval=0.01)
+        acquire_xflock(lock_path, timeout=0.04, poll_interval=0.01)
 
 
 def test_local_stale_inspection_race_never_synthesizes_unexpected(
@@ -1446,7 +1446,7 @@ def test_local_stale_inspection_race_never_synthesizes_unexpected(
 ) -> None:
     """A waiter racing across one release and a successor's acquire returns absent, never unexpected."""
     lock_path = tmp_path / "resource.lock"
-    h1 = acquire_mkdir_lock(lock_path, timeout=0.5)
+    h1 = acquire_xflock(lock_path, timeout=0.5)
 
     w1_in_scan = threading.Event()
     h2_active = threading.Event()
@@ -1470,7 +1470,7 @@ def test_local_stale_inspection_race_never_synthesizes_unexpected(
     assert w1_in_scan.wait(timeout=5.0)
 
     assert h1.release() is True
-    h2 = acquire_mkdir_lock(lock_path, timeout=0.5)
+    h2 = acquire_xflock(lock_path, timeout=0.5)
     h2_active.set()
     t.join(timeout=5.0)
     assert not t.is_alive()
@@ -1499,7 +1499,7 @@ def test_lease_release_raises_oserror_on_unreadable_lock_and_owner_file(
         pytest.skip("chmod 000 does not deny root")
 
     lock_path = tmp_path / "unreadable.lock"
-    lease = acquire_mkdir_lock(lock_path, timeout=0.1)
+    lease = acquire_xflock(lock_path, timeout=0.1)
 
     if sys.platform != "win32":
         real_listdir = os.listdir
@@ -1520,7 +1520,7 @@ def test_lease_release_raises_oserror_on_unreadable_lock_and_owner_file(
             insp = ml._inspect_lock_path(lock_path)
             assert insp.kind == "io_error"
             with pytest.raises(LockTimeoutError, match="Permission denied") as exc_info:
-                acquire_mkdir_lock(lock_path, timeout=0.0)
+                acquire_xflock(lock_path, timeout=0.0)
             assert exc_info.value.holder_state == "unknown"
             with pytest.raises(PermissionError):
                 lease.release()
@@ -1542,7 +1542,7 @@ def test_lease_release_raises_oserror_on_unreadable_lock_and_owner_file(
             insp = ml._inspect_lock_path(lock_path)
             assert insp.kind == "io_error"
             with pytest.raises(LockTimeoutError, match="simulated Windows EACCES") as exc_info:
-                acquire_mkdir_lock(lock_path, timeout=0.0)
+                acquire_xflock(lock_path, timeout=0.0)
             assert exc_info.value.holder_state == "unknown"
             with pytest.raises(OSError, match="simulated Windows EACCES"):
                 lease.release()
@@ -1551,16 +1551,16 @@ def test_lease_release_raises_oserror_on_unreadable_lock_and_owner_file(
             assert lease.release() is True
 
 
-def test_mkdir_lock_threaded_and_multiprocess_mutual_exclusion_counter_oracle(
+def test_xflock_threaded_and_multiprocess_mutual_exclusion_counter_oracle(
     tmp_path: Path,
 ) -> None:
-    """Both multi-thread and multi-process mkdir_lock counters lose zero updates."""
+    """Both multi-thread and multi-process xflock counters lose zero updates."""
     thread_lock = tmp_path / "thread.lock"
     shared = [0]
 
     def bump_threads() -> None:
         for _ in range(15):
-            with mkdir_lock(thread_lock, timeout=10.0, poll_interval=0.002):
+            with xflock(thread_lock, timeout=10.0, poll_interval=0.002):
                 val = shared[0]
                 time.sleep(0.001)
                 shared[0] = val + 1
@@ -1583,10 +1583,10 @@ def test_mkdir_lock_threaded_and_multiprocess_mutual_exclusion_counter_oracle(
     worker_script = (
         "import sys, time\n"
         "from pathlib import Path\n"
-        "from xflock import mkdir_lock\n"
+        "from xflock import xflock\n"
         "lock_p, cnt_p, n = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])\n"
         "for _ in range(n):\n"
-        "    with mkdir_lock(lock_p, timeout=20.0, poll_interval=0.005):\n"
+        "    with xflock(lock_p, timeout=20.0, poll_interval=0.005):\n"
         "        val = int(cnt_p.read_text(encoding='utf-8'))\n"
         "        time.sleep(0.002)\n"
         "        cnt_p.write_text(str(val + 1), encoding='utf-8')\n"
@@ -1826,8 +1826,8 @@ def test_release_and_reclaim_monotonicity_under_windows_retry_and_concurrency(
     real_rename = os.rename
 
     # 1. Windows PermissionError retry on release re-inspects and does NOT evict the successor.
-    h1 = acquire_mkdir_lock(lock_path, timeout=0.5)
-    h2_box: list[MkdirLock] = []
+    h1 = acquire_xflock(lock_path, timeout=0.5)
+    h2_box: list[XfLock] = []
     injected = False
 
     def win_retry_race_release(
@@ -1843,7 +1843,7 @@ def test_release_and_reclaim_monotonicity_under_windows_retry_and_concurrency(
             tmp_det = tmp_path / ".mono.lock.ext-swap"
             real_rename(lock_path, tmp_det)
             ml._remove_flat_dir(tmp_det)
-            h2_box.append(acquire_mkdir_lock(lock_path, timeout=0.5))
+            h2_box.append(acquire_xflock(lock_path, timeout=0.5))
             raise PermissionError("simulated WinError 32")
         real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
@@ -1865,7 +1865,7 @@ def test_release_and_reclaim_monotonicity_under_windows_retry_and_concurrency(
         lock_path, _dead_owner_record(_tok("dead-win-retry"), lock_name=lock_path.name)
     )
     dead_snap = ml._inspect_lock_path(lock_path)
-    h2_q: list[MkdirLock] = []
+    h2_q: list[XfLock] = []
     q_injected = False
 
     def win_retry_race_reclaim(
@@ -1881,7 +1881,7 @@ def test_release_and_reclaim_monotonicity_under_windows_retry_and_concurrency(
             tmp_det = tmp_path / ".mono.lock.ext-qswap"
             real_rename(lock_path, tmp_det)
             ml._remove_flat_dir(tmp_det)
-            h2_q.append(acquire_mkdir_lock(lock_path, timeout=0.5))
+            h2_q.append(acquire_xflock(lock_path, timeout=0.5))
             raise PermissionError("simulated WinError 32 on reclaim")
         real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
@@ -1897,11 +1897,11 @@ def test_release_and_reclaim_monotonicity_under_windows_retry_and_concurrency(
     )
     assert h2_q[0].release() is True
 
-    # 3. Concurrent in-process release() on the same MkdirLock never deletes the successor.
-    h1_conc = acquire_mkdir_lock(lock_path, timeout=0.5)
+    # 3. Concurrent in-process release() on the same XfLock never deletes the successor.
+    h1_conc = acquire_xflock(lock_path, timeout=0.5)
     t1_in_rename = threading.Event()
     t2_started = threading.Event()
-    h2_conc: list[MkdirLock] = []
+    h2_conc: list[XfLock] = []
     results: list[bool] = []
     first_rename_done = False
 
@@ -1918,7 +1918,7 @@ def test_release_and_reclaim_monotonicity_under_windows_retry_and_concurrency(
             first_rename_done = True
             t1_in_rename.set()
             assert t2_started.wait(timeout=5.0)
-            h2_conc.append(acquire_mkdir_lock(lock_path, timeout=0.5))
+            h2_conc.append(acquire_xflock(lock_path, timeout=0.5))
 
     monkeypatch.setattr("os.rename", paced_rename)
     t1 = threading.Thread(target=lambda: results.append(h1_conc.release()))
@@ -1955,7 +1955,7 @@ def test_post_commit_base_exception_lazy_fs_probe_and_fresh_commit_mtime(
         return real_probe(parent)
 
     monkeypatch.setattr(ml, "_probe_fs_now", spy_probe)
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease = acquire_xflock(lock_path, timeout=0.5)
     try:
         assert probe_calls == 0
     finally:
@@ -1973,7 +1973,7 @@ def test_post_commit_base_exception_lazy_fs_probe_and_fresh_commit_mtime(
         return stage, st
 
     monkeypatch.setattr(ml, "_prepare_stage_dir", backdated_prepare)
-    fresh_lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    fresh_lease = acquire_xflock(lock_path, timeout=0.5)
     try:
         assert (time.time() - os.lstat(lock_path).st_mtime) < 5.0
     finally:
@@ -1987,7 +1987,7 @@ def test_post_commit_base_exception_lazy_fs_probe_and_fresh_commit_mtime(
     ml._LAST_PRUNE_MONO.clear()
     monkeypatch.setattr(ml, "_prune_expired_sidecars", interrupt_prune)
     with pytest.raises(KeyboardInterrupt):
-        acquire_mkdir_lock(lock_path, timeout=0.5)
+        acquire_xflock(lock_path, timeout=0.5)
     assert not lock_path.exists()
     assert list(tmp_path.iterdir()) == []
 
@@ -1999,14 +1999,14 @@ def test_displaced_release_unexpected_dir_validation_touch_symlink_and_stale_fd_
     # Invalid lock_path names and non-finite / negative timeouts raise ValueError.
     for bad_path in (Path("/"), Path("."), Path(".."), ""):
         with pytest.raises(ValueError, match="invalid lock path name"):
-            acquire_mkdir_lock(bad_path, timeout=0.0)
+            acquire_xflock(bad_path, timeout=0.0)
         with pytest.raises(ValueError, match="invalid lock path name"):
-            release_mkdir_lock(bad_path, token=_tok("any"))
+            release_xflock(bad_path, token=_tok("any"))
     for bad_val in (float("nan"), float("inf"), float("-inf"), -0.1):
         with pytest.raises(ValueError, match="timeout"):
-            acquire_mkdir_lock(tmp_path / "v.lock", timeout=bad_val)
+            acquire_xflock(tmp_path / "v.lock", timeout=bad_val)
         with pytest.raises(ValueError, match="poll_interval"):
-            acquire_mkdir_lock(tmp_path / "v.lock", timeout=0.0, poll_interval=bad_val)
+            acquire_xflock(tmp_path / "v.lock", timeout=0.0, poll_interval=bad_val)
 
     # _touch_dir_nofollow returns False on symlink (ELOOP), never True via path.exists().
     real_dir = tmp_path / "real_target"
@@ -2015,10 +2015,10 @@ def test_displaced_release_unexpected_dir_validation_touch_symlink_and_stale_fd_
     sym_dir.symlink_to(real_dir, target_is_directory=True)
     assert ml._touch_dir_nofollow(sym_dir) is False
 
-    # Already-released MkdirLock.release() on a replacement foreign dir returns False;
+    # Already-released XfLock.release() on a replacement foreign dir returns False;
     # operator release on a foreign non-empty dir raises OSError; empty dir returns False.
     lock_path = tmp_path / "displaced.lock"
-    h1 = acquire_mkdir_lock(lock_path, timeout=0.5)
+    h1 = acquire_xflock(lock_path, timeout=0.5)
     replacement = tmp_path / "replacement_dir"
     replacement.mkdir()
     foreign_file = replacement / "foreign.txt"
@@ -2030,11 +2030,11 @@ def test_displaced_release_unexpected_dir_validation_touch_symlink_and_stale_fd_
         _operator_release(lock_path)
     (lock_path / "foreign.txt").unlink()
     # An empty directory is unlocked/in-transition: release returns False (never OSError).
-    assert release_mkdir_lock(lock_path, token=_tok("any")) is False
+    assert release_xflock(lock_path, token=_tok("any")) is False
     lock_path.rmdir()
 
     # Path-based read error after lock directory vanishes returns "absent".
-    h2 = acquire_mkdir_lock(lock_path, timeout=0.5)
+    h2 = acquire_xflock(lock_path, timeout=0.5)
     real_read = ml._read_regular_file
 
     def detach_and_error(
@@ -2081,12 +2081,12 @@ def test_pruner_preserves_unrelated_dirs_and_independent_live_locks(
     os.utime(nfs_silly, (old_mtime, old_mtime))
 
     # 4. Aged independent sibling live locks -> ALL survive and release cleanly.
-    live_rel = acquire_mkdir_lock(tmp_path / ".data.lock.rel-orders", timeout=0.5)
-    live_stage_hex = acquire_mkdir_lock(
+    live_rel = acquire_xflock(tmp_path / ".data.lock.rel-orders", timeout=0.5)
+    live_stage_hex = acquire_xflock(
         tmp_path / ".data.lock.stage-abcdef0123456789abcdef01", timeout=0.5
     )
-    live_stale = acquire_mkdir_lock(tmp_path / ".data.lock.stale-orders", timeout=0.5)
-    live_cleanup_hex = acquire_mkdir_lock(
+    live_stale = acquire_xflock(tmp_path / ".data.lock.stale-orders", timeout=0.5)
+    live_cleanup_hex = acquire_xflock(
         tmp_path / ".data.lock.clean-fedcba9876543210fedcba98", timeout=0.5
     )
     for lp in (
@@ -2106,7 +2106,7 @@ def test_pruner_preserves_unrelated_dirs_and_independent_live_locks(
         os.utime(d, (old_mtime, old_mtime))
 
     try:
-        with mkdir_lock(lock_path, timeout=0.5, reclaim_dead=reclaim_dead) as held:
+        with xflock(lock_path, timeout=0.5, reclaim_dead=reclaim_dead) as held:
             rec = json.loads(_owner_file(lock_path, held.token).read_text(encoding="utf-8"))
             assert rec["lock_name"] == "data.lock"
 
@@ -2142,7 +2142,7 @@ def test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir(
     captured_stages: list[tuple[Path, str]] = []
     paused_event = threading.Event()
     resume_event = threading.Event()
-    leases: list[MkdirLock] = []
+    leases: list[XfLock] = []
     errors: list[BaseException] = []
 
     def pause_first_stage(
@@ -2161,7 +2161,7 @@ def test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir(
 
     def waiter1() -> None:
         try:
-            leases.append(acquire_mkdir_lock(lock_path, timeout=2.0, poll_interval=0.01))
+            leases.append(acquire_xflock(lock_path, timeout=2.0, poll_interval=0.01))
         except BaseException as exc:
             errors.append(exc)
 
@@ -2206,7 +2206,7 @@ def test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir(
         rec = json.loads(owner_p.read_text(encoding="utf-8"))
         assert rec["token"] == lease1.token
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
     finally:
         assert lease1.release() is True
 
@@ -2226,7 +2226,7 @@ def test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir(
 
     monkeypatch.setattr(ml, "_prepare_stage_dir", detach_zero_stage)
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert not lock_path.exists()
     assert len(captured_zero) == 1 and not captured_zero[0].exists()
 
@@ -2307,17 +2307,17 @@ def test_interrupt_immediately_after_rename_releases_lock_and_preserves_other_ho
 
     monkeypatch.setattr("os.rename", rename_then_interrupt)
     with pytest.raises(KeyboardInterrupt):
-        acquire_mkdir_lock(lock_path, timeout=0.5)
+        acquire_xflock(lock_path, timeout=0.5)
     monkeypatch.setattr("os.rename", real_rename)
 
     assert injected is True
     assert not lock_path.exists()
     assert list(tmp_path.iterdir()) == []
 
-    retry_lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+    retry_lease = acquire_xflock(lock_path, timeout=0.0)
     assert retry_lease.release() is True
 
-    other = acquire_mkdir_lock(lock_path, timeout=0.5)
+    other = acquire_xflock(lock_path, timeout=0.5)
     try:
 
         def interrupt_before_rename(
@@ -2333,7 +2333,7 @@ def test_interrupt_immediately_after_rename_releases_lock_and_preserves_other_ho
 
         monkeypatch.setattr("os.rename", interrupt_before_rename)
         with pytest.raises(KeyboardInterrupt):
-            acquire_mkdir_lock(lock_path, timeout=0.5)
+            acquire_xflock(lock_path, timeout=0.5)
         monkeypatch.setattr("os.rename", real_rename)
 
         assert lock_path.is_dir()
@@ -2368,11 +2368,11 @@ def test_fifo_owner_file_respects_zero_timeout_without_blocking(tmp_path: Path) 
     script = (
         "import sys, time\n"
         "from pathlib import Path\n"
-        "from xflock import LockTimeoutError, acquire_mkdir_lock\n"
+        "from xflock import LockTimeoutError, acquire_xflock\n"
         "p = Path(sys.argv[1])\n"
         "t0 = time.monotonic()\n"
         "try:\n"
-        "    acquire_mkdir_lock(p, timeout=0.0)\n"
+        "    acquire_xflock(p, timeout=0.0)\n"
         "except LockTimeoutError:\n"
         "    elapsed = time.monotonic() - t0\n"
         "    assert elapsed < 1.5, f'blocked for {elapsed:.2f}s'\n"
@@ -2410,14 +2410,14 @@ def test_relative_lock_path_anchored_across_chdir(
     sub.mkdir()
 
     monkeypatch.chdir(tmp_path)
-    with mkdir_lock("path.lock", timeout=0.5):
+    with xflock("path.lock", timeout=0.5):
         assert (tmp_path / "path.lock").is_dir()
         os.chdir(sub)
     assert not (tmp_path / "path.lock").exists()
     assert not (sub / "path.lock").exists()
 
     monkeypatch.chdir(tmp_path)
-    lease = acquire_mkdir_lock("split.lock", timeout=0.5)
+    lease = acquire_xflock("split.lock", timeout=0.5)
     assert lease.lock_path.is_absolute()
     assert lease.lock_path == Path(os.getcwd()) / "split.lock"
     os.chdir(sub)
@@ -2430,18 +2430,18 @@ def test_relative_lock_path_anchored_across_chdir(
     rel_sym = tmp_path / "lock.lnk"
     rel_sym.symlink_to(real_dir, target_is_directory=True)
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock("lock.lnk", timeout=0.0)
+        acquire_xflock("lock.lnk", timeout=0.0)
     assert rel_sym.is_symlink()
 
     for bad_rel in (".", "..", "sub/.", "sub/..", "sub/./", "sub/../"):
         with pytest.raises(ValueError, match="invalid lock path name"):
-            acquire_mkdir_lock(bad_rel, timeout=0.0)
+            acquire_xflock(bad_rel, timeout=0.0)
         with pytest.raises(ValueError, match="invalid lock path name"):
-            release_mkdir_lock(bad_rel, token=_tok("any"))
+            release_xflock(bad_rel, token=_tok("any"))
 
 
-def test_import_xflock_and_mkdir_lock_work_without_ctypes(tmp_path: Path) -> None:
-    """xflock imports and mkdir_lock work when ctypes/_ctypes are unavailable."""
+def test_import_and_xflock_work_without_ctypes(tmp_path: Path) -> None:
+    """Importing xflock and acquiring/releasing a lock work when ctypes/_ctypes are unavailable."""
     assert ml.__file__ is not None
     tree = ast.parse(Path(ml.__file__).read_text(encoding="utf-8"), filename=ml.__file__)
     for node in tree.body:
@@ -2465,7 +2465,7 @@ def test_import_xflock_and_mkdir_lock_work_without_ctypes(tmp_path: Path) -> Non
         "import xflock\n"
         "root = Path(sys.argv[1])\n"
         "lock_p = root / 'noctypes.lock'\n"
-        "with xflock.mkdir_lock(lock_p, timeout=0.5):\n"
+        "with xflock.xflock(lock_p, timeout=0.5):\n"
         "    assert lock_p.is_dir()\n"
         "assert not lock_p.exists()\n"
         "assert not list(root.glob('.noctypes.lock.*'))\n"
@@ -2483,7 +2483,7 @@ def test_import_xflock_and_mkdir_lock_work_without_ctypes(tmp_path: Path) -> Non
 def test_non_self_release_propagates_oserror_on_unwritable_parent_or_erofs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """release_mkdir_lock propagates OSError on unwritable parent/EROFS and preserves lock."""
+    """release_xflock propagates OSError on unwritable parent/EROFS and preserves lock."""
     geteuid = getattr(os, "geteuid", None)
     if sys.platform != "win32" and (geteuid is None or geteuid() != 0):
         ro_parent = tmp_path / "ro_parent"
@@ -2534,8 +2534,8 @@ def _spawn_exited_lock_holder(lock_path: Path) -> tuple[str, int, int]:
     """Acquire `lock_path` in a child subprocess that exits without releasing, returning (token, dev, ino)."""
     script = (
         "import json, os, sys\n"
-        "from xflock import acquire_mkdir_lock\n"
-        "lease = acquire_mkdir_lock(sys.argv[1], timeout=5.0)\n"
+        "from xflock import acquire_xflock\n"
+        "lease = acquire_xflock(sys.argv[1], timeout=5.0)\n"
         "st = os.lstat(lease.lock_path)\n"
         "print(json.dumps({'token': lease.token, 'dev': st.st_dev, 'ino': st.st_ino}), flush=True)\n"
     )
@@ -2556,7 +2556,7 @@ def test_delayed_self_release_with_subprocess_cannot_delete_successor(
 ) -> None:
     """Delayed owner release paused before retire rename cannot displace a successor."""
     lock_path = tmp_path / "d1.lock"
-    h1 = acquire_mkdir_lock(lock_path, timeout=0.5)
+    h1 = acquire_xflock(lock_path, timeout=0.5)
     assert h1.token is not None
 
     real_rename = os.rename
@@ -2588,7 +2588,7 @@ def test_delayed_self_release_with_subprocess_cannot_delete_successor(
     monkeypatch.setattr("os.rename", pause_owner_release_rename)
     t_owner = threading.Thread(target=run_owner_release)
     t_owner.start()
-    h2: MkdirLock | None = None
+    h2: XfLock | None = None
     try:
         assert paused.wait(timeout=5.0)
 
@@ -2596,7 +2596,7 @@ def test_delayed_self_release_with_subprocess_cannot_delete_successor(
         sub_script = (
             "import sys\n"
             "from pathlib import Path\n"
-            "from xflock.mkdir_locking import _release_checked\n"
+            "from xflock.locking import _release_checked\n"
             "ok = _release_checked(Path(sys.argv[1]), token=sys.argv[2])\n"
             "assert ok is True, f'expected True, got {ok}'\n"
         )
@@ -2616,7 +2616,7 @@ def test_delayed_self_release_with_subprocess_cannot_delete_successor(
         assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
 
         # Acquire a new live successor handle h2 at lock_path.
-        h2 = acquire_mkdir_lock(lock_path, timeout=0.0)
+        h2 = acquire_xflock(lock_path, timeout=0.0)
         assert h2.token != h1.token
 
         # Resume owner's delayed release: MUST return False and leave h2 intact!
@@ -2630,7 +2630,7 @@ def test_delayed_self_release_with_subprocess_cannot_delete_successor(
         rec = json.loads(_owner_file(lock_path, h2.token).read_text(encoding="utf-8"))
         assert rec["token"] == h2.token
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         assert h2.release() is True
         h2 = None
     finally:
@@ -2652,20 +2652,20 @@ def test_mixed_case_volume_lock_name_alias_interoperates(tmp_path: Path) -> None
 
     lower_lock = tmp_path / "record.lock"
     upper_lock = tmp_path / "RECORD.LOCK"
-    lease = acquire_mkdir_lock(lower_lock, timeout=0.5)
+    lease = acquire_xflock(lower_lock, timeout=0.5)
     try:
         insp = ml._inspect_lock_path(upper_lock)
         assert insp.kind == "valid"
         assert insp.token == lease.token
         with pytest.raises(LockTimeoutError) as exc_info:
-            acquire_mkdir_lock(upper_lock, timeout=0.0)
+            acquire_xflock(upper_lock, timeout=0.0)
         assert exc_info.value.holder_token == lease.token
     finally:
         assert lease.release() is True
 
     dead_tok, _dev, _ino = _spawn_exited_lock_holder(lower_lock)
     assert dead_tok
-    reclaimed = acquire_mkdir_lock(upper_lock, timeout=0.0)
+    reclaimed = acquire_xflock(upper_lock, timeout=0.0)
     assert reclaimed.release() is True
     assert list(tmp_path.iterdir()) == []
 
@@ -2703,24 +2703,24 @@ def test_locktmp_name_max_component_boundary(tmp_path: Path) -> None:
         assert len(_locktmp(lock_path).name.encode("utf-8")) <= name_max
 
         # 1. Split acquire + self release.
-        lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+        lease = acquire_xflock(lock_path, timeout=0.5)
         assert lock_path.is_dir()
         assert lease.release() is True
         assert list(sub.iterdir()) == []
 
         # 2. Context manager acquire + release.
-        with mkdir_lock(lock_path, timeout=0.5):
+        with xflock(lock_path, timeout=0.5):
             assert lock_path.is_dir()
         assert list(sub.iterdir()) == []
 
         # 3. Cross-process / non-self release.
         tok, _dev, _ino = _spawn_exited_lock_holder(lock_path)
-        assert release_mkdir_lock(lock_path, token=tok) is True
+        assert release_xflock(lock_path, token=tok) is True
         assert list(sub.iterdir()) == []
 
         # 4. Dead-owner quarantine + re-acquire.
         _spawn_exited_lock_holder(lock_path)
-        reclaimed = acquire_mkdir_lock(lock_path, timeout=0.5)
+        reclaimed = acquire_xflock(lock_path, timeout=0.5)
         assert reclaimed.release() is True
 
     # Exceeding NAME_MAX - 9 (247 bytes on NAME_MAX=255) fails immediately at acquire with ENAMETOOLONG.
@@ -2728,12 +2728,12 @@ def test_locktmp_name_max_component_boundary(tmp_path: Path) -> None:
     too_long_sub.mkdir()
     too_long_lock = too_long_sub / ("b" * (max_lock_bytes + 1))
     with pytest.raises(OSError) as exc_info:
-        acquire_mkdir_lock(too_long_lock, timeout=0.5)
+        acquire_xflock(too_long_lock, timeout=0.5)
     assert exc_info.value.errno == errno.ENAMETOOLONG
     assert list(too_long_sub.iterdir()) == []
 
     with pytest.raises(OSError) as cm_exc:
-        with mkdir_lock(too_long_lock, timeout=0.5):
+        with xflock(too_long_lock, timeout=0.5):
             pass
     assert cm_exc.value.errno == errno.ENAMETOOLONG
     assert list(too_long_sub.iterdir()) == []
@@ -2763,18 +2763,18 @@ def test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder(
 
     monkeypatch.setattr("os.rename", rename_then_eio)
     with pytest.raises(OSError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.5)
+        acquire_xflock(lock_path, timeout=0.5)
     monkeypatch.setattr("os.rename", real_rename)
     assert exc_info.value.errno == errno.EIO
     assert injected is True
     assert not lock_path.exists()
     assert list(tmp_path.iterdir()) == []
 
-    retry = acquire_mkdir_lock(lock_path, timeout=0.0)
+    retry = acquire_xflock(lock_path, timeout=0.0)
     assert retry.release() is True
 
     # 2. Pre-rename EIO against a live different holder -> EIO propagates, other holder untouched.
-    other = acquire_mkdir_lock(lock_path, timeout=0.5)
+    other = acquire_xflock(lock_path, timeout=0.5)
     try:
 
         def eio_before_rename(
@@ -2790,7 +2790,7 @@ def test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder(
 
         monkeypatch.setattr("os.rename", eio_before_rename)
         with pytest.raises(OSError) as pre_exc:
-            acquire_mkdir_lock(lock_path, timeout=0.5)
+            acquire_xflock(lock_path, timeout=0.5)
         monkeypatch.setattr("os.rename", real_rename)
         assert pre_exc.value.errno == errno.EIO
         assert lock_path.is_dir()
@@ -2868,7 +2868,7 @@ def test_pruner_preserves_unrelated_entries_and_accepts_optional_lock_name(
     )
     os.utime(wrong_retire, (old_mtime, old_mtime))
 
-    with mkdir_lock(lock_path, timeout=0.5, reclaim_dead=reclaim_dead):
+    with xflock(lock_path, timeout=0.5, reclaim_dead=reclaim_dead):
         assert lock_path.is_dir()
 
     # Prune with future `now_s` so POSIX `max(mtime, ctime)` ages past retention for retire files.
@@ -2911,7 +2911,7 @@ def test_release_propagates_eio_from_live_path_check_and_recovers_on_retry(
 
     monkeypatch.setattr("os.lstat", eio_on_second_lstat)
     with pytest.raises(OSError) as exc_info:
-        release_mkdir_lock(lock_path, token=tok)
+        release_xflock(lock_path, token=tok)
     monkeypatch.setattr("os.lstat", real_lstat)
     assert exc_info.value.errno == errno.EIO
 
@@ -2920,7 +2920,7 @@ def test_release_propagates_eio_from_live_path_check_and_recovers_on_retry(
     assert json.loads(_owner_file(lock_path, tok).read_text(encoding="utf-8"))["token"] == tok
     assert not _locktmp(lock_path).exists()
 
-    assert release_mkdir_lock(lock_path, token=tok) is True
+    assert release_xflock(lock_path, token=tok) is True
     assert list(tmp_path.iterdir()) == []
 
 
@@ -2983,15 +2983,15 @@ def test_readme_read_modify_write_example_preserves_state_on_read_io_error(
 
 
 def test_format_version_minor_compatibility_and_major_fail_closed(tmp_path: Path) -> None:
-    """Spec v1.0 compatibility: mkdir_lock/v1.1 interoperates; mkdir_lock/v2.0 and missing format fail closed."""
-    # 1. Minor upgrade mkdir_lock/v1.1 with additive top-level & owner fields interoperates.
+    """Spec v1.0 compatibility: xflock/v1.1 interoperates; xflock/v2.0 and missing format fail closed."""
+    # 1. Minor upgrade xflock/v1.1 with additive top-level & owner fields interoperates.
     v11_lock = tmp_path / "v11.lock"
     v11_locktmp = _locktmp(v11_lock)
     v11_locktmp.mkdir()
     v11_tok = ml._new_lock_token()
     v11_owner = {**_dead_owner_identity(), "future_owner_tag": "v1.1-extra"}
     v11_rec: dict[str, object] = {
-        "format": "mkdir_lock/v1.1",
+        "format": "xflock/v1.1",
         "future_note": "ok",
         "lock_name": "v11.lock",
         "token": v11_tok,
@@ -3010,21 +3010,21 @@ def test_format_version_minor_compatibility_and_major_fail_closed(tmp_path: Path
     _write_owner_record(v11_old_stage, dict(v11_rec, token=v11_old_tok))
     os.utime(v11_old_stage, (aged, aged))
 
-    lease11 = acquire_mkdir_lock(v11_lock, timeout=0.5, reclaim_dead=True)
+    lease11 = acquire_xflock(v11_lock, timeout=0.5, reclaim_dead=True)
     try:
         assert not v11_old_stage.exists()
         assert not v11_locktmp.exists()
     finally:
         assert lease11.release() is True
 
-    # 2. Major upgrade mkdir_lock/v2.0 fails closed everywhere and surfaces 'mkdir_lock/v2.0'.
+    # 2. Major upgrade xflock/v2.0 fails closed everywhere and surfaces 'xflock/v2.0'.
     v20_lock = tmp_path / "v20.lock"
     v20_locktmp = _locktmp(v20_lock)
     v20_locktmp.mkdir()
     v20_tok = ml._new_lock_token()
     v20_owner = _dead_owner_identity()
     v20_rec: dict[str, object] = {
-        "format": "mkdir_lock/v2.0",
+        "format": "xflock/v2.0",
         "lock_name": "v20.lock",
         "token": v20_tok,
         "owner": v20_owner,
@@ -3032,11 +3032,11 @@ def test_format_version_minor_compatibility_and_major_fail_closed(tmp_path: Path
     v20_file = _write_owner_record(v20_lock, v20_rec)
     insp20 = ml._inspect_lock_path(v20_lock)
     assert insp20.kind == "unexpected"
-    assert "mkdir_lock/v2.0" in insp20.detail
+    assert "xflock/v2.0" in insp20.detail
     assert ml._parse_format_version(v20_rec["format"]) == (2, 0)
 
-    with pytest.raises(LockTimeoutError, match="mkdir_lock/v2.0"):
-        acquire_mkdir_lock(v20_lock, timeout=0.0, reclaim_dead=True)
+    with pytest.raises(LockTimeoutError, match="xflock/v2.0"):
+        acquire_xflock(v20_lock, timeout=0.0, reclaim_dead=True)
     assert v20_file.is_file()
 
     # Incompatible v2.0 sidecars are never pruned.
@@ -3069,7 +3069,7 @@ def test_format_version_minor_compatibility_and_major_fail_closed(tmp_path: Path
     )
     assert ml._inspect_lock_path(bare_lock).kind == "unexpected"
     with pytest.raises(LockTimeoutError, match="lock format"):
-        acquire_mkdir_lock(bare_lock, timeout=0.0, reclaim_dead=True)
+        acquire_xflock(bare_lock, timeout=0.0, reclaim_dead=True)
 
 
 def test_locktmp_ephemeral_lifecycle_symlink_refusal_and_timestamped_base36_tokens(
@@ -3080,7 +3080,7 @@ def test_locktmp_ephemeral_lifecycle_symlink_refusal_and_timestamped_base36_toke
     locktmp = _locktmp(lock_path)
 
     assert list(tmp_path.iterdir()) == []
-    h1 = acquire_mkdir_lock(lock_path, timeout=0.5)
+    h1 = acquire_xflock(lock_path, timeout=0.5)
     assert h1.token is not None
     assert ml._GENERATED_TOKEN_RE.fullmatch(h1.token) is not None
     assert list(tmp_path.iterdir()) == [lock_path]
@@ -3101,7 +3101,7 @@ def test_locktmp_ephemeral_lifecycle_symlink_refusal_and_timestamped_base36_toke
     sentinel.write_text("keep", encoding="utf-8")
     locktmp.symlink_to(victim, target_is_directory=True)
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(lock_path, timeout=0.5)
+        acquire_xflock(lock_path, timeout=0.5)
     assert locktmp.is_symlink()
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
@@ -3115,7 +3115,7 @@ def test_locktmp_ephemeral_lifecycle_symlink_refusal_and_timestamped_base36_toke
 
     locktmp.write_text("not a dir", encoding="utf-8")
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(lock_path, timeout=0.5)
+        acquire_xflock(lock_path, timeout=0.5)
     assert locktmp.read_text(encoding="utf-8") == "not a dir"
     locktmp.unlink()
 
@@ -3135,7 +3135,7 @@ def test_locktmp_concurrent_rmdir_race_live_stress_and_fault_injection(
             for _ in range(iterations):
                 # Opt out of fsync so 1,000 iterations hammer the .locktmp rmdir race
                 # at full speed rather than measuring NTFS FlushFileBuffers latency.
-                with mkdir_lock(lock_path, timeout=15.0, poll_interval=0.0, fsync=False):
+                with xflock(lock_path, timeout=15.0, poll_interval=0.0, fsync=False):
                     completed[idx] += 1
         except BaseException as exc:
             with err_guard:
@@ -3164,7 +3164,7 @@ def test_locktmp_concurrent_rmdir_race_live_stress_and_fault_injection(
         return lt
 
     monkeypatch.setattr(ml, "_ensure_locktmp_dir", rmdir_after_ensure)
-    det_lease = acquire_mkdir_lock(hammer_lock, timeout=5.0, poll_interval=0.0)
+    det_lease = acquire_xflock(hammer_lock, timeout=5.0, poll_interval=0.0)
     assert rmdir_injected[0] == 3
     rmdir_injected[0] = 0
     assert det_lease.release() is True
@@ -3188,7 +3188,7 @@ def test_locktmp_concurrent_rmdir_race_live_stress_and_fault_injection(
     th.start()
     try:
         for _ in range(150):
-            lease = acquire_mkdir_lock(hammer_lock, timeout=5.0, poll_interval=0.0, fsync=False)
+            lease = acquire_xflock(hammer_lock, timeout=5.0, poll_interval=0.0, fsync=False)
             assert lease.release() is True
     finally:
         stop_hammer.set()
@@ -3232,7 +3232,7 @@ def test_locktmp_concurrent_rmdir_race_live_stress_and_fault_injection(
         ml._try_remove_empty_locktmp(fault_lock)
 
         # Injected EINVAL/ESTALE/ENOENT on retire rename while owner file is still present retries!
-        rel_lease = acquire_mkdir_lock(fault_lock, timeout=5.0)
+        rel_lease = acquire_xflock(fault_lock, timeout=5.0)
         rename_hits = [0]
 
         def flaky_retire_rename(
@@ -3318,7 +3318,7 @@ def test_lost_nfs_rename_reply_with_inspect_estale_or_eio_reconciles_committed_l
     monkeypatch.setattr("os.rename", drop_first_reply)
     monkeypatch.setattr(ml, "_inspect_lock_path", fail_recovery_inspect)
     with pytest.raises(OSError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.5)
+        acquire_xflock(lock_path, timeout=0.5)
     monkeypatch.setattr(ml, "_inspect_lock_path", real_inspect)
     monkeypatch.setattr("os.rename", real_rename)
 
@@ -3329,7 +3329,7 @@ def test_lost_nfs_rename_reply_with_inspect_estale_or_eio_reconciles_committed_l
     assert not lock_path.exists()
     assert list(tmp_path.iterdir()) == []
 
-    retry = acquire_mkdir_lock(lock_path, timeout=0.0)
+    retry = acquire_xflock(lock_path, timeout=0.0)
     assert retry.release() is True
 
 
@@ -3407,7 +3407,7 @@ def test_lost_rename_owner_file_io_errors_reconcile_and_preserve_other_holder(
         monkeypatch.setattr("os.open", hooked_open)
         monkeypatch.setattr("os.read", hooked_read)
         with pytest.raises(OSError) as exc_info:
-            acquire_mkdir_lock(lock_path, timeout=timeout)
+            acquire_xflock(lock_path, timeout=timeout)
         monkeypatch.setattr("os.read", real_read)
         monkeypatch.setattr("os.open", real_open)
         monkeypatch.setattr("os.rename", real_rename)
@@ -3418,11 +3418,11 @@ def test_lost_rename_owner_file_io_errors_reconcile_and_preserve_other_holder(
         assert not lock_path.exists()
         assert list(tmp_path.iterdir()) == []
 
-        retry = acquire_mkdir_lock(lock_path, timeout=0.0)
+        retry = acquire_xflock(lock_path, timeout=0.0)
         assert retry.release() is True
 
         # Different-owner control: live holder owns lock_path while our stage disappears + recovery hits EIO/ESTALE.
-        other = acquire_mkdir_lock(lock_path, timeout=0.5)
+        other = acquire_xflock(lock_path, timeout=0.5)
         try:
             ctrl_dropped = False
             ctrl_injected = False
@@ -3482,7 +3482,7 @@ def test_lost_rename_owner_file_io_errors_reconcile_and_preserve_other_holder(
             monkeypatch.setattr("os.open", ctrl_open)
             monkeypatch.setattr("os.read", ctrl_read)
             with pytest.raises(OSError) as ctrl_exc:
-                acquire_mkdir_lock(lock_path, timeout=timeout)
+                acquire_xflock(lock_path, timeout=timeout)
             monkeypatch.setattr("os.read", real_read)
             monkeypatch.setattr("os.open", real_open)
             monkeypatch.setattr("os.rename", real_rename)
@@ -3533,7 +3533,7 @@ def test_lost_rename_owner_file_io_errors_reconcile_and_preserve_other_holder(
     monkeypatch.setattr("os.rename", win_drop_reply)
     monkeypatch.setattr(ml, "_read_regular_file", win_hook_read)
     with pytest.raises(OSError) as win_exc:
-        acquire_mkdir_lock(win_lock, timeout=timeout)
+        acquire_xflock(win_lock, timeout=timeout)
     monkeypatch.setattr(ml, "_read_regular_file", real_file_read)
     monkeypatch.setattr("os.rename", real_rename)
 
@@ -3542,14 +3542,14 @@ def test_lost_rename_owner_file_io_errors_reconcile_and_preserve_other_holder(
     assert win_injected is True
     assert not win_lock.exists()
 
-    win_retry = acquire_mkdir_lock(win_lock, timeout=0.0)
+    win_retry = acquire_xflock(win_lock, timeout=0.0)
     assert win_retry.release() is True
 
 
-def test_mkdir_lock_context_propagates_release_oserror_and_preserves_body_exception(
+def test_xflock_context_propagates_release_oserror_and_preserves_body_exception(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """mkdir_lock() propagates release OSError on normal exit, preserves body exceptions."""
+    """xflock() propagates release OSError on normal exit, preserves body exceptions."""
     lock_path = tmp_path / "g2.lock"
     real_rename = os.rename
 
@@ -3573,7 +3573,7 @@ def test_mkdir_lock_context_propagates_release_oserror_and_preserves_body_except
         real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
     monkeypatch.setattr("os.rename", fail_retire_eio)
-    with pytest.raises(OSError) as normal_exc, mkdir_lock(lock_path, timeout=0.5):
+    with pytest.raises(OSError) as normal_exc, xflock(lock_path, timeout=0.5):
         assert lock_path.is_dir()
     monkeypatch.setattr("os.rename", real_rename)
 
@@ -3589,7 +3589,7 @@ def test_mkdir_lock_context_propagates_release_oserror_and_preserves_body_except
     geteuid = getattr(os, "geteuid", None)
     if os.name == "posix" and (geteuid is None or geteuid() != 0):
         # 2a. An empty one is removed and recreated within the bounded denial retry.
-        with mkdir_lock(ro_lock, timeout=0.5):
+        with xflock(ro_lock, timeout=0.5):
             ro_locktmp.mkdir(exist_ok=True)
             ro_locktmp.chmod(0o555)
         assert not ro_lock.exists()
@@ -3598,7 +3598,7 @@ def test_mkdir_lock_context_propagates_release_oserror_and_preserves_body_except
         #     holder's lock is still released cleanly rather than stranded.
         pinned = ro_locktmp / "pinned"
         try:
-            with mkdir_lock(ro_lock, timeout=0.5):
+            with xflock(ro_lock, timeout=0.5):
                 ro_locktmp.mkdir(exist_ok=True)
                 pinned.write_text("pinned", encoding="utf-8")
                 ro_locktmp.chmod(0o555)
@@ -3619,9 +3619,9 @@ def test_mkdir_lock_context_propagates_release_oserror_and_preserves_body_except
     captured_token = [""]
     monkeypatch.setattr("os.rename", fail_retire_eio)
     with (
-        caplog.at_level(logging.WARNING, logger="xflock.mkdir_locking"),
+        caplog.at_level(logging.WARNING, logger="xflock.locking"),
         pytest.raises(RuntimeError, match="boom") as body_exc_info,
-        mkdir_lock(lock_path, timeout=0.5) as held_lease,
+        xflock(lock_path, timeout=0.5) as held_lease,
     ):
         captured_token[0] = held_lease.token
         raise RuntimeError("boom")
@@ -3635,15 +3635,15 @@ def test_mkdir_lock_context_propagates_release_oserror_and_preserves_body_except
     )
     notes = getattr(body_exc_info.value, "__notes__", [])
     assert any(
-        str(lock_path) in note and captured_token[0] in note and "release_mkdir_lock(" in note
+        str(lock_path) in note and captured_token[0] in note and "release_xflock(" in note
         for note in notes
     ), notes
     assert lock_path.is_dir()
     assert _operator_release(lock_path) is True
     assert not lock_path.exists()
 
-    # 4. Split acquire_mkdir_lock() / lock.release() allows exact-owner retry after transient release OSError.
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    # 4. Split acquire_xflock() / lock.release() allows exact-owner retry after transient release OSError.
+    lease = acquire_xflock(lock_path, timeout=0.5)
     eio_once[0] = False
     monkeypatch.setattr("os.rename", fail_retire_eio)
     with pytest.raises(OSError) as split_exc:
@@ -3658,8 +3658,8 @@ def test_mkdir_lock_context_propagates_release_oserror_and_preserves_body_except
 @pytest.mark.parametrize(
     "huge_format",
     [
-        "mkdir_lock/v1." + ("0" * 5000),
-        "mkdir_lock/v" + ("9" * 5000) + ".0",
+        "xflock/v1." + ("0" * 5000),
+        "xflock/v" + ("9" * 5000) + ".0",
     ],
 )
 def test_huge_digit_format_version_fails_closed_in_owner_and_retire(
@@ -3684,7 +3684,7 @@ def test_huge_digit_format_version_fails_closed_in_owner_and_retire(
     assert insp.kind == "unexpected"
     assert len(insp.detail) < 200
     with pytest.raises(LockTimeoutError, match="unsupported lock format"):
-        acquire_mkdir_lock(lock_a, timeout=0.0, reclaim_dead=True)
+        acquire_xflock(lock_a, timeout=0.0, reclaim_dead=True)
     assert _owner_file(lock_a, tok_a).is_file()
 
     # 2. Huge format string in retire-*.json -> preserved by pruner, next acquire/release works cleanly.
@@ -3710,12 +3710,12 @@ def test_huge_digit_format_version_fails_closed_in_owner_and_retire(
 
     with (
         pytest.raises(RuntimeError, match="body boom"),
-        mkdir_lock(lock_b, timeout=0.5),
+        xflock(lock_b, timeout=0.5),
     ):
         raise RuntimeError("body boom")
 
     # Subsequent acquire/release succeeds cleanly while preserving the unrecognized receipt intact.
-    next_lease = acquire_mkdir_lock(lock_b, timeout=0.5)
+    next_lease = acquire_xflock(lock_b, timeout=0.5)
     assert next_lease.release() is True
     assert bad_retire.is_file()
 
@@ -3751,14 +3751,14 @@ def test_malformed_retire_nul_and_unrepresentable_lock_name_do_not_crash(
     assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=time.time() + 1000.0) is True
     assert not nul_retire.exists()
     assert not surrogate_retire.exists()
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease = acquire_xflock(lock_path, timeout=0.5)
     assert lease.release() is True
 
 
 def test_nested_owner_schema_structure_and_malformed_owner_fail_closed(tmp_path: Path) -> None:
     """Spec v1.0 schema: owner-<token>.json has 8 nested owner keys; flat/malformed records fail closed."""
     lock_path = tmp_path / "schema.lock"
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease = acquire_xflock(lock_path, timeout=0.5)
     try:
         info = json.loads(_owner_file(lock_path, lease.token).read_text(encoding="utf-8"))
         assert set(info.keys()) == {"format", "lock_name", "token", "owner"}
@@ -3817,7 +3817,7 @@ def test_nested_owner_schema_structure_and_malformed_owner_fail_closed(tmp_path:
         _write_owner_record(bad_lock, payload)
         assert ml._inspect_lock_path(bad_lock).kind == "unexpected"
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(bad_lock, timeout=0.0, reclaim_dead=True)
+            acquire_xflock(bad_lock, timeout=0.0, reclaim_dead=True)
 
         bad_locktmp = _locktmp(bad_lock)
         bad_locktmp.mkdir(exist_ok=True)
@@ -3834,9 +3834,9 @@ def test_nested_owner_schema_structure_and_malformed_owner_fail_closed(tmp_path:
 
 _FORK_CONTEND_SCRIPT = (
     "import sys\n"
-    "from xflock import LockTimeoutError, acquire_mkdir_lock\n"
+    "from xflock import LockTimeoutError, acquire_xflock\n"
     "try:\n"
-    "    acquire_mkdir_lock(sys.argv[1], timeout=0).release()\n"
+    "    acquire_xflock(sys.argv[1], timeout=0).release()\n"
     "    print('acquired')\n"
     "except LockTimeoutError:\n"
     "    print('timeout')\n"
@@ -3845,13 +3845,13 @@ _FORK_CONTEND_SCRIPT = (
 _FORK_UNWIND_SCRIPT = (
     "import os, subprocess, sys\n"
     "from pathlib import Path\n"
-    "from xflock import mkdir_lock\n"
+    "from xflock import xflock\n"
     "lock, mode, contend = Path(sys.argv[1]), sys.argv[2], sys.argv[3]\n"
     "def contender() -> str:\n"
     "    return subprocess.run([sys.executable, '-c', contend, str(lock)],\n"
     "                          capture_output=True, text=True, check=True).stdout.strip()\n"
     "def body() -> str:\n"
-    "    with mkdir_lock(lock) as lease:\n"
+    "    with xflock(lock) as lease:\n"
     "        sys.stdout.flush()\n"
     "        pid = os.fork()\n"
     "        if pid == 0:\n"
@@ -3883,7 +3883,7 @@ _FORK_UNWIND_SCRIPT = (
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="requires os.fork")
 @pytest.mark.parametrize("mode", ["return", "raise", "exit", "release"])
 def test_forked_child_never_releases_parents_lock(tmp_path: Path, mode: str) -> None:
-    """A forked child that unwinds `with mkdir_lock()` or calls `release()` keeps the parent's lock."""
+    """A forked child that unwinds `with xflock()` or calls `release()` keeps the parent's lock."""
     lock_path = tmp_path / "fork.lock"
     proc = subprocess.run(
         [
@@ -3910,7 +3910,7 @@ def test_forked_child_never_releases_parents_lock(tmp_path: Path, mode: str) -> 
 _FORK_DURING_RELEASE_SCRIPT = (
     "import faulthandler, os, sys, threading\n"
     "from pathlib import Path\n"
-    "import xflock.mkdir_locking as ml\n"
+    "import xflock.locking as ml\n"
     "lock = Path(sys.argv[1])\n"
     "in_release, resume = threading.Event(), threading.Event()\n"
     "real_unlink = ml._unlink_retire_receipt\n"
@@ -3920,7 +3920,7 @@ _FORK_DURING_RELEASE_SCRIPT = (
     "        resume.wait(30)\n"
     "    return real_unlink(locktmp, retire_name)\n"
     "ml._unlink_retire_receipt = slow_unlink\n"
-    "held = ml.acquire_mkdir_lock(lock, timeout=5)\n"
+    "held = ml.acquire_xflock(lock, timeout=5)\n"
     "releaser = threading.Thread(target=held.release, name='releaser')\n"
     "releaser.start()\n"
     "assert in_release.wait(10)\n"
@@ -3928,7 +3928,7 @@ _FORK_DURING_RELEASE_SCRIPT = (
     "pid = os.fork()\n"
     "if pid == 0:\n"
     "    faulthandler.dump_traceback_later(20, exit=True)\n"
-    "    child = ml.acquire_mkdir_lock(lock, timeout=10)\n"
+    "    child = ml.acquire_xflock(lock, timeout=10)\n"
     "    os._exit(0 if child.release() else 4)\n"
     "_, status = os.waitpid(pid, 0)\n"
     "resume.set()\n"
@@ -3954,16 +3954,16 @@ def test_child_forked_during_another_threads_release_can_release(tmp_path: Path)
 
 
 def test_split_release_refuses_other_process_and_requires_token(tmp_path: Path) -> None:
-    """`MkdirLock.release()` runs only in the acquiring process; `release_mkdir_lock()` needs a token."""
+    """`XfLock.release()` runs only in the acquiring process; `release_xflock()` needs a token."""
     lock_path = tmp_path / "split.lock"
-    lease = acquire_mkdir_lock(lock_path)
+    lease = acquire_xflock(lock_path)
     try:
-        foreign = MkdirLock(lease.lock_path, lease.token, _owner_pid=os.getpid() + 1)
+        foreign = XfLock(lease.lock_path, lease.token, _owner_pid=os.getpid() + 1)
         with pytest.raises(RuntimeError, match="forked child never owns"):
             foreign.release()
         assert lock_path.is_dir()
 
-        untyped_release = cast(Any, release_mkdir_lock)
+        untyped_release = cast(Any, release_xflock)
         with pytest.raises(TypeError):
             untyped_release(lock_path)
         for bad_token in ("", "abc_DEF-123", "../x", 123):
@@ -3972,8 +3972,8 @@ def test_split_release_refuses_other_process_and_requires_token(tmp_path: Path) 
         # A failed acquire followed by a release can no longer break the holder's lock:
         # the caller has no token for it, and any other token releases nothing.
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(lock_path, timeout=0.0)
-        assert release_mkdir_lock(lock_path, token=ml._new_lock_token()) is False
+            acquire_xflock(lock_path, timeout=0.0)
+        assert release_xflock(lock_path, token=ml._new_lock_token()) is False
         assert lock_path.is_dir()
     finally:
         assert lease.release() is True
@@ -3984,13 +3984,13 @@ def test_lost_lock_raises_on_normal_exit_and_warns_after_body_exception(
 ) -> None:
     """A lock released or reclaimed under a live `with` block is reported, never silently dropped."""
     lock_path = tmp_path / "lost.lock"
-    leases: list[MkdirLock] = []
-    successors: list[MkdirLock] = []
+    leases: list[XfLock] = []
+    successors: list[XfLock] = []
     with pytest.raises(LockLostError) as exc_info:
-        with mkdir_lock(lock_path) as lease:
+        with xflock(lock_path) as lease:
             leases.append(lease)
             assert _operator_release(lock_path) is True
-            successors.append(acquire_mkdir_lock(lock_path, timeout=0.0))
+            successors.append(acquire_xflock(lock_path, timeout=0.0))
     assert exc_info.value.lock_path == lock_path
     assert exc_info.value.token == leases[0].token
     assert "may not have been exclusive" in str(exc_info.value)
@@ -3999,10 +3999,10 @@ def test_lost_lock_raises_on_normal_exit_and_warns_after_body_exception(
     assert successors[0].release() is True
 
     with (
-        caplog.at_level(logging.WARNING, logger="xflock.mkdir_locking"),
+        caplog.at_level(logging.WARNING, logger="xflock.locking"),
         pytest.raises(ValueError, match="body failed"),
     ):
-        with mkdir_lock(lock_path):
+        with xflock(lock_path):
             assert _operator_release(lock_path) is True
             raise ValueError("body failed")
     assert any("no longer held" in rec.getMessage() for rec in caplog.records)
@@ -4020,7 +4020,7 @@ def test_release_reports_vanished_admin_dir_while_lock_still_held(
     real_rename = os.rename
 
     # 1. Transient vanish once -> recreates `.locktmp/` and succeeds.
-    lease1 = acquire_mkdir_lock(lock_path)
+    lease1 = acquire_xflock(lock_path)
     removed_once = [0]
 
     def remove_admin_dir_once(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
@@ -4040,7 +4040,7 @@ def test_release_reports_vanished_admin_dir_while_lock_still_held(
     assert list(tmp_path.iterdir()) == []
 
     # 2. Persistent vanish on every retry -> raises OSError while lock remains held.
-    lease2 = acquire_mkdir_lock(lock_path)
+    lease2 = acquire_xflock(lock_path)
     removed_all = [0]
 
     def remove_admin_dir_always(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
@@ -4092,7 +4092,7 @@ def test_malformed_or_impossible_start_time_never_evicts_live_owner(tmp_path: Pa
         raw = owner_file.read_bytes()
         assert ml._inspect_lock_path(lock_path).kind == "unexpected"
         with pytest.raises(LockTimeoutError, match="invalid owner"):
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         assert owner_file.read_bytes() == raw
         owner_file.unlink()
         lock_path.rmdir()
@@ -4103,13 +4103,13 @@ def test_malformed_or_impossible_start_time_never_evicts_live_owner(tmp_path: Pa
         lock_path, live_record(lock_path.name, create_time=actual_ct + 1000.0, start_ticks=None)
     )
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert lock_path.is_dir()
     assert _operator_release(lock_path) is True
     if isinstance(actual_ticks, int):
         _write_owner_record(lock_path, live_record(lock_path.name, start_ticks=actual_ticks + 1000))
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         assert _operator_release(lock_path) is True
 
     # Control: a valid earlier start on the same live PID is a recycled PID and is reclaimed.
@@ -4119,7 +4119,7 @@ def test_malformed_or_impossible_start_time_never_evicts_live_owner(tmp_path: Pa
             lock_path.name, create_time=actual_ct - 30.0, start_ticks=actual_ticks - 1
         )
     _write_owner_record(lock_path, recycled)
-    lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+    lease = acquire_xflock(lock_path, timeout=0.0)
     assert lease.release() is True
 
 
@@ -4146,7 +4146,7 @@ def test_record_lock_name_is_informational_and_never_rejects_on_read(
 ) -> None:
     """
     Review Q11: `lock_name` is informational/optional on read — missing or arbitrary values
-    in `owner-<token>.json` never reject a valid record as `"invalid"`, while `acquire_mkdir_lock`
+    in `owner-<token>.json` never reject a valid record as `"invalid"`, while `acquire_xflock`
     still validates the caller's `lock_path` basename.
     """
     lock_path = tmp_path / "named.lock"
@@ -4157,7 +4157,7 @@ def test_record_lock_name_is_informational_and_never_rejects_on_read(
         payload["lock_name"] = lock_name
     _write_owner_record(lock_path, payload)
     assert ml._inspect_lock_path(lock_path).kind == "valid"
-    lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+    lease = acquire_xflock(lock_path, timeout=0.0)
     assert lease.release() is True
     assert list(tmp_path.iterdir()) == []
 
@@ -4174,7 +4174,7 @@ def test_non_generated_token_is_unexpected_and_fails_closed(
         filename="owner-abc_DEF-123.json",
     )
     with pytest.raises(LockTimeoutError, match="unexpected entry"):
-        acquire_mkdir_lock(lock_a, timeout=0.0)
+        acquire_xflock(lock_a, timeout=0.0)
     assert lock_a.is_dir()
     assert not _locktmp(lock_a).exists()
 
@@ -4182,7 +4182,7 @@ def test_non_generated_token_is_unexpected_and_fails_closed(
     lock_b = tmp_path / "grammar_body.lock"
     _write_owner_record(lock_b, _dead_owner_record("abc_DEF-123", lock_name=lock_b.name))
     with pytest.raises(LockTimeoutError, match="invalid token"):
-        acquire_mkdir_lock(lock_b, timeout=0.0)
+        acquire_xflock(lock_b, timeout=0.0)
     assert lock_b.is_dir()
     assert not _locktmp(lock_b).exists()
 
@@ -4195,7 +4195,7 @@ def test_timeout_message_neutralizes_hostile_owner_host(tmp_path: Path) -> None:
             lock_path, _dead_owner_record(lock_name=lock_path.name, owner_overrides={"host": host})
         )
         with pytest.raises(LockTimeoutError) as exc_info:
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         msg = str(exc_info.value)
         msg.encode("utf-8")
         assert msg.isprintable()
@@ -4211,16 +4211,16 @@ def test_timeout_message_neutralizes_hostile_owner_host(tmp_path: Path) -> None:
         _dead_owner_record(lock_name=lock_path.name, owner_overrides={"host": long_host}),
     )
     with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.0, reclaim_dead=False)
+        acquire_xflock(lock_path, timeout=0.0, reclaim_dead=False)
     assert f"host={long_host!r}" in str(exc_info.value)
     assert _operator_release(lock_path) is True
-    for fmt in ("mkdir_lock/v1.0\n\x1b[2J", "x\ud800" * 100, "\u202e" + "y" * 10_000):
+    for fmt in ("xflock/v1.0\n\x1b[2J", "x\ud800" * 100, "\u202e" + "y" * 10_000):
         lock_path = tmp_path / "format.lock"
         payload = _dead_owner_record(lock_name=lock_path.name)
         payload["format"] = fmt
         _write_owner_record(lock_path, payload)
         with pytest.raises(LockTimeoutError, match="unsupported lock format") as exc_info:
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         msg = str(exc_info.value)
         msg.encode("utf-8")
         assert msg.isprintable() and len(msg) < 1_000
@@ -4261,11 +4261,11 @@ def test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition(tmp_path: Pa
         names.append("back\\slash.lock")
     for name in names:
         with pytest.raises(ValueError, match="invalid lock path name") as exc_info:
-            acquire_mkdir_lock(tmp_path / name, timeout=0.0)
+            acquire_xflock(tmp_path / name, timeout=0.0)
         assert "at most 255 characters" in str(exc_info.value)
         assert "printable" not in str(exc_info.value)
         with pytest.raises(ValueError, match="invalid lock path name"):
-            release_mkdir_lock(tmp_path / name, token=ml._new_lock_token())
+            release_xflock(tmp_path / name, token=ml._new_lock_token())
         assert not ml._is_valid_lock_name(name)
     assert list(tmp_path.iterdir()) == []
     # The fixed fold table matches what full Unicode case folding does to the suffix.
@@ -4279,7 +4279,7 @@ def test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition(tmp_path: Pa
         assert ch.translate(ml._LOCKTMP_CASE_FOLD) == ch.casefold()
     # Ordinary dotted names and non-reserved names like CON1/COM0/LPT0 remain valid.
     for valid_name in (".hidden.lock", "CON1.lock", "COM0.lock", "LPT0.lock"):
-        with mkdir_lock(tmp_path / valid_name):
+        with xflock(tmp_path / valid_name):
             pass
     assert list(tmp_path.iterdir()) == []
 
@@ -4300,7 +4300,7 @@ def test_posix_permission_errors_name_the_cross_user_precondition(
 
     monkeypatch.setattr("os.mkdir", deny_stage_mkdir)
     with pytest.raises(PermissionError, match="same user") as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert exc_info.value.errno == errno.EACCES
     monkeypatch.setattr("os.mkdir", real_mkdir)
 
@@ -4311,11 +4311,11 @@ def test_posix_permission_errors_name_the_cross_user_precondition(
 
     # Denied while this user's lock is held (SMB reporting contention as EACCES): treated
     # as contention, with the denial named in the timeout message.
-    holder = acquire_mkdir_lock(lock_path)
+    holder = acquire_xflock(lock_path)
     monkeypatch.setattr("os.rename", deny_commit)
     try:
         with pytest.raises(LockTimeoutError, match="treated as contention") as timeout_info:
-            acquire_mkdir_lock(lock_path, timeout=0.05, poll_interval=0.01)
+            acquire_xflock(lock_path, timeout=0.05, poll_interval=0.01)
         assert timeout_info.value.holder_token == holder.token
     finally:
         monkeypatch.setattr("os.rename", real_rename)
@@ -4324,7 +4324,7 @@ def test_posix_permission_errors_name_the_cross_user_precondition(
     # Denied while the lock path is absent: a real permission problem, raised promptly.
     monkeypatch.setattr("os.rename", deny_commit)
     with pytest.raises(PermissionError, match="cannot publish lock"):
-        acquire_mkdir_lock(lock_path, timeout=5.0)
+        acquire_xflock(lock_path, timeout=5.0)
     monkeypatch.setattr("os.rename", real_rename)
     assert list(tmp_path.iterdir()) == []
 
@@ -4342,11 +4342,11 @@ def test_contention_polling_is_jittered(tmp_path: Path, monkeypatch: pytest.Monk
         if len(sleeps) >= 12:
             raise _StopPolling
 
-    holder = acquire_mkdir_lock(lock_path)
+    holder = acquire_xflock(lock_path)
     try:
         monkeypatch.setattr(ml.time, "sleep", record_sleep)
         with pytest.raises(_StopPolling):
-            acquire_mkdir_lock(lock_path, timeout=60.0, poll_interval=0.1)
+            acquire_xflock(lock_path, timeout=60.0, poll_interval=0.1)
     finally:
         monkeypatch.undo()
         assert holder.release() is True
@@ -4404,7 +4404,7 @@ def test_ambiguous_commit_recovery_matrix(
 ) -> None:
     """Every ambiguous commit ends in a lease, a clean failure, or a fail-closed record we own."""
     lock_path = tmp_path / "commit.lock"
-    holder = acquire_mkdir_lock(lock_path) if contended else None
+    holder = acquire_xflock(lock_path) if contended else None
     real_rename = os.rename
     real_open = os.open
     renamed: list[bool] = []
@@ -4453,10 +4453,10 @@ def test_ambiguous_commit_recovery_matrix(
         armed[0] = True
     monkeypatch.setattr("os.rename", faulty_rename)
     monkeypatch.setattr("os.open", faulty_open)
-    lease: MkdirLock | None = None
+    lease: XfLock | None = None
     raised: BaseException | None = None
     try:
-        lease = acquire_mkdir_lock(lock_path, timeout=0.5, poll_interval=0.01)
+        lease = acquire_xflock(lock_path, timeout=0.5, poll_interval=0.01)
     except (OSError, LockTimeoutError, KeyboardInterrupt) as exc:
         raised = exc
     finally:
@@ -4480,7 +4480,7 @@ def test_ambiguous_commit_recovery_matrix(
         if state == "ours":
             rec = json.loads(_only_owner_file(lock_path).read_text(encoding="utf-8"))
             assert rec["owner"]["pid"] == os.getpid()
-            assert release_mkdir_lock(lock_path, token=rec["token"]) is True
+            assert release_xflock(lock_path, token=rec["token"]) is True
     assert list(tmp_path.iterdir()) == []
 
 
@@ -4514,13 +4514,13 @@ def test_lock_timeout_in_a_process_pool_worker_does_not_break_the_pool(tmp_path:
     script = tmp_path / "pool_script.py"
     script.write_text(
         "import concurrent.futures, sys\n"
-        "from xflock import LockTimeoutError, acquire_mkdir_lock\n"
+        "from xflock import LockTimeoutError, acquire_xflock\n"
         "def contend(path):\n"
-        "    return acquire_mkdir_lock(path, timeout=0.0)\n"
+        "    return acquire_xflock(path, timeout=0.0)\n"
         "def three():\n"
         "    return 3\n"
         "if __name__ == '__main__':\n"
-        "    lease = acquire_mkdir_lock(sys.argv[1])\n"
+        "    lease = acquire_xflock(sys.argv[1])\n"
         "    with concurrent.futures.ProcessPoolExecutor(max_workers=1) as pool:\n"
         "        try:\n"
         "            pool.submit(contend, sys.argv[1]).result(timeout=60)\n"
@@ -4567,7 +4567,7 @@ def test_foreign_procfs_makes_local_liveness_unknown(
     owner = ml._build_owner_identity()
     assert (owner["pidns"], owner["create_time"], owner["start_ticks"]) == (None, None, None)
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     monkeypatch.undo()
     assert _operator_release(lock_path) is True
 
@@ -4601,9 +4601,9 @@ def test_release_reentered_from_a_signal_handler_does_not_deadlock(tmp_path: Pat
     """A signal handler that releases while its thread is inside `release()` proceeds."""
     script = (
         "import os, signal, sys\n"
-        "import xflock.mkdir_locking as ml\n"
-        "from xflock import acquire_mkdir_lock\n"
-        "lease = acquire_mkdir_lock(sys.argv[1])\n"
+        "import xflock.locking as ml\n"
+        "from xflock import acquire_xflock\n"
+        "lease = acquire_xflock(sys.argv[1])\n"
         "results = []\n"
         "signal.signal(signal.SIGUSR1, lambda *_: results.append(('handler', lease.release())))\n"
         "real_touch = ml._touch_owner_file_best_effort\n"
@@ -4652,7 +4652,7 @@ def test_stage_lost_while_being_built_is_staged_again(
         return real_open(path, flags, mode, dir_fd=dir_fd)
 
     monkeypatch.setattr("os.open", pruning_open)
-    lease = acquire_mkdir_lock(lock_path, timeout=5.0)
+    lease = acquire_xflock(lock_path, timeout=5.0)
     assert len(pruned) == 1 and pruned[0] != f"stage-{lease.token}"
     assert lease.release() is True
 
@@ -4660,7 +4660,7 @@ def test_stage_lost_while_being_built_is_staged_again(
     # the caller gets `LockTimeoutError`, not a raw `FileNotFoundError`.
     pruned.clear()
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     monkeypatch.setattr("os.open", real_open)
     assert list(tmp_path.iterdir()) == []
 
@@ -4673,7 +4673,7 @@ def test_stage_lost_while_being_built_is_staged_again(
             raise FileExistsError(errno.EEXIST, "File exists", str(path))
 
     monkeypatch.setattr("os.mkdir", retransmitting_mkdir)
-    lease = acquire_mkdir_lock(lock_path, timeout=5.0)
+    lease = acquire_xflock(lock_path, timeout=5.0)
     monkeypatch.setattr("os.mkdir", real_mkdir)
     assert len(retransmitted) == 1 and retransmitted[0] != f"stage-{lease.token}"
     assert lease.release() is True
@@ -4730,7 +4730,7 @@ def test_flush_error_is_never_taken_for_a_vanished_stage(
         monkeypatch.setattr("os.close", failing_close)
     start = time.monotonic()
     with pytest.raises(error_class, match="simulated flush failure"):
-        acquire_mkdir_lock(lock_path, timeout=5.0, poll_interval=0.01, fsync=True)
+        acquire_xflock(lock_path, timeout=5.0, poll_interval=0.01, fsync=True)
     elapsed = time.monotonic() - start
     monkeypatch.undo()
     assert attempts == [failing_step]
@@ -4811,13 +4811,13 @@ def test_release_whose_rename_reply_is_lost_reports_the_release(
             lost.append(Path(dst).name)
             raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(src))
 
-    with mkdir_lock(lock_path):
+    with xflock(lock_path):
         monkeypatch.setattr("os.rename", lost_reply_rename)
     assert len(lost) == 1 and lost[0].startswith("retire-")
     assert list(tmp_path.iterdir()) == []
 
     lost.clear()
-    lease = acquire_mkdir_lock(lock_path)
+    lease = acquire_xflock(lock_path)
     assert lease.release() is True
     assert len(lost) == 1 and lost[0].startswith("retire-")
     assert list(tmp_path.iterdir()) == []
@@ -4830,7 +4830,7 @@ def test_unusual_node_name_is_recorded_as_unknown_host(
     """An empty or text-invalid OS node name is recorded as `"(none)"` and never matches local scope."""
     monkeypatch.setattr(platform, "node", lambda: node)
     lock_path = tmp_path / "node.lock"
-    lease = acquire_mkdir_lock(lock_path, timeout=1.0)
+    lease = acquire_xflock(lock_path, timeout=1.0)
     info = json.loads(_owner_file(lock_path, lease.token).read_text(encoding="utf-8"))
     assert info["owner"]["host"] == "(none)"
     assert ml._probe_owner_liveness(info["owner"]) is None
@@ -4843,7 +4843,7 @@ def test_every_record_the_writer_produces_passes_its_reader(tmp_path: Path) -> N
     owner = ml._build_owner_identity()
     assert ml._validate_owner(owner) is not None
     lock_path = tmp_path / "roundtrip.lock"
-    lease = acquire_mkdir_lock(lock_path)
+    lease = acquire_xflock(lock_path)
     assert ml._parse_owner_record(_owner_file(lock_path, lease.token).read_bytes()) is not None
     assert lease.release() is True
     assert list(tmp_path.iterdir()) == []
@@ -4854,7 +4854,7 @@ def test_waiter_sleeps_after_repeated_absent_inspection(
 ) -> None:
     """A cached negative lookup of a held lock (NFSv4) does not turn polling into a spin."""
     lock_path = tmp_path / "negative_lookup.lock"
-    holder = acquire_mkdir_lock(lock_path)
+    holder = acquire_xflock(lock_path)
     attempts = 0
     real_rename = os.rename
 
@@ -4870,7 +4870,7 @@ def test_waiter_sleeps_after_repeated_absent_inspection(
     monkeypatch.setattr("os.rename", counting_rename)
     monkeypatch.setattr(ml, "_inspect_lock_path", always_absent)
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=0.3, poll_interval=0.05)
+        acquire_xflock(lock_path, timeout=0.3, poll_interval=0.05)
     monkeypatch.undo()
     assert 2 <= attempts <= 40, attempts
     assert holder.release() is True
@@ -4902,7 +4902,7 @@ def test_release_retries_transient_denials(
             raise OSError(err, os.strerror(err), str(path))
         real_mkdir(path, mode, dir_fd=dir_fd)
 
-    lease = acquire_mkdir_lock(lock_path)
+    lease = acquire_xflock(lock_path)
     monkeypatch.setattr("os.rename", flaky_rename)
     monkeypatch.setattr("os.mkdir", flaky_mkdir)
     assert lease.release() is True
@@ -4924,7 +4924,7 @@ def test_persistent_release_denial_raises_after_bounded_retry(
             raise PermissionError(errno.EACCES, "Permission denied", str(src))
         real_rename(src, dst, *args, **kwargs)
 
-    lease = acquire_mkdir_lock(lock_path)
+    lease = acquire_xflock(lock_path)
     monkeypatch.setattr(ml, "_WIN_RETRY_S", 0.05)
     monkeypatch.setattr("os.rename", deny_release)
     with pytest.raises(PermissionError, match="same user"):
@@ -4960,11 +4960,11 @@ def test_reclaim_denial_names_cross_user_only_for_another_users_lock(
     assert ml._reclaim_dead_lock(lock_path, insp, own_uid=insp.uid + 1) == "denied"
     with caplog.at_level(logging.WARNING, logger=ml.log.name):
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(lock_path, timeout=0.05, poll_interval=0.01)
+            acquire_xflock(lock_path, timeout=0.05, poll_interval=0.01)
     assert denials >= 3
     assert "Cannot reclaim" not in caplog.text
     monkeypatch.undo()
-    lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+    lease = acquire_xflock(lock_path, timeout=0.0)
     assert lease.release() is True
     # Unified protocol deletes the receipt immediately — zero leftover `.locktmp/`!
     assert list(tmp_path.iterdir()) == []
@@ -4976,7 +4976,7 @@ def test_contender_fails_fast_on_another_users_lock(
 ) -> None:
     """A refused commit onto another user's lock raises at once and leaves no `.locktmp/`."""
     lock_path = tmp_path / "other_user.lock"
-    holder = acquire_mkdir_lock(lock_path)
+    holder = acquire_xflock(lock_path)
     real_inspect = ml._inspect_lock_path
     real_rename = os.rename
 
@@ -4995,7 +4995,7 @@ def test_contender_fails_fast_on_another_users_lock(
     monkeypatch.setattr("os.rename", deny_commit)
     start = time.monotonic()
     with pytest.raises(PermissionError, match="belongs to uid") as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=30.0)
+        acquire_xflock(lock_path, timeout=30.0)
     assert time.monotonic() - start < 5.0
     assert "same user" in str(exc_info.value)
     monkeypatch.undo()
@@ -5052,7 +5052,7 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
     if not ml._is_verified_local_filesystem(lock_path):
         # e.g., test suite running inside a container overlayfs root.
         monkeypatch.setattr(ml, "_is_verified_local_filesystem", _always_local_fs)
-    lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+    lease = acquire_xflock(lock_path, timeout=0.0)
     assert lease.release() is True
 
     # Not provable: another machine id (a second machine with this host name), another
@@ -5069,7 +5069,7 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
             ),
         )
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         assert _operator_release(lock_path) is True
 
     # Without a machine id on either side, a host name alone never qualifies.
@@ -5087,7 +5087,7 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
             ),
         )
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         assert _operator_release(lock_path) is True
 
     # A generic host name is shared by unrelated machines, so it never qualifies.
@@ -5101,7 +5101,7 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
         ),
     )
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert _operator_release(lock_path) is True
     assert list(tmp_path.iterdir()) == []
 
@@ -5431,9 +5431,9 @@ def test_container_still_reclaims_a_dead_owner_of_its_own_boot(
 _NS_HOLDER_SCRIPT = (
     "import os, sys, time\n"
     "from pathlib import Path\n"
-    "from xflock import acquire_mkdir_lock\n"
+    "from xflock import acquire_xflock\n"
     "lock, ready, go = (Path(arg) for arg in sys.argv[1:4])\n"
-    "lease = acquire_mkdir_lock(lock, timeout=5.0)\n"
+    "lease = acquire_xflock(lock, timeout=5.0)\n"
     "partial = ready.with_name(ready.name + '.partial')\n"
     "partial.write_text(lease.token, encoding='utf-8')\n"
     "os.replace(partial, ready)\n"
@@ -5459,13 +5459,13 @@ _NS_CONTENDER_SCRIPT = (
     "            print(repr(exc), file=sys.stderr)\n"
     "            sys.exit(77)\n"
     "import time\n"
-    "import xflock.mkdir_locking as ml\n"
+    "import xflock.locking as ml\n"
     "if trust_bind_boot:\n"
     "    ml._linux_boot_id_is_authentic = lambda _path: True\n"
     "    ml._get_current_boot_time_utc = lambda: time.time() + 120.0\n"
-    "from xflock import LockTimeoutError, acquire_mkdir_lock\n"
+    "from xflock import LockTimeoutError, acquire_xflock\n"
     "try:\n"
-    "    acquire_mkdir_lock(lock, timeout=1.0, poll_interval=0.02).release()\n"
+    "    acquire_xflock(lock, timeout=1.0, poll_interval=0.02).release()\n"
     "    result = 'acquired'\n"
     "except LockTimeoutError:\n"
     "    result = 'timeout'\n"
@@ -5488,8 +5488,8 @@ _NS_DRIVER_SCRIPT = (
     "                   capture_output=True)\n"
     "except (OSError, subprocess.CalledProcessError) as exc:\n"
     "    setup_failed(repr(exc))\n"
-    "import xflock.mkdir_locking as ml\n"
-    "from xflock import release_mkdir_lock\n"
+    "import xflock.locking as ml\n"
+    "from xflock import release_xflock\n"
     "out = {'pidns': ml._local_pidns(), 'boot_id': ml._local_boot_id()}\n"
     "for name in sys.argv[4:]:\n"
     "    lock, ready, go = (work / f'{name}{ext}' for ext in ('.lock', '.ready', '.go'))\n"
@@ -5517,19 +5517,19 @@ _NS_DRIVER_SCRIPT = (
     "        go.write_text('', encoding='utf-8')\n"
     "        entry['holder'] = holder.communicate(timeout=60.0)[0].strip()\n"
     "    else:\n"
-    "        entry['operator_release'] = release_mkdir_lock(lock, token=token)\n"
+    "        entry['operator_release'] = release_xflock(lock, token=token)\n"
     "    out[name] = entry\n"
     "print(json.dumps(out), flush=True)\n"
 )
 
 
-_REQUIRE_NAMESPACES_ENV = "STRIF_REQUIRE_NAMESPACE_TESTS"
+_REQUIRE_NAMESPACES_ENV = "XFLOCK_REQUIRE_NAMESPACE_TESTS"
 
 
 def _skip_namespace_test(reason: str) -> NoReturn:
     """
     Skip a real-namespace test, or fail it where the environment asks for these tests to
-    run (CI sets `STRIF_REQUIRE_NAMESPACE_TESTS=1` on its Linux jobs, review N3).
+    run (CI sets `XFLOCK_REQUIRE_NAMESPACE_TESTS=1` on its Linux jobs, review N3).
     """
     if os.environ.get(_REQUIRE_NAMESPACES_ENV):
         pytest.fail(f"{_REQUIRE_NAMESPACES_ENV} is set, but {reason}")
@@ -5635,7 +5635,7 @@ def test_waiter_fails_fast_when_it_would_shut_out_another_users_holder(
 ) -> None:
     """Waiting on another user's lock is refused unless that user can write into `.locktmp/`."""
     lock_path = tmp_path / "shut_out.lock"
-    holder = acquire_mkdir_lock(lock_path)
+    holder = acquire_xflock(lock_path)
     real_inspect = ml._inspect_lock_path
 
     def other_users_lock(path: Path, **kwargs: Any) -> _LockInspection:
@@ -5658,13 +5658,13 @@ def test_waiter_fails_fast_when_it_would_shut_out_another_users_holder(
         # A private (0755) .locktmp/ would stop the holder from publishing its guard.
         start = time.monotonic()
         with pytest.raises(PermissionError, match="who could not release it"):
-            acquire_mkdir_lock(lock_path, timeout=30.0)
+            acquire_xflock(lock_path, timeout=30.0)
         assert time.monotonic() - start < 5.0
         assert not _locktmp(lock_path).exists()
         # Shared-group setup: .locktmp/ is group-writable with the lock's group, so wait.
         os.umask(0o002)
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(lock_path, timeout=0.1, poll_interval=0.01)
+            acquire_xflock(lock_path, timeout=0.1, poll_interval=0.01)
     finally:
         os.umask(old_umask)
     monkeypatch.undo()
@@ -5677,7 +5677,7 @@ def test_same_named_machine_never_takes_a_live_lock(
 ) -> None:
     """A second machine with this host name (another boot and machine id) waits."""
     lock_path = tmp_path / "twin.lock"
-    holder = acquire_mkdir_lock(lock_path)
+    holder = acquire_xflock(lock_path)
 
     def other_boot() -> str:
         return "11111111-2222-3333-4444-555555555555"
@@ -5688,7 +5688,7 @@ def test_same_named_machine_never_takes_a_live_lock(
     monkeypatch.setattr(ml, "_local_boot_id", other_boot)
     monkeypatch.setattr(ml, "_local_machine_id", other_machine)
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=0.2)
+        acquire_xflock(lock_path, timeout=0.2)
     monkeypatch.undo()
     assert holder.release() is True
     assert list(tmp_path.iterdir()) == []
@@ -5754,7 +5754,7 @@ def test_windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate(
             _tok("win-other-boot"), lock_name=lock_path.name, owner_overrides={"boot_id": "boot:1"}
         ),
     )
-    lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+    lease = acquire_xflock(lock_path, timeout=0.0)
     assert lease.release() is True
     # A live PID with no recorded creation time is never reclaimed.
     _write_owner_record(
@@ -5766,13 +5766,13 @@ def test_windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate(
         ),
     )
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert _operator_release(lock_path) is True
 
 
 def _independent_platform_machine_id() -> bytes | None:
     """
-    The platform identifier read the way an administrator would, without `mkdir_locking`, to
+    The platform identifier read the way an administrator would, without `locking`, to
     pin the exact form a second implementation must reproduce.
     """
     if sys.platform == "darwin":
@@ -5819,10 +5819,10 @@ def test_machine_id_is_a_keyed_hash_of_the_platform_id(
     """`owner.machine_id` is the pinned HMAC derivation, never the raw machine id."""
     # The derivation the reference specifies, pinned for other implementations.
     assert ml._hash_machine_id(b"0123456789abcdef0123456789abcdef") == (
-        "5a9a182042c56695cf713a69f79b8cd2"
+        "37c7ebc6409b69a8a2a7a1d716905d57"
     )
     assert ml._hash_machine_id(b"B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B") == (
-        "fd8f00f2013789e0b3f44fe997729a41"
+        "187a414fec730e88463cc477533e4a54"
     )
 
     # Linux: an uninitialized /etc/machine-id falls back to the D-Bus copy; none is null.
@@ -5852,7 +5852,7 @@ def test_machine_id_is_a_keyed_hash_of_the_platform_id(
         assert ml._local_machine_id() is None
         return
     lock_path = tmp_path / "mid.lock"
-    with mkdir_lock(lock_path) as lease:
+    with xflock(lock_path) as lease:
         text = _owner_file(lock_path, lease.token).read_text(encoding="utf-8")
     assert raw.decode("utf-8").lower() not in text.lower()
     assert json.loads(text)["owner"]["machine_id"] == ml._hash_machine_id(raw)
@@ -5905,7 +5905,7 @@ def test_record_is_durable_before_the_commit_rename(
     monkeypatch.setattr(ml, "_fsync_if_supported", spy_flush)
     monkeypatch.setattr(os, "rename", spy_rename)
     # Default fsync=True flushes owner file (and stage dir on POSIX) strictly before commit.
-    with mkdir_lock(lock_path):
+    with xflock(lock_path):
         pass
     expected = (
         ["flush-file", "commit"]
@@ -5916,7 +5916,7 @@ def test_record_is_durable_before_the_commit_rename(
 
     # Explicit opt-out fsync=False performs zero fsync calls before commit.
     events.clear()
-    with mkdir_lock(lock_path, fsync=False):
+    with xflock(lock_path, fsync=False):
         pass
     assert events == ["commit"]
 
@@ -5930,11 +5930,11 @@ def test_record_is_durable_before_the_commit_rename(
     monkeypatch.setattr(ml, "_fsync_if_supported", real_flush)
     if sys.platform != "win32":
         monkeypatch.setattr(os, "fsync", unsupported_fsync)
-        with mkdir_lock(lock_path, fsync=True):
+        with xflock(lock_path, fsync=True):
             pass
     monkeypatch.setattr(ml, "_fsync_if_supported", failing_flush)
     with pytest.raises(OSError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.0, fsync=True)
+        acquire_xflock(lock_path, timeout=0.0, fsync=True)
     assert exc_info.value.errno == errno.EIO
     assert list(tmp_path.iterdir()) == []
 
@@ -6042,16 +6042,16 @@ def test_failed_acquisition_that_may_hold_the_lock_says_so(
     monkeypatch.setattr(ml, "_retire_lock", failing_release)
     monkeypatch.setattr(ml, "_RECONCILE_POLL_S", 0.0)
     with (
-        caplog.at_level(logging.WARNING, logger="xflock.mkdir_locking"),
+        caplog.at_level(logging.WARNING, logger="xflock.locking"),
         pytest.raises(OSError) as exc_info,
     ):
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     token = json.loads(_only_owner_file(lock_path).read_text(encoding="utf-8"))["token"]
     notes = getattr(exc_info.value, "__notes__", [])
-    assert any(token in note and "release_mkdir_lock(" in note for note in notes)
+    assert any(token in note and "release_xflock(" in note for note in notes)
     assert any(token in rec.getMessage() for rec in caplog.records)
     monkeypatch.undo()
-    assert release_mkdir_lock(lock_path, token=token) is True
+    assert release_xflock(lock_path, token=token) is True
     assert list(tmp_path.iterdir()) == []
 
 
@@ -6070,7 +6070,7 @@ def test_regular_file_at_lock_path_fails_without_release_attempts(
 
     monkeypatch.setattr(ml, "_retire_lock", counting_release)
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert calls == []
     assert lock_path.read_text(encoding="utf-8") == "not a lock"
     assert sorted(p.name for p in tmp_path.iterdir()) == [lock_path.name]
@@ -6079,9 +6079,9 @@ def test_regular_file_at_lock_path_fails_without_release_attempts(
 def test_early_release_inside_the_with_block_ends_it_cleanly(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """`release()` inside `with mkdir_lock()` ends the critical section; the exit skips it."""
+    """`release()` inside `with xflock()` ends the critical section; the exit skips it."""
     lock_path = tmp_path / "early.lock"
-    with mkdir_lock(lock_path) as lease:
+    with xflock(lock_path) as lease:
         assert lease.released is False
         assert lease.release() is True
         assert lease.released is True
@@ -6090,9 +6090,9 @@ def test_early_release_inside_the_with_block_ends_it_cleanly(
     assert list(tmp_path.iterdir()) == []
 
     with (
-        caplog.at_level(logging.WARNING, logger="xflock.mkdir_locking"),
+        caplog.at_level(logging.WARNING, logger="xflock.locking"),
         pytest.raises(ValueError, match="body"),
-        mkdir_lock(lock_path) as lease,
+        xflock(lock_path) as lease,
     ):
         assert lease.release() is True
         raise ValueError("body")
@@ -6127,11 +6127,11 @@ def test_root_holder_is_never_shut_out_of_a_waiters_locktmp(
 
 def test_public_function_signatures_and_trimmed_exports() -> None:
     """
-    Public signatures reflect the v1.0 protocol: token-bound `release_mkdir_lock(lock_path, token)`,
-    default `fsync=True` on `acquire_mkdir_lock`/`mkdir_lock`, no `instance_id`, and protocol
-    constants live on `xflock.mkdir_locking` rather than top-level `xflock`.
+    Public signatures reflect the v1.0 protocol: token-bound `release_xflock(lock_path, token)`,
+    default `fsync=True` on `acquire_xflock`/`xflock`, no `instance_id`, and protocol
+    constants live on `xflock.locking` rather than top-level `xflock`.
     """
-    assert list(inspect.signature(release_mkdir_lock).parameters) == [
+    assert list(inspect.signature(release_xflock).parameters) == [
         "lock_path",
         "token",
     ]
@@ -6143,10 +6143,10 @@ def test_public_function_signatures_and_trimmed_exports() -> None:
         "make_parents",
         "fsync",
     ]
-    assert list(inspect.signature(acquire_mkdir_lock).parameters) == expected_acquire_params
-    assert list(inspect.signature(mkdir_lock).parameters) == expected_acquire_params
-    assert inspect.signature(acquire_mkdir_lock).parameters["fsync"].default is True
-    assert inspect.signature(mkdir_lock).parameters["fsync"].default is True
+    assert list(inspect.signature(acquire_xflock).parameters) == expected_acquire_params
+    assert list(inspect.signature(xflock).parameters) == expected_acquire_params
+    assert inspect.signature(acquire_xflock).parameters["fsync"].default is True
+    assert inspect.signature(xflock).parameters["fsync"].default is True
     for absent in (
         "LOCK_QUARANTINE_RETENTION_S",
         "LOCK_INFO_FILE_NAME",
@@ -6156,21 +6156,21 @@ def test_public_function_signatures_and_trimmed_exports() -> None:
         "DEFAULT_LOCK_TIMEOUT_S",
         "DEFAULT_LOCK_POLL_INTERVAL_S",
     ):
-        assert not hasattr(xflock, absent)
+        assert not hasattr(xflock_pkg, absent)
     assert not hasattr(ml, "LOCK_INFO_FILE_NAME")
     assert not hasattr(ml, "LOCK_INSTANCE_ID_ENV")
     assert ml.LOCK_OWNER_FILE_PREFIX == "owner-"
-    assert ml.LOCK_FORMAT_VERSION == "mkdir_lock/v1.0"
+    assert ml.LOCK_FORMAT_VERSION == "xflock/v1.0"
 
 
 #
-# ---- Astra regression probes & mkdir_lock/v1.0 adversarial guards ----
+# ---- Astra regression probes & xflock/v1.0 adversarial guards ----
 
 
 _ASTRA_FORK_COLLISION_SCRIPT = """
 import json, os, sys
 from pathlib import Path
-import xflock.mkdir_locking as ml
+import xflock.locking as ml
 
 root = Path(sys.argv[1])
 results = []
@@ -6179,9 +6179,9 @@ for mode in ("direct", "context_normal", "context_exception"):
         path = root / f"{mode}_{int(collide)}.lock"
         cm = None
         if mode == "direct":
-            lease = ml.acquire_mkdir_lock(path, timeout=0, reclaim_dead=False)
+            lease = ml.acquire_xflock(path, timeout=0, reclaim_dead=False)
         else:
-            cm = ml.mkdir_lock(path, timeout=0, reclaim_dead=False)
+            cm = ml.xflock(path, timeout=0, reclaim_dead=False)
             lease = cm.__enter__()
         parent_pid = os.getpid()
         read_fd, write_fd = os.pipe()
@@ -6213,7 +6213,7 @@ for mode in ("direct", "context_normal", "context_exception"):
         still_held = (path / f"owner-{lease.token}.json").is_file()
         successor_blocked = False
         try:
-            ml.acquire_mkdir_lock(path, timeout=0, reclaim_dead=False).release()
+            ml.acquire_xflock(path, timeout=0, reclaim_dead=False).release()
         except ml.LockTimeoutError:
             successor_blocked = True
         if cm is not None:
@@ -6274,11 +6274,11 @@ def test_astra_fork_real_nested_pidns_pid1_collision(tmp_path: Path) -> None:
     script = (
         "import ctypes, os, sys\n"
         "from pathlib import Path\n"
-        "import xflock.mkdir_locking as ml\n"
+        "import xflock.locking as ml\n"
         "CLONE_NEWPID = 0x20000000\n"
         "lock = Path(sys.argv[1])\n"
         "assert os.getpid() == 1\n"
-        "lease = ml.acquire_mkdir_lock(lock, timeout=0, reclaim_dead=False)\n"
+        "lease = ml.acquire_xflock(lock, timeout=0, reclaim_dead=False)\n"
         "libc = ctypes.CDLL(None, use_errno=True)\n"
         "if libc.unshare(CLONE_NEWPID) != 0:\n"
         "    sys.exit(77)\n"
@@ -6323,7 +6323,7 @@ def test_astra_stale_name_delayed_operator_never_displaces_successor(
         [
             sys.executable,
             "-c",
-            "import os, sys, xflock; h = xflock.acquire_mkdir_lock(sys.argv[1]); "
+            "import os, sys, xflock; h = xflock.acquire_xflock(sys.argv[1]); "
             "print(h.token, flush=True); os._exit(0)",
             str(lock_path),
         ],
@@ -6345,7 +6345,7 @@ def test_astra_stale_name_delayed_operator_never_displaces_successor(
     real_listdir = os.listdir
     real_read = ml._read_regular_file
     real_rename = os.rename
-    successors: list[MkdirLock] = []
+    successors: list[XfLock] = []
     stale_reads: list[str] = []
     serve_stale = [False]
     interleaved = [False]
@@ -6355,7 +6355,7 @@ def test_astra_stale_name_delayed_operator_never_displaces_successor(
             [
                 sys.executable,
                 "-c",
-                "import sys, xflock; print(xflock.release_mkdir_lock(sys.argv[1], token=sys.argv[2]))",
+                "import sys, xflock; print(xflock.release_xflock(sys.argv[1], token=sys.argv[2]))",
                 str(lock_path),
                 token_t,
             ],
@@ -6365,7 +6365,7 @@ def test_astra_stale_name_delayed_operator_never_displaces_successor(
         ).strip()
         assert out == "True"
         assert not lock_path.exists()
-        successors.append(acquire_mkdir_lock(lock_path, timeout=0.0, reclaim_dead=False))
+        successors.append(acquire_xflock(lock_path, timeout=0.0, reclaim_dead=False))
         assert _owner_file(lock_path, successors[0].token).is_file()
 
     def stale_lstat(path: os.PathLike[str] | str, *, dir_fd: int | None = None) -> os.stat_result:
@@ -6418,7 +6418,7 @@ def test_astra_stale_name_delayed_operator_never_displaces_successor(
     monkeypatch.setattr(ml, "_read_regular_file", stale_read)
     monkeypatch.setattr("os.rename", delayed_b_rename)
     try:
-        assert release_mkdir_lock(lock_path, token=token_t) is False
+        assert release_xflock(lock_path, token=token_t) is False
     finally:
         monkeypatch.undo()
 
@@ -6426,7 +6426,7 @@ def test_astra_stale_name_delayed_operator_never_displaces_successor(
     assert stale_reads, "operator B should have inspected stale lookups"
     assert _owner_file(lock_path, successors[0].token).is_file()
     with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.0, reclaim_dead=False)
+        acquire_xflock(lock_path, timeout=0.0, reclaim_dead=False)
     assert exc_info.value.holder_token == successors[0].token
     assert successors[0].release() is True
     shutil.rmtree(stale_snapshot)
@@ -6460,9 +6460,9 @@ def test_astra_windows_path_aliases_rejected_and_token_retirement_excludes_succe
         *(f"lpt{i}.lock" for i in range(1, 10)),
     ):
         with pytest.raises(ValueError, match="invalid lock path name"):
-            acquire_mkdir_lock(tmp_path / bad, timeout=0.0)
+            acquire_xflock(tmp_path / bad, timeout=0.0)
         with pytest.raises(ValueError, match="invalid lock path name"):
-            release_mkdir_lock(tmp_path / bad, token=ml._new_lock_token())
+            release_xflock(tmp_path / bad, token=ml._new_lock_token())
 
     # Simulate an OS alias mapping `q` (a valid distinct name) -> `p` on the fallback path.
     p = tmp_path / "state.lock"
@@ -6471,7 +6471,7 @@ def test_astra_windows_path_aliases_rejected_and_token_retirement_excludes_succe
         [
             sys.executable,
             "-c",
-            "import os, sys, xflock; h = xflock.acquire_mkdir_lock(sys.argv[1]); "
+            "import os, sys, xflock; h = xflock.acquire_xflock(sys.argv[1]); "
             "print(h.token, flush=True); os._exit(0)",
             str(p),
         ],
@@ -6489,7 +6489,7 @@ def test_astra_windows_path_aliases_rejected_and_token_retirement_excludes_succe
     real_io_open = io.open
     real_path_open = Path.open
     real_win_read = ml._win_read_regular_file
-    live_successors: list[MkdirLock] = []
+    live_successors: list[XfLock] = []
     intercepted = [False]
 
     def norm(x: Any) -> Any:
@@ -6505,8 +6505,8 @@ def test_astra_windows_path_aliases_rejected_and_token_retirement_excludes_succe
         if not intercepted[0] and Path(src).parent == q and Path(dst).name.startswith("retire-"):
             intercepted[0] = True
             # Another operator retires T via canonical path p and successor S acquires p.
-            assert release_mkdir_lock(p, token=token_t) is True
-            live_successors.append(acquire_mkdir_lock(p, timeout=0.0, reclaim_dead=False))
+            assert release_xflock(p, token=token_t) is True
+            live_successors.append(acquire_xflock(p, timeout=0.0, reclaim_dead=False))
         return real_rename(norm(src), norm(dst), *args, **kwargs)
 
     def _proxy(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -6526,7 +6526,7 @@ def test_astra_windows_path_aliases_rejected_and_token_retirement_excludes_succe
     monkeypatch.setattr("os.rename", move)
     try:
         # Delayed release via alias `q` for old token T returns False and spares S!
-        assert release_mkdir_lock(q, token=token_t) is False
+        assert release_xflock(q, token=token_t) is False
     finally:
         monkeypatch.undo()
 
@@ -6534,7 +6534,7 @@ def test_astra_windows_path_aliases_rejected_and_token_retirement_excludes_succe
     assert len(live_successors) == 1
     assert _owner_file(p, live_successors[0].token).is_file()
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(p, timeout=0.0, reclaim_dead=False)
+        acquire_xflock(p, timeout=0.0, reclaim_dead=False)
     assert live_successors[0].release() is True
     assert list(tmp_path.iterdir()) == []
 
@@ -6577,7 +6577,7 @@ def test_astra_handoff_all_four_cases_fixed(
 
         monkeypatch.setattr("os.open", fail_stage_dir_open)
         with pytest.raises(OSError) as exc_info:
-            acquire_mkdir_lock(lock1, timeout=0.0, fsync=True)
+            acquire_xflock(lock1, timeout=0.0, fsync=True)
         monkeypatch.setattr("os.open", real_open)
         assert exc_info.value.errno == errno.EIO
         assert fired == [True]
@@ -6601,7 +6601,7 @@ def test_astra_handoff_all_four_cases_fixed(
     monkeypatch.setattr(ml, "_release_checked", fail_once_then_succeed)
     monkeypatch.setattr(ml, "_RECONCILE_POLL_S", 0.0)
     with pytest.raises(KeyboardInterrupt):
-        acquire_mkdir_lock(lock2, timeout=0.5)
+        acquire_xflock(lock2, timeout=0.5)
     monkeypatch.undo()
     assert release_calls == [2]
     assert not lock2.exists()
@@ -6619,7 +6619,7 @@ def test_astra_handoff_all_four_cases_fixed(
     sys.settrace(interrupt_on_return)
     try:
         with pytest.raises(KeyboardInterrupt):
-            acquire_mkdir_lock(lock3, timeout=0.0)
+            acquire_xflock(lock3, timeout=0.0)
     finally:
         sys.settrace(None)
     assert traced == [True]
@@ -6637,23 +6637,23 @@ def test_astra_handoff_all_four_cases_fixed(
     sys.settrace(interrupt_on_return)
     try:
         with pytest.raises(KeyboardInterrupt) as ki_info:
-            acquire_mkdir_lock(lock3b, timeout=0.0)
+            acquire_xflock(lock3b, timeout=0.0)
     finally:
         sys.settrace(None)
         monkeypatch.undo()
     assert traced == [True]
     tok3b = json.loads(_only_owner_file(lock3b).read_text(encoding="utf-8"))["token"]
     notes = getattr(ki_info.value, "__notes__", [])
-    assert any(tok3b in note and "release_mkdir_lock(" in note for note in notes)
-    assert release_mkdir_lock(lock3b, token=tok3b) is True
+    assert any(tok3b in note and "release_xflock(" in note for note in notes)
+    assert release_xflock(lock3b, token=tok3b) is True
 
     # 4. early_signal_release (P8): SIGUSR1 during `with` exit does NOT raise LockLostError!
     if sys.platform != "win32":
         lock4 = tmp_path / "early_signal_release.lock"
         script = (
             "import os, signal, sys\n"
-            "import xflock.mkdir_locking as ml\n"
-            "from xflock import mkdir_lock\n"
+            "import xflock.locking as ml\n"
+            "from xflock import xflock\n"
             "events = []\n"
             "real_touch = ml._touch_owner_file_best_effort\n"
             "fired = []\n"
@@ -6664,7 +6664,7 @@ def test_astra_handoff_all_four_cases_fixed(
             "        os.kill(os.getpid(), signal.SIGUSR1)\n"
             "    return real_touch(*args, **kwargs)\n"
             "ml._touch_owner_file_best_effort = send_sig\n"
-            "with mkdir_lock(sys.argv[1], timeout=0) as lease:\n"
+            "with xflock(sys.argv[1], timeout=0) as lease:\n"
             "    signal.signal(signal.SIGUSR1, lambda *_: events.append(lease.release()))\n"
             "print('ok', events, lease.released, flush=True)\n"
         )
@@ -6692,7 +6692,7 @@ def test_astra_two_operators_strictly_at_most_one_wins(
         [
             sys.executable,
             "-c",
-            "import os, sys, xflock; h = xflock.acquire_mkdir_lock(sys.argv[1]); "
+            "import os, sys, xflock; h = xflock.acquire_xflock(sys.argv[1]); "
             "print(h.token, flush=True); os._exit(0)",
             str(lock_path),
         ],
@@ -6717,7 +6717,7 @@ def test_astra_two_operators_strictly_at_most_one_wins(
                 [
                     sys.executable,
                     "-c",
-                    "import sys, xflock; print(xflock.release_mkdir_lock(sys.argv[1], token=sys.argv[2]))",
+                    "import sys, xflock; print(xflock.release_xflock(sys.argv[1], token=sys.argv[2]))",
                     str(lock_path),
                     token,
                 ],
@@ -6735,7 +6735,7 @@ def test_astra_two_operators_strictly_at_most_one_wins(
         real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
     monkeypatch.setattr("os.rename", pause_before_retire)
-    paused_result = release_mkdir_lock(lock_path, token=token)
+    paused_result = release_xflock(lock_path, token=token)
     monkeypatch.undo()
 
     assert other_result == ["True"]
@@ -6795,7 +6795,7 @@ def test_guard_3_owner_file_mode_0664_and_retire_receipt_max_mtime_ctime_aging(
     if sys.platform != "win32":
         old_umask = os.umask(0o002)
         try:
-            lease = acquire_mkdir_lock(lock_path)
+            lease = acquire_xflock(lock_path)
             mode = stat.S_IMODE(os.lstat(_owner_file(lock_path, lease.token)).st_mode)
             assert mode == 0o664
         finally:
@@ -6865,7 +6865,7 @@ def test_guard_4_lost_nfs_rename_reply_on_commit_empty_same_inode_and_retire_err
                 raise FileNotFoundError(errno.ENOENT, "simulated lost NFSv3 RENAME reply")
 
         monkeypatch.setattr("os.rename", commit_then_retire_and_drop)
-        lease_a = acquire_mkdir_lock(lock_a, timeout=5.0)
+        lease_a = acquire_xflock(lock_a, timeout=5.0)
         monkeypatch.setattr("os.rename", real_rename)
         assert dropped == [True]
         assert _owner_file(lock_a, lease_a.token).is_file()
@@ -6873,7 +6873,7 @@ def test_guard_4_lost_nfs_rename_reply_on_commit_empty_same_inode_and_retire_err
 
     # Part 2: Retire lost-reply across ENOENT, ESTALE, and macOS EINVAL.
     lock_b = tmp_path / f"retire_lost_{retire_errno}.lock"
-    lease_b = acquire_mkdir_lock(lock_b)
+    lease_b = acquire_xflock(lock_b)
     real_rename = os.rename
     dropped_retire = [False]
 
@@ -6915,7 +6915,7 @@ def test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pendin
         real_rename(src, dst, *args, **kwargs)
 
     monkeypatch.setattr("os.rename", refuse_rename_onto_empty)
-    lease = acquire_mkdir_lock(lock_a, timeout=0.0)
+    lease = acquire_xflock(lock_a, timeout=0.0)
     monkeypatch.setattr("os.rename", real_rename)
     assert refused_empty == [1]
     assert lease.release() is True
@@ -6935,7 +6935,7 @@ def test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pendin
     monkeypatch.setattr(ml, "_try_rmdir_empty_lock", block_rmdir)
     monkeypatch.setattr("os.rename", refuse_lock_b)
     with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_mkdir_lock(lock_b, timeout=0.0)
+        acquire_xflock(lock_b, timeout=0.0)
     monkeypatch.undo()
     assert exc_info.value.holder_state == "contended"
     lock_b.rmdir()
@@ -6971,7 +6971,7 @@ def test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pendin
 
     monkeypatch.setattr("os.rename", win_perm_on_file)
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(reg_file, timeout=5.0)
+        acquire_xflock(reg_file, timeout=5.0)
     monkeypatch.undo()
     reg_file.unlink()
     lock_c.rmdir()
@@ -6990,7 +6990,7 @@ def test_guard_6_in_flight_inspection_transition_and_mismatches(
     """
     # 1. In-flight transition: owner file retired right between listdir and open -> "empty".
     lock_a = tmp_path / "inflight.lock"
-    lease_a = acquire_mkdir_lock(lock_a)
+    lease_a = acquire_xflock(lock_a)
     owner_name_a = f"{LOCK_OWNER_FILE_PREFIX}{lease_a.token}.json"
     real_open = os.open
     removed = [False]
@@ -7063,13 +7063,13 @@ def test_guard_7_release_on_same_inode_empty_lock_returns_false_not_oserror(
     tmp_path: Path,
 ) -> None:
     """
-    Guard #7: `MkdirLock.release()` on a same-inode empty `<lock>/` returns `False` (and
-    `mkdir_lock()` raises `LockLostError`), NOT `OSError`; corrupt `owner-<token>.json`
+    Guard #7: `XfLock.release()` on a same-inode empty `<lock>/` returns `False` (and
+    `xflock()` raises `LockLostError`), NOT `OSError`; corrupt `owner-<token>.json`
     at the same inode still raises `OSError`.
     """
     # 1. Split release on same-inode empty <lock> -> False.
     lock_a = tmp_path / "same_ino_empty.lock"
-    lease_a = acquire_mkdir_lock(lock_a)
+    lease_a = acquire_xflock(lock_a)
     ino_before = os.lstat(lock_a).st_ino
     _owner_file(lock_a, lease_a.token).unlink()
     assert os.lstat(lock_a).st_ino == ino_before
@@ -7079,13 +7079,13 @@ def test_guard_7_release_on_same_inode_empty_lock_returns_false_not_oserror(
     # 2. Context manager exit on same-inode empty <lock> -> LockLostError (not OSError).
     lock_b = tmp_path / "same_ino_ctx.lock"
     with pytest.raises(LockLostError):
-        with mkdir_lock(lock_b) as lease_b:
+        with xflock(lock_b) as lease_b:
             _owner_file(lock_b, lease_b.token).unlink()
     lock_b.rmdir()
 
     # 3. Corrupt owner-<token>.json at the same inode -> OSError (fail closed).
     lock_c = tmp_path / "same_ino_corrupt.lock"
-    lease_c = acquire_mkdir_lock(lock_c)
+    lease_c = acquire_xflock(lock_c)
     _owner_file(lock_c, lease_c.token).write_text("{corrupt", encoding="utf-8")
     with pytest.raises(OSError, match="refusing to release lock path"):
         lease_c.release()
@@ -7103,7 +7103,7 @@ def test_guard_8_release_ordering_no_open_dir_fds_and_nfs_silly_rename_safety(
     """
     lock_path = tmp_path / "fd_order.lock"
     locktmp = _locktmp(lock_path)
-    lease = acquire_mkdir_lock(lock_path)
+    lease = acquire_xflock(lock_path)
 
     events: list[str] = []
     tracked_dir_fds: set[int] = set()
@@ -7210,7 +7210,7 @@ def test_audit_a_timeout_zero_no_disk_probe_acl_xattrs_and_macos_gethostuuid(
     """
     # 1. Zero disk probes on timeout=0.0
     lock_path = tmp_path / "no_probe.lock"
-    holder = acquire_mkdir_lock(lock_path)
+    holder = acquire_xflock(lock_path)
     probe_calls = [0]
 
     def fail_probe(*_args: Any, **_kwargs: Any) -> float:
@@ -7219,7 +7219,7 @@ def test_audit_a_timeout_zero_no_disk_probe_acl_xattrs_and_macos_gethostuuid(
 
     monkeypatch.setattr(ml, "_probe_fs_now", fail_probe)
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     monkeypatch.undo()
     assert probe_calls == [0]
     assert holder.release() is True
@@ -7278,7 +7278,7 @@ def test_wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys(
     """
     Spec v1.0 schema flexibility (`strif-llg2`):
     - Omitted nullable `owner` keys default to `None` on read; `host` and `pid` are required.
-    - Unknown extra keys at top level and inside `owner` are ignored for `mkdir_lock/v1.x`.
+    - Unknown extra keys at top level and inside `owner` are ignored for `xflock/v1.x`.
     - Invalid types on present optional keys and `v2.0` major versions still fail closed.
     """
     # 1. Minimal v1.0 record with all 6 nullable owner keys omitted.
@@ -7287,7 +7287,7 @@ def test_wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys(
     _write_owner_record(
         lock_min,
         {
-            "format": "mkdir_lock/v1.0",
+            "format": "xflock/v1.0",
             "lock_name": lock_min.name,
             "token": tok_min,
             "owner": {"host": "remote.example", "pid": 4242},
@@ -7306,15 +7306,15 @@ def test_wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys(
         "create_time",
     ):
         assert nullable_key in insp_min.owner and insp_min.owner[nullable_key] is None
-    assert release_mkdir_lock(lock_min, token=tok_min) is True
+    assert release_xflock(lock_min, token=tok_min) is True
 
-    # 2. Forward-compatible mkdir_lock/v1.1 record with unknown extra keys at top level & owner.
+    # 2. Forward-compatible xflock/v1.1 record with unknown extra keys at top level & owner.
     lock_v11 = tmp_path / "future_v11.lock"
     tok_v11 = ml._new_lock_token()
     _write_owner_record(
         lock_v11,
         {
-            "format": "mkdir_lock/v1.1",
+            "format": "xflock/v1.1",
             "lock_name": lock_v11.name,
             "token": tok_v11,
             "acquired_at": "2026-12-20T00:00:00Z",
@@ -7330,7 +7330,7 @@ def test_wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys(
     assert insp_v11.kind == "valid"
     assert insp_v11.token == tok_v11
     # Proven-dead v1.1 record is still cleanly reclaimed!
-    lease_v11 = acquire_mkdir_lock(lock_v11, timeout=0.0)
+    lease_v11 = acquire_xflock(lock_v11, timeout=0.0)
     assert lease_v11.release() is True
 
     # 3. Unknown v2.0 major version fails closed.
@@ -7338,7 +7338,7 @@ def test_wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys(
     _write_owner_record(
         lock_v2,
         {
-            "format": "mkdir_lock/v2.0",
+            "format": "xflock/v2.0",
             "lock_name": lock_v2.name,
             "token": ml._new_lock_token(),
             "owner": {"host": "remote.example", "pid": 4242},
@@ -7370,7 +7370,7 @@ def test_early_release_after_external_lock_loss_still_reports_lock_lost_on_exit(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """
-    H1: if a lock is lost externally inside `with mkdir_lock()` and `lease.release()` runs
+    H1: if a lock is lost externally inside `with xflock()` and `lease.release()` runs
     early (or from a signal handler) returning `False`, normal `with` exit still raises
     `LockLostError`, and exceptional exit logs the lost-lock warning while propagating the
     body exception.
@@ -7379,8 +7379,8 @@ def test_early_release_after_external_lock_loss_still_reports_lock_lost_on_exit(
 
     # 1. Normal exit after external loss + early release() returning False -> LockLostError.
     with pytest.raises(LockLostError) as exc_info:
-        with mkdir_lock(lock_path) as lease:
-            assert release_mkdir_lock(lock_path, token=lease.token) is True
+        with xflock(lock_path) as lease:
+            assert release_xflock(lock_path, token=lease.token) is True
             assert lease.release() is False
             assert lease.released is False
             # Subsequent duplicate release() also returns False and keeps released == False.
@@ -7393,11 +7393,11 @@ def test_early_release_after_external_lock_loss_still_reports_lock_lost_on_exit(
     #    and propagates body exception.
     caplog.clear()
     with (
-        caplog.at_level(logging.WARNING, logger="xflock.mkdir_locking"),
+        caplog.at_level(logging.WARNING, logger="xflock.locking"),
         pytest.raises(RuntimeError, match="body boom"),
-        mkdir_lock(lock_path) as lease,
+        xflock(lock_path) as lease,
     ):
-        assert release_mkdir_lock(lock_path, token=lease.token) is True
+        assert release_xflock(lock_path, token=lease.token) is True
         assert lease.release() is False
         assert lease.released is False
         raise RuntimeError("body boom")
@@ -7464,13 +7464,13 @@ def test_retire_lock_caps_retry_window_at_win_retry_s_and_yields_to_poll_interva
     sleeps.clear()
     retire_renames[0] = 0
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(lock_path, timeout=5.0, poll_interval=2.0, reclaim_dead=True)
+        acquire_xflock(lock_path, timeout=5.0, poll_interval=2.0, reclaim_dead=True)
     # Outer loop must have slept for the 2.0s poll_interval (not 0.01s for 5.0s = 500 attempts).
     assert any(dt >= 1.5 for dt in sleeps), f"expected outer poll_interval sleep, got {sleeps[:10]}"
     assert retire_renames[0] < 300, f"expected bounded retire attempts, got {retire_renames[0]}"
 
     monkeypatch.undo()
-    assert release_mkdir_lock(lock_path, token=dead_token) is True
+    assert release_xflock(lock_path, token=dead_token) is True
     assert list(tmp_path.iterdir()) == []
 
 
@@ -7480,7 +7480,7 @@ def test_release_retries_estale_on_locktmp_lstat(
     """M1: transient `ESTALE` on `os.lstat(locktmp)` inside `_ensure_locktmp_dir()` is retried."""
     lock_path = tmp_path / "race.lock"
     locktmp = _locktmp(lock_path)
-    lease = acquire_mkdir_lock(lock_path)
+    lease = acquire_xflock(lock_path)
     locktmp.mkdir(exist_ok=True)
 
     real_lstat = os.lstat
@@ -7543,7 +7543,7 @@ def test_inspect_recovers_from_stale_readdir_estale_and_raises_on_live_record(
     # 2. Live non-empty directory whose owner file raises ESTALE still raises ESTALE
     #    (and leaves the live lock untouched on disk).
     live_lock = tmp_path / "live_estale.lock"
-    lease = acquire_mkdir_lock(live_lock)
+    lease = acquire_xflock(live_lock)
     live_owner_path = _owner_file(live_lock, lease.token)
 
     def estale_live_read(
@@ -7575,7 +7575,7 @@ def test_inspect_win_retries_transient_permission_error_on_owner_record(
     plus fallback `os.lstat` and `Path.open`) instead of reporting `"unexpected"`.
     """
     lock_path = tmp_path / f"win_perm_{fault_point}.lock"
-    lease = acquire_mkdir_lock(lock_path)
+    lease = acquire_xflock(lock_path)
     owner_path = _owner_file(lock_path, lease.token)
 
     real_lstat = os.lstat
@@ -7674,7 +7674,7 @@ def test_commit_posix_ebusy_onto_consecutive_absent_retries_with_backoff_until_d
     monkeypatch.setattr(ml, "_poll_jitter", fixed_jitter)
     monkeypatch.setattr("os.rename", transient_ebusy)
     try:
-        lease = acquire_mkdir_lock(lock_path, timeout=0.5, poll_interval=0.05)
+        lease = acquire_xflock(lock_path, timeout=0.5, poll_interval=0.05)
     finally:
         monkeypatch.undo()
     assert attempts == [3]
@@ -7706,7 +7706,7 @@ def test_commit_posix_ebusy_onto_consecutive_absent_retries_with_backoff_until_d
     monkeypatch.setattr("os.rename", persistent_ebusy)
     try:
         with pytest.raises(LockTimeoutError) as exc_info:
-            acquire_mkdir_lock(lock_path, timeout=0.2, poll_interval=0.05)
+            acquire_xflock(lock_path, timeout=0.2, poll_interval=0.05)
     finally:
         monkeypatch.undo()
     assert exc_info.value.holder_state == "contended"
@@ -8254,7 +8254,7 @@ def test_lock_and_locktmp_dirs_are_never_world_writable_under_umask_000(tmp_path
     try:
         locktmp = ml._ensure_locktmp_dir(lock_path)
         assert not (os.lstat(locktmp).st_mode & stat.S_IWOTH)
-        lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+        lease = acquire_xflock(lock_path, timeout=0.0)
         try:
             assert not (os.lstat(lock_path).st_mode & stat.S_IWOTH)
         finally:
@@ -8270,7 +8270,7 @@ def test_bsd_nofollow_emlink_treated_as_symlink_refusal(
 ) -> None:
     """strif-165v: FreeBSD `EMLINK` (and NetBSD `EFTYPE`) from `O_NOFOLLOW` are treated like `ELOOP`."""
     lock_path = tmp_path / "bsd_emlink.lock"
-    lease = acquire_mkdir_lock(lock_path)
+    lease = acquire_xflock(lock_path)
     owner_path = _owner_file(lock_path, lease.token)
     real_open = os.open
 
@@ -8331,15 +8331,15 @@ def test_timing_rejects_bool_and_timeout_max_and_does_not_mutate_global_random(
         (0.1, threading.TIMEOUT_MAX + 1.0),
     ):
         with pytest.raises(ValueError):
-            acquire_mkdir_lock(lock_path, timeout=bad_timeout, poll_interval=bad_poll)
+            acquire_xflock(lock_path, timeout=bad_timeout, poll_interval=bad_poll)
 
     # Contended acquisition sleeps with jitter without mutating global `random` state.
-    holder = acquire_mkdir_lock(lock_path)
+    holder = acquire_xflock(lock_path)
     try:
         random.seed(123456)
         state_before = random.getstate()
         with pytest.raises(LockTimeoutError):
-            acquire_mkdir_lock(lock_path, timeout=0.04, poll_interval=0.005)
+            acquire_xflock(lock_path, timeout=0.04, poll_interval=0.005)
         assert random.getstate() == state_before
     finally:
         assert holder.release() is True
@@ -8487,14 +8487,14 @@ def test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_ste
     # 1. Before forward clock step: create_time matches -> alive (True) and holder_state="running".
     assert ml._probe_owner_liveness(owner, lock_path=lock_path, token=tok) is True
     with pytest.raises(LockTimeoutError) as before_exc:
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert before_exc.value.holder_state == "running"
 
     # 2. Forward +2s btime step: live holder MUST be unknown (None), NEVER reclaimed as dead!
     btime_box[0] = 1002
     assert ml._probe_owner_liveness(owner, lock_path=lock_path, token=tok) is None
     with pytest.raises(LockTimeoutError) as after_exc:
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert after_exc.value.holder_state == "unknown"
     assert _owner_file(lock_path, tok).is_file()
 
@@ -8507,7 +8507,7 @@ def test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_ste
     assert own["start_ticks"] is None
     assert own["create_time"] is None
 
-    assert release_mkdir_lock(lock_path, token=tok) is True
+    assert release_xflock(lock_path, token=tok) is True
     assert list(tmp_path.iterdir()) == []
 
 
@@ -8692,9 +8692,9 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
         )
         assert ml._probe_owner_liveness(owner_diff_boot, lock_path=lock_path, token=tok) is None
         with pytest.raises(LockTimeoutError) as exc_info:
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         assert exc_info.value.holder_state == "unknown"
-        assert release_mkdir_lock(lock_path, token=tok) is True
+        assert release_xflock(lock_path, token=tok) is True
 
     # (b) Non-local FS: different boot_id + old token (< boot_time - 60s) -> unknown (NOT reclaimed)!
     local_fs_box[0] = False
@@ -8710,13 +8710,13 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
     )
     assert ml._probe_owner_liveness(owner_diff_boot, lock_path=lock_path, token=old_tok) is None
     with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.0)
+        acquire_xflock(lock_path, timeout=0.0)
     assert exc_info.value.holder_state == "unknown"
 
     # (c) Verified local FS + old token (< boot_time - 60s) -> proven dead & reclaimed!
     local_fs_box[0] = True
     assert ml._probe_owner_liveness(owner_diff_boot, lock_path=lock_path, token=old_tok) is False
-    lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+    lease = acquire_xflock(lock_path, timeout=0.0)
     assert lease.release() is True
     assert list(tmp_path.iterdir()) == []
 
@@ -8733,9 +8733,9 @@ def test_q5_release_retires_owner_despite_foreign_sibling_entries(
     Release retires the token record, marks the handle released, cleans `.locktmp/`, and raises
     a clear `OSError` naming the remaining foreign entry so transient junk self-heals.
     """
-    # 1. Split MkdirLock.release() retires owner file and marks handle released despite foreign entry.
+    # 1. Split XfLock.release() retires owner file and marks handle released despite foreign entry.
     lock_a = tmp_path / f"split_{foreign_name.lstrip('.')}.lock"
-    lease = acquire_mkdir_lock(lock_a, timeout=0.5)
+    lease = acquire_xflock(lock_a, timeout=0.5)
     foreign_path = lock_a / foreign_name
     foreign_path.write_bytes(b"junk")
 
@@ -8751,17 +8751,17 @@ def test_q5_release_retires_owner_despite_foreign_sibling_entries(
 
     # Once the foreign entry vanishes (e.g. transient .nfs*), empty <lock> self-heals on acquire.
     foreign_path.unlink()
-    reacquired = acquire_mkdir_lock(lock_a, timeout=0.5)
+    reacquired = acquire_xflock(lock_a, timeout=0.5)
     assert reacquired.release() is True
 
-    # 2. Operator release_mkdir_lock(token=...) also retires owner file despite foreign sibling.
+    # 2. Operator release_xflock(token=...) also retires owner file despite foreign sibling.
     lock_b = tmp_path / f"op_{foreign_name.lstrip('.')}.lock"
-    held = acquire_mkdir_lock(lock_b, timeout=0.5)
+    held = acquire_xflock(lock_b, timeout=0.5)
     op_foreign = lock_b / foreign_name
     op_foreign.write_bytes(b"junk")
 
     with pytest.raises(OSError) as op_exc:
-        release_mkdir_lock(lock_b, token=held.token)
+        release_xflock(lock_b, token=held.token)
     assert foreign_name in str(op_exc.value)
     assert not _owner_file(lock_b, held.token).exists()
     assert not _locktmp(lock_b).exists()
@@ -8770,9 +8770,9 @@ def test_q5_release_retires_owner_despite_foreign_sibling_entries(
 
     # 3. Context manager normal exit retires owner file, marks released, and raises OSError.
     lock_c = tmp_path / f"ctx_{foreign_name.lstrip('.')}.lock"
-    seen_lease: list[MkdirLock] = []
+    seen_lease: list[XfLock] = []
     with pytest.raises(OSError) as ctx_exc:
-        with mkdir_lock(lock_c, timeout=0.5) as ctx_lease:
+        with xflock(lock_c, timeout=0.5) as ctx_lease:
             seen_lease.append(ctx_lease)
             (lock_c / foreign_name).write_bytes(b"junk")
     assert foreign_name in str(ctx_exc.value)
@@ -8790,7 +8790,7 @@ def test_q5_release_handles_appledouble_sibling_entry(tmp_path: Path) -> None:
     filesystems, release retires the owner record, marks the handle released, and raises `OSError`.
     """
     lock_path = tmp_path / "appledouble.lock"
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease = acquire_xflock(lock_path, timeout=0.5)
     ad_path = lock_path / "._owner"
     ad_path.write_bytes(b"appledouble")
 
@@ -8814,7 +8814,7 @@ def test_q5_release_returns_true_when_successor_acquires_before_rmdir(
 ) -> None:
     """If `rmdir(<lock>)` hits ENOTEMPTY because a successor already acquired, release returns True."""
     lock_path = tmp_path / "q5_successor.lock"
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease = acquire_xflock(lock_path, timeout=0.5)
     real_rmdir = os.rmdir
     successor_tok = ml._new_lock_token()
 
@@ -8830,7 +8830,7 @@ def test_q5_release_returns_true_when_successor_acquires_before_rmdir(
     assert lease.released is True
     monkeypatch.setattr(os, "rmdir", real_rmdir)
     assert _owner_file(lock_path, successor_tok).is_file()
-    assert release_mkdir_lock(lock_path, token=successor_tok) is True
+    assert release_xflock(lock_path, token=successor_tok) is True
     assert list(tmp_path.iterdir()) == []
 
 
@@ -8846,7 +8846,7 @@ def test_q6_preexisting_unwritable_locktmp_falls_back_to_direct_unlink(tmp_path:
 
     lock_path = tmp_path / "q6_unwritable_lt.lock"
     locktmp = _locktmp(lock_path)
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease = acquire_xflock(lock_path, timeout=0.5)
     locktmp.mkdir(exist_ok=True)
     leftover = locktmp / "foreign-leftover"
     leftover.write_bytes(b"keep")
@@ -8890,18 +8890,18 @@ def test_q6_full_filesystem_or_inaccessible_locktmp_falls_back_to_direct_unlink(
 
     monkeypatch.setattr(ml, "_WIN_RETRY_S", 0.03)
 
-    # 1. MkdirLock.release() succeeds via direct unlink fallback.
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    # 1. XfLock.release() succeeds via direct unlink fallback.
+    lease = acquire_xflock(lock_path, timeout=0.5)
     monkeypatch.setattr("os.mkdir", fail_locktmp_mkdir)
     assert lease.release() is True
     assert lease.released is True
     assert not lock_path.exists()
     monkeypatch.setattr("os.mkdir", real_mkdir)
 
-    # 2. Operator release_mkdir_lock(token=...) succeeds via direct unlink fallback.
-    held = acquire_mkdir_lock(lock_path, timeout=0.5)
+    # 2. Operator release_xflock(token=...) succeeds via direct unlink fallback.
+    held = acquire_xflock(lock_path, timeout=0.5)
     monkeypatch.setattr("os.mkdir", fail_locktmp_mkdir)
-    assert release_mkdir_lock(lock_path, token=held.token) is True
+    assert release_xflock(lock_path, token=held.token) is True
     assert not lock_path.exists()
     monkeypatch.setattr("os.mkdir", real_mkdir)
 
@@ -8915,7 +8915,7 @@ def test_q6_full_filesystem_or_inaccessible_locktmp_falls_back_to_direct_unlink(
     monkeypatch.setattr("os.mkdir", real_mkdir)
 
     # 4. Q5 + Q6 combined: foreign entry + inaccessible .locktmp still retires owner & raises OSError.
-    lease2 = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease2 = acquire_xflock(lock_path, timeout=0.5)
     (lock_path / ".DS_Store").write_bytes(b"junk")
     monkeypatch.setattr("os.mkdir", fail_locktmp_mkdir)
     with pytest.raises(OSError, match=r"\.DS_Store"):
@@ -8940,7 +8940,7 @@ def test_q6_rename_enospc_into_existing_locktmp_falls_back_and_body_exception_ge
     real_rename = os.rename
 
     # 1. Pre-existing .locktmp + ENOSPC on retire rename -> falls back to direct unlink!
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease = acquire_xflock(lock_path, timeout=0.5)
     locktmp.mkdir(exist_ok=True)
 
     def enospc_on_retire(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
@@ -8964,7 +8964,7 @@ def test_q6_rename_enospc_into_existing_locktmp_falls_back_and_body_exception_ge
 
     monkeypatch.setattr("os.rename", eio_on_retire)
     with pytest.raises(ValueError, match="body failed") as exc_info:
-        with mkdir_lock(lock_path, timeout=0.5) as held:
+        with xflock(lock_path, timeout=0.5) as held:
             seen_token[0] = held.token
             raise ValueError("body failed")
     monkeypatch.setattr("os.rename", real_rename)
@@ -8973,8 +8973,8 @@ def test_q6_rename_enospc_into_existing_locktmp_falls_back_and_body_exception_ge
     assert len(notes) == 1
     assert str(lock_path) in notes[0]
     assert seen_token[0] in notes[0]
-    assert f"release_mkdir_lock({str(lock_path)!r}, token={seen_token[0]!r})" in notes[0]
-    assert release_mkdir_lock(lock_path, token=seen_token[0]) is True
+    assert f"release_xflock({str(lock_path)!r}, token={seen_token[0]!r})" in notes[0]
+    assert release_xflock(lock_path, token=seen_token[0]) is True
     assert list(tmp_path.iterdir()) == []
 
 
@@ -8986,13 +8986,13 @@ def test_q7_release_succeeds_across_remount_or_changed_dev_ino(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    Review Q7: `MkdirLock.release()` and `mkdir_lock()` exit must NOT fail with `LockLostError`
+    Review Q7: `XfLock.release()` and `xflock()` exit must NOT fail with `LockLostError`
     when `(st_dev, st_ino)` of `<lock>` changes during the hold (automount/NFS remount,
     FAT/exFAT/SMB `noserverino`) while `owner-<token>.json` stays intact.
     """
     # 1. Split handle: replace directory inode underneath while keeping owner-<token>.json intact.
     lock_a = tmp_path / "remount_split.lock"
-    lease = acquire_mkdir_lock(lock_a, timeout=0.5)
+    lease = acquire_xflock(lock_a, timeout=0.5)
     orig_stat = os.lstat(lock_a)
     owner_bytes = _owner_file(lock_a, lease.token).read_bytes()
 
@@ -9031,7 +9031,7 @@ def test_q7_release_succeeds_across_remount_or_changed_dev_ino(
         return st
 
     monkeypatch.setattr("os.lstat", shifted_lstat)
-    with mkdir_lock(lock_b, timeout=0.5) as ctx_lease:
+    with xflock(lock_b, timeout=0.5) as ctx_lease:
         shift_dev_ino[0] = True
     monkeypatch.setattr("os.lstat", real_lstat)
     assert ctx_lease.released is True
@@ -9039,20 +9039,20 @@ def test_q7_release_succeeds_across_remount_or_changed_dev_ino(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_q10_mkdir_lock_public_surface_is_minimal(tmp_path: Path) -> None:
+def test_q10_xflock_public_surface_is_minimal(tmp_path: Path) -> None:
     """
-    Review Q10: `MkdirLock` publicly exposes ONLY `lock_path`, `token`, `released`, and `release()`.
+    Review Q10: `XfLock` publicly exposes ONLY `lock_path`, `token`, `released`, and `release()`.
     `dev`, `ino`, and `pid` are not public fields or public constructor parameters.
     """
-    public_fields = [f.name for f in dataclasses.fields(MkdirLock) if not f.name.startswith("_")]
+    public_fields = [f.name for f in dataclasses.fields(XfLock) if not f.name.startswith("_")]
     assert public_fields == ["lock_path", "token"]
     init_public_params = [
-        name for name in inspect.signature(MkdirLock).parameters if not name.startswith("_")
+        name for name in inspect.signature(XfLock).parameters if not name.startswith("_")
     ]
     assert init_public_params == ["lock_path", "token"]
 
     lock_path = tmp_path / "q10.lock"
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease = acquire_xflock(lock_path, timeout=0.5)
     try:
         assert lease.lock_path == lock_path
         assert isinstance(lease.token, str) and ml._is_valid_token(lease.token)
@@ -9078,7 +9078,7 @@ def test_q11_lock_name_is_informational_on_read_and_renamed_lock_stays_valid(
     # 1. Live lock directory renamed on disk: still valid & running, releasable by token.
     lock_a = tmp_path / "a.lock"
     lock_b = tmp_path / "b.lock"
-    lease = acquire_mkdir_lock(lock_a, timeout=0.5)
+    lease = acquire_xflock(lock_a, timeout=0.5)
     rec = json.loads(_owner_file(lock_a, lease.token).read_text(encoding="utf-8"))
     assert rec["lock_name"] == "a.lock"
 
@@ -9087,10 +9087,10 @@ def test_q11_lock_name_is_informational_on_read_and_renamed_lock_stays_valid(
     assert insp_live.kind == "valid"
     assert insp_live.token == lease.token
     with pytest.raises(LockTimeoutError) as live_exc:
-        acquire_mkdir_lock(lock_b, timeout=0.0)
+        acquire_xflock(lock_b, timeout=0.0)
     assert live_exc.value.holder_state == "running"
     assert live_exc.value.holder_token == lease.token
-    assert release_mkdir_lock(lock_b, token=lease.token) is True
+    assert release_xflock(lock_b, token=lease.token) is True
     assert not lock_b.exists()
 
     # 2. Dead lock directory renamed on disk: automatically reclaimed (not stuck "invalid").
@@ -9099,7 +9099,7 @@ def test_q11_lock_name_is_informational_on_read_and_renamed_lock_stays_valid(
     _write_owner_record(dead_a, _dead_owner_record(ml._new_lock_token(), lock_name="dead_a.lock"))
     dead_a.rename(dead_b)
     assert ml._inspect_lock_path(dead_b).kind == "valid"
-    reclaimed = acquire_mkdir_lock(dead_b, timeout=0.0)
+    reclaimed = acquire_xflock(dead_b, timeout=0.0)
     assert reclaimed.release() is True
 
     # 3. Record omitting `lock_name` altogether is valid and reclaimable when dead.
@@ -9110,7 +9110,7 @@ def test_q11_lock_name_is_informational_on_read_and_renamed_lock_stays_valid(
         {"format": LOCK_FORMAT_VERSION, "token": no_name_tok, "owner": _dead_owner_identity()},
     )
     assert ml._inspect_lock_path(no_name_lock).kind == "valid"
-    reclaimed2 = acquire_mkdir_lock(no_name_lock, timeout=0.0)
+    reclaimed2 = acquire_xflock(no_name_lock, timeout=0.0)
     assert reclaimed2.release() is True
     assert list(tmp_path.iterdir()) == []
 
@@ -9159,7 +9159,7 @@ def test_q12_failed_empty_dir_rmdir_sleeps_instead_of_spinning(
     monkeypatch.setattr("os.rmdir", ebusy_on_empty_lock)
 
     with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=0.08, poll_interval=0.02)
+        acquire_xflock(lock_path, timeout=0.08, poll_interval=0.02)
     assert exc_info.value.holder_state == "contended"
     # With poll_interval=0.02 (jitter 0.01-0.03s) over 0.08s, attempts stay small (~3-10), never spinning.
     assert 1 <= rename_attempts[0] <= 15
@@ -9168,7 +9168,7 @@ def test_q12_failed_empty_dir_rmdir_sleeps_instead_of_spinning(
     # When rmdir succeeds on an empty `<lock>`, immediate retry still succeeds even at timeout=0.0.
     monkeypatch.setattr("os.rmdir", real_rmdir)
     monkeypatch.setattr("os.rename", real_rename)
-    lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+    lease = acquire_xflock(lock_path, timeout=0.0)
     assert lease.release() is True
     assert list(tmp_path.iterdir()) == []
 
@@ -9189,7 +9189,7 @@ def test_q13_inspection_io_error_reports_unknown_not_invalid(
     with advice to delete a live lock.
     """
     lock_path = tmp_path / f"io_err_{err_no}.lock"
-    holder = acquire_mkdir_lock(lock_path, timeout=0.5)
+    holder = acquire_xflock(lock_path, timeout=0.5)
     try:
         owner_file = _owner_file(lock_path, holder.token)
         real_read = ml._read_regular_file
@@ -9207,7 +9207,7 @@ def test_q13_inspection_io_error_reports_unknown_not_invalid(
         assert insp_read.kind == "io_error"
         assert err_msg in insp_read.detail
         with pytest.raises(LockTimeoutError) as exc_read:
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         assert exc_read.value.holder_state == "unknown"
         assert exc_read.value.holder_token is None
         msg_read = str(exc_read.value)
@@ -9226,7 +9226,7 @@ def test_q13_inspection_io_error_reports_unknown_not_invalid(
         insp_dir = ml._inspect_lock_path(lock_path)
         assert insp_dir.kind == "io_error"
         with pytest.raises(LockTimeoutError) as exc_dir:
-            acquire_mkdir_lock(lock_path, timeout=0.0)
+            acquire_xflock(lock_path, timeout=0.0)
         assert exc_dir.value.holder_state == "unknown"
         assert exc_dir.value.holder_token is None
         assert err_msg in str(exc_dir.value)
@@ -9270,7 +9270,7 @@ def test_q14_lost_reply_eexist_or_enotempty_completes_own_handoff(
             raise OSError(errno.ENOTEMPTY, "Directory not empty", str(dst))
 
     monkeypatch.setattr("os.rename", commit_then_raise)
-    lease = acquire_mkdir_lock(lock_path, timeout=0.0)
+    lease = acquire_xflock(lock_path, timeout=0.0)
     try:
         assert injected == [True]
         assert _owner_file(lock_path, lease.token).is_file()
@@ -9314,7 +9314,7 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
     monkeypatch.setattr(ml, "_prune_expired_sidecars", spy_prune)
 
     # 1. `timeout == 0` never invokes pruning.
-    lease0 = acquire_mkdir_lock(lock_path, timeout=0.0)
+    lease0 = acquire_xflock(lock_path, timeout=0.0)
     assert lease0.release() is True
     assert prune_calls == [0]
 
@@ -9322,17 +9322,17 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
     fake_mono = [1000.0]
     monkeypatch.setattr(ml.time, "monotonic", lambda: fake_mono[0])
 
-    lease1 = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease1 = acquire_xflock(lock_path, timeout=0.5)
     assert lease1.release() is True
     assert prune_calls == [1]
 
     fake_mono[0] += 10.0  # well inside 300.5 / 4 (~75.1s)
-    lease2 = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease2 = acquire_xflock(lock_path, timeout=0.5)
     assert lease2.release() is True
     assert prune_calls == [1]
 
     fake_mono[0] += 100.0  # past retention_s / 4
-    lease3 = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease3 = acquire_xflock(lock_path, timeout=0.5)
     assert lease3.release() is True
     assert prune_calls == [2]
 
@@ -9476,7 +9476,7 @@ def test_linux_smb_transient_eio_retried_only_on_smb_mounts(
     still propagating `EIO` immediately on local filesystems.
     """
     lock_path = tmp_path / "smb_eio.lock"
-    lease = acquire_mkdir_lock(lock_path, timeout=0.5)
+    lease = acquire_xflock(lock_path, timeout=0.5)
     real_rename = os.rename
     eio_hits = [0]
 
@@ -9510,7 +9510,7 @@ def test_linux_smb_transient_eio_retried_only_on_smb_mounts(
     # Persistent EIO (a handle that the server never gives up): release raises and can be
     # retried. It must not unlink the record in place, which could block `<lock>` for good.
     persistent_lock = tmp_path / "smb_persistent_eio.lock"
-    persistent_lease = acquire_mkdir_lock(persistent_lock, timeout=0.5)
+    persistent_lease = acquire_xflock(persistent_lock, timeout=0.5)
     persistent_hits = [0]
 
     def fail_retire_eio_always(
@@ -9540,7 +9540,7 @@ def test_linux_smb_transient_eio_retried_only_on_smb_mounts(
 
     # On non-SMB mounts, EIO must still propagate immediately without retrying.
     local_lock = tmp_path / "local_eio.lock"
-    local_lease = acquire_mkdir_lock(local_lock, timeout=0.5)
+    local_lease = acquire_xflock(local_lock, timeout=0.5)
     local_hits = [0]
 
     def fail_local_eio(
@@ -9566,7 +9566,7 @@ def test_linux_smb_transient_eio_retried_only_on_smb_mounts(
     assert exc_info.value.errno == errno.EIO
     assert local_hits == [1]
     monkeypatch.setattr("os.rename", real_rename)
-    assert release_mkdir_lock(local_lock, token=local_lease.token) is True
+    assert release_xflock(local_lock, token=local_lease.token) is True
 
 
 def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
@@ -9588,7 +9588,7 @@ def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
     real_lstat = os.lstat
     lstat_calls = [0]
 
-    with mkdir_lock(lock_ino, timeout=1.0) as lease:
+    with xflock(lock_ino, timeout=1.0) as lease:
 
         def shifting_lstat(
             p: os.PathLike[str] | str, *, dir_fd: int | None = None
@@ -9626,7 +9626,7 @@ def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
     silly_only_dir.rmdir()
 
     lock_silly = tmp_path / "silly.lock"
-    lease_silly = acquire_mkdir_lock(lock_silly, timeout=1.0)
+    lease_silly = acquire_xflock(lock_silly, timeout=1.0)
     silly_file = lock_silly / ".__smb0006"
     silly_file.write_bytes(b"placeholder")
     # Inspection ignores `.__smb0006` alongside valid owner file on Linux SMB.
@@ -9660,7 +9660,7 @@ def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
         real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
     monkeypatch.setattr("os.rename", fail_enotdir_once)
-    with mkdir_lock(lock_enotdir, timeout=1.0):
+    with xflock(lock_enotdir, timeout=1.0):
         assert enotdir_hits == [1]
 
     # A real regular file at the lock path on SMB still raises NotADirectoryError after a recheck.
@@ -9669,7 +9669,7 @@ def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
     reg_file = tmp_path / "real_file.lock"
     reg_file.write_text("not a dir", encoding="utf-8")
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(reg_file, timeout=1.0)
+        acquire_xflock(reg_file, timeout=1.0)
 
     # 4. Linux SMB lost-reply EIO on the full-disk direct unlink (server deleted file, then EIO)
     # must reconcile as released (True), not spurious LockLostError (False).
@@ -9697,7 +9697,7 @@ def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
             raise OSError(errno.EIO, "Input/output error")
         real_unlink(p, dir_fd=dir_fd)
 
-    with mkdir_lock(lock_unlink_eio, timeout=1.0):
+    with xflock(lock_unlink_eio, timeout=1.0):
         monkeypatch.setattr("os.rename", fail_rename_enospc)
         monkeypatch.setattr("os.unlink", unlink_succeeds_then_raises_eio)
     assert unlink_eio_hits == [1]
@@ -9743,7 +9743,7 @@ def test_nfs4_estale_on_locktmp_purges_dentry_and_falls_back_on_release(
     locktmp.rmdir()
 
     # Persistent ESTALE from `_ensure_locktmp_dir` during release falls back to direct unlink.
-    lease = acquire_mkdir_lock(lock_path, timeout=1.0)
+    lease = acquire_xflock(lock_path, timeout=1.0)
 
     def always_estale(_p: Path) -> Path:
         raise OSError(errno.ESTALE, "Stale file handle", str(_locktmp(_p)))
@@ -9797,20 +9797,20 @@ def test_linux_smb_transient_non_directory_lstat_is_rechecked(
     monkeypatch.setattr(ml, "_is_linux_smb_filesystem", _smb_mount)
     monkeypatch.setattr("os.lstat", stale_lstat)
     monkeypatch.setattr("os.rename", fail_enotdir_once)
-    with mkdir_lock(lock_path, timeout=5.0):
+    with xflock(lock_path, timeout=5.0):
         assert enotdir_hits == [1]
         assert stale_reads == [0]
     assert not lock_path.exists()
 
     # A real regular file on SMB is still refused.
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(reg_file, timeout=5.0)
+        acquire_xflock(reg_file, timeout=5.0)
 
     # Off SMB, the first ENOTDIR is authoritative.
     on_smb[0] = False
     enotdir_hits[0] = 0
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(lock_path, timeout=5.0)
+        acquire_xflock(lock_path, timeout=5.0)
     assert enotdir_hits == [1]
 
 
@@ -9900,7 +9900,7 @@ def test_linux_smb_acquire_waits_out_a_cached_non_directory(
     monkeypatch.setattr(ml, "_is_linux_smb_filesystem", _always_true)
     monkeypatch.setattr("os.lstat", stale_lstat)
     monkeypatch.setattr("os.rename", refuse_once)
-    with mkdir_lock(lock_path, timeout=5.0):
+    with xflock(lock_path, timeout=5.0):
         assert time.monotonic() >= stale_until[0] > 0.0
 
     stale_duration[0] = 5.0
@@ -9908,21 +9908,21 @@ def test_linux_smb_acquire_waits_out_a_cached_non_directory(
         stale_until[0] = 0.0
         began = time.monotonic()
         with pytest.raises(LockTimeoutError, match="SMB mount can say so wrongly") as caught:
-            acquire_mkdir_lock(lock_path, timeout=timeout)
+            acquire_xflock(lock_path, timeout=timeout)
         assert caught.value.holder_state == "unknown"
         assert time.monotonic() - began < timeout + 1.0, "the recheck ignored the timeout"
         assert not getattr(caught.value, "__notes__", [])
     stale_duration[0] = 0.3
     stale_until[0] = 0.0
-    assert acquire_mkdir_lock(lock_path, timeout=5.0).release() is True
+    assert acquire_xflock(lock_path, timeout=5.0).release() is True
 
     monkeypatch.setattr(ml, "_SMB_NOT_A_DIR_RECHECK_S", 0.2)
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(reg_file, timeout=5.0)
+        acquire_xflock(reg_file, timeout=5.0)
     link = tmp_path / "link"
     link.symlink_to(tmp_path / "elsewhere")
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(link, timeout=0.0)
+        acquire_xflock(link, timeout=0.0)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows handles a refused rename itself")
@@ -9949,9 +9949,9 @@ def test_linux_smb_acquire_waits_out_a_refused_publish(
     monkeypatch.setattr("os.rename", rename)
     if lasting:
         with pytest.raises(PermissionError, match="cannot publish lock"):
-            acquire_mkdir_lock(lock_path, timeout=10, poll_interval=0.01)
+            acquire_xflock(lock_path, timeout=10, poll_interval=0.01)
     else:
-        with mkdir_lock(lock_path, timeout=10, poll_interval=0.01):
+        with xflock(lock_path, timeout=10, poll_interval=0.01):
             assert refused == [6]
     assert list(tmp_path.iterdir()) == []
 
@@ -9962,7 +9962,7 @@ def test_a_wrong_loss_at_the_end_of_a_with_block_can_be_retried(
 ) -> None:
     lock_path = tmp_path / "x.lock"
     real_lstat = os.lstat
-    held: list[MkdirLock] = []
+    held: list[XfLock] = []
 
     def absent(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
         if Path(path) == lock_path:
@@ -9970,7 +9970,7 @@ def test_a_wrong_loss_at_the_end_of_a_with_block_can_be_retried(
         return real_lstat(path, *args, **kwargs)
 
     with pytest.raises(ml.LockLostError):
-        with mkdir_lock(lock_path) as handle:
+        with xflock(lock_path) as handle:
             held.append(handle)
             monkeypatch.setattr(os, "lstat", absent)
     monkeypatch.setattr(os, "lstat", real_lstat)
@@ -9987,7 +9987,7 @@ def test_linux_smb_release_outlasts_a_leaked_handle(
     it. Release must wait longer than its usual limit, and never unlink the record in place.
     """
     lock_path = tmp_path / "leaked.lock"
-    handle = acquire_mkdir_lock(lock_path, timeout=5.0)
+    handle = acquire_xflock(lock_path, timeout=5.0)
     owner_path = lock_path / f"owner-{handle.token}.json"
     real_rename, real_unlink = os.rename, os.unlink
     freed_at = time.monotonic() + 0.4
@@ -10029,13 +10029,13 @@ def test_linux_smb_waiter_reads_each_record_once_after_a_delay(
     def is_smb(_path: Path) -> bool:
         return on_smb
 
-    with mkdir_lock(lock_path) as held:
+    with xflock(lock_path) as held:
         monkeypatch.setattr(ml, "_is_linux_smb_filesystem", is_smb)
         monkeypatch.setattr(ml, "_SMB_READ_DELAY_S", 0.2)
         monkeypatch.setattr(ml, "_read_regular_file", record_read)
         began = time.monotonic()
         with pytest.raises(LockTimeoutError) as exc_info:
-            acquire_mkdir_lock(lock_path, timeout=0.5, poll_interval=0.02)
+            acquire_xflock(lock_path, timeout=0.5, poll_interval=0.02)
         # The error still names the holder.
         assert exc_info.value.holder_token == held.token
         if expected_reads is None:
@@ -10046,7 +10046,7 @@ def test_linux_smb_waiter_reads_each_record_once_after_a_delay(
 
 
 def _leave_dead_lock(lock_path: Path) -> None:
-    code = f"import os, xflock; xflock.acquire_mkdir_lock({str(lock_path)!r}); os._exit(0)"
+    code = f"import os, xflock; xflock.acquire_xflock({str(lock_path)!r}); os._exit(0)"
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
@@ -10074,7 +10074,7 @@ def test_linux_smb_short_timeout_recovers_a_dead_lock_at_once(
     monkeypatch.setattr(ml, "_is_linux_smb_filesystem", _always_true)
     monkeypatch.setattr(ml, "_SMB_READ_DELAY_S", 30.0)
     began = time.monotonic()
-    with mkdir_lock(lock_path, timeout=timeout):
+    with xflock(lock_path, timeout=timeout):
         assert time.monotonic() - began < 5.0
 
 
@@ -10085,9 +10085,9 @@ def test_linux_smb_read_delay_ends_at_the_deadline(
     lock_path = tmp_path / "late.lock"
     monkeypatch.setattr(ml, "_is_linux_smb_filesystem", _always_true)
     monkeypatch.setattr(ml, "_SMB_READ_DELAY_S", 0.9)
-    first = acquire_mkdir_lock(lock_path)
+    first = acquire_xflock(lock_path)
     (tmp_path / "other").mkdir()
-    second = acquire_mkdir_lock(tmp_path / "other" / lock_path.name)
+    second = acquire_xflock(tmp_path / "other" / lock_path.name)
     first_name, second_name = (f"owner-{handle.token}.json" for handle in (first, second))
 
     def swap_holder() -> None:
@@ -10100,7 +10100,7 @@ def test_linux_smb_read_delay_ends_at_the_deadline(
     thread.start()
     began = time.monotonic()
     with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_mkdir_lock(lock_path, timeout=1.0, poll_interval=0.05)
+        acquire_xflock(lock_path, timeout=1.0, poll_interval=0.05)
     elapsed = time.monotonic() - began
     thread.join()
     assert exc_info.value.holder_token == second.token
@@ -10117,7 +10117,7 @@ def test_linux_smb_release_survives_missing_file_errors_between_refusals(
     record is really gone and only the listing is stale, release reports the loss at once.
     """
     lock_path = tmp_path / "vanish.lock"
-    handle = acquire_mkdir_lock(lock_path)
+    handle = acquire_xflock(lock_path)
     owner_path = lock_path / f"owner-{handle.token}.json"
     real_rename, real_listdir, real_unlink = os.rename, os.listdir, os.unlink
     tries = [0]
@@ -10185,7 +10185,7 @@ def test_linux_smb_phantom_locktmp_is_replaced(
     monkeypatch.setattr("os.lstat", lstat)
     monkeypatch.setattr("os.rename", rename)
     phantom[0] = step == "acquire"
-    handle = acquire_mkdir_lock(lock_path, timeout=timeout)
+    handle = acquire_xflock(lock_path, timeout=timeout)
     assert not phantom[0]
     phantom[0] = step == "release"
     assert handle.release() is True
@@ -10199,11 +10199,11 @@ def test_linux_smb_repeated_try_locks_read_the_record_once(
     """A try-lock loop must not keep the record open, which would refuse the release rename."""
     lock_path = tmp_path / "polled.lock"
     monkeypatch.setattr(ml, "_is_linux_smb_filesystem", _always_true)
-    with mkdir_lock(lock_path) as held:
+    with xflock(lock_path) as held:
         reads = _count_record_reads(monkeypatch, lock_path)
         for _ in range(5):
             with pytest.raises(LockTimeoutError) as exc_info:
-                acquire_mkdir_lock(lock_path, timeout=0)
+                acquire_xflock(lock_path, timeout=0)
             assert exc_info.value.holder_token == held.token
         assert len(reads) == 1
 
@@ -10226,7 +10226,7 @@ def test_linux_smb_refused_reclaim_does_not_reopen_the_record(
 
     monkeypatch.setattr(ml, "_is_linux_smb_filesystem", _always_true)
     monkeypatch.setattr("os.rename", refuse_five_times)
-    handle = acquire_mkdir_lock(lock_path, timeout=1.9)
+    handle = acquire_xflock(lock_path, timeout=1.9)
     assert refused == [5]
     assert len(reads) == 1
     assert handle.release() is True
@@ -10253,7 +10253,7 @@ def test_linux_smb_failed_acquire_shares_one_limit_for_its_cleanup(
     monkeypatch.setattr(ml, "_maybe_prune_expired_sidecars", interrupted)
     began = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
-        acquire_mkdir_lock(lock_path)
+        acquire_xflock(lock_path)
     assert 0.4 < time.monotonic() - began < 1.0
 
 
@@ -10285,7 +10285,7 @@ def test_linux_smb_release_rechecks_transient_non_directory_lstat(
     monkeypatch.setattr(ml, "_is_linux_smb_filesystem", _smb_mount)
 
     # 1. Transient non-dir reading on release() initial inspection recovers cleanly.
-    lease = acquire_mkdir_lock(lock_path, timeout=5.0)
+    lease = acquire_xflock(lock_path, timeout=5.0)
     monkeypatch.setattr("os.lstat", stale_lstat)
     stale_reads[0] = 2
     assert lease.release() is True
@@ -10296,7 +10296,7 @@ def test_linux_smb_release_rechecks_transient_non_directory_lstat(
     # pre-rename `lstat` (#4) inside `_retire_lock` must not return False (`LockLostError`) or raise.
     for target_call in (2, 3, 4):
         monkeypatch.setattr("os.lstat", real_lstat)
-        lease2 = acquire_mkdir_lock(lock_path, timeout=5.0)
+        lease2 = acquire_xflock(lock_path, timeout=5.0)
         calls_seen = [0]
 
         def stale_on_call(
@@ -10320,7 +10320,7 @@ def test_linux_smb_release_rechecks_transient_non_directory_lstat(
     # 3. Transient non-dir reading on `.locktmp/` and syscall ENOTDIR on retire rename/unlink.
     monkeypatch.setattr("os.lstat", real_lstat)
     locktmp_path = _locktmp(lock_path)
-    lease_lt = acquire_mkdir_lock(lock_path, timeout=5.0)
+    lease_lt = acquire_xflock(lock_path, timeout=5.0)
     locktmp_path.mkdir(exist_ok=True)
     lt_stale = [1]
 
@@ -10384,7 +10384,7 @@ def test_linux_smb_release_rechecks_transient_non_directory_lstat(
 
     monkeypatch.setattr("os.rename", lost_reply_eexist_then_stale)
     monkeypatch.setattr("os.lstat", stale_lost_lstat)
-    with mkdir_lock(lost_lock, timeout=0.0):
+    with xflock(lost_lock, timeout=0.0):
         assert lost_hits == [1]
         assert lost_stale == [0]
     assert not lost_lock.exists()
@@ -10394,7 +10394,7 @@ def test_linux_smb_release_rechecks_transient_non_directory_lstat(
     # must NOT arm lost-reply unlink reconciliation or mask an external release (LockLostError).
     monkeypatch.setattr("os.lstat", real_lstat)
     masked_lock = tmp_path / "smb_lstat_eio_no_mask.lock"
-    lease_masked = acquire_mkdir_lock(masked_lock, timeout=5.0)
+    lease_masked = acquire_xflock(masked_lock, timeout=5.0)
     owner_name = ml._owner_filename(lease_masked.token)
     lstat_eio_once = [1]
 
@@ -10418,20 +10418,20 @@ def test_linux_smb_release_rechecks_transient_non_directory_lstat(
     )
     assert lstat_eio_once == [0]
 
-    # 6. Real regular file on SMB still raises NotADirectoryError on release_mkdir_lock.
+    # 6. Real regular file on SMB still raises NotADirectoryError on release_xflock.
     monkeypatch.setattr("os.lstat", real_lstat)
     with pytest.raises(NotADirectoryError):
-        release_mkdir_lock(reg_file, token=lease_lt.token)
+        release_xflock(reg_file, token=lease_lt.token)
 
     # 7. Off SMB, the first non-dir reading during release() is authoritative.
     on_smb[0] = False
-    lease3 = acquire_mkdir_lock(lock_path, timeout=5.0)
+    lease3 = acquire_xflock(lock_path, timeout=5.0)
     monkeypatch.setattr("os.lstat", stale_lstat)
     stale_reads[0] = 1
     with pytest.raises(NotADirectoryError):
         lease3.release()
     monkeypatch.setattr("os.lstat", real_lstat)
-    assert release_mkdir_lock(lock_path, token=lease3.token) is True
+    assert release_xflock(lock_path, token=lease3.token) is True
 
 
 def test_commit_rename_transient_enoent_revalidates_and_retries(
@@ -10458,7 +10458,7 @@ def test_commit_rename_transient_enoent_revalidates_and_retries(
         real_rename(src, dst, *args, **kwargs)
 
     monkeypatch.setattr("os.rename", transient_enoent_rename)
-    lease = acquire_mkdir_lock(lock_path, timeout=2.0)
+    lease = acquire_xflock(lock_path, timeout=2.0)
     monkeypatch.setattr("os.rename", real_rename)
     assert enoent_left == [0]
     assert lease.release() is True
@@ -10482,7 +10482,7 @@ def test_commit_rename_transient_enoent_revalidates_and_retries(
 
     monkeypatch.setattr("os.rename", lost_reply_rename)
     monkeypatch.setattr(Path, "exists", stale_cached_exists)
-    lease2 = acquire_mkdir_lock(lost_lock, timeout=2.0)
+    lease2 = acquire_xflock(lost_lock, timeout=2.0)
     monkeypatch.setattr("os.rename", real_rename)
     monkeypatch.setattr(Path, "exists", real_exists)
     assert lease2.release() is True
@@ -10500,7 +10500,7 @@ def test_commit_rename_transient_enoent_revalidates_and_retries(
 
     monkeypatch.setattr("os.rename", always_enoent_rename)
     with pytest.raises(FileNotFoundError):
-        acquire_mkdir_lock(stuck_lock, timeout=2.0)
+        acquire_xflock(stuck_lock, timeout=2.0)
     monkeypatch.setattr("os.rename", real_rename)
     assert calls == [4]
     assert list(tmp_path.iterdir()) == []
@@ -10520,7 +10520,7 @@ def test_commit_rename_transient_enoent_revalidates_and_retries(
 
     monkeypatch.setattr("os.rename", remove_parent_and_enoent)
     with pytest.raises(FileNotFoundError):
-        acquire_mkdir_lock(gone_lock, timeout=2.0)
+        acquire_xflock(gone_lock, timeout=2.0)
     monkeypatch.setattr("os.rename", real_rename)
     assert gone_calls == [1]
 
@@ -10574,7 +10574,7 @@ def test_acquire_recovers_from_stale_cached_locktmp(
     failures = _patch_stale_dir(
         monkeypatch, locktmp, lambda _src, dst: Path(dst).name.startswith("stage-")
     )
-    with mkdir_lock(lock_path, timeout=0.5):
+    with xflock(lock_path, timeout=0.5):
         assert lock_path.is_dir()
     assert failures == [1]
 
@@ -10584,7 +10584,7 @@ def test_release_recovers_from_stale_cached_locktmp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lock_path = tmp_path / "x.lock"
-    held = acquire_mkdir_lock(lock_path)
+    held = acquire_xflock(lock_path)
     failures = _patch_stale_dir(
         monkeypatch,
         tmp_path / ".x.lock.locktmp",
@@ -10617,7 +10617,7 @@ def test_acquire_recovers_from_stale_cached_lock_path(
     """
     monkeypatch.setattr(ml, "_is_verified_local_filesystem", _never_local)
     lock_path = tmp_path / "x.lock"
-    code = f"import os, xflock; xflock.acquire_mkdir_lock({str(lock_path)!r}); os._exit(0)"
+    code = f"import os, xflock; xflock.acquire_xflock({str(lock_path)!r}); os._exit(0)"
     subprocess.run([sys.executable, "-c", code], check=True)
 
     is_stale = [True]
@@ -10643,7 +10643,7 @@ def test_acquire_recovers_from_stale_cached_lock_path(
     monkeypatch.setattr(os, "lstat", fake_lstat)
     monkeypatch.setattr(os, "listdir", fake_listdir)
     monkeypatch.setattr(os, "utime", fake_utime)
-    with mkdir_lock(lock_path, timeout=2, poll_interval=0.01):
+    with xflock(lock_path, timeout=2, poll_interval=0.01):
         assert is_stale == [False]
 
 
@@ -10657,7 +10657,7 @@ def test_release_is_not_lost_if_the_retire_rename_ran_but_reported_an_error(
 ) -> None:
     """The receipt in `.locktmp` proves the release, also if its first read fails."""
     lock_path = tmp_path / "x.lock"
-    held = acquire_mkdir_lock(lock_path)
+    held = acquire_xflock(lock_path)
     real_rename, real_receipt = os.rename, ml._verify_retire_receipt
     calls = {"rename": 0, "receipt": 0}
 
@@ -10684,7 +10684,7 @@ def test_release_on_a_full_disk_survives_one_wrong_missing_file_answer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lock_path = tmp_path / "x.lock"
-    held = acquire_mkdir_lock(lock_path)
+    held = acquire_xflock(lock_path)
     real_mkdir, real_unlink = os.mkdir, os.unlink
     wrong = [0]
 
@@ -10712,7 +10712,7 @@ def test_release_survives_two_wrong_missing_file_answers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, full_disk: bool
 ) -> None:
     lock_path = tmp_path / "x.lock"
-    held = acquire_mkdir_lock(lock_path)
+    held = acquire_xflock(lock_path)
     real_mkdir, real_lstat = os.mkdir, os.lstat
     wrong = [0]
     armed = [not full_disk]
@@ -10742,7 +10742,7 @@ def test_full_disk_release_finds_the_receipt_of_its_own_rename(
 ) -> None:
     """The retire rename runs but reports `ENOSPC`, and the first read of the receipt fails."""
     lock_path = tmp_path / "x.lock"
-    held = acquire_mkdir_lock(lock_path)
+    held = acquire_xflock(lock_path)
     real_rename, real_receipt = os.rename, ml._verify_retire_receipt
     reads = [0]
 
@@ -10802,12 +10802,12 @@ def test_acquire_never_leaves_its_own_lock_behind_after_a_lost_reply(
     monkeypatch.setattr(Path, "is_dir", is_dir)
     expect = FileNotFoundError if wrong_parent else LockTimeoutError if timeout == 0 else None
     if expect is None:
-        held = acquire_mkdir_lock(lock_path, timeout=timeout)
+        held = acquire_xflock(lock_path, timeout=timeout)
         assert [held.token] == published, "acquire did not adopt the lock that it had published"
         assert held.release() is True
     else:
         with pytest.raises(expect):
-            acquire_mkdir_lock(lock_path, timeout=timeout)
+            acquire_xflock(lock_path, timeout=timeout)
     assert wrong == [1]
     assert list(tmp_path.iterdir()) == []
 
@@ -10825,7 +10825,7 @@ def test_release_survives_one_wrong_answer_about_the_lock_path(
     real_call: Callable[..., Any] = getattr(os, call)
     for nth in range(1, 20):
         lock_path = tmp_path / f"x{nth}.lock"
-        held = acquire_mkdir_lock(lock_path)
+        held = acquire_xflock(lock_path)
         seen = [0]
 
         def faulty(
@@ -10850,7 +10850,7 @@ def test_release_survives_one_wrong_answer_about_the_lock_path(
                 released = held.release()  # Raising is allowed when a retry then releases.
         assert released is True, f"{call} #{nth}"
         # An empty leftover directory means unlocked, so check that the lock is free.
-        acquire_mkdir_lock(lock_path, timeout=0).release()
+        acquire_xflock(lock_path, timeout=0).release()
         if seen[0] < nth:
             assert nth > 1
             return
@@ -10860,7 +10860,7 @@ def test_release_survives_one_wrong_answer_about_the_lock_path(
 def test_release_can_be_retried_after_the_parent_was_missing(tmp_path: Path) -> None:
     parent, moved = tmp_path / "parent", tmp_path / "moved"
     parent.mkdir()
-    held = acquire_mkdir_lock(parent / "x.lock")
+    held = acquire_xflock(parent / "x.lock")
     parent.rename(moved)
     assert held.release() is False
     moved.rename(parent)
@@ -10882,7 +10882,7 @@ def test_staging_failure_honors_the_timeout_and_names_the_cause(
     for timeout in (0.0, 0.3):
         started = time.monotonic()
         with pytest.raises(LockTimeoutError, match="could not prepare the lock") as exc_info:
-            acquire_mkdir_lock(tmp_path / "x.lock", timeout=timeout)
+            acquire_xflock(tmp_path / "x.lock", timeout=timeout)
         assert time.monotonic() - started < timeout + 1.0
         assert "another process" not in str(exc_info.value)
 
@@ -10892,16 +10892,16 @@ def test_invalid_lock_message_never_advises_removal(tmp_path: Path) -> None:
     data_dir.mkdir()
     (data_dir / "important.db").write_text("x")
     with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_mkdir_lock(data_dir, timeout=0)
+        acquire_xflock(data_dir, timeout=0)
     assert "remove" not in str(exc_info.value)
     assert "check that this is the path" in str(exc_info.value)
 
     lock_path = tmp_path / "x.lock"
-    held = acquire_mkdir_lock(lock_path)
+    held = acquire_xflock(lock_path)
     record = next(lock_path.iterdir())
-    record.write_text(record.read_text().replace("mkdir_lock/v1.0", "mkdir_lock/v2.0"))
+    record.write_text(record.read_text().replace("xflock/v1.0", "xflock/v2.0"))
     with pytest.raises(LockTimeoutError, match="newer version.*do not remove it"):
-        acquire_mkdir_lock(lock_path, timeout=0)
+        acquire_xflock(lock_path, timeout=0)
     assert held.lock_path.is_dir()
 
 
@@ -10914,7 +10914,7 @@ def test_recovers_when_an_existing_locktmp_looks_absent(
     monkeypatch.setattr(ml, "_is_verified_local_filesystem", _never_local)
     lock_path = tmp_path / "x.lock"
     locktmp = tmp_path / ".x.lock.locktmp"
-    held = acquire_mkdir_lock(lock_path) if operation == "release" else None
+    held = acquire_xflock(lock_path) if operation == "release" else None
     locktmp.mkdir()
     (locktmp / "retire-foreign.json").touch()
 
@@ -10934,7 +10934,7 @@ def test_recovers_when_an_existing_locktmp_looks_absent(
     monkeypatch.setattr(os, "lstat", fake_lstat)
     monkeypatch.setattr(os, "utime", fake_utime)
     if held is None:
-        held = acquire_mkdir_lock(lock_path, timeout=1)
+        held = acquire_xflock(lock_path, timeout=1)
     assert held.release() is True
     assert is_stale == [False]
     assert not lock_path.exists()
@@ -11022,7 +11022,7 @@ def test_fqkj_enotdir_after_committed_rename_restage_sleep_and_reentrant_prune_g
     monkeypatch.setattr("os.rename", commit_then_enotdir)
     monkeypatch.setattr(ml, "_is_linux_smb_filesystem", not_smb)
     with pytest.raises(NotADirectoryError):
-        acquire_mkdir_lock(lock_path, timeout=1.0)
+        acquire_xflock(lock_path, timeout=1.0)
     monkeypatch.setattr("os.rename", real_rename)
     assert not lock_path.exists()
     assert list(tmp_path.iterdir()) == []
@@ -11044,7 +11044,7 @@ def test_fqkj_enotdir_after_committed_rename_restage_sleep_and_reentrant_prune_g
     monkeypatch.setattr(ml, "_ensure_fresh_stage", always_vanish)
     monkeypatch.setattr(ml.time, "sleep", record_sleep)
     with pytest.raises(LockTimeoutError):
-        acquire_mkdir_lock(spin_lock, timeout=0.06)
+        acquire_xflock(spin_lock, timeout=0.06)
     assert len(sleeps) >= 1
     assert stage_attempts[0] < 30
 
@@ -11058,7 +11058,7 @@ def test_ka9m_strict_rfc8259_json_and_u64_start_ticks() -> None:
     """
     tok = "20261223T193000Z-123456-abc123def456"
     base_prefix = (
-        f'{{"format":"mkdir_lock/v1.0","token":"{tok}",'
+        f'{{"format":"xflock/v1.0","token":"{tok}",'
         f'"owner":{{"host":"worker-01","pid":42,"start_ticks":'
     )
     max_u64 = (1 << 64) - 1
@@ -11072,12 +11072,12 @@ def test_ka9m_strict_rfc8259_json_and_u64_start_ticks() -> None:
 
     for bad_const in ("NaN", "Infinity", "-Infinity"):
         raw = (
-            f'{{"format":"mkdir_lock/v1.0","token":"{tok}",'
+            f'{{"format":"xflock/v1.0","token":"{tok}",'
             f'"extra":{bad_const},"owner":{{"host":"worker-01","pid":42}}}}'
         ).encode()
         assert ml._parse_owner_record(raw, filename_token=tok) is None
         nested_raw = (
-            f'{{"format":"mkdir_lock/v1.0","token":"{tok}",'
+            f'{{"format":"xflock/v1.0","token":"{tok}",'
             f'"owner":{{"host":"worker-01","pid":42,"extra":{bad_const}}}}}'
         ).encode()
         assert ml._parse_owner_record(nested_raw, filename_token=tok) is None

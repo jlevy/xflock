@@ -1,10 +1,10 @@
 # Network Filesystem QA Runbook
 
-How to test `xflock.mkdir_lock` on NFS, SMB, 9p, and real network drives.
+How to test `xflock` on NFS, SMB, 9p, and real network drives.
 
 Every test here is a command you can run yourself.
 CI only calls the same commands, so nothing depends on it.
-For what the lock guarantees, see the [lock reference](mkdir-lock-reference.md).
+For what the lock guarantees, see the [lock reference](xflock-reference.md).
 
 ## Choose a Test
 
@@ -40,7 +40,7 @@ Then confirm the harness catches a broken lock, and run the real checks:
 uv run --project python --locked python devtools/verify_network_fs.py --self-test-broken-lock "$DRIVE"
 uv run --project python --locked python devtools/verify_network_fs.py --expect-non-local \
   --processes 6 --holds 40 --sigkill-seconds 10 --json-out netfs.json "$DRIVE"
-uv run --project python --locked pytest python/tests/test_mkdir_locking.py --basetemp="$DRIVE/pytest-tmp"
+uv run --project python --locked pytest python/tests/test_xflock.py --basetemp="$DRIVE/pytest-tmp"
 ```
 
 Expected: `PASS` on every line, `overlaps=0`, and `local_fs=False`.
@@ -170,7 +170,7 @@ Mount the drive on two or more Linux hosts, with this repository checked out on 
 Include the commit, `uname -a`, the `findmnt` line, the exact commands, and the hold,
 kill, and violation counts for each host.
 Record a new filesystem type in the lock reference’s
-[Verification Boundary](mkdir-lock-reference.md#verification-boundary), listing only
+[Verification Boundary](xflock-reference.md#verification-boundary), listing only
 what was run.
 
 ## Before a Release

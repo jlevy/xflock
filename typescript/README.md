@@ -5,7 +5,7 @@ This directory will hold the wire-compatible TypeScript/Node.js implementation o
 
 ## Design and Implementation References
 
-- **Normative wire specification:** [docs/mkdir-lock-reference.md](../docs/mkdir-lock-reference.md)
+- **Normative wire specification:** [docs/xflock-reference.md](../docs/xflock-reference.md)
   (Part 2: Normative Wire and Interoperability Contract)
 - **Repository architecture:** [docs/architecture.md](../docs/architecture.md)
 - **Tracking bead:** `xf-qtim` (plus cross-language interoperability suite `xf-obj2`)
