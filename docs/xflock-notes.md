@@ -13,12 +13,11 @@ Implementation choices, verification records, and the public API of the
 ### Default Durability (`fsync=True`)
 
 `xflock()` and `acquire_xflock()` default to `fsync=True` (with `fsync=False` as
-an explicit opt-out), intentionally differing from
-`strif.atomic_write_text(fsync=False)`:
+an explicit opt-out), unlike typical atomic-write helpers that default to `fsync=False`:
 
-- **Why the defaults differ:** `atomic_write_text()` renames a staged file over an
-  *existing* file, which triggers ext4’s `auto_da_alloc` implicit data flush; even if a
-  data file were lost, only that file is affected.
+- **Why `xflock` defaults to `fsync=True`:** Overwriting an *existing* file via rename
+  triggers ext4’s `auto_da_alloc` implicit data flush; even if a data file were lost,
+  only that file is affected.
   `xflock` renames a staging directory onto a *non-existent* `<lock>` path, which
   does not trigger `auto_da_alloc`. In loopback ext4 power-cut experiments with
   `fsync=False`, holds aged 6–36 seconds left a 0-byte `owner-<token>.json` on disk that

@@ -60,19 +60,21 @@ dependencies in each language:
 
 Work is tracked in `tbd` under epic `xf-gwxu`:
 
-1. **`xf-1q7g`:** Multi-language repository layout, CI, and exact Python port from
-   `strif` PR #25 (preserving `mkdir_lock` names for end-to-end verification).
-2. **`xf-2r3o`:** Systematic rename (`mkdir_lock` → `xflock`, `MkdirLock` → `XfLock`,
-   `mkdir_lock/v1.0` → `xflock/v1.0`, and HMAC domain + normative test vectors) using
-   `repren`.
+1. **Python reference package (`python/`):** Zero-dependency `xflock/v1.0`
+   implementation, full test suite, and live kernel NFS/SMB verification harness.
+2. **`xf-2h2e`:** Language-neutral conformance suite (`conformance/`) with `XF-*`
+   requirement coverage, declarative vectors, black-box scenarios, fault catalog, and
+   residual test mapping.
 3. **`xf-t1q8`:** Wire-compatible Rust crate in `rust/` following
    [xflock-spec.md](xflock-spec.md), the Rust implementation notes in
    [xflock-notes.md](xflock-notes.md#implementing-xflockv10-in-rust), and `tbd` Rust
    guidelines.
 4. **`xf-qtim`:** Wire-compatible TypeScript/Node.js package in `typescript/` following
    `tbd` TypeScript guidelines.
-5. **`xf-obj2`:** Shared cross-language conformance and interoperability test suite
+5. **`xf-obj2`:** Three-way cross-language conformance and interoperability test suite
    verifying Python, Rust, and TypeScript processes contending on the same lock paths.
+6. **`xf-5z8h`:** Synchronized multi-channel release workflow across PyPI, crates.io, and
+   npm.
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

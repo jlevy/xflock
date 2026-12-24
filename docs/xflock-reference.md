@@ -85,9 +85,8 @@ docstrings and error messages link to it directly.
 Match the concurrency mechanism to the workload and mount topology:
 
 1. **Atomic file replacement without a lock:** Stage a sibling file in the destination
-   directory and publish with `os.replace()` (`strif.atomic_output_file()` or
-   `strif.atomic_write_text()`) when each key has one owner, writes are idempotent, or
-   last-writer-wins is valid.
+   directory and publish with `os.replace()` when each key has one owner, writes are
+   idempotent, or last-writer-wins is valid.
    - **Write-once or generation files:** Commit with a no-replace primitive
      (`renameat2(RENAME_NOREPLACE)` on Linux, `renameatx_np(RENAME_EXCL)` on macOS—note
      that macOS ExFAT rejects `RENAME_EXCL` with `ENOTSUP`, encountered by Astral `uv`
@@ -238,7 +237,7 @@ Here is how `xflock` compares with the major alternatives:
 | Source size (LOC) | ~4.6k (`locking.py`) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~0.7k (2 files) | ~0.5k (4 files) | ~1.4k C (internal) | Stdlib C engine |
 | Runtime dependencies | 0 | 0 | 0 | 0 | 2 (`psutil`, `atpublic`) | 3 (npm) | Internal to Git | 0 (stdlib) |
 | Design | Staged `rename` of `<lock>/owner-<token>.json`; release moves only the token file out before `rmdir`. | Kernel advisory lock (`flock` / `LockFileEx`) on a dedicated regular file. | `O_CREAT \| O_EXCL` marker file with local `RENAME_EXCHANGE` dead-PID takeover. | Multi-file `os.link` Lamport doorway (Windows `FileRenameInfo`) under `.filelock/claims/`. | `link(2)` claim file with client-clock `utime` TTL lease expiry. | Empty `mkdir` directory refreshed by a periodic `utimes` mtime heartbeat. | `O_CREAT \| O_EXCL` `<target>.lock` committed atomically via `rename`. | Local ACID database using `fcntl` byte-range locks and WAL shared memory. |
-| Maturity | New (Dec 2026; extracted from `strif`) | ~13 yrs (since 2014) | ~11 yrs base; v4 reclaim ~2 mos | ~5 mos (since Jul 2026) | 16+ yrs (since 2010) | ~12 yrs (inactive since 2021) | 20+ yrs (since 2006) | 16+ yrs (WAL since 2010) |
+| Maturity | New (Dec 2026) | ~13 yrs (since 2014) | ~11 yrs base; v4 reclaim ~2 mos | ~5 mos (since Jul 2026) | 16+ yrs (since 2010) | ~12 yrs (inactive since 2021) | 20+ yrs (since 2006) | 16+ yrs (WAL since 2010) |
 | Project link | [jlevy/xflock](https://github.com/jlevy/xflock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [warsaw/flufl.lock](https://gitlab.com/warsaw/flufl.lock) | [moxystudio/node-proper-lockfile](https://github.com/moxystudio/node-proper-lockfile) | [git/git](https://github.com/git/git) | [sqlite.org/wal](https://www.sqlite.org/wal.html) |
 
 *(Verified firsthand against `tox-dev/filelock` v4.7.0 `4e5a605`, `flufl.lock` 10.0.0
@@ -308,11 +307,11 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml`—see
   quarter of `filelock` 4.7.0’s ~16.1k LOC across 69 files, while avoiding native
   C-extension dependencies like `flufl.lock`’s `psutil`.
 - **“Maturity”** is verified from repository and release history as of December 2026:
-  `xflock` itself is brand new (Dec 2026, originally developed inside `strif`, which dates
-  to Sep 2015). By comparison, `filelock.FileLock` (~13 yrs, Feb 2014), `flufl.lock`
-  (16+ yrs, `2.0` Nov 2010 with earlier Bazaar history), SQLite WAL (16+ yrs, Jul 2010),
-  and Git `lockfile.c` (20+ yrs, Jun 2006) have over a decade of production deployment;
-  `proper-lockfile` dates to Jul 2014 but has had no release since `4.1.2` (Jan 2021).
+  `xflock` itself is brand new (Dec 2026). By comparison, `filelock.FileLock` (~13 yrs,
+  Feb 2014), `flufl.lock` (16+ yrs, `2.0` Nov 2010 with earlier Bazaar history), SQLite
+  WAL (16+ yrs, Jul 2010), and Git `lockfile.c` (20+ yrs, Jun 2006) have over a decade
+  of production deployment; `proper-lockfile` dates to Jul 2014 but has had no release
+  since `4.1.2` (Jan 2021).
   Within `filelock` 4.7.0, the newer soft-lock protocols are also recent: `SoftFileLock`
   dates to Jul 2015, but its owner metadata (`3.22.0`, Feb 2026) and `RENAME_EXCHANGE`
   recovery (`4.2.1`, Oct 2026) are months old, and `StrictSoftFileLock` arrived in
@@ -567,7 +566,7 @@ runs).
 ### Performance, Durability, and Timeouts
 
 - **Durability (`fsync=True` default in `xflock`) and measured cost:** Unlike
-  `strif.atomic_write_text()` (which overwrites an *existing* file, triggering ext4’s
+  atomic file-replacement helpers (which overwrite an *existing* file, triggering ext4’s
   `auto_da_alloc` data flush on rename), `xflock` publishes by renaming a staging
   directory onto a *non-existent* `<lock>` path.
   On delayed-allocation filesystems such as default-mount ext4 (which can record a

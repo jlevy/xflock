@@ -116,9 +116,8 @@ The drives are mounted at `/mnt/nfs4`, `/mnt/nfs3`, and `/mnt/9p`.
 ### Known Failure
 
 - **`snapshot-clone`** is not part of `all`. VMs restored from one snapshot look like
-  the same machine in the same boot, so one can reclaim the other’s live lock
-  (`strif-s8au`). The lock reference requires unique machine IDs or `reclaim_dead=False`
-  there.
+  the same machine in the same boot, so one can reclaim the other’s live lock. The lock
+  reference requires unique machine IDs or `reclaim_dead=False` there.
 
 ## Test Your Own Hosts on a Real Drive
 
