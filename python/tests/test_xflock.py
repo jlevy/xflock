@@ -2440,8 +2440,8 @@ def test_relative_lock_path_anchored_across_chdir(
             release_xflock(bad_rel, token=_tok("any"))
 
 
-def test_import_xflock_and_xflock_work_without_ctypes(tmp_path: Path) -> None:
-    """xflock imports and xflock work when ctypes/_ctypes are unavailable."""
+def test_import_and_xflock_work_without_ctypes(tmp_path: Path) -> None:
+    """Importing xflock and acquiring/releasing a lock work when ctypes/_ctypes are unavailable."""
     assert ml.__file__ is not None
     tree = ast.parse(Path(ml.__file__).read_text(encoding="utf-8"), filename=ml.__file__)
     for node in tree.body:

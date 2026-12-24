@@ -311,7 +311,7 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml` — see
   checks only hostname and PID namespace.)
 - **“Source size (LOC) and Runtime dependencies”** measures shipping implementation code
   (excluding test suites).
-  `xflock` is a single self-contained, zero-dependency module (~4.4k LOC in
+  `xflock` is a single self-contained, zero-dependency module (~4.6k LOC in
   `locking.py`)—just over a
   quarter of `filelock` 4.7.0’s ~16.1k LOC across 69 files, while avoiding native
   C-extension dependencies like `flufl.lock`’s `psutil`.

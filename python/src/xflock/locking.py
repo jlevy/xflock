@@ -1535,7 +1535,7 @@ def _is_valid_token(raw: object) -> bool:
 
 def _validate_owner(raw_owner: object) -> dict[str, object] | None:
     """
-    Validate a `xflock/v1.x` `"owner"` object, returning a normalized copy or `None`.
+    Validate an `xflock/v1.x` `"owner"` object, returning a normalized copy or `None`.
 
     Required keys: `host` (non-empty text) and `pid` (`int` in `[1, 2**32 - 1]`).
     Optional nullable keys default to `None` when omitted (`machine_id`, `boot_id`,
@@ -2300,7 +2300,7 @@ def _parse_owner_record_with_detail(
     filename_token: str | None = None,
 ) -> tuple[dict[str, object] | None, str]:
     """
-    Parse and validate a `xflock/v1.x` owner JSON record.
+    Parse and validate an `xflock/v1.x` owner JSON record.
 
     `lock_name` is informational and optional on read (emitted by writers for human
     readability, never a reason to reject a record if missing or renamed).
@@ -4380,7 +4380,7 @@ def acquire_xflock(
             opt out in fast try-lock loops.
 
     Returns:
-        A `XfLock` handle (`lock_path`, `token`, `released`) bound to this acquisition
+        An `XfLock` handle (`lock_path`, `token`, `released`) bound to this acquisition
         and process.
 
     Raises:
@@ -4516,7 +4516,7 @@ def xflock(
 
     Built for everyday lower-bandwidth cross-process file locking in CLIs, developer
     tools, and coding-agent apps across local and shared/virtualized mounts; for hot local
-    state, prefer SQLite (WAL mode) or a transactional database. Yields a `XfLock`
+    state, prefer SQLite (WAL mode) or a transactional database. Yields an `XfLock`
     (`lock_path`, `token`, `released`, `release()`); calling `release()` early inside the
     block (or from a same-thread signal handler) ends the critical section cleanly without
     a duplicate release or spurious `LockLostError` on block exit. A forked child skips
