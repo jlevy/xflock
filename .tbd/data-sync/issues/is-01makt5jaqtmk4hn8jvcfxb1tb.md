@@ -3,10 +3,11 @@ type: is
 id: is-01makt5jaqtmk4hn8jvcfxb1tb
 title: Add cross-language interoperability and conformance test suite (Python, Rust, TypeScript)
 kind: feature
-status: open
+status: in_progress
 priority: 2
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-12-24-cross-language-conformance-and-ports.md
+delegate: antigravity-1138dfab@spud10.local
 labels: []
 dependencies:
   - type: blocks
@@ -14,6 +15,9 @@ dependencies:
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
 child_order_hints:
   - is-01mamma6qskc1pzsne8phng085
+hold: null
+hold_until: null
 created_at: 2026-12-24T10:39:53.174Z
-updated_at: 2026-12-24T18:16:48.120Z
+updated_at: 2026-12-24T21:33:58.496Z
+started_at: 2026-12-24T21:33:58.495Z
 ---
