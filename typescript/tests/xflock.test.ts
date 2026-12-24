@@ -75,26 +75,41 @@ let builtBundleDir = "";
 let builtModuleUrl = "";
 
 beforeAll(() => {
-  // Build a fresh ESM bundle into an isolated temp directory so child_process and
-  // worker_threads tests work even on a clean checkout where dist/ has not been built yet,
-  // without mutating workspace files.
+  // Compile a fresh ESM build into an isolated temp directory via `tsc` (runs natively on
+  // Node 20+, Linux, macOS, and Windows without invoking `tsdown` or `.cmd` shims) so
+  // child_process and worker_threads tests work even on a clean checkout.
   builtBundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-ts-bundle-"));
-  const tsdownCli = path.join(TS_ROOT, "node_modules", "tsdown", "dist", "run.mjs");
+  fs.writeFileSync(
+    path.join(builtBundleDir, "package.json"),
+    JSON.stringify({ type: "module" }),
+    "utf8",
+  );
+  const tscCli = path.join(TS_ROOT, "node_modules", "typescript", "bin", "tsc");
   execFileSync(
     process.execPath,
     [
-      tsdownCli,
+      tscCli,
       "src/index.ts",
-      "--format",
-      "esm",
-      "--out-dir",
+      "--outDir",
       builtBundleDir,
-      "--no-dts",
-      "--no-config",
+      "--rootDir",
+      "src",
+      "--module",
+      "NodeNext",
+      "--moduleResolution",
+      "NodeNext",
+      "--target",
+      "ES2022",
+      "--lib",
+      "ES2022,ESNext.Disposable",
+      "--skipLibCheck",
+      "--strict",
+      "--noEmit",
+      "false",
     ],
     { cwd: TS_ROOT, stdio: "pipe" },
   );
-  builtModuleUrl = pathToFileURL(path.join(builtBundleDir, "index.mjs")).href;
+  builtModuleUrl = pathToFileURL(path.join(builtBundleDir, "index.js")).href;
 });
 
 afterAll(() => {

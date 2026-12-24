@@ -111,9 +111,70 @@ export function makeTempRoot(prefix = "xflock-fault-"): string {
 
 export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntime {
   const rootDir = makeTempRoot();
-  const baseFs = createDefaultFsOps();
+  const rawBaseFs = createDefaultFsOps();
   const clock = config.clock ?? createVirtualClock();
   const platform: PlatformOs = config.platform ?? "linux";
+  const syntheticODir = platform === "win32" ? 0 : rawBaseFs.osConstants.O_DIRECTORY || 0x10000;
+  const virtualDirFds = new Set<number>();
+  let nextVirtualDirFd = -10_000;
+
+  // When emulating a POSIX platform (`linux`/`darwin`) on a real Windows host, Windows NTFS
+  // cannot `fsync()` directory fds (`EPERM`) and `rename(dir, existingDir)` throws `EPERM`
+  // instead of POSIX `EEXIST`. Emulate both cleanly in `baseFs` so mocked POSIX fault tests
+  // execute faithfully on Windows CI runners too.
+  const baseFs: FsOps =
+    process.platform === "win32" && platform !== "win32"
+      ? {
+          ...rawBaseFs,
+          open(targetPath: string, flags: number, mode?: number): number {
+            if ((flags & syntheticODir) !== 0) {
+              const st = fs.lstatSync(targetPath);
+              if (st.isSymbolicLink()) {
+                throw makeErrnoError("ELOOP", "open", targetPath);
+              }
+              if (!st.isDirectory()) {
+                throw makeErrnoError("ENOTDIR", "open", targetPath);
+              }
+              const vfd = nextVirtualDirFd--;
+              virtualDirFds.add(vfd);
+              return vfd;
+            }
+            return rawBaseFs.open(targetPath, flags, mode);
+          },
+          fsync(fd: number): void {
+            if (virtualDirFds.has(fd)) {
+              return;
+            }
+            rawBaseFs.fsync(fd);
+          },
+          close(fd: number): void {
+            if (virtualDirFds.delete(fd)) {
+              return;
+            }
+            rawBaseFs.close(fd);
+          },
+          rename(src: string, dst: string): void {
+            try {
+              rawBaseFs.rename(src, dst);
+            } catch (err) {
+              const code =
+                err !== null && typeof err === "object" && "code" in err
+                  ? String((err as { code?: unknown }).code)
+                  : "";
+              if (code === "EPERM" || code === "EACCES") {
+                try {
+                  fs.lstatSync(dst);
+                } catch {
+                  throw err;
+                }
+                throw makeErrnoError("EEXIST", "rename", dst);
+              }
+              throw err;
+            }
+          },
+        }
+      : rawBaseFs;
+
   const host = config.host ?? "fault-host.local";
   const machineIdBytes =
     config.machineIdBytes === undefined ? TEST_MACHINE_ID_BYTES : config.machineIdBytes;
@@ -135,7 +196,7 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
     platform,
     osConstants: {
       ...baseFs.osConstants,
-      O_DIRECTORY: platform === "win32" ? 0 : baseFs.osConstants.O_DIRECTORY || 0x10000,
+      O_DIRECTORY: syntheticODir,
     },
     getCwd: () => rootDir,
     getPid: () => pid,
