@@ -27,12 +27,17 @@ and TypeScript artifacts on every commit.
 
 ## Goals
 
-- **Spec-to-test traceability:** Assign stable requirement identifiers (`XF-*`) to every
-  normative RFC 2119 clause in `docs/xflock-spec.md` and enforce 100% mapped conformance
-  coverage across every active implementation.
-- **Language-neutral verification first:** Build a five-tier verification pyramid
-  (`conformance/` and `devtools/netfs/`) that runs directly against Python today and
-  replays unchanged against Rust and TypeScript as each port lands.
+- **Spec-to-test and reference-suite traceability:** Assign stable requirement
+  identifiers (`XF-*`) to every normative RFC 2119 clause in `docs/xflock-spec.md`,
+  prefer shared language-neutral tests wherever possible, and backstop them with an
+  auto-discovered cross-language test map (`conformance/test-mapping/`) proving every
+  one of Python’s 194+ tests in `test_xflock.py` is accounted for (`shared`, `mapped`,
+  or `excluded`, with zero `missing`) across every active implementation.
+- **Language-neutral verification first:** Strengthen Python’s pre-port line and branch
+  coverage first, enumerate finite Layer 0 input surfaces up front, generate expected
+  conformance outputs directly from the pinned Python reference implementation, and run
+  the five-tier verification pyramid (`conformance/` and `devtools/netfs/`) unchanged
+  against Python, Rust, and TypeScript.
 - **Exact parity with zero silent drift:** Enforce cross-language wire, liveness,
   error-category, and on-disk state parity using `fdu`-style explicit artifact paths,
   surface provenance sentinels, and mechanically checked deviation classes with
@@ -48,10 +53,11 @@ and TypeScript artifacts on every commit.
   TypeScript so every implementation shares one mental model and one narrow internal
   fault-injection boundary.
 - **Unified quality and supply-chain floor across all ecosystems:** Apply the combined
-  engineering defaults of `simple-modern-uv` (`../strif`), `../fdu`, `../tbd`, and `tbd`
-  guidelines—14-day dependency cool-offs, committed lockfiles, disabled install scripts,
-  SHA-pinned workflows, offline packaged-artifact smoke tests, strict verify-only CI
-  gates, and a unified rehearse-and-publish release workflow.
+  engineering defaults of `simple-modern-uv` (`../strif`), `../fdu`, `../tbd`,
+  `../rust-porting-playbook`, and `tbd` guidelines—14-day dependency cool-offs,
+  committed lockfiles, disabled install scripts, SHA-pinned workflows, quantitative
+  coverage floors, offline packaged-artifact smoke tests, strict verify-only CI gates,
+  and a unified rehearse-and-publish release workflow.
 
 ## Non-Goals
 
@@ -113,7 +119,7 @@ four predictable failure modes:
 
 ### Precedents in Sibling Repositories and `tbd` Guidelines
 
-This plan combines verified controls from four sources:
+This plan combines verified controls from five sources:
 
 - **`tbd` guidelines:** `general-testing-rules`, `golden-testing-guidelines`,
   `filesystem-rules`, `rust-project-setup`, `rust-lint-format-rules`,
@@ -133,6 +139,15 @@ This plan combines verified controls from four sources:
   `minimumReleaseAge: 20160` with `ignoreScripts: true` and `blockExoticSubdeps: true`),
   ESM `tsdown` with `.d.mts`, `publint`, ESLint config-contract checks, and npm
   provenance publishing.
+- **`../rust-porting-playbook`:** Non-negotiable porting governance principles
+  (`porting-principles-and-antipatterns.md`), pre-port coverage strengthening and
+  preemptive syntactic surface enumeration (`test-coverage-for-porting.md`,
+  `python-to-rust-test-coverage-playbook.md`), filesystem operation policy matrices and
+  isolated full-tree error-parity validation (`filesystem-heavy-cli-porting.md`),
+  auto-discovered cross-language test mapping (`cross-language-test-mapping.md`),
+  module-level traceability and `HACK:`/`FIXME:` inventories
+  (`python-to-rust-porting-rules.md`), and two-mode ongoing synchronization with
+  empirical pre-port verification (`python-to-rust-sync-release-workflow.md`).
 
 ## Design
 
@@ -201,14 +216,42 @@ guarantees:
   API or complicates `Drop`. In TypeScript, Layer 3 accepts an internal `FsOps`/`ClockOps`
   object defaulting to real OS operations. In Python, `locking.py` keeps its existing
   `os.*` and module-qualified `_fs`/`_liveness` monkeypatch boundary (verified in PR #6).
+- **Module traceability, workaround inventory, and translation-pitfall guards:**
+  Every ported Rust and TypeScript module carries a top-of-file ordinary comment
+  (`// Port of Python: python/src/xflock/_protocol.py`; reserving `//!` strictly for
+  user-facing rustdoc checked under `RUSTDOCFLAGS="-D warnings"`), and major functions
+  note their Python counterpart. After each port stabilizes, remove noisy per-line
+  translation comments while keeping module headers and non-obvious parity comments, and
+  run a visibility audit converting internal-only Rust `pub` items to `pub(crate)`. Mark
+  any unavoidable platform or library workaround with searchable `HACK:` (intentional
+  stable workaround with impact level) or `FIXME:` (pending resolution)—never `XXX:`.
+  Every port explicitly guards against recurring translation traps: unanchored Rust/JS
+  regexes versus Python `re.match`/`re.fullmatch`, `HashMap` iteration order versus
+  Python insertion-ordered `dict` (use deterministic field order when serializing owner
+  JSON), Unicode codepoint counting (`chars().count()` in Rust and `[...str].length` in
+  JS, never UTF-8 byte length or UTF-16 `.length`) and char-boundary slicing, Rust
+  Edition 2024 reserved keyword `gen`, `checked_*`/`saturating_*` arithmetic for
+  untrusted integers, and never trimming or normalizing strings that Python preserves
+  verbatim.
 
-#### 2. Normative Requirement Traceability (`XF-*` IDs)
+#### 2. Spec Traceability (`XF-*`) and Shared-First Residual Test Mapping
+
+Because `xflock` owns Python, Rust, and TypeScript inside one repository, **shared tests
+always take priority over duplicated per-language tests**: a behavior expressed once as
+a Tier 1 JSON vector, Tier 2 black-box scenario, or Tier 3 cataloged fault exercises all
+three languages with zero drift. At the same time, `python/tests/test_xflock.py` already
+contains 194 battle-tested functions (303 collected items) capturing real kernel NFS and
+SMB edge cases. To prevent any historical edge case or newly added Python test from
+silently slipping through the cracks, CI enforces **two complementary completeness
+gates**:
+
+##### Top-Down Spec Coverage (`XF-*` IDs via `devtools/check_spec_coverage.py`)
 
 Assign stable requirement IDs strictly to normative RFC 2119 clauses in
 `docs/xflock-spec.md` (currently Part 2 of
-[xflock-reference.md](../../../xflock-reference.md); non-normative implementation details
-such as the 64-entry prune cap or fork-child notes remain in `docs/xflock-notes.md` and
-are tracked separately in the fault catalog):
+[xflock-reference.md](../../../xflock-reference.md); non-normative implementation
+details such as the 64-entry prune cap or fork-child notes remain in
+`docs/xflock-notes.md` and are tracked separately in the fault catalog):
 
 | Prefix | Normative Spec Section (`docs/xflock-spec.md`) | Representative Normative Clauses |
 | --- | --- | --- |
@@ -222,10 +265,65 @@ are tracked separately in the fault catalog):
 | `XF-PRN-*` | Section 3.4: Bounded sidecar pruning | `XF-PRN-01` (detach-first `stage -> clean` rename before unlinking owner file), `XF-PRN-02` (300 s minimum retention before pruning abandoned sidecars) |
 | `XF-LIV-*` | Section 4: Conservative process liveness | `XF-LIV-01` (host, `machine_id`, and `pidns` local-scope gate), `XF-LIV-02` (verified local-FS earlier-boot 60 s skew guard and generic hostname exclusion), `XF-LIV-03` (authentic Linux `boot_id` and strict LF-only `NStgid` `/proc` check), `XF-LIV-04` (Linux reader rule: `start_ticks: null` with non-null `create_time` never returns `dead`; zombie thread-group leader with `num_threads > 1` is alive) |
 
-Every vector, scenario, and cataloged fault declares `spec_ids: ["XF-..."]`. A small,
-unit-tested gate script (`devtools/check_spec_coverage.py`) parses all `XF-*` IDs from
-`docs/xflock-spec.md` and fails CI if any normative requirement has zero mapped tests or
-any active language skips a required test without an explicit `DECLINED` entry.
+Every vector, scenario, and cataloged fault declares `spec_ids: ["XF-..."]`.
+`devtools/check_spec_coverage.py` parses all `XF-*` IDs from `docs/xflock-spec.md` and
+fails CI if any normative requirement has zero mapped tests or any active language skips
+a required test without an explicit `DECLINED` entry.
+
+##### Bottom-Up Residual Test Mapping (`conformance/test-mapping/` via `devtools/check_test_mapping.py`)
+
+Adapted from `../rust-porting-playbook/references/cross-language-test-mapping.md` using
+zero-dependency JSON manifests (matching `conformance/vectors/*.json` and
+`conformance/faults/catalog.json` so `devtools/check_test_mapping.py` requires no
+`PyYAML` dependency), mechanically discover every test function in all three languages:
+
+- `python-tests.json`: discovered via Python AST on `python/tests/test_xflock.py`.
+- `rust-tests.json`: discovered statically from Rust source files (scanning `#[test]`,
+  `#[tokio::test]`, and `proptest!` items with source file, module path, and any
+  `#[cfg(...)]` target gate—cross-checked against host `cargo test -- --list --format
+  terse`) so `rust-tests.json` records real file paths and does not drop
+  `#[cfg(windows)]` or `#[cfg(target_os = "macos")]` tests when checked on Linux CI.
+- `ts-tests.json`: discovered via `vitest list --json` (Vitest 3+), keying mapped
+  entries by source file and suite/test base name so `test.each` parametrized rows stay
+  stable.
+
+Reconcile all three inventories against one curated
+`conformance/test-mapping/test-mapping.json` (preserving manual entries on
+regeneration). Every Python reference test receives one explicit disposition per target
+language (`rust`, `typescript`):
+
+- `shared` (**preferred**): Promoted into a shared Tier 1 vector, Tier 2 scenario, or
+  Tier 3 fault catalog ID (`conformance_ref: <id>`), proving shared tests cover it for
+  all active languages without duplication.
+- `mapped`: Covered by one or more idiomatic native Rust or TypeScript tests (verified
+  by exact source file and test symbol in `rust-tests.json` or `ts-tests.json`) for
+  behaviors that genuinely belong at the language boundary.
+- `excluded`: Truly Python-runtime-specific (for example, CPython `ctypes` lazy-import
+  AST verification or `os.register_at_fork` CPython quirks), with a reviewed rationale
+  and pointer to any native Rust/TypeScript counterpart.
+- `missing`: Not yet promoted or mapped—a **hard CI failure** for every active target
+  language (`[]` during Phase 1, validating Python discovery, schema, and `shared`
+  references; `[rust]` in Phase 2; `[rust, typescript]` in Phase 3).
+
+Whenever a future PR adds a new test to `python/tests/test_xflock.py`, CI immediately
+flags it as unmapped until it is either promoted into `conformance/` (`shared`) or
+mapped across active ports (`mapped`).
+
+##### Preemptive Surface Enumeration and Pre-Port Coverage Strengthening
+
+Tests are executable evidence, not the whole specification. Before Phase 2 porting
+starts, run `pytest --cov=xflock --cov-branch --cov-report=term-missing` across
+`python/src/xflock/`. Because `_fs.py` and `_liveness.py` contain ~300 lines of
+OS-conditional `win32`/`darwin`/`linux` branches that only execute on their target OS,
+single-OS runs enforce `≥90%` line and `≥80%` branch coverage on the platform-neutral
+core (`_protocol.py` and `locking.py`) while merged Linux/macOS/Windows CI coverage (or
+explicit platform-branch exclusions in `[tool.coverage.report]`) enforces full-package
+line and branch coverage and 100% public API coverage; error-path completeness is
+enforced concretely by branch coverage plus 100% `conformance/faults/catalog.json`
+coverage. Enumerate every finite input family across Layer 0 parsers (tokens, path/name
+rules, RFC 8259 JSON fields and bounds, `/proc` and `mountinfo` formats, and Rule 6
+scope/probe combinations), and close every discovered Python blind spot in the shared
+conformance suite first.
 
 #### 3. The Five-Tier Language-Neutral Verification Pyramid
 
@@ -252,7 +350,12 @@ any active language skips a required test without an explicit `DECLINED` entry.
 
 One authoritative JSON file per Layer 0 domain, loaded directly by Python (`pytest`),
 Rust (`#[cfg(test)]` unit module under `rust/src/protocol.rs` so private Layer 0 parsers
-are exercised without exposing them as `pub`), and TypeScript (`vitest`):
+are exercised without exposing them as `pub`), and TypeScript (`vitest`). Expected
+vector outputs are **generated mechanically by executing the pinned Python reference
+implementation** via `devtools/generate_vectors.py` (recording the source commit and
+generation command in file metadata, with a verify-only `--check` mode for CI)—never
+hand-inferred from reading source code—and audited against `docs/xflock-spec.md` as
+versioned contract diffs so a Python defect is never silently encoded into the oracle:
 
 - `conformance/vectors/tokens.json`: valid/invalid token regexes, 48-byte limit,
   uppercase rejection, UTC calendar extraction including impossible dates (`month=13`,
@@ -329,11 +432,16 @@ source shortcuts or `PATH` lookups):
     line, flushes, waits on stdin for `"release"` or `SIGKILL`), `release --lock <path>
     --token <tok>`, `with-lock --lock <path> -- <cmd>`, and `broken-hold` (deliberate
     no-op lock for negative probes).
-- **Transparent-box state capture:** After every scenario step, the runner records the
-  complete normalized directory tree of `<parent>`, `<lock>/`, and `.<name>.locktmp/`,
-  plus normalized owner JSON (unstable values—tokens, PIDs, timestamps, temp roots—are
-  normalized deterministically at write time; stable fields—`format`, `holder_state`,
-  `error_kind`, exit code, entry sets—are asserted verbatim without loose patterns).
+- **Isolated full-tree capture and error-behavior parity:** Each language executes each
+  scenario on an **isolated copy of identical initial filesystem state** inside a
+  private temporary directory (`mktemp -d` equivalent). After every step—including
+  deliberately induced error paths—the runner records the complete normalized directory
+  tree of `<parent>`, `<lock>/`, and `.<name>.locktmp/` (entries, file types, symlinks,
+  bytes, modes where observable), normalized owner JSON, `error_kind`, diagnostics, and
+  exit status, and verifies retry idempotency after failures. Unstable values (tokens,
+  PIDs, timestamps, temp roots) are normalized deterministically at write time; stable
+  fields (`format`, `holder_state`, `error_kind`, exit code, entry sets, surviving
+  files) are asserted verbatim without loose patterns.
 - **Mechanical deviation classifier (`conformance/parity_classes.py`, modeled on `fdu`):**
   - Any cross-language difference in normalized output lands in a committed diff file
     and must match a named deviation class (for example, the `meta` provenance block,
@@ -376,7 +484,14 @@ post-commit interrupts, Win32 sharing violations, sticky parent and `overflowuid
 To guarantee all three languages test every single one of these faults without a brittle
 cross-process syscall-interception daemon:
 
-1. **Shared Fault Catalog (`conformance/faults/catalog.json`):** A declarative catalog
+1. **Pre-Coding Layer 1 Filesystem Policy Matrix (`conformance/fs-policy-matrix.md`):**
+   Before writing `rust/src/fs.rs` or `typescript/src/fs.ts`, inventory every OS and
+   filesystem operation in `python/src/xflock/_fs.py` and `_liveness.py` into a single
+   source-to-target matrix covering atomic non-replacing rename, unlink, symlink/junction
+   and reparse-point refusal, `fsync` and checked `close(2)`, `O_NOFOLLOW | O_NONBLOCK`
+   reads, `utimensat` touch, `statfs`/`mountinfo`, permissions, error codes, and retry
+   safety.
+2. **Shared Fault Catalog (`conformance/faults/catalog.json`):** A declarative catalog
    enumerating every fault ID (e.g., `lost-nfs3-commit-rename`,
    `lost-nfs3-retire-rename`, `estale-locktmp-dentry`, `smb-cached-non-dir-acquire`,
    `smb-leaked-handle-eio-release`, `nfs-close-enospc`, `post-commit-interrupt`,
@@ -384,30 +499,31 @@ cross-process syscall-interception daemon:
    `macos-fsync-not-fullfsync`, `sticky-parent-overflowuid`), its `spec_ids`, the exact
    Layer 1 syscall boundary and injected error/sequence, and the required observable
    outcome (`error_kind`, `holder_state`, on-disk cleanup, no double-close).
-2. **Per-language native runners against Layer 1 seams:**
+3. **Per-language native runners against Layer 1 seams:**
    - Python: `python/tests/test_xflock.py` via its `_fs`/`_liveness`/`os.*` seam.
    - Rust: `#[cfg(test)]` unit module under `rust/src/locking.rs` driving internal
      `FsOps`-generic core functions with `FaultFs` (so private traits stay private and
      public `XfLock` stays non-generic).
    - TypeScript: Vitest unit suite under `typescript/tests/fault_catalog.test.ts`
      driving Layer 3 with a test `FsOps`/`ClockOps` object.
-3. **100% fault-ID enforcement:** Each language emits its executed fault-ID list (or
+4. **100% fault-ID enforcement:** Each language emits its executed fault-ID list (or
    uses a standardized test-name convention verified by `devtools/check_spec_coverage.py`)
    so CI fails if any fault in `catalog.json` is unimplemented or silently skipped.
-4. **Commit-boundary atomicity proof (`filesystem-rules`):** Inject failure **before,
+5. **Commit-boundary atomicity proof (`filesystem-rules`):** Inject failure **before,
    during, and after** each of the four atomic transitions (`stage -> lock`,
    `owner -> retire`, `stage -> clean`, `rmdir(<lock>)`) and assert observers never see
    a partial owner record and delayed actors never touch a successor’s lock.
-5. **Seeded 3-way differential Layer 0 fuzzer and state-machine property tests:**
+6. **Seeded 3-way differential Layer 0 fuzzer and property-based state-machine tests:**
    - Feed 1,000+ deterministic mutated inputs from one pinned seed (Unicode/bidi/control
      edge names, malformed and boundary-`u64` JSON records, `/proc/stat` and `mountinfo`
      lines, randomized Rule 6 inputs) to Python, Rust, and TypeScript and assert
      byte-identical decisions across all three.
-   - Run fixed-seed randomized protocol state-machine fuzzing (`proptest` in Rust;
-     fixed-seed generators in Python and TypeScript) exploring arbitrary interleavings
-     of `{acquire, crash_mid_stage, crash_post_commit, crash_mid_retire,
-     foreign_sibling, stale_cache_view, prune, release}` with pinned CI seeds and
-     printed reproducers on failure.
+   - Run property-based tests in every language (`hypothesis` in a repo-only
+     `python/tests/test_properties.py` excluded from the PyPI sdist, `proptest` in Rust,
+     and seeded property generators in TypeScript) for Layer 0 parsers and randomized
+     protocol state-machine interleavings (`{acquire, crash_mid_stage,
+     crash_post_commit, crash_mid_retire, foreign_sibling, stale_cache_view, prune,
+     release}`) with pinned CI seeds and printed reproducers on failure.
 
 ##### Tier 4: Language-Agnostic Live Kernel and Multi-Host QA (`devtools/netfs/`)
 
@@ -470,6 +586,48 @@ Targeted tests closing every remaining gap outside single-host local tests:
   valid reboot-recoverable owner record across simulated crash power-cuts on
   delayed-allocation filesystems.
 
+#### 4. Porting Governance and Ongoing Cross-Language Sync Discipline
+
+Five non-negotiable governance rules (distilled from
+`../rust-porting-playbook/guidelines/porting-principles-and-antipatterns.md` and
+`../rust-porting-playbook/playbooks/python-to-rust-sync-release-workflow.md`) prevent
+parity erosion across initial ports and future updates:
+
+1. **Crisp, immutable parity contract:** Parity means identical wire records,
+   `error_kind`, `holder_state`, liveness decisions, and post-step filesystem trees
+   (including failure states), with a closed list of tolerated host-language differences
+   in `conformance/parity_classes.py`. Implementers and agents must never silently
+   narrow parity or “improve” upon a suspected Python defect in one port alone; instead,
+   classify the bug, confirm it against `docs/xflock-spec.md`, and fix Python, the
+   shared conformance suite, and every active port together.
+2. **Active parity pursuit with zero passive gap notes:** Every discovered discrepancy
+   is a blocking defect backed by a failing test—never hidden behind truncated diff
+   output, loosened assertions, or passive prose notes in a PR description.
+3. **No graceful skip degradation and tracked ignores:** Missing drivers, unprivileged
+   namespaces, or missing conformance files fail setup loudly rather than skipping.
+   Permanent platform-applicability guards (`@pytest.mark.skipif(sys.platform != ...)`,
+   `#[cfg(target_os = ...)]`) are permitted where OS-intrinsic; every temporary defect
+   ignore (`#[ignore]`, unconditional `pytest.mark.skip`, or `test.skip`) requires a
+   concrete reason and tracking `tbd` bead, is surfaced in CI, and is removed as soon as
+   the underlying issue is fixed.
+4. **Test-before-fix and class-level generalization:** When a disparity appears, add a
+   discriminating failing test first, verify it against the Python reference
+   implementation (adding a shared vector or scenario if missing), and audit the entire
+   *class* of related inputs rather than patching the single instance.
+5. **Two-mode monorepo maintenance workflow:**
+   - **Mode A (Single-language stabilization or internal refactor, unchanged spec):**
+     Modifies one language’s internals, performance, or toolchain without changing
+     `xflock/v1.0` behavior. Still gated by full Tier 1–3 differential parity
+     (`make conformance`) and `devtools/check_test_mapping.py`.
+   - **Mode B (Spec or behavioral update across all languages):** Updates
+     `docs/xflock-spec.md` (when normative), updates Python and regenerates shared
+     `conformance/` fixtures via `devtools/generate_vectors.py` (audited against
+     `docs/xflock-spec.md`), runs **empirical pre-port verification** (executing the new
+     tests against the existing Rust and TypeScript ports *before* modifying port code,
+     so already-compliant ports absorb only the new tests), applies required Rust and
+     TypeScript fixes, refreshes `conformance/test-mapping/` to `Missing: 0`, and
+     verifies full 3-way parity and network-FS QA before synchronized release.
+
 ---
 
 ### Components
@@ -488,6 +646,12 @@ xflock/
 │   ├── compat/                           # Frozen v0.1.0+ wire regression fixtures
 │   ├── faults/
 │   │   └── catalog.json                  # Tier 3: normative fault-ID catalog
+│   ├── test-mapping/                     # Auto-discovered residual test mapping
+│   │   ├── python-tests.json             # Generated via Python AST
+│   │   ├── rust-tests.json               # Static Rust source scan + cargo --list check
+│   │   ├── ts-tests.json                 # Generated via vitest list --json
+│   │   └── test-mapping.json             # Curated shared/mapped/excluded manifest
+│   ├── fs-policy-matrix.md               # Pre-coding Layer 1 OS syscall policy matrix
 │   ├── deviations/                       # Committed, classified cross-language diffs
 │   ├── run_conformance.py                # Tier 2 scenario and parity runner (stdlib)
 │   ├── parity_classes.py                 # Mechanical deviation classifier (fdu pattern)
@@ -497,7 +661,7 @@ xflock/
 ├── python/                               # simple-modern-uv Python package
 │   ├── pyproject.toml, uv.toml, uv.lock
 │   ├── src/xflock/{__init__,_protocol,_fs,_liveness,locking}.py
-│   └── tests/{test_xflock,conformance_driver,test_conformance_vectors,...}.py
+│   └── tests/{test_xflock,test_properties,conformance_driver,test_conformance_vectors,...}.py
 ├── rust/                                 # Rust crate (fdu / tbd Rust floor)
 │   ├── Cargo.toml, Cargo.lock, rust-toolchain.toml, rustfmt.toml, deny.toml, clippy.toml
 │   ├── src/{lib,protocol,fs,liveness,locking}.rs  # #[cfg(test)] vector & FaultFs runners
@@ -508,7 +672,9 @@ xflock/
 │   └── tests/{conformance_vectors,fault_catalog,conformance_driver,...}.test.ts
 ├── devtools/
 │   ├── lint.py                           # Unified verify/fix lint orchestrator
+│   ├── generate_vectors.py               # Generates Tier 1 expected outputs from Python
 │   ├── check_spec_coverage.py            # Verifies 100% XF-* spec and fault-ID coverage
+│   ├── check_test_mapping.py             # Discovers tests and enforces 0 missing maps
 │   ├── check_rust_cross_lint.py          # Two-mode local/strict cross-target clippy
 │   ├── verify_package.py                 # Python wheel/sdist offline verification
 │   ├── verify_release_plan.py            # Single-version, tag, and changelog verifier
@@ -557,8 +723,9 @@ early return or unwind—classified explicitly in `conformance/parity_classes.py
 | Gate | Python (`python/`) | Rust (`rust/`) | TypeScript (`typescript/`) |
 | --- | --- | --- | --- |
 | Cool-off and lockfile | `python/uv.toml` (`exclude-newer = "14 days"`), `python/uv.lock`, `uv lock --check`, `--locked` | `rust/Cargo.lock`, `--locked`, pinned `rust/rust-toolchain.toml`, `deny.toml` (`cargo-deny`), manual ≥14-day crate audit | `pnpm-workspace.yaml` (`minimumReleaseAge: 20160`, `ignoreScripts: true`, `allowBuilds` allowlist, `blockExoticSubdeps: true`), `pnpm-lock.yaml`, `--frozen-lockfile`, `pnpm audit` |
-| Verify-only lint and types | `codespell`, `ruff check`, `ruff format --check`, `basedpyright --stats` (0 errors/warnings) | `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps`, crate-level `[lints.rust]` (`warnings`, `missing_docs`, `unsafe_code = "deny"`), `#![forbid(unsafe_code)]` on `protocol.rs` and `locking.rs`, scoped `#[expect(unsafe_code)]` + `// SAFETY:` on FFI in `fs.rs` and `liveness.rs`, `[lints.clippy]` (`pedantic`, `unwrap_used = "deny"`), strict cross-target clippy (`check_rust_cross_lint.py`) | `tsc --noEmit` (strict floor: `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`), `eslint . --max-warnings 0`, `prettier --check`, and `check-eslint-contract.mjs` (proving `curly` and `no-floating-promises` active across all JS/TS extensions) |
-| Runtime floor and matrix | Python 3.11–3.15 on Linux, macOS, Windows (`XFLOCK_REQUIRE_NAMESPACE_TESTS=1` on Linux) | MSRV `rust-version = "1.85"` (`cargo +1.85.0 test --locked`) and pinned dev toolchain on Linux, macOS, Windows; `cargo-semver-checks` gated on an existing crates.io baseline | Node 20 LTS floor and Node 24 current on Linux, macOS, Windows; Vitest and v8 coverage |
+| Verify-only lint and types | `codespell`, `ruff check`, `ruff format --check`, `basedpyright --stats` (0 errors/warnings) | `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps`, crate-level `[lints.rust]` (`warnings`, `missing_docs`, `unsafe_code = "deny"`), `#![forbid(unsafe_code)]` on `protocol.rs` and `locking.rs`, scoped `#[expect(unsafe_code)]` and `// SAFETY:` comments on FFI in `fs.rs` and `liveness.rs`, `[lints.clippy]` (`pedantic`, `unwrap_used = "deny"`), strict cross-target clippy (`check_rust_cross_lint.py`) | `tsc --noEmit` (strict floor: `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`), `eslint . --max-warnings 0`, `prettier --check`, and `check-eslint-contract.mjs` (proving `curly` and `no-floating-promises` active across all JS/TS extensions) |
+| Runtime floor and matrix | Python 3.11–3.15 on Linux, macOS, Windows (`XFLOCK_REQUIRE_NAMESPACE_TESTS=1` on Linux) | MSRV `rust-version = "1.85"` (`cargo +1.85.0 test --locked`) and pinned dev toolchain on Linux, macOS, Windows; pinned CI binaries (`cargo-deny`, `cargo-semver-checks`, `cargo-llvm-cov`) via exact version and SHA-pinned install actions; `cargo-semver-checks` gated on an existing crates.io baseline | Node 20 LTS floor and Node 24 current on Linux, macOS, Windows; Vitest |
+| Coverage and property floor | `pytest --cov=xflock --cov-branch` (≥90% line and ≥80% branch on platform-neutral `_protocol.py`/`locking.py` per OS, merged multi-OS full-package coverage, 100% public API, 100% fault catalog) and repo-only `hypothesis` (`test_properties.py`) | `cargo llvm-cov --locked --fail-under-lines 90` (100% public API, 100% fault catalog) and `proptest` property tests | Vitest v8 coverage (≥90% line and ≥80% branch on platform-neutral `protocol.ts`/`locking.ts` per OS, merged multi-OS full-package coverage, 100% public API, 100% fault catalog) and seeded property tests |
 | Packaged artifact proof | Offline `--no-build-isolation` wheel/sdist build, sdist hygiene, isolated sdist pytest, offline empty-venv wheel smoke test | `cargo package --locked`, hygiene check, unpack `.crate` outside checkout, offline build and public-API smoke test plus conformance driver | `tsdown` ESM and `.d.mts`, `publint`, `pnpm pack`, offline `--ignore-scripts` install outside checkout, smoke test and conformance driver |
 | Dependency floor proof | AST scan of all `python/src/xflock/*.py` (stdlib-only, strict DAG, zero top-level `ctypes`) | `cargo tree -p xflock --prefix none` captured-status check (only `libc`/`windows-sys`); `cargo metadata` `[lints]` verifier | `package.json` `dependencies` check and `publint` |
 
@@ -575,26 +742,45 @@ packaged Python wheel before writing any Rust or TypeScript code.
 
 - [ ] Merge PR #5 (`xf-0izx`) and PR #6 (`xf-xd06`) to `main`, then assign stable
   `XF-*` requirement IDs strictly to RFC 2119 clauses in `docs/xflock-spec.md`.
+- [ ] Add `pytest-cov` and `hypothesis` to `python/pyproject.toml` `[dependency-groups].dev`
+  and `python/uv.lock` under `SUPPLY-CHAIN-SECURITY.md` (`python/uv.toml` 14-day
+  cool-off), run pre-port Python line and branch coverage (`pytest --cov=xflock
+  --cov-branch --cov-report=term-missing`), perform syntactic/input surface enumeration
+  across Layer 0 parsers and Rule 6, add repo-only `python/tests/test_properties.py`
+  (excluded from the PyPI sdist via `FORBIDDEN_SDIST_RELPATHS`), and close any
+  discovered branch gaps (≥90% line and ≥80% branch on platform-neutral core per OS,
+  merged multi-OS full-package coverage, 100% public API) before freezing Python as the
+  baseline oracle.
 - [ ] Extract the two-stage lazy pure Rule 6 liveness evaluator into Layer 0
   (`python/src/xflock/_protocol.py`), preserving all lazy OS-probing invariants in
   `python/src/xflock/_liveness.py`.
-- [ ] Create `conformance/vectors/*.json` (Tier 1: `tokens`, `names_and_paths`,
+- [ ] Create `devtools/generate_vectors.py` (with verify-only `--check` mode) and
+  generate `conformance/vectors/*.json` (Tier 1: `tokens`, `names_and_paths`,
   `owner_records` including `>2^53 - 1` `u64` and `1.0`-as-int vectors,
-  `hmac_machine_id`, `proc_and_mountinfo`, `liveness_rule6`), wire
-  `python/tests/test_conformance_vectors.py`, and exclude repo-only conformance test
-  files from the Python sdist while keeping standalone `test_xflock.py` intact.
-- [ ] Create `conformance/scenarios/`, `conformance/run_conformance.py`,
+  `hmac_machine_id`, `proc_and_mountinfo`, `liveness_rule6`) directly from the pinned
+  Python reference implementation with recorded provenance (audited against
+  `docs/xflock-spec.md`), wire `python/tests/test_conformance_vectors.py`, and exclude
+  repo-only conformance and property test files from the Python sdist while keeping
+  standalone `test_xflock.py` intact.
+- [ ] Create `conformance/scenarios/`, `conformance/run_conformance.py` (with isolated
+  private `mktemp -d` full-tree diffs and failure-path parity checks),
   `conformance/parity_classes.py` (with zero-orphan and polluted-fixture meta-tests in
   `conformance/tests/`), `conformance/interop.py` (with `--self-test-broken-lock`), and
   `python/tests/conformance_driver.py` (exercising the built wheel in an isolated venv
   using public API only, including behavioral `is_verified_local_fs` in `identity`).
-- [ ] Create `conformance/faults/catalog.json` (Tier 3 fault catalog mapped to `XF-*`
-  IDs) and `devtools/check_spec_coverage.py` proving 100% spec and fault-ID coverage on
-  Python.
+- [ ] Create `conformance/fs-policy-matrix.md` (complete Layer 1 source-to-target OS
+  operation matrix), `conformance/faults/catalog.json` (Tier 3 fault catalog mapped to
+  `XF-*` IDs), `devtools/check_spec_coverage.py`, and `devtools/check_test_mapping.py`
+  with initial `conformance/test-mapping/{python-tests,test-mapping}.json` classifying
+  every `test_xflock.py` function (`shared` wherever promoted, otherwise ready for
+  native `mapped` or `excluded` disposition; Phase 1 validates Python discovery, schema,
+  and `shared` refs before target ports become active).
 - [ ] Extend `devtools/verify_network_fs.py`, `devtools/netfs/lock_witness.py`, and
   `devtools/netfs/loopback.sh` to accept `--impl python|rust|ts|mixed` via the Tier 2
   driver interface, verifying full loopback NFS/SMB/disk-format pass on `--impl python`.
-- [ ] Wire `make conformance` and `make check-spec-coverage` into root `Makefile` and
+- [ ] Extend `devtools/lint.py` and `python/pyproject.toml` (`basedpyright`) to cover
+  `conformance/`, and wire `make conformance`, `make check-spec-coverage`,
+  `make check-test-mapping`, and `generate_vectors.py --check` into root `Makefile` and
   `.github/workflows/ci.yml`.
 
 ### Phase 2: Exact Wire-Compatible Rust Implementation (`rust/`) and Python↔Rust Parity (`xf-t1q8`)
@@ -626,13 +812,17 @@ against Tiers 1–4.
 - [ ] Implement Rust’s `#[cfg(test)]` fault-catalog runner (`rust/src/locking.rs`
   covering 100% of `conformance/faults/catalog.json` via `FaultFs`), `proptest`
   randomized state-machine fuzzer, black-box integration tests in `rust/tests/`, and
-  packaged-crate conformance driver (`xflock-conformance-driver`).
+  packaged-crate conformance driver (`xflock-conformance-driver`). Add module provenance
+  headers (`// Port of Python: ...`), run the `pub(crate)` visibility and
+  `HACK:`/`FIXME:` audit, refresh `conformance/test-mapping/rust-tests.json` and
+  `test-mapping.json` to `Missing: 0` for Rust, and verify `cargo llvm-cov --locked
+  --fail-under-lines 90`.
 - [ ] Wire Rust into root `Makefile`, `ci.yml` (Linux/macOS/Windows native tests, MSRV
-  `1.85` test job, strict cross-target clippy, `cargo-deny`, `rustdoc`, packaged-crate
-  smoke test, Python↔Rust live identity parity, scenario parity, mixed-case and `v1.1`
-  forward-compat interop, and overlap oracle), and `verify-network-fs.yml` (`--impl
-  rust` and `--impl mixed`, including bundling the Linux Rust driver in
-  `multihost_lab.py`).
+  `1.85` test job, strict cross-target clippy, pinned `cargo-deny`, `rustdoc`, pinned
+  `cargo-llvm-cov`, `check_test_mapping.py`, packaged-crate smoke test, Python↔Rust live
+  identity parity, scenario parity, mixed-case and `v1.1` forward-compat interop, and
+  overlap oracle), and `verify-network-fs.yml` (`--impl rust` and `--impl mixed`,
+  including bundling the Linux Rust driver in `multihost_lab.py`).
 
 ### Phase 3: Exact Wire-Compatible TypeScript Implementation (`typescript/`) and 3-Way Parity (`xf-qtim`, `xf-obj2`)
 
@@ -651,9 +841,12 @@ implement the TypeScript package and complete the full 3-way interop capstone (`
   `acquireXflockSync`, `releaseXflock`, `releaseXflockSync`, `AbortSignal` cancellation,
   and non-blocking libuv timer loops).
 - [ ] Pass 100% of Tier 1 JSON vectors and Tier 3 `conformance/faults/catalog.json`, add
-  async/`AbortSignal`/event-loop/`worker_threads` torture tests and fixed-seed
-  state-machine fuzzing, and wire the packed-tarball conformance driver
-  (`conformance-driver.mjs`).
+  async/`AbortSignal`/event-loop/`worker_threads` torture tests and seeded property and
+  state-machine fuzzing, verify Vitest v8 coverage (≥90% line and ≥80% branch on
+  platform-neutral `protocol.ts`/`locking.ts` per OS and merged multi-OS full-package
+  coverage), add module provenance headers and `HACK:`/`FIXME:` audit, refresh
+  `conformance/test-mapping/ts-tests.json` and `test-mapping.json` to `Missing: 0` for
+  TypeScript, and wire the packed-tarball conformance driver (`conformance-driver.mjs`).
 - [ ] Complete `xf-obj2` capstone: enable full **3-way Python↔Rust↔TypeScript parity**,
   seeded 3-way differential Layer 0 fuzzing (`conformance/diff_fuzz.py`), 6-pair live
   interop (contention, `SIGKILL` reclaim, operator release, ABA refusal, mixed-case
@@ -691,9 +884,10 @@ remaining Tier 5 outer-tier proofs.
   >260-char CI tests, AppleDouble `._*` foreign-sibling matrix, frozen
   `conformance/compat/v0.1.0/` wire baseline once `v0.1.0` ships, and optional Linux
   `dm-flakey` or FUSE simulated power-cut durability probe in `docs/network-fs-qa.md`.
-- [ ] Update `docs/architecture.md`, `docs/development.md`, `docs/publishing.md`, and
-  `docs/xflock-notes.md` to document the completed multi-language commands and release
-  checklist.
+- [ ] Update `docs/architecture.md`, `docs/development.md` (including Mode A
+  stabilization versus Mode B cross-language sync checklists), `docs/publishing.md`,
+  and `docs/xflock-notes.md` to document the completed multi-language commands and
+  release checklist.
 
 ## Testing Strategy
 
@@ -712,9 +906,10 @@ general-testing-rules` and `ci-and-gates-rules`:
 2. **Never let an empty selection or silent skip look green:**
    - Linux CI sets `XFLOCK_REQUIRE_NAMESPACE_TESTS=1` and enables unprivileged user
      namespaces across all three languages.
-   - `devtools/check_spec_coverage.py` asserts every `XF-*` requirement and every
-     `catalog.json` fault ID executed across every active language (unless named in
-     `DECLINED`).
+   - `devtools/check_spec_coverage.py` and `devtools/check_test_mapping.py` assert every
+     `XF-*` requirement, every `catalog.json` fault ID, and every Python reference test
+     in `test_xflock.py` is mapped (`shared`, `mapped`, or reviewed `excluded`, with zero
+     `missing` or stale identifiers) across every active language.
    - `conformance/run_conformance.py` fails on empty scenario lists, missing drivers,
      identical surface provenance sentinels, or an empty provenance-seeded diff.
 3. **Deterministic inner loop, bounded outer loops:**
@@ -729,9 +924,11 @@ general-testing-rules` and `ci-and-gates-rules`:
    - Tier 2 parity and interop always exercise the built Python wheel, packaged Rust
      `.crate` binary, and packed npm `.tgz` tarball outside the source tree.
 5. **Fast inner loop vs. explicit outer tiers:**
-   - `make check` runs lockfile checks, verify-only lint/format/typecheck, unit tests,
-     Tier 1 JSON vectors, Tier 2 local scenarios and interop, and Tier 3 fault catalogs
-     in one local command matching `ci.yml`.
+   - `make check` runs lockfile checks, verify-only lint/format/typecheck, unit and
+     property tests, Tier 1 JSON vectors (`generate_vectors.py --check`), Tier 2 local
+     scenarios and interop, Tier 3 fault catalogs and pinned `diff_fuzz.py`,
+     `check_spec_coverage.py`, and `check_test_mapping.py` in one local command
+     matching `ci.yml` (while merged multi-OS coverage runs across the CI OS matrix).
    - Heavyweight kernel NFS/SMB/disk-format tests and multi-host QEMU VMs stay isolated
      in `verify-network-fs.yml` (triggered on lock/driver PR changes, weekly, on demand,
      and as a mandatory pre-release gate).
@@ -811,6 +1008,13 @@ general-testing-rules` and `ci-and-gates-rules`:
   `typescript-lint-format-rules`, `typescript-rules`, `ci-and-gates-rules`,
   `release-engineering-rules`, `supply-chain-hardening`, and
   `general-eng-agent-principles`
+- Sibling repository precedents: `../strif` (`simple-modern-uv`), `../fdu`
+  (cross-target Rust lint, `cargo-semver-checks`, rehearse-and-publish workflow, parity
+  deviation classes), `../tbd` (`pnpm` supply-chain hardening and TypeScript gates), and
+  `../rust-porting-playbook` (`porting-principles-and-antipatterns.md`,
+  `test-coverage-for-porting.md`, `python-to-rust-test-coverage-playbook.md`,
+  `filesystem-heavy-cli-porting.md`, `cross-language-test-mapping.md`,
+  `python-to-rust-porting-rules.md`, and `python-to-rust-sync-release-workflow.md`)
 - Tracked `tbd` beads under epic `xf-gwxu`: `xf-0izx` (PR #5 doc split) and `xf-xd06`
   (PR #6 Python 4-layer DAG) as Phase 1 prerequisites; `xf-2h2e` (Phase 1 conformance
   suite), `xf-t1q8` (Phase 2 Rust port), `xf-qtim` (Phase 3 TypeScript port), `xf-obj2`
