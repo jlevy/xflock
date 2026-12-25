@@ -1522,8 +1522,11 @@ def _retire_lock(
                     pause = _fs._WIN_RETRY_POLL_S * min(max(smb_rename_eio_retries, 1), 25)
                     time.sleep(min(pause, remaining))
                     continue
-                if _is_missing_error(exc) or (
-                    sys.platform == "win32" and isinstance(exc, FileExistsError)
+                # macOS answers EINVAL when two processes rename the same record at once.
+                if (
+                    _is_missing_error(exc)
+                    or exc.errno == errno.EINVAL
+                    or (sys.platform == "win32" and isinstance(exc, FileExistsError))
                 ):
                     # Without a receipt, look at `<lock>` again.
                     if missing_retries == 0:

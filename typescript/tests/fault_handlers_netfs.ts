@@ -213,6 +213,25 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         };
         expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toBe(true);
         expect(fs.existsSync(lockPath)).toBe(false);
+
+        // 3. The same error after another process released the lock returns false.
+        const raced = path.join(rt.rootDir, `race_${code}.lock`);
+        const racedToken = writeOwnerFile(raced);
+        const racedOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            rename(src: string, dst: string) {
+              if (path.dirname(src) === raced && fs.existsSync(raced)) {
+                fs.unlinkSync(src);
+                fs.rmdirSync(raced);
+                throw makeErrnoError(code, `retire race (${code})`, dst);
+              }
+              rt.baseFs.rename(src, dst);
+            },
+          },
+        };
+        expect(releaseXflockSyncWithOps(raced, { token: racedToken }, racedOps), code).toBe(false);
       } finally {
         rt.cleanup();
       }

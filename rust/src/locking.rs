@@ -1926,7 +1926,9 @@ pub(crate) fn retire_lock(
                         continue;
                     }
 
+                    // macOS answers EINVAL when two processes rename the same record at once.
                     if is_missing_error(&err)
+                        || err.kind() == ErrorKind::InvalidInput
                         || (platform == PlatformOs::Win32 && err.kind() == ErrorKind::AlreadyExists)
                     {
                         // Without a receipt, look at `<lock>` again.

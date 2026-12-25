@@ -303,7 +303,8 @@ and dead-owner reclaim:
      reporting the error, refresh any cached view of `.<name>.locktmp/` and then:
      - If `.<name>.locktmp/retire-<attempt_id>.json` exists as a regular file with
        matching `token`, this caller won: proceed to step 7 and return `true`.
-     - Otherwise, after `ENOENT` or `ESTALE`: if `<lock>/owner-<token>.json` is still
+     - Otherwise, after `ENOENT`, `ESTALE`, or `EINVAL` (which macOS answers when two
+       processes rename the same record at once): if `<lock>/owner-<token>.json` is still
        present, retry boundedly from step 3; if it is absent, another actor already
        retired `<token>`: return `false`.
      - Otherwise: retry boundedly from step 3 if the platform policy

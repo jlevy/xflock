@@ -6099,6 +6099,7 @@ def test_guard_4_lost_nfs_rename_reply_on_commit_empty_same_inode_and_retire_err
       returns `None` so acquisition restages cleanly.
     - Retire lost-reply raising ENOENT / ESTALE / macOS EINVAL verifies `retire-<id>.json`
       and completes cleanup cleanly, returning `True`.
+    - The same errors after another process released the lock return `False`.
     """
     # Part 1: Commit lost-reply + operator retires before reconcile -> empty same-inode -> restages!
     if retire_errno == errno.ENOENT:
@@ -6139,6 +6140,23 @@ def test_guard_4_lost_nfs_rename_reply_on_commit_empty_same_inode_and_retire_err
     assert dropped_retire == [True]
     assert not lock_b.exists()
     assert _in_sidecar(lock_b) == []
+
+    # Part 3: Another process released the lock first. macOS answers EINVAL when both renames run
+    # at the same time.
+    lock_c = tmp_path / f"retire_race_{retire_errno}.lock"
+    lease_c = acquire_xflock(lock_c)
+
+    def other_process_retires_first(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(src).parent == lock_c and lock_c.exists():
+            Path(src).unlink()
+            lock_c.rmdir()
+            raise OSError(retire_errno, f"simulated retire race ({retire_errno})")
+        real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr("os.rename", other_process_retires_first)
+    assert release_xflock(lock_c, token=lease_c.token) is False
+    monkeypatch.setattr("os.rename", real_rename)
+    assert not lock_c.exists()
 
 
 def test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pending(

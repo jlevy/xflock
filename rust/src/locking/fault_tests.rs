@@ -1921,6 +1921,19 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     }));
                     assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
                     assert!(!lock.exists());
+
+                    // The same error after another process released the lock returns `false`.
+                    let tok = plant_lock(&lock, &live.build_owner_identity());
+                    let raced = lock.clone();
+                    fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, _, _| {
+                        if src.parent() == Some(raced.as_path()) && raced.exists() {
+                            std::fs::remove_file(src).unwrap();
+                            std::fs::remove_dir(&raced).unwrap();
+                            return Some(Err(mk_err()));
+                        }
+                        None
+                    }));
+                    assert!(!retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
                 }
             },
         ),

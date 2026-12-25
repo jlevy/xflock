@@ -422,8 +422,8 @@
       "category": "nfs_cache",
       "spec_ids": ["XF-PUB-02", "XF-RET-01", "XF-LAY-01"],
       "syscall_boundary": "rename(stage, lock) / rename(owner, retire)",
-      "injected_fault": "Lost commit reply when same-inode <lock> is already empty (operator retired it); lost retire reply raising ENOENT, ESTALE, or macOS EINVAL.",
-      "expected_outcome": "Empty same-inode commit restages cleanly; ENOENT/ESTALE/EINVAL retire errors verify retire-<id>.json receipt and return True.",
+      "injected_fault": "Lost commit reply when same-inode <lock> is already empty (operator retired it); lost retire reply raising ENOENT, ESTALE, or macOS EINVAL; the same errors after another process retired the token.",
+      "expected_outcome": "Empty same-inode commit restages cleanly; ENOENT/ESTALE/EINVAL retire errors verify retire-<id>.json receipt and return True, or return False if another process won.",
       "python_test": "test_guard_4_lost_nfs_rename_reply_on_commit_empty_same_inode_and_retire_errnos"
     },
     {

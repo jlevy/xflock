@@ -1987,7 +1987,12 @@ function* retireLockGen(
         yield { sleepMs: Math.min(pause, remaining) };
         continue;
       }
-      if (isMissingError(err) || (ops.fs.platform === "win32" && isExistsError(err))) {
+      // macOS answers EINVAL when two processes rename the same record at once.
+      if (
+        isMissingError(err) ||
+        getErrnoCode(err) === "EINVAL" ||
+        (ops.fs.platform === "win32" && isExistsError(err))
+      ) {
         // Without a receipt, look at `<lock>` again.
         if (missingRetries === 0) {
           // The listing may be stale. Open the record once to make sure.
