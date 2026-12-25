@@ -2722,6 +2722,33 @@ mod tests {
         }
     }
 
+    /// A start time that no `start_ticks` can hold says nothing about a recycled PID.
+    #[test]
+    fn proc_stat_start_time_out_of_range_is_unknown_and_never_judged() {
+        let parse = |start: &str| {
+            let raw = format!("42 (x) S{} {start} 0 0", " 0".repeat(18));
+            parse_linux_proc_stat(&raw, 100, Some(1_000)).unwrap()
+        };
+        for huge in ["18446744073709551616", &"9".repeat(401)] {
+            assert_eq!(parse(huge), (true, None, None), "{huge}");
+            for (create_time, start_ticks) in [(None, Some(777)), (Some(1_007.77), None)] {
+                let outcome = PidProbeOutcome {
+                    state: PidProbeState::Alive,
+                    actual_create_time: parse(huge).1,
+                    actual_start_ticks: parse(huge).2,
+                };
+                assert_eq!(
+                    evaluate_pid_probe(PlatformOs::Linux, outcome, create_time, start_ticks),
+                    PidIdentityVerdict::Unverified
+                );
+            }
+        }
+        // Every value that a record can hold is kept exactly.
+        let (alive, create_time, start_ticks) = parse("18446744073709551615");
+        assert!(alive && create_time.is_some_and(f64::is_finite));
+        assert_eq!(start_ticks, Some(u64::MAX));
+    }
+
     #[test]
     fn tier1_vectors_proc_and_mountinfo() {
         let Some(doc) = load_vector_doc("proc_and_mountinfo.json") else {
