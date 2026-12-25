@@ -7462,8 +7462,16 @@ def test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pendin
 
     # Windows also refuses to publish over that lock, although it shows no lock.
     def acquire_denied(denials: float, *, timeout: float) -> tuple[XfLock | None, int]:
-        """Acquire while the first `denials` publish renames are denied. Returns their number too."""
+        """
+        Acquire while the first `denials` publish renames are denied. Returns their number too.
+        Only sleeping takes time, so a slow machine makes no fewer attempts.
+        """
         publishes = 0
+        now = time.monotonic()
+
+        def advance(seconds: float) -> None:
+            nonlocal now
+            now += seconds
 
         def deny_publish(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
             nonlocal publishes
@@ -7475,6 +7483,8 @@ def test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pendin
 
         with monkeypatch.context() as patched:
             patched.setattr(os, "rename", deny_publish)
+            patched.setattr(ml.time, "monotonic", lambda: now)
+            patched.setattr(ml.time, "sleep", advance)
             try:
                 return acquire_xflock(lock_c, timeout=timeout), publishes
             except LockTimeoutError:
