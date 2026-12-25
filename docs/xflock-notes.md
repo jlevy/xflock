@@ -234,21 +234,14 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   Without the stale-view recovery, acquire stalled within about ten operations; with it,
   1,869 operations completed.
 - **Manual single-host Linux pass (2026-12-23, commit `06f24ee`, kernel 6.18, x86_64,
-  Python 3.13; not CI):** Run on local and FUSE mounts only; no cloud or multi-host
-  network drive was available.
+  Python 3.13; not CI):** Run on one host; no cloud or multi-host network drive was
+  available.
   - **ext4, tmpfs, and overlayfs:** `SIGKILL` contention with 8 processes and with 4
     processes × 4 threads, checked by both a non-blocking kernel `flock` witness and a
     `CLOCK_MONOTONIC` overlap oracle: 26,401 holds, 1,374 kills, `0` violations.
   - **ext4 power cut** (`EXT4_IOC_SHUTDOWN` without a journal flush, then remount): with
     `fsync=True`, no zero-byte or partial owner record in 80 locks; with `fsync=False`,
     all 40 locks cut 2.5 s after acquisition kept a zero-byte owner record.
-  - **FUSE:** `bindfs` (one mount) passed `verify_network_fs.py` (`0` overlaps) and the
-    full lock pytest suite.
-    `sshfs` (two mounts of one local directory over a local OpenSSH SFTP pipe) passed
-    `verify_network_fs.py` in that narrow same-user `posix-rename@openssh.com` setup,
-    but failed the lock pytest suite on SFTP v3 semantics (`EPERM` errno collapse,
-    forged `ctime`, server `umask`, missing `mkfifo`, `EBADMSG` on long names) and is
-    explicitly **unsupported** (see [Operational Boundaries](xflock-reference.md#operational-boundaries)).
 - **Outside single-host CI:** Independent multi-host cloud and LAN mounts (such as AWS
   EFS, GCP Filestore, Azure Files, or multi-machine SMB servers) and non-Linux SMB
   clients (macOS/Windows clients writing AppleDouble `._*` sidecars on xattr-less

@@ -26,6 +26,7 @@ import {
   getWinError,
   isErrnoError,
   isExistsError,
+  isLinuxFuseMount,
   isLinuxSmbFilesystem,
   isLinuxSmbSillyRename,
   isLinuxSmbTransientError,
@@ -3095,6 +3096,13 @@ function* acquireXflockGen(
       );
     }
     ops.fs.mkdir(parentDir, LOCK_DIR_MODE, true);
+  }
+  if (isLinuxFuseMount(ops, parentDir)) {
+    throw makeErrnoError(
+      "ENOTSUP",
+      "this directory is on a FUSE mount, and xflock does not support FUSE file systems",
+      parentDir,
+    );
   }
 
   const timeoutS = timeoutMs / 1000.0;

@@ -102,6 +102,7 @@ export const LINUX_SMB_FS_MAGICS: ReadonlySet<number> = new Set([
   0xff534d42, // CIFS_SUPER_MAGIC
   0xfe534d42, // SMB2_SUPER_MAGIC
 ]);
+export const LINUX_FUSE_FS_MAGIC = 0x65735546; // FUSE_SUPER_MAGIC, also of virtiofs
 
 export const MACOS_MNT_LOCAL = 0x0000_1000;
 const MACOS_LOCAL_FS_TYPES: ReadonlySet<string> = new Set([

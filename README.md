@@ -17,6 +17,7 @@ Simple, portable file locking has been a messy systems problem for decades:
    `rclone mount`, `sshfs`, and host folders shared through virtiofs or gRPC FUSE): They
    are almost always unreliable for locks, because they lack atomic directory semantics
    or POSIX cache guarantees under concurrent workloads.
+   On Linux, `xflock` refuses to acquire a lock on one.
 4. **`xflock` uses standard atomic directory operations instead:** Acquirers stage
    `.<name>.locktmp/stage-<token>/owner-<token>.json`, flush it by default
    (`fsync=True`), publish it to `<lock>` in one atomic rename, and retire only

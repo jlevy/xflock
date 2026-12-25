@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use crate::protocol;
-use crate::protocol::{LINUX_SMB_FS_MAGICS, PlatformOs};
+use crate::protocol::{LINUX_FUSE_FS_MAGIC, LINUX_SMB_FS_MAGICS, PlatformOs};
 
 pub(crate) const WIN_RETRY_S: f64 = 1.0;
 pub(crate) const WIN_RETRY_POLL_S: f64 = 0.01;
@@ -152,6 +152,7 @@ pub(crate) trait FsOps: Send + Sync {
     fn list_xattr_names(&self, path: &Path) -> Vec<String>;
     fn is_verified_local_filesystem(&self, path: &Path) -> bool;
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool;
+    fn is_linux_fuse_mount(&self, dir: &Path) -> bool;
     fn parent_is_sticky(&self, lock_path: &Path) -> bool;
     fn linux_overflow_uid(&self) -> Option<u32>;
     fn realpath(&self, path: &Path) -> PathBuf;
@@ -275,6 +276,10 @@ impl FsOps for EintrRetry<'_> {
 
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool {
         self.0.is_linux_smb_filesystem(path)
+    }
+
+    fn is_linux_fuse_mount(&self, dir: &Path) -> bool {
+        self.0.is_linux_fuse_mount(dir)
     }
 
     fn parent_is_sticky(&self, lock_path: &Path) -> bool {
@@ -1874,6 +1879,18 @@ impl FsOps for RealFs {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (path, LINUX_SMB_FS_MAGICS);
+            false
+        }
+    }
+
+    fn is_linux_fuse_mount(&self, dir: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            linux_statfs_magic(dir) == Some(LINUX_FUSE_FS_MAGIC)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (dir, LINUX_FUSE_FS_MAGIC);
             false
         }
     }

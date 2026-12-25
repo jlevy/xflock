@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 
 import {
+  LINUX_FUSE_FS_MAGIC,
   LINUX_LOCAL_FS_MAGICS,
   LINUX_SMB_FS_MAGICS,
   MACOS_MNT_LOCAL,
@@ -681,6 +682,10 @@ export function isLinuxSmbFilesystem(ops: RuntimeOps, targetPath: string): boole
   let magic = linuxStatfsMagic(ops, parentDirPath(targetPath));
   magic ??= linuxStatfsMagic(ops, targetPath);
   return magic !== null && LINUX_SMB_FS_MAGICS.has(magic);
+}
+
+export function isLinuxFuseMount(ops: RuntimeOps, dir: string): boolean {
+  return linuxStatfsMagic(ops, dir) === LINUX_FUSE_FS_MAGIC;
 }
 
 export function isLinuxSmbTransientError(

@@ -23,6 +23,7 @@ should not get lost in the protocol details:
    crashes, or break across mounts.
 3. **FUSE mounts are not supported, whatever is behind them:** They are almost always
    unreliable for locks. That includes virtiofs, which uses the FUSE protocol.
+   On Linux, `xflock` refuses to acquire a lock on one [`XF-NAM-05`].
    Mounts over object stores or remote transports (`gcsfuse`, `s3fs`, `rclone mount`,
    `sshfs`) are the clearest case: they funnel POSIX metadata
    calls through a userspace daemon over non-POSIX HTTP or SFTP transports, where missing atomic directory semantics, stale caches, and

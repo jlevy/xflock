@@ -53,6 +53,7 @@ __all__ = (
     "_fsync_if_supported",
     "_import_ctypes",
     "_is_dir",
+    "_is_linux_fuse_mount",
     "_is_linux_smb_filesystem",
     "_is_linux_smb_silly_rename",
     "_is_linux_smb_transient_error",
@@ -580,6 +581,11 @@ def _is_linux_smb_filesystem(path: Path) -> bool:
     if magic is None:
         magic = _linux_statfs_magic(path)
     return magic in _LINUX_SMB_FS_MAGICS
+
+
+def _is_linux_fuse_mount(directory: Path) -> bool:
+    """Return `True` iff `directory` is on a Linux FUSE mount."""
+    return _linux_statfs_magic(directory) == _protocol._LINUX_FUSE_FS_MAGIC
 
 
 def _is_linux_smb_transient_error(exc: OSError, path: Path) -> bool:

@@ -661,6 +661,15 @@
       "python_test": "test_nfs_negative_dentry_revalidation_in_ensure_locktmp_dir"
     },
     {
+      "id": "fuse-mount-refused",
+      "category": "posix_compat",
+      "spec_ids": ["XF-NAM-05"],
+      "syscall_boundary": "statfs(parent directory)",
+      "injected_fault": "The file system type of the parent directory is FUSE, for an acquire and for the release of a lock that is held.",
+      "expected_outcome": "Acquire fails at once with an error that says so, and creates nothing; release works.",
+      "python_test": "test_acquire_refuses_a_fuse_mount"
+    },
+    {
       "id": "smb-transient-eio-retried-only-on-smb",
       "category": "linux_smb",
       "spec_ids": ["XF-RET-01", "XF-RET-02"],

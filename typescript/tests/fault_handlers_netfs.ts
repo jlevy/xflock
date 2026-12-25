@@ -527,6 +527,28 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
+  "fuse-mount-refused": () => {
+    const rt = createFaultRuntime();
+    try {
+      const held = acquireXflockSyncWithOps(path.join(rt.rootDir, "held.lock"), {}, rt.ops);
+      const statfsMagic = (p: string) => (p === rt.rootDir ? 0x65735546 : null);
+      const ops = { ...rt.ops, fs: { ...rt.ops.fs, statfsMagic } };
+      expect(() =>
+        acquireXflockSyncWithOps(path.join(rt.rootDir, "x.lock"), { timeoutMs: 0 }, ops),
+      ).toThrow(
+        expect.objectContaining({
+          code: "ENOTSUP",
+          path: rt.rootDir,
+          message: expect.stringContaining("FUSE mount") as string,
+        }),
+      );
+      expect(fs.readdirSync(rt.rootDir)).toEqual(["held.lock"]);
+      expect(releaseXflockSyncWithOps(held.lockPath, { token: held.token }, ops)).toBe(true);
+    } finally {
+      rt.cleanup();
+    }
+  },
+
   // ==== linux_smb (16) ====
 
   "smb-transient-eio-retried-only-on-smb": () => {

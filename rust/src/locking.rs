@@ -3285,6 +3285,14 @@ pub(crate) fn acquire_xflock_with_ops(
             err.with_lock_context(&path, None)
         })?;
     }
+    if fs.is_linux_fuse_mount(parent) {
+        let message = format!(
+            "{} is on a FUSE mount, and xflock does not support FUSE file systems",
+            parent.display()
+        );
+        let err = LockError::io(io::Error::new(io::ErrorKind::Unsupported, message));
+        return Err(err.with_lock_context(&path, None));
+    }
 
     let mut guard = AcquireGuard {
         state: AcquireState::new(path, options, clock),

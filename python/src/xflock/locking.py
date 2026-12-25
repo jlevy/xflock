@@ -2515,8 +2515,7 @@ def acquire_xflock(
             closed on shared mounts; Windows VMs (which lack a kernel boot UUID) and live
             RAM-snapshot-cloned VMs or `CRIU` restores sharing a mount under an identical
             `boot_id` must use unique machine IDs (or hostnames) or pass
-            `reclaim_dead=False`. FUSE mounts of any kind are unsupported. Pass `False` for operator-only
-            mode.
+            `reclaim_dead=False`. Pass `False` for operator-only mode.
         make_parents: When `True`, create missing parent directories (default `False`).
         fsync: When `True` (default), flush `owner-<token>.json` and `stage-<token>/` to
             storage before committing `os.rename()` so a power cut on delayed-allocation
@@ -2535,7 +2534,8 @@ def acquire_xflock(
         LockTimeoutError: If the lock remains contended, unreadable, or unexpected past
             `timeout`.
         PermissionError: On POSIX permission failure or cross-user `.locktmp/` shutout.
-        OSError: On other unrecoverable filesystem errors.
+        OSError: On other unrecoverable filesystem errors, and with `ENOTSUP` if the parent
+            directory is on a FUSE mount on Linux.
     """
     path = _protocol._validate_lock_path(lock_path)
     _protocol._validate_timing(timeout, poll_interval)
@@ -2547,6 +2547,12 @@ def acquire_xflock(
                 str(path.parent),
             )
         _fs._retry_eintr(path.parent.mkdir, parents=True, exist_ok=True)
+    if _fs._is_linux_fuse_mount(path.parent):
+        raise OSError(
+            errno.ENOTSUP,
+            "this directory is on a FUSE mount, and xflock does not support FUSE file systems",
+            str(path.parent),
+        )
 
     state = _AcquireState(
         path=path,
@@ -2685,8 +2691,7 @@ def xflock(
         reclaim_dead: Whether to automatically reclaim proven-dead local holders
             (default `True`). Pass `False` for operator-only mode, or whenever Windows
             VM clones without `sysprep` or live RAM-snapshot-cloned VMs / `CRIU` restores
-            share a mount without unique machine IDs (or hostnames). FUSE mounts of any
-            kind are unsupported.
+            share a mount without unique machine IDs (or hostnames).
         make_parents: Whether to create missing parent directories (default `False`).
         fsync: Whether to flush staged files/directories before committing (default
             `True` for ext4 power-cut safety; pass `False` to opt out in try-lock loops).

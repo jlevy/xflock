@@ -73,6 +73,8 @@ pub(crate) const LINUX_SMB_FS_MAGICS: &[u64] = &[
     0xFE53_4D42, // SMB2_SUPER_MAGIC
 ];
 
+pub(crate) const LINUX_FUSE_FS_MAGIC: u64 = 0x6573_5546; // FUSE_SUPER_MAGIC, also of virtiofs
+
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const MACOS_MNT_LOCAL: u32 = 0x0000_1000;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

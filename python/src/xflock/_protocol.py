@@ -33,6 +33,7 @@ __all__ = (
     "_EARLIER_BOOT_MARGIN_S",
     "_GENERIC_HOST_NAMES",
     "_INITIAL_PIDNS",
+    "_LINUX_FUSE_FS_MAGIC",
     "_LINUX_LOCAL_FSTYPES",
     "_LINUX_LOCAL_FS_MAGICS",
     "_LINUX_MACHINE_ID_RE",
@@ -197,6 +198,7 @@ _LINUX_SMB_FS_MAGICS: frozenset[int] = frozenset(
         0xFE534D42,  # SMB2_SUPER_MAGIC
     }
 )
+_LINUX_FUSE_FS_MAGIC = 0x65735546  # FUSE_SUPER_MAGIC, also of virtiofs
 _MACOS_MNT_LOCAL = 0x0000_1000
 _MACOS_LOCAL_FS_TYPES: frozenset[bytes] = frozenset(
     {b"apfs", b"hfs", b"ufs", b"msdos", b"exfat", b"tmpfs"}

@@ -9329,6 +9329,19 @@ def test_mountinfo_carriage_return_cannot_forge_a_mount(
     assert _fs._linux_mount_fstype(tmp_path) == "9p"
 
 
+def test_acquire_refuses_a_fuse_mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A FUSE mount is refused at the start of an acquire. A release does not look at it."""
+    held = acquire_xflock(tmp_path / "held.lock", timeout=0)
+    magics = {tmp_path: 0x65735546}
+    monkeypatch.setattr(_fs, "_linux_statfs_magic", magics.get)
+    with pytest.raises(OSError, match="FUSE mount") as refused:
+        acquire_xflock(tmp_path / "x.lock", timeout=0)
+    assert refused.value.errno == errno.ENOTSUP
+    assert refused.value.filename == str(tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == ["held.lock"]
+    assert held.release() is True
+
+
 @pytest.mark.parametrize("refusal", [errno.ENOTDIR, errno.ENOTEMPTY])
 def test_linux_smb_acquire_waits_out_a_cached_non_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: int

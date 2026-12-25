@@ -95,6 +95,9 @@ Before performing filesystem mutations, implementations MUST validate the lock p
    name is that of a sidecar directory.
    A hidden lock goes into a hidden directory, such as `.mytool/app.lock`.
    No other rule applies to parent components.
+4. [`XF-NAM-05`] On Linux, refuse to acquire a lock whose parent directory is on a FUSE
+   mount (`statfs` type `0x65735546`, which virtiofs has too).
+   A release does not check this.
 
 ## 2. Owner Record
 

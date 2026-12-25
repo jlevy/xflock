@@ -209,6 +209,7 @@ struct FaultFs {
     platform: PlatformOs,
     verified_local: AtomicBool,
     linux_smb: AtomicBool,
+    linux_fuse: AtomicBool,
     sticky_parent: AtomicBool,
     overflow_uid: Mutex<Option<u32>>,
     access_wx_val: AtomicBool,
@@ -225,6 +226,7 @@ impl FaultFs {
             platform,
             verified_local: AtomicBool::new(true),
             linux_smb: AtomicBool::new(false),
+            linux_fuse: AtomicBool::new(false),
             sticky_parent: AtomicBool::new(false),
             overflow_uid: Mutex::new(None),
             access_wx_val: AtomicBool::new(true),
@@ -490,6 +492,10 @@ impl FsOps for FaultFs {
 
     fn is_linux_smb_filesystem(&self, _path: &Path) -> bool {
         self.linux_smb.load(Ordering::Acquire)
+    }
+
+    fn is_linux_fuse_mount(&self, _dir: &Path) -> bool {
+        self.linux_fuse.load(Ordering::Acquire)
     }
 
     fn parent_is_sticky(&self, _lock_path: &Path) -> bool {
@@ -1454,6 +1460,24 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 );
                 assert!(failure.to_string().contains("do not delete"), "{failure}");
             }
+        }),
+        ("fuse-mount-refused", |lock| {
+            let fs = FaultFs::new(PlatformOs::Linux);
+            let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+            let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+            fs.linux_fuse.store(true, Ordering::Release);
+            let other = lock.with_file_name("other.lock");
+            let err =
+                acquire_xflock_with_ops(&other, &opts_fast(0), &fs, &live, &clock).unwrap_err();
+            assert!(
+                matches!(&err, LockError::Io { source, .. }
+                    if source.kind() == io::ErrorKind::Unsupported),
+                "{err:?}"
+            );
+            assert!(err.to_string().contains("FUSE mount"), "{err}");
+            assert!(!other.exists() && !protocol::locktmp_dir(&other).exists());
+            assert!(retire_lock(&lock, held.token(), None, &fs, &clock).unwrap());
+            std::mem::forget(held);
         }),
         // ==================== LINUX SMB ====================
         ("smb-transient-eio-retried-only-on-smb", |lock| {
@@ -5548,6 +5572,7 @@ fn native_eintr_wrapper_repeats_every_fallible_call_and_forwards_the_rest() {
 
     inner.verified_local.store(false, Ordering::Release);
     inner.linux_smb.store(true, Ordering::Release);
+    inner.linux_fuse.store(true, Ordering::Release);
     inner.sticky_parent.store(true, Ordering::Release);
     inner.access_wx_val.store(false, Ordering::Release);
     *inner.overflow_uid.lock().unwrap() = Some(7);
@@ -5555,6 +5580,7 @@ fn native_eintr_wrapper_repeats_every_fallible_call_and_forwards_the_rest() {
     assert_eq!(fs.platform_os(), PlatformOs::Win32);
     assert!(!fs.is_verified_local_filesystem(dir.path()));
     assert!(fs.is_linux_smb_filesystem(dir.path()));
+    assert!(fs.is_linux_fuse_mount(dir.path()));
     assert!(fs.parent_is_sticky(dir.path()));
     assert!(!fs.access_wx(dir.path()));
     assert_eq!(fs.linux_overflow_uid(), Some(7));
