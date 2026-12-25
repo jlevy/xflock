@@ -837,13 +837,15 @@ def _release_by_token(lock_path: Path, token: str, driver: tuple[str, ...] | Non
 
 def _find_dead_holder(lock_on_server: Path) -> str | None:
     """The token of the lock if its holder ran on this machine and has exited."""
-    for record in lock_on_server.glob("owner-*.json"):
-        try:
-            os.kill(json.loads(record.read_text(encoding="utf-8"))["pid"], 0)
-        except ProcessLookupError:
-            return record.name.removeprefix("owner-").removesuffix(".json")
-        except FileNotFoundError:
-            pass  # Released just now.
+    try:
+        # Up to Python 3.12, `glob()` itself raises if the lock is released while it starts.
+        for record in lock_on_server.glob("owner-*.json"):
+            try:
+                os.kill(json.loads(record.read_text(encoding="utf-8"))["pid"], 0)
+            except ProcessLookupError:
+                return record.name.removeprefix("owner-").removesuffix(".json")
+    except FileNotFoundError:
+        pass  # Released just now.
     return None
 
 
