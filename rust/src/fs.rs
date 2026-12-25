@@ -2218,6 +2218,36 @@ mod tests {
         assert_eq!(closed, [fd]);
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn raw_call_repeats_only_an_interrupted_call() {
+        #[cfg(target_os = "linux")]
+        use libc::__errno_location as errno_location;
+        #[cfg(target_os = "macos")]
+        use libc::__error as errno_location;
+
+        for (errno, expected, expected_calls) in [
+            (libc::EINTR, Ok(7), 2),
+            (libc::EBADF, Err(Some(libc::EBADF)), 1),
+        ] {
+            let mut calls = 0;
+            let result: io::Result<libc::c_int> = raw_call(|| {
+                calls += 1;
+                if calls > 1 {
+                    return 7;
+                }
+                #[expect(unsafe_code, reason = "Failing like a system call")]
+                // SAFETY: `errno` of the calling thread is always writable.
+                unsafe {
+                    *errno_location() = errno;
+                }
+                -1
+            });
+            assert_eq!(result.map_err(|err| err.raw_os_error()), expected);
+            assert_eq!(calls, expected_calls);
+        }
+    }
+
     #[test]
     fn retry_eintr_repeats_until_any_other_result() {
         for last in [Ok(7), Err(ErrorKind::NotFound)] {
