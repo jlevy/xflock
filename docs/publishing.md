@@ -146,6 +146,11 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
      python devtools/verify_release_plan.py --check-main-ancestry
    ```
 
+   Check that the READMEs in `python/`, `rust/`, and `typescript/` name the install
+   commands of the registries.
+   Until the first release, comments there say what to restore, and the release workflow
+   rejects a tag while one still says that there is no published release.
+
 2. Run the full local verification, 3-way conformance, differential fuzzing, and
    offline packaged-artifact checks:
 
