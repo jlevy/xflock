@@ -348,14 +348,11 @@ function procfsIsOwnPidns(ops: RuntimeOps): boolean {
   }
 }
 
-export function localPidns(ops: RuntimeOps, procfsKnownOwn = false): string | null {
+export function localPidns(ops: RuntimeOps): string | null {
   if (ops.fs.platform !== "linux") {
     return null;
   }
   try {
-    if (!procfsKnownOwn && !procfsIsOwnPidns(ops)) {
-      return null;
-    }
     const link = ops.fs.readlink("/proc/self/ns/pid");
     return link.length > 0 ? link : null;
   } catch {
@@ -394,7 +391,7 @@ function computeLocalProcessIdentity(ops: RuntimeOps, pid: number): LocalProcess
       createTime = info.createTime;
       startTicks = info.startTicks;
     }
-    pidns = localPidns(ops, true);
+    pidns = localPidns(ops);
   }
 
   const bootId = localBootId(ops);

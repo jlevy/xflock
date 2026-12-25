@@ -671,19 +671,15 @@ pub(crate) fn procfs_is_own_pidns() -> bool {
     true
 }
 
-pub(crate) fn local_pidns(procfs_known_own: bool) -> Option<String> {
+pub(crate) fn local_pidns() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        if !procfs_known_own && !procfs_is_own_pidns() {
-            return None;
-        }
         let target = std::fs::read_link("/proc/self/ns/pid").ok()?;
         let s = target.to_str()?.to_owned();
         (!s.is_empty()).then_some(s)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = procfs_known_own;
         None
     }
 }
@@ -1068,7 +1064,7 @@ fn compute_local_process_identity(pid: u32) -> LocalProcessIdentity {
             Some((true, ct, ticks)) => (ct, ticks),
             _ => (None, None),
         };
-        (ct, ticks, local_pidns(true))
+        (ct, ticks, local_pidns())
     };
     let boot_id = local_boot_id();
     let timens = local_timens();
@@ -1758,7 +1754,7 @@ mod tests {
                 pid: std::process::id(),
                 machine_id: local_machine_id(),
                 boot_id: local_boot_id(),
-                pidns: local_pidns(false),
+                pidns: local_pidns(),
                 timens: local_timens(),
                 start_ticks: None,
                 create_time: None,
