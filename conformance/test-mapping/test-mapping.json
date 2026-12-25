@@ -43,7 +43,11 @@
         "vector:owner_records:rec-invalid-create-time-huge-overflow",
         "vector:owner_records:rec-invalid-malformed-json"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/owner_records.test.ts::malformed_owner_json_huge_ints_and_deep_nesting_fail_closed"
+        ]
+      }
     },
     "test_reclaim_dead_policy_and_live_host_stdlib_liveness": {
       "covered_by": [
@@ -55,7 +59,11 @@
         "vector:proc_and_mountinfo",
         "vector:liveness_rule6"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::stdlib_liveness_edge_cases_and_linux_proc_stat_parser"
+        ]
+      }
     },
     "test_sidecar_retention_and_scaled_flat_sidecar_pruning": {
       "covered_by": [
@@ -88,7 +96,11 @@
       "covered_by": [
         "vector:liveness_rule6:s1-linux-both-pidns-none-fails-closed"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::linux_dual_unknown_pidns_fails_closed_without_probing_pid"
+        ]
+      }
     },
     "test_fifo_owner_file_respects_zero_timeout_without_blocking": {
       "covered_by": [
@@ -147,7 +159,11 @@
         "vector:owner_records:rec-invalid-format-5000-digit-major",
         "vector:owner_records:rec-invalid-format-5000-digit-minor"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/owner_records.test.ts::huge_digit_format_version_fails_closed_in_owner_and_retire"
+        ]
+      }
     },
     "test_malformed_retire_nul_and_unrepresentable_lock_name_do_not_crash": {
       "covered_by": [
@@ -160,7 +176,11 @@
         "vector:owner_records:rec-invalid-owner-missing",
         "vector:owner_records:rec-invalid-owner-non-object"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/owner_records.test.ts::nested_owner_schema_structure_and_malformed_owner_fail_closed"
+        ]
+      }
     },
     "test_forked_child_never_releases_parents_lock": {
       "native": {
@@ -196,14 +216,22 @@
         "vector:owner_records:rec-valid-informational-lock-name-mismatched",
         "vector:owner_records:rec-valid-informational-lock-name-non-string"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/owner_records.test.ts::record_lock_name_is_informational_and_never_rejects_on_read"
+        ]
+      }
     },
     "test_non_generated_token_is_unexpected_and_fails_closed": {
       "covered_by": [
         "vector:tokens",
         "vector:owner_records:rec-invalid-token-bad-grammar"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/owner_records.test.ts::non_generated_token_is_unexpected_and_fails_closed"
+        ]
+      }
     },
     "test_timeout_message_neutralizes_hostile_owner_host": {
       "covered_by": [
@@ -214,7 +242,11 @@
       "covered_by": [
         "vector:names_and_paths"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/owner_records.test.ts::reserved_and_unsafe_lock_names_are_rejected_at_acquisition"
+        ]
+      }
     },
     "test_contention_polling_is_jittered": {
       "native": {
@@ -234,7 +266,11 @@
         "vector:proc_and_mountinfo:nstgid-single-match",
         "vector:proc_and_mountinfo:nstgid-container-multi-pid"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::nstgid_decides_whether_procfs_belongs_to_our_pid_namespace"
+        ]
+      }
     },
     "test_foreign_procfs_makes_local_liveness_unknown": {
       "native": {
@@ -255,7 +291,11 @@
         "vector:proc_and_mountinfo:stat-zombie-single-thread-dead",
         "vector:proc_and_mountinfo:stat-zombie-multi-thread-alive"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::zombie_thread_group_leader_with_live_threads_is_alive"
+        ]
+      }
     },
     "test_release_reentered_from_a_signal_handler_does_not_deadlock": {
       "excluded": "CPython runs signal handlers between bytecodes on the main thread, so a handler can reenter release(). Rust handlers must not call it (not async-signal-safe), and Node.js runs signal listeners as separate event loop callbacks."
@@ -288,7 +328,11 @@
         "vector:liveness_rule6:s1-linux-earlier-boot-rejected-non-init-pidns",
         "vector:liveness_rule6:s2a-local-fs-before-60s-margin-dead"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::earlier_boot_rule_decision_table"
+        ]
+      }
     },
     "test_earlier_boot_rule_takes_only_rfc4122_boot_uuids": {
       "covered_by": [
@@ -296,14 +340,22 @@
         "vector:liveness_rule6:exact-boot-linux-fallback-false",
         "vector:liveness_rule6:s1-earlier-boot-rejected-non-uuid-boot-fallback"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::earlier_boot_rule_takes_only_rfc4122_boot_uuids"
+        ]
+      }
     },
     "test_this_boot_written_another_way_never_proves_a_live_owner_dead": {
       "covered_by": [
         "vector:liveness_rule6:boot-match-exact-mixed-case",
         "vector:liveness_rule6:s1-linux-same-boot-uuid-case-insensitive"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::this_boot_written_another_way_never_proves_a_live_owner_dead"
+        ]
+      }
     },
     "test_boot_seconds_grammar_is_exact_ascii_digits": {
       "covered_by": [
@@ -333,13 +385,21 @@
         "vector:liveness_rule6:s1-earlier-boot-rejected-generic-LOCALHOST-upper",
         "vector:liveness_rule6:s1-earlier-boot-rejected-generic-none-fallback"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::earlier_boot_rule_needs_a_specific_host_name"
+        ]
+      }
     },
     "test_container_still_reclaims_a_dead_owner_of_its_own_boot": {
       "covered_by": [
         "vector:liveness_rule6:s1-linux-non-init-pidns-same-boot-probes"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::container_still_reclaims_a_dead_owner_of_its_own_boot"
+        ]
+      }
     },
     "test_container_never_proves_an_earlier_boot_from_its_pid_namespace": {
       "native": {
@@ -365,23 +425,40 @@
         "vector:liveness_rule6:s1-win32-same-machine-different-boot-probes",
         "vector:liveness_rule6:s1-win32-null-machine-id-fails-closed"
       ],
-      "native": {}
+      "native": {
+        "typescript": {
+          "excluded": "On Windows the TypeScript package probes no PID, so every holder is unknown. The win-wait-for-single-object-still-active-259 handler checks that, and the liveness_rule6 vectors check the rule itself."
+        }
+      }
     },
     "test_windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate": {
       "covered_by": [
         "vector:liveness_rule6:s1-win32-same-machine-different-boot-probes",
         "vector:liveness_rule6:s2b-win32-probe-dead"
       ],
-      "native": {}
+      "native": {
+        "typescript": {
+          "excluded": "Pure Node cannot open a process or read its creation time on Windows, so the TypeScript package judges no holder dead there and reclaims no lock."
+        }
+      }
     },
     "test_machine_id_is_a_keyed_hash_of_the_platform_id": {
       "covered_by": [
         "vector:hmac_machine_id"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::machine_id_is_a_keyed_hash_of_the_platform_id",
+          "typescript/tests/liveness_raw_facts.test.ts::use the second machine-id file if the first one is unusable"
+        ]
+      }
     },
     "test_windows_machine_guid_that_is_not_unicode_text_is_unavailable": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/protocol.test.ts::treats a MachineGuid that is not valid Unicode as unavailable"
+        ]
+      }
     },
     "test_text_grammar_is_a_fixed_list_of_code_points": {
       "covered_by": [
@@ -441,7 +518,11 @@
         "vector:owner_records:rec-valid-minimal-omitted-optionals",
         "vector:owner_records:rec-valid-v1.1-unknown-keys"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/owner_records.test.ts::wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys"
+        ]
+      }
     },
     "test_early_release_after_external_lock_loss_still_reports_lock_lost_on_exit": {
       "covered_by": [
@@ -454,7 +535,11 @@
         "vector:proc_and_mountinfo:nstgid-u2028-spoof-ignored",
         "vector:proc_and_mountinfo:btime-cr-spoof-ignored"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::procfs_status_and_stat_split_strictly_on_newline"
+        ]
+      }
     },
     "test_windows_retire_rename_falls_back_only_when_the_exclusive_call_is_missing": {
       "excluded": "Python reaches SetFileInformationByHandle through ctypes, which can be missing. Rust links it at compile time, and Node.js has no binding for it."
@@ -496,7 +581,11 @@
         "vector:liveness_rule6:s2b-linux-ct-only-older-never-dead",
         "vector:liveness_rule6:s2b-linux-ct-only-within-1s-verified"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_step"
+        ]
+      }
     },
     "test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time": {
       "covered_by": [
@@ -504,7 +593,14 @@
         "vector:liveness_rule6:s2a-non-local-fs-fails-closed-unknown",
         "vector:liveness_rule6:s2a-local-fs-exact-60s-boundary-unknown"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time",
+          "typescript/tests/liveness_raw_facts.test.ts::needs a local magic number and a local type of the same mount on Linux",
+          "typescript/tests/liveness_raw_facts.test.ts::is false on Linux if any of the facts is missing",
+          "typescript/tests/liveness_raw_facts.test.ts::needs df and mount to agree on macOS, and is false on Windows"
+        ]
+      }
     },
     "test_q5_release_retires_owner_despite_foreign_sibling_entries": {
       "covered_by": [
@@ -558,7 +654,11 @@
         "vector:proc_and_mountinfo:covers-cr-forged-line-false",
         "vector:proc_and_mountinfo:fstype-cr-forged-mount-id-ignored"
       ],
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/liveness_rules.test.ts::mountinfo_carriage_return_cannot_forge_a_mount"
+        ]
+      }
     },
     "test_release_can_be_retried_after_the_parent_was_missing": {
       "covered_by": [
@@ -616,16 +716,28 @@
       "excluded": "Pins which errors the Python path helpers raise, because pathlib differs between Python versions. Fault eintr-calls-reissued covers the repeat after EINTR."
     },
     "test_acquire_reports_why_the_parent_cannot_be_examined": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::acquire_reports_why_the_parent_cannot_be_examined"
+        ]
+      }
     },
     "test_layer1_calls_use_eintr_helpers": {
       "excluded": "Python AST check that every system call goes through the EINTR helpers. Each port wraps its file operations in one place."
     },
     "test_scoped_release_error_names_lock_and_token": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/scoped_release.test.ts::${name}: a release error names the lock and the token"
+        ]
+      }
     },
     "test_foreign_entries_leftover_error_is_public_and_marks_released": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/scoped_release.test.ts::${name}: foreign entries left over mean that the lock is released"
+        ]
+      }
     }
   }
 }
