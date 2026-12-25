@@ -522,6 +522,12 @@
     },
     "test_layer1_calls_use_eintr_helpers": {
       "excluded": "Python AST check that every system call goes through the EINTR helpers. Each port wraps its file operations in one place."
+    },
+    "test_scoped_release_error_names_lock_and_token": {
+      "native": {}
+    },
+    "test_foreign_entries_leftover_error_is_public_and_marks_released": {
+      "native": {}
     }
   }
 }
