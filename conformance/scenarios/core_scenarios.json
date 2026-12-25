@@ -480,40 +480,6 @@
       "setup": [],
       "steps": [
         {
-          "op": "hold_start",
-          "handle": "victim",
-          "lock": "crash.lock",
-          "timeout": 0.5,
-          "save_token_as": "CRASH_TOK"
-        },
-        {
-          "op": "hold_kill",
-          "handle": "victim"
-        },
-        {
-          "op": "acquire",
-          "lock": "crash.lock",
-          "timeout": 0.0,
-          "reclaim_dead": false,
-          "expect": {
-            "ok": false,
-            "error_kind": "timeout",
-            "holder_state": "dead",
-            "holder_token_var": "CRASH_TOK"
-          }
-        },
-        {
-          "op": "acquire",
-          "lock": "crash.lock",
-          "timeout": 0.5,
-          "reclaim_dead": true,
-          "release_after": true,
-          "expect": {
-            "ok": true,
-            "released": true
-          }
-        },
-        {
           "op": "write_owner",
           "dir": "remote.lock",
           "owner_preset": "local_dead",
@@ -551,6 +517,40 @@
           "op": "acquire",
           "lock": "empty.lock",
           "timeout": 0.0,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "hold_start",
+          "handle": "victim",
+          "lock": "crash.lock",
+          "timeout": 0.5,
+          "save_token_as": "CRASH_TOK"
+        },
+        {
+          "op": "hold_kill",
+          "handle": "victim"
+        },
+        {
+          "op": "acquire",
+          "lock": "crash.lock",
+          "timeout": 0.0,
+          "reclaim_dead": false,
+          "expect": {
+            "ok": false,
+            "error_kind": "timeout",
+            "holder_state": "dead",
+            "holder_token_var": "CRASH_TOK"
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": "crash.lock",
+          "timeout": 0.5,
+          "reclaim_dead": true,
           "release_after": true,
           "expect": {
             "ok": true,
@@ -1176,24 +1176,6 @@
       "steps": [
         {
           "op": "acquire",
-          "lock": "v11.lock",
-          "timeout": 0.5,
-          "reclaim_dead": true,
-          "release_after": true,
-          "expect": {
-            "ok": true,
-            "released": true
-          }
-        },
-        {
-          "op": "assert_exists",
-          "absent": [
-            "v11.lock",
-            ".v11.lock.locktmp"
-          ]
-        },
-        {
-          "op": "acquire",
           "lock": "v20.lock",
           "timeout": 0.0,
           "reclaim_dead": true,
@@ -1233,6 +1215,24 @@
             "error_kind": "timeout",
             "holder_state": "invalid"
           }
+        },
+        {
+          "op": "acquire",
+          "lock": "v11.lock",
+          "timeout": 0.5,
+          "reclaim_dead": true,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "absent": [
+            "v11.lock",
+            ".v11.lock.locktmp"
+          ]
         }
       ]
     },

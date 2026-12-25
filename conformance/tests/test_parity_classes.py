@@ -229,9 +229,14 @@ def _clean_fixture_for_class(class_name: str) -> tuple[ParityHunk, dict[str, Any
         )
         return hunk, leg_a, leg_b
 
-    if class_name == "unrecorded-create-time":
+    if class_name == "no-process-times":
         rec_a = _step_record("s1#0", message="Python message", tree=_owner_tree("<CREATE_TIME>"))
-        rec_b = _step_record("s1#0", message="TypeScript message", tree=_owner_tree(None))
+        rec_b = _step_record(
+            "s1#0",
+            message="TypeScript message",
+            holder_state="unknown",
+            tree=_owner_tree(None),
+        )
         leg_a = _make_leg("python", pid=101, extra_records=[rec_a])
         leg_b = _make_leg("typescript", pid=202, extra_records=[rec_b])
         hunk = ParityHunk(
@@ -243,7 +248,7 @@ def _clean_fixture_for_class(class_name: str) -> tuple[ParityHunk, dict[str, Any
             right_surface="typescript",
             left_payload=dict(rec_a["payload"]),
             right_payload=dict(rec_b["payload"]),
-            changed_fields=frozenset({"message", "tree"}),
+            changed_fields=frozenset({"message", "holder_state", "tree"}),
         )
         return hunk, leg_a, leg_b
 
@@ -309,8 +314,11 @@ def _pollutions_for_class(class_name: str, clean_hunk: ParityHunk) -> list[tuple
         mutate("empty_message", right_updates={"message": ""})
         return polluted
 
-    if class_name == "unrecorded-create-time":
-        mutate("altered_holder_state", right_updates={"holder_state": "unknown"})
+    if class_name == "no-process-times":
+        mutate("judging_the_holder", right_updates={"holder_state": "dead"})
+        mutate("unknown_for_an_invalid_record", left_updates={"holder_state": "invalid"})
+        mutate("altered_ok", right_updates={"ok": True})
+        mutate("altered_holder_token", right_updates={"holder_token": "<TOKEN_2>"})
         mutate("empty_message", right_updates={"message": ""})
         mutate("other_owner_field", right_updates={"tree": _owner_tree(None, pid="<PID_2>")})
         mutate("invalid_create_time", left_updates={"tree": _owner_tree(True)})
@@ -333,7 +341,7 @@ def test_every_registered_deviation_class_has_polluted_fixture_negative_probes(
     assert set(DEVIATION_CLASSES.keys()) == {
         "meta-provenance-header",
         "diagnostic-message-text",
-        "unrecorded-create-time",
+        "no-process-times",
     }
     here = frozenset({f"typescript@{sys.platform}"})
     monkeypatch.setattr(parity_classes, "_WITHOUT_PROCESS_TIMES", here)
@@ -421,7 +429,7 @@ def test_unexcused_missing_scenario_fails_while_declined_scenario_is_allowed() -
         leg_py,
         leg_ts,
         active_classes=("meta-provenance-header",),
-        declined_scenarios={"python": set(), "typescript": set()},
+        declined_scenarios={"python": {}, "typescript": {}},
     )
     assert unexcused.ok is False
     assert len(unexcused.unclassified_hunks) == 1
@@ -435,7 +443,7 @@ def test_unexcused_missing_scenario_fails_while_declined_scenario_is_allowed() -
             leg_py,
             leg_ts,
             active_classes=("meta-provenance-header",),
-            declined_scenarios={key: {"dirs-mode-0775-never-world-writable"}},
+            declined_scenarios={key: {"dirs-mode-0775-never-world-writable": 0}},
         )
         assert declined.ok is allowed, key
 
@@ -464,11 +472,15 @@ def test_core_scenarios_has_exact_ids_and_valid_spec_ids(
         assert not unknown, f"{sc['id']} references unknown spec_ids: {unknown}"
 
     assert set(DECLINED_SCENARIOS) == {"python", "rust", "typescript", "typescript@win32"}
-    validate_declined_scenarios(ids)
+    validate_declined_scenarios(scenarios)
 
-    monkeypatch.setitem(DECLINED_SCENARIOS, "rust", {"nonexistent-scenario-id"})
+    monkeypatch.setitem(DECLINED_SCENARIOS, "rust", {"nonexistent-scenario-id": 0})
     with pytest.raises(ValueError, match="unknown scenario ID"):
-        parity_classes.validate_declined_scenarios(ids)
+        validate_declined_scenarios(scenarios)
+    for index in (2, 4, 99):
+        monkeypatch.setitem(DECLINED_SCENARIOS, "rust", {"mixed-case-volume-alias-interop": index})
+        with pytest.raises(ValueError, match=f"step {index} of mixed.* does not reclaim a lock"):
+            validate_declined_scenarios(scenarios)
 
 
 def test_parity_and_scenario_expectations_reject_bool_int_and_missing_vs_null(

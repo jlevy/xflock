@@ -87,28 +87,118 @@ def _rewrite_scenario(argv: list[str], scenario_id: str, step: dict[str, Any]) -
     path.write_text(json.dumps(doc), encoding="utf-8")
 
 
-@pytest.mark.usefixtures("no_symlinks")
-def test_a_declined_scenario_must_fail(
-    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    here = f"python@{sys.platform}"
-    monkeypatch.setitem(parity_classes.DECLINED_SCENARIOS, here, {UNGATED})
-    with pytest.raises(AssertionError, match=f"{UNGATED} passes, but python declines it on"):
-        run_conformance.main(argv)
+# The real driver, as a port that cannot tell when a process started. It calls itself typescript,
+# because parity needs two surfaces.
+UNJUDGING_DRIVER = """
+import contextlib, io, runpy, sys
+from xflock import _liveness
 
-    _rewrite_scenario(argv, UNGATED, {"op": "acquire", "expect": {"ok": False}})
-    monkeypatch.setitem(parity_classes.DECLINED_SCENARIOS, here, {UNGATED, GATED})
-    argv += ["--scenario=early-release-inside-scoped-block"]
+real_times = _liveness._process_identity_times
+_liveness._process_identity_times = lambda *a, **k: (None, real_times(*a, **k)[1])
+if sys.argv[1] != "identity":  # which reports a reclaim after a reboot as a local file system
+    _liveness._probe_owner_liveness = lambda *a, **k: None
+sys.argv = [DRIVER, *sys.argv[1:]]
+if sys.argv[1] != "meta":
+    runpy.run_path(DRIVER, run_name="__main__")
+    sys.exit()
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.suppress(SystemExit):
+    runpy.run_path(DRIVER, run_name="__main__")
+print(out.getvalue().replace('"surface": "python"', '"surface": "typescript"'))
+"""
+WINDOWS_DECLINED = parity_classes.DECLINED_SCENARIOS["typescript@win32"]
+
+
+@pytest.fixture
+def unjudging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Give TypeScript the limits that it has on Windows, and return the argument for its driver."""
+    here = f"typescript@{sys.platform}"
+    monkeypatch.setattr(parity_classes, "_WITHOUT_PROCESS_TIMES", frozenset({here}))
+    monkeypatch.setitem(parity_classes.DECLINED_SCENARIOS, here, WINDOWS_DECLINED)
+    driver = REPO_ROOT / "python" / "tests" / "conformance_driver.py"
+    path = tmp_path / "unjudging_driver.py"
+    path.write_text(UNJUDGING_DRIVER.replace("DRIVER", repr(str(driver))), encoding="utf-8")
+    return f"--driver=typescript={subprocess.list2cmdline([sys.executable, str(path)])}"
+
+
+def _scenarios_with_a_judged_holder() -> list[str]:
+    states = ("running", "dead")
+    return [
+        str(scenario["id"])
+        for scenario in SCENARIOS
+        if not {"linux_hidepid_two_uid", "verified_local_fs"}
+        & set(scenario.get("requires_capabilities", ()))
+        and any(step.get("expect", {}).get("holder_state") in states for step in scenario["steps"])
+    ]
+
+
+def test_a_port_that_cannot_judge_holders_runs_as_far_as_it_can(
+    unjudging: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The Windows CI job is the only other run of the declined steps."""
+    judged = _scenarios_with_a_judged_holder()
+    assert len(judged) >= 7
+    wanted = sorted({*judged, *WINDOWS_DECLINED})
+    argv = [f"--driver=python={DRIVER}", unjudging, *(f"--scenario={sid}" for sid in wanted)]
     assert run_conformance.main(argv) == 0
     out = capsys.readouterr().out
-    assert "executed=1 declined=2" in out
-    assert f"declined {UNGATED}" in out
+    assert f"executed={len(wanted) - len(WINDOWS_DECLINED)} declined={len(WINDOWS_DECLINED)}" in out
+    assert "declined start-time-malformed-future-and-recycled: run up to step 11, which" in out
+    assert "declined two-operators-racing-release-at-most-one-wins: not run" in out
 
 
-def test_a_declined_race_is_not_run(argv: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    race = "two-operators-racing-release-at-most-one-wins"
-    monkeypatch.setitem(parity_classes.DECLINED_SCENARIOS, f"python@{sys.platform}", {race})
-    assert run_conformance.main([*argv, f"--scenario={race}"]) == 0
+def _edit_steps(tmp_path: Path, scenario_id: str, edits: dict[int, dict[str, Any]]) -> list[str]:
+    """Write a scenario file with other expectations, and return the arguments that run it."""
+    scenarios = json.loads(json.dumps(SCENARIOS))
+    (scenario,) = (item for item in scenarios if item["id"] == scenario_id)
+    for index, expect in edits.items():
+        scenario["steps"][index]["expect"] |= expect
+    path = tmp_path / "edited.json"
+    path.write_text(json.dumps({"scenarios": scenarios}), encoding="utf-8")
+    return [f"--scenarios-file={path}", f"--scenario={scenario_id}"]
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "index", "expect"),
+    [
+        # A late release that removes the lock of the next holder.
+        ("aba-evicted-holder-late-release", 3, {"released": True}),
+        # In a declined scenario, before the step that the port refuses.
+        ("v1x-minor-forward-compat-and-v2-fail-closed", 0, {"holder_state": "contended"}),
+        ("lock-name-informational-renamed-lock-valid", 3, {"released": False}),
+    ],
+)
+def test_a_failure_before_the_declined_step_fails_the_run(
+    unjudging: str, tmp_path: Path, scenario_id: str, index: int, expect: dict[str, Any]
+) -> None:
+    argv = _edit_steps(tmp_path, scenario_id, {index: expect})
+    with pytest.raises(AssertionError, match=f"{scenario_id}#{index}: expected"):
+        run_conformance.main([unjudging, *argv])
+
+
+def test_a_port_that_reclaims_in_the_declined_step_fails_the_run(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = "live-process-reclaim-zombie-recycled-scope"
+    here = f"python@{sys.platform}"
+    monkeypatch.setitem(parity_classes.DECLINED_SCENARIOS, here, {sid: WINDOWS_DECLINED[sid]})
+    message = rf"{sid}#7: expected holder_state='unknown', got 'dead'.*\(python declines step 8 on"
+    with pytest.raises(AssertionError, match=message):
+        run_conformance.main([*argv, f"--scenario={sid}"])
+
+    sid = "v1x-minor-forward-compat-and-v2-fail-closed"
+    monkeypatch.setitem(parity_classes.DECLINED_SCENARIOS, here, {sid: WINDOWS_DECLINED[sid]})
+    with pytest.raises(AssertionError, match=rf"{sid}#4: expected ok=False, got True"):
+        run_conformance.main([*argv, f"--scenario={sid}"])
+
+
+def test_a_port_that_records_when_a_process_started_must_judge_holders(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    here = frozenset({f"python@{sys.platform}"})
+    monkeypatch.setattr(parity_classes, "_WITHOUT_PROCESS_TIMES", here)
+    with pytest.raises(RuntimeError, match="'python' records when its process started, so"):
+        run_conformance.main(argv)
 
 
 def test_every_failing_scenario_is_reported(argv: list[str]) -> None:

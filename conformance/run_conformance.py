@@ -1279,15 +1279,45 @@ def _assert_owner_schema(lock_path: Path, token: str) -> None:
             raise AssertionError("Linux writer emitted create_time without start_ticks (XF-JSN-04)")
 
 
+def _step_without_process_times(step: dict[str, Any], *, refused: bool) -> dict[str, Any]:
+    """
+    Return `step` with what a port must do for which the state of every holder is `unknown`.
+
+    If `refused`, the step has to reclaim a lock. The port must leave that lock alone, also when it
+    is asked again.
+    """
+    if refused:
+        expect = {"ok": False, "error_kind": "timeout", "holder_state": "unknown"}
+        return {**step, "expect": expect, "retry_on_failure": True}
+    expect = dict(step.get("expect", {}))
+    if expect.get("holder_state") in {"running", "dead"}:
+        expect["holder_state"] = "unknown"
+    return {**step, "expect": expect}
+
+
 def run_scenario(
     driver: DriverSpec,
     scenario: dict[str, Any],
     *,
     local_owner: dict[str, Any],
     dead_pid: int,
+    judges_holders: bool = True,
+    declined_step: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Run a single scenario in an isolated temp directory and return normalized step records."""
+    """
+    Run a single scenario in an isolated temp directory and return normalized step records.
+
+    Stop after `declined_step`, if there is one, in which the driver must not reclaim the lock.
+    """
     scenario_id = str(scenario["id"])
+    steps = list(scenario["steps"])
+    if not judges_holders or declined_step is not None:
+        steps = [
+            _step_without_process_times(step, refused=idx == declined_step)
+            for idx, step in enumerate(steps)
+        ]
+    if declined_step is not None:
+        del steps[declined_step + 1 :]
     records: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(
         prefix=f"xflock-conf-{driver.name}-{scenario_id[:20]}-"
@@ -1309,7 +1339,7 @@ def run_scenario(
             for setup_op in scenario.get("setup", ()):
                 apply_fs_op(ctx, setup_op)
 
-            for idx, step in enumerate(scenario.get("steps", ())):
+            for idx, step in enumerate(steps):
                 op = str(step["op"])
                 if op in FS_OPS:
                     apply_fs_op(ctx, step)
@@ -1690,30 +1720,30 @@ def run_driver_suite(
             f"driver {driver.name!r}: this host lacks required capabilities {sorted(missing)}; "
             f"it has {sorted(caps)}"
         )
-    if not parity_classes.reads_process_times(surface) and identity["owner"]["create_time"]:
+    judges_holders = parity_classes.reads_process_times(surface)
+    if not judges_holders and identity["owner"]["create_time"]:
         raise RuntimeError(
             f"driver {driver.name!r} records when its process started, so {surface}@{sys.platform} "
             "no longer belongs in `parity_classes`"
         )
-    declined_set = parity_classes.declined_scenarios_of(surface)
+    declined_steps = parity_classes.declined_scenarios_of(surface)
 
     records: list[dict[str, Any]] = [
         {"id": "meta", "kind": "meta", "payload": meta},
         {"id": "identity", "kind": "identity", "payload": _stable_identity_fields(identity)},
     ]
     executed: list[str] = []
-    declined: list[str] = []
+    declined: dict[str, int | None] = {}
     skipped_cap: dict[str, list[str]] = {}
     failures: list[str] = []
 
     for scenario in scenarios:
         sid = str(scenario["id"])
         req_caps = set(str(c) for c in scenario.get("requires_capabilities", ()))
-        if sid in declined_set:
-            declined.append(sid)
-            # Luck can decide a race, so its result does not tell whether the entry is stale.
-            race = any(step["op"] == "concurrent_release" for step in scenario["steps"])
-            if race or not req_caps <= caps:
+        declined_step = declined_steps.get(sid)
+        if sid in declined_steps:
+            declined[sid] = declined_step if req_caps <= caps else None
+            if declined[sid] is None:
                 continue
         elif not req_caps <= caps:
             skipped_cap[sid] = sorted(req_caps - caps)
@@ -1724,19 +1754,19 @@ def run_driver_suite(
                 scenario,
                 local_owner=dict(identity["owner"]),
                 dead_pid=dead_pid,
+                judges_holders=judges_holders,
+                declined_step=declined_step,
             )
         except AssertionError as exc:
-            if sid not in declined_set:
-                failures.append(str(exc))
+            hint = f" ({surface} declines step {declined_step} on {sys.platform})"
+            failures.append(f"{exc}{hint if sid in declined_steps else ''}")
             continue
-        if sid in declined_set:
-            failures.append(
-                f"[{driver.name}] {sid} passes, but {surface} declines it on {sys.platform}: "
-                "remove it from `parity_classes.DECLINED_SCENARIOS`"
-            )
-            continue
+        if sid in declined_steps:
+            # The other languages reclaim the lock in the last step, so it has no parity.
+            step_records.pop()
+        else:
+            executed.append(sid)
         records.extend(step_records)
-        executed.append(sid)
 
     # Report every failure at once: some platforms can be tried only in CI.
     if failures:
@@ -1814,7 +1844,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.scenarios_file
         else [REPO_ROOT / rel_file for rel_file in SCENARIO_FILES]
     )
-    parity_classes.validate_declined_scenarios(str(s["id"]) for s in all_scenarios)
+    parity_classes.validate_declined_scenarios(all_scenarios)
     for scenario in all_scenarios:
         _known_capabilities(scenario.get("requires_capabilities", ()), f"scenario {scenario['id']}")
 
@@ -1871,8 +1901,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"local_fs={leg['identity']['is_verified_local_fs']}",
                 flush=True,
             )
-            for sid in leg["declined_scenarios"]:
-                print(f"  declined {sid}", flush=True)
+            for sid, step in leg["declined_scenarios"].items():
+                extent = "not run" if step is None else f"run up to step {step}, which it refuses"
+                print(f"  declined {sid}: {extent}", flush=True)
             for sid, missing_caps in leg["skipped_by_capability"].items():
                 reason = f"this host lacks {', '.join(missing_caps)}"
                 if TWO_UIDS in missing_caps and not may_use_sudo:
