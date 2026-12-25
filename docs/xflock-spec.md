@@ -115,8 +115,10 @@ or `-Infinity` tokens anywhere, including unknown keys) whose serialized byte le
 MUST NOT exceed **64 KiB** (65,536 bytes), whose JSON container (object/array) nesting
 depth MUST NOT exceed **128**, and in which no object at any nesting depth has two
 members with the same name.
-Depth is counted on the JSON text: the top-level object is depth 1 and every `{` or `[`
-inside it adds 1, whether or not a reader uses the value.
+Depth is the nesting depth in the JSON text: the top-level object is at depth 1, and an
+object or array directly inside a container at depth *n* is at depth *n* + 1, whether or
+not a reader uses the value.
+Braces and brackets inside strings do not count.
 Member names are compared after resolving escape sequences, code point by code point,
 with no Unicode normalization or case folding; an unpaired surrogate escape compares by
 its own value.
@@ -314,8 +316,10 @@ and dead-owner reclaim:
        `<lock>/owner-<token>.json` is still present, `.<name>.locktmp/` vanished
        concurrently: recreate it and retry boundedly from step 3; if it is absent, another
        actor already retired `<token>`: return `false`.
-     - Otherwise handle the error as before (bounded retry of a transient denial, the
-       [`XF-RET-02`] fallback, or reporting it).
+     - Otherwise: retry boundedly from step 3 if the platform policy
+       ([`conformance/fs-policy-matrix.md`](../conformance/fs-policy-matrix.md)) treats
+       the error as transient, use the [`XF-RET-02`] fallback where that rule allows it,
+       or report the error.
      Every retry reuses the same `<attempt_id>` and repeats this check.
   7. Attempt `rmdir(<lock>)` (suppressing `ENOENT`, and suppressing `ENOTEMPTY`/`EEXIST`
      when a successor already holds `<lock>`).
