@@ -20,7 +20,6 @@ import json
 import math
 import os
 import random
-import re
 import subprocess
 import sys
 import tempfile
@@ -1443,16 +1442,15 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
 
 # Windows takes a path with this prefix as it is, without resolving `.` or empty components.
 _LITERAL_PREFIX = "\\\\?\\"
-_BARE_SERVER_RE = re.compile(r"[\\/]{2,}[^\\/]*[\\/]*")
 
 
 def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     """
     Lock paths with the path rules (`win`) and the working directory that apply to them.
 
-    Three forms with a known difference are left out (see `fs-policy-matrix.md`): a path relative
-    to another drive, which TypeScript refuses, a bare `\\\\server`, which Python 3.11 reads as a
-    rooted name, and a `.` or empty component after `\\\\?\\`, which only Python removes.
+    Two forms with a known difference are left out (see `fs-policy-matrix.md`): a path relative to
+    another drive, which TypeScript refuses, and a `.` or empty component after `\\\\?\\`, which
+    only Python removes.
     """
     names = [
         *["app.lock"] * 6,
@@ -1508,8 +1506,6 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             sep = "/"
         raw = prefix + sep.join([*middle, rng.choice(names)]) + sep * rng.choice([0, 0, 0, 1, 2])
         cwd = rng.choice(cwds)
-        if win and _BARE_SERVER_RE.fullmatch(raw):
-            continue
         literal = win and str(PureWindowsPath(cwd) / raw).startswith(_LITERAL_PREFIX)
         if literal and (prefix == ".\\" or {"", "."} & set(middle)):
             continue

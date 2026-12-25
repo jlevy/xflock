@@ -130,15 +130,15 @@ def test_lock_path_generator_covers_every_form_of_both_path_rules() -> None:
         p.drive for _, _, p in win
     }
 
-    # The three forms with a known difference.
+    assert any(re.fullmatch(r"[\\/]{2}[^\\/]+", raw) for raw, _, _ in win), "a server, no share"
+
+    # The two forms with a known difference are left out.
     for raw, cwd, path in win:
         if str(PureWindowsPath(cwd) / raw).startswith("\\\\?\\"):
             below_drive = raw.removeprefix(path.anchor).rstrip("\\/")
             assert not {"", "."} & set(re.split(r"[\\/]", below_drive)[:-1]), raw
         if re.match(r"[A-Z]:", path.drive) and not path.root:
             assert PureWindowsPath(cwd).drive == path.drive, raw
-        components = [part for part in re.split(r"[\\/]", raw) if part]
-        assert not (re.match(r"[\\/]{2}", raw) and len(components) < 2), raw
 
 
 def test_rust_evaluates_the_lock_paths_that_are_absolute_on_this_host() -> None:
