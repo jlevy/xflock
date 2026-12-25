@@ -810,6 +810,13 @@ export function isVerifiedLocalFilesystem(ops: RuntimeOps, targetPath: string): 
   return false;
 }
 
+/**
+ * Sets the timestamp of the directory `targetPath`, and returns whether that worked.
+ *
+ * After an error, whatever it is, `lstat` could still show the directory from the cache of a
+ * network client, so it is not asked. Node can only set a given time, which POSIX allows the owner
+ * alone, so this fails for a directory that another user made.
+ */
 export function touchDirNofollow(ops: RuntimeOps, targetPath: string): boolean {
   try {
     const st = ops.fs.lstat(targetPath);
@@ -823,23 +830,7 @@ export function touchDirNofollow(ops: RuntimeOps, targetPath: string): boolean {
     if (!isErrnoError(err)) {
       throw err;
     }
-    const code = getErrnoCode(err);
-    if (
-      code === "ENOENT" ||
-      code === "ENOTDIR" ||
-      (code !== undefined && NOFOLLOW_CODES.has(code))
-    ) {
-      return false;
-    }
-    try {
-      const st = ops.fs.lstat(targetPath);
-      return st.isDirectory && !isSymlinkOrReparsePoint(st);
-    } catch (lstatErr) {
-      if (!isErrnoError(lstatErr)) {
-        throw lstatErr;
-      }
-      return false;
-    }
+    return false;
   }
 }
 

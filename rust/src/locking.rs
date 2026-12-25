@@ -2801,7 +2801,7 @@ fn append_note_to_error(err: &mut LockError, note: &str) {
 ///
 /// Both calls set a timestamp, so that a network client asks the server instead of its cache: the
 /// change to `.locktmp` makes an NFS client look the stage up again, and an SMB client sends the
-/// change to the stage by path.
+/// change to the stage by path. If one of them fails, nothing is proven.
 fn stage_is_still_staged(state: &AcquireState, fs: &dyn FsOps) -> bool {
     state.stage_dir.as_deref().is_some_and(|stage_dir| {
         touch_dir_nofollow(fs, &protocol::locktmp_dir(&state.path))

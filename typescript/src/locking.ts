@@ -2723,7 +2723,7 @@ function* findUnsettledTokenGen(ops: RuntimeOps, state: AcquireState): StepGen<s
  *
  * Both calls set a timestamp, so that a network client asks the server instead of its cache: the
  * change to `.locktmp` makes an NFS client look the stage up again, and an SMB client sends the
- * change to the stage by path.
+ * change to the stage by path. If one of them fails, nothing is proven.
  */
 function isStageStillStaged(ops: RuntimeOps, state: AcquireState): boolean {
   return (

@@ -836,6 +836,12 @@ def _require_real_dir(path: Path, message: str) -> None:
 
 
 def _touch_dir_nofollow(path: Path) -> bool:
+    """
+    Set the timestamp of the directory `path`, and return whether that worked.
+
+    After an error, whatever it is, `lstat` could still show the directory from the cache of a
+    network client, so it is not asked.
+    """
     try:
         st = _retry_eintr(os.lstat, path)
         if _is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
@@ -845,16 +851,8 @@ def _touch_dir_nofollow(path: Path) -> bool:
         else:
             _retry_eintr(os.utime, path, None)
         return True
-    except (FileNotFoundError, NotADirectoryError):
+    except OSError:
         return False
-    except OSError as exc:
-        if exc.errno in _NOFOLLOW_ERRNOS:
-            return False
-        try:
-            st = _retry_eintr(os.lstat, path)
-        except OSError:
-            return False
-        return stat.S_ISDIR(st.st_mode) and not _is_symlink_or_reparse_point(st)
 
 
 def _touch_owner_file_best_effort(path: Path, owner_name: str) -> None:

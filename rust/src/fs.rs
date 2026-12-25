@@ -855,28 +855,14 @@ pub(crate) fn require_real_dir(
     Ok(())
 }
 
+/// Sets the timestamp of the directory `path`, and returns whether that worked.
+///
+/// After an error, whatever it is, `lstat` could still show the directory from the cache of a
+/// network client, so it is not asked.
 pub(crate) fn touch_dir_nofollow(fs: &dyn FsOps, path: &Path) -> bool {
-    let Ok(st) = fs.lstat(path) else {
-        return false;
-    };
-    if st.is_symlink_or_reparse || !st.is_dir {
-        return false;
-    }
-    match fs.utime_now(path, false) {
-        Ok(()) => true,
-        Err(err) => {
-            if err.kind() == ErrorKind::NotFound
-                || is_enotdir_error(&err)
-                || is_nofollow_errno(&err)
-            {
-                return false;
-            }
-            match fs.lstat(path) {
-                Ok(cur) => cur.is_dir && !cur.is_symlink_or_reparse,
-                Err(_) => false,
-            }
-        }
-    }
+    fs.lstat(path)
+        .is_ok_and(|st| st.is_dir && !st.is_symlink_or_reparse)
+        && fs.utime_now(path, false).is_ok()
 }
 
 pub(crate) fn touch_owner_file_best_effort(fs: &dyn FsOps, lock_path: &Path, owner_name: &str) {

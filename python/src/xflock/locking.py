@@ -2149,7 +2149,7 @@ def _stage_is_still_staged(state: _AcquireState) -> bool:
 
     Both calls set a timestamp, so that a network client asks the server instead of its cache:
     the change to `.locktmp` makes an NFS client look the stage up again, and an SMB client sends
-    the change to the stage by path.
+    the change to the stage by path. If one of them fails, nothing is proven.
     """
     return (
         state.stage_dir is not None

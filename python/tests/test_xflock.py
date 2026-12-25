@@ -4729,6 +4729,46 @@ def test_applied_publish_that_reported_a_refusal_is_rolled_back_at_timeout(
     assert cache["stale"] is False
 
 
+@pytest.mark.parametrize("refused", ["stage", ".locktmp"])
+@pytest.mark.parametrize("code", [errno.ESTALE, errno.EIO, errno.EPERM])
+@pytest.mark.parametrize("reported", [errno.ENOTEMPTY, errno.ENOENT])
+def test_applied_publish_with_a_stage_that_only_lstat_shows_is_not_left_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: str, code: int, reported: int
+) -> None:
+    """
+    `lstat` shows the published stage at its old place, and setting a timestamp fails. That does
+    not prove that the publish rename did not run.
+    """
+    lock_path = tmp_path / "unproven.lock"
+    _client_still_shows_the_published_stage(monkeypatch, lock_path, "lasting")
+    seen = _publish_applies_then_reports(
+        monkeypatch, lock_path, reported, failed_listings=int(reported == errno.ENOTEMPTY)
+    )
+    cached_utime = os.utime
+    refusals: list[Path] = []
+
+    def utime(path: Any, *args: Any, **kwargs: Any) -> None:
+        name = Path(path).name
+        if seen["renames"] and name.startswith("stage-" if refused == "stage" else "."):
+            refusals.append(Path(path))
+            raise OSError(code, os.strerror(code), str(path))
+        cached_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", utime)
+    if reported == errno.ENOENT:
+        lease = acquire_xflock(lock_path, timeout=0.0)
+        assert lease.token == seen["token"]
+        assert lease.release() is True
+    else:
+        with pytest.raises(LockTimeoutError) as exc_info:
+            acquire_xflock(lock_path, timeout=0.0)
+        assert not getattr(exc_info.value, "__notes__", [])
+        assert refusals
+    monkeypatch.undo()
+    assert seen["renames"] == 1 and seen["left"] == 0
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize("code", [errno.ENOTEMPTY, errno.EACCES])
 def test_applied_publish_that_stays_unreadable_names_its_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int

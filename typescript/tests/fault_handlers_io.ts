@@ -3,7 +3,14 @@ import path from "node:path";
 
 import { expect } from "vitest";
 
-import { type FsOps, getErrnoCode, makeErrnoError, throwIfAborted } from "../src/fs.js";
+import {
+  type FsOps,
+  type RuntimeOps,
+  type StatInfo,
+  getErrnoCode,
+  makeErrnoError,
+  throwIfAborted,
+} from "../src/fs.js";
 import {
   type XfLock,
   acquireXflockSyncWithOps,
@@ -1142,6 +1149,66 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
     for (const config of EACH_PLATFORM) {
       for (const code of ["EEXIST", "ENOTEMPTY", "EACCES", "EPERM", "EBUSY"]) {
         await expectRefusedPublishRollsBack(code, "timeout", config);
+      }
+    }
+  },
+
+  "applied-publish-unproven-stage-rolls-back": () => {
+    for (const refused of ["stage", ".locktmp"]) {
+      for (const refusal of ["ESTALE", "EIO", "EPERM"]) {
+        for (const reported of ["ENOTEMPTY", "ENOENT"]) {
+          const { rt, lockPath, seen } = createRefusedPublishRuntime(
+            reported,
+            reported === "ENOTEMPTY" ? 1 : 0,
+            { verifiedLocal: false },
+          );
+          try {
+            const cached = new Map<string, StatInfo>();
+            let refusals = 0;
+            const ops: RuntimeOps = {
+              ...rt.ops,
+              fs: {
+                ...rt.ops.fs,
+                rename(src, dst) {
+                  if (dst === lockPath) {
+                    cached.set(src, rt.ops.fs.lstat(src));
+                  }
+                  rt.ops.fs.rename(src, dst);
+                },
+                lstat: (p) => cached.get(p) ?? rt.ops.fs.lstat(p),
+                lutimes(p, atimeS, mtimeS) {
+                  const isStage = cached.has(p);
+                  if (refused === "stage" ? isStage : cached.size > 0 && p.endsWith(".locktmp")) {
+                    refusals += 1;
+                    throw makeErrnoError(refusal, "timestamp not set", p);
+                  }
+                  if (!isStage) {
+                    rt.ops.fs.lutimes(p, atimeS, mtimeS);
+                  }
+                },
+              },
+            };
+            if (reported === "ENOENT") {
+              const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, ops);
+              expect(lease.token).toBe(seen.token);
+              expect(lease.releaseSync()).toBe(true);
+            } else {
+              let err: unknown;
+              try {
+                acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, ops);
+              } catch (e) {
+                err = e;
+              }
+              expect(err).toBeInstanceOf(LockTimeoutError);
+              expect((err as Error).message).not.toContain(MAY_HOLD_NOTE);
+              expect(refusals).toBeGreaterThan(0);
+            }
+            expect(seen.listingsLeft).toBe(0);
+            expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+          } finally {
+            rt.cleanup();
+          }
+        }
       }
     }
   },

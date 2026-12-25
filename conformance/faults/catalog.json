@@ -967,6 +967,15 @@
       "python_test": "test_applied_publish_that_reported_a_refusal_is_rolled_back_at_timeout"
     },
     {
+      "id": "applied-publish-unproven-stage-rolls-back",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-02"],
+      "syscall_boundary": "rename(stage, lock) -> ENOTEMPTY / ENOENT; utime(stage) or utime(.locktmp) -> ESTALE / EIO / EPERM; lstat(stage) from a stale cache",
+      "injected_fault": "Publish rename takes effect and then reports ENOTEMPTY, and the next listing of <lock> fails once with EIO; separately, it reports ENOENT. After that, lstat still shows the stage at its old place, but setting the timestamp of the stage, or of .locktmp, fails with ESTALE, EIO or EPERM; timeout=0.",
+      "expected_outcome": "After ENOTEMPTY, LockTimeoutError without a note: the stage counts as gone, so the acquirer retires its own token, and <lock> and .locktmp are absent afterwards. After ENOENT, the acquirer holds the lock.",
+      "python_test": "test_applied_publish_with_a_stage_that_only_lstat_shows_is_not_left_behind"
+    },
+    {
       "id": "applied-publish-refused-unreadable-names-token",
       "category": "publish_commit",
       "spec_ids": ["XF-PUB-02", "XF-PUB-05"],

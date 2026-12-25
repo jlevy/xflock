@@ -238,6 +238,7 @@ verify regular-file type without blocking before reading `owner-<token>.json` or
      To check this, it first refreshes any cached view of `.<name>.locktmp/`, and then
      uses an operation on `stage-<token>` that a client does not answer from cached
      attributes, such as setting its timestamp.
+     If either of the two fails, with whatever error, `stage-<token>` counts as gone.
    - **Empty `<lock>/` [`XF-PUB-06`]:** An empty non-symlink `<lock>/` is
      unlocked/in-transition.
      On POSIX, `rename(stage-<token>, <lock>)` atomically replaces it; on filesystems

@@ -3106,6 +3106,37 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 assert_applied_publish_is_rolled_back_at_timeout(&fs, &lock, err_enotempty);
             }
         }),
+        ("applied-publish-unproven-stage-rolls-back", |lock| {
+            let locktmp = protocol::locktmp_dir(&lock);
+            for refused_is_locktmp in [false, true] {
+                for refusal in [err_estale, err_eio, err_eperm] {
+                    let make_fs = || {
+                        let fs = FaultFs::nfs();
+                        show_stage_from_client_cache(&fs, &lock, true);
+                        let locktmp = locktmp.clone();
+                        fs.hooks.lock().unwrap().utime = Some(Box::new(move |path, _, _| {
+                            if (path == locktmp) == refused_is_locktmp {
+                                Some(Err(refusal()))
+                            } else {
+                                Some(Ok(()))
+                            }
+                        }));
+                        fs
+                    };
+                    let fs = make_fs();
+                    assert_applied_publish_is_rolled_back_at_timeout(&fs, &lock, err_enotempty);
+                    assert!(count_events(&fs, "utime:") > 0);
+
+                    let (fs, live, clock) = (make_fs(), FakeLiveness::new(), FakeClock::new());
+                    let left = publish_applies_then_reports(&fs, &lock, err_enoent, 0);
+                    let held =
+                        acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+                    assert_eq!(left.load(Ordering::Acquire), 0);
+                    assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+                    assert_dir_empty(lock.parent().unwrap());
+                }
+            }
+        }),
         ("applied-publish-refused-unreadable-names-token", |lock| {
             for err in [err_enotempty, err_eacces] {
                 let fs = FaultFs::new(PlatformOs::Linux);
