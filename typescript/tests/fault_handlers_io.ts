@@ -5,10 +5,12 @@ import { expect } from "vitest";
 
 import { type FsOps, getErrnoCode, makeErrnoError, throwIfAborted } from "../src/fs.js";
 import {
+  type XfLock,
   acquireXflockSyncWithOps,
   acquireXflockWithOps,
   inspectLockPathGen,
   releaseXflockSyncWithOps,
+  runSync,
   withXflockSyncWithOps,
 } from "../src/locking.js";
 import {
@@ -145,6 +147,61 @@ export async function expectRefusedPublishRollsBack(
       expect(reason.message).toBe("cancelled");
     }
     expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+  } finally {
+    rt.cleanup();
+  }
+}
+
+/**
+ * Inspect a lock while `call` on it is denied `denials` times, as Windows does while a deletion is
+ * pending. The deletion ends just before call number `deletedAt`, counted from 0.
+ */
+function inspectDeniedLock(
+  platform: "win32" | "linux",
+  call: "lstat" | "readdir",
+  denials: number,
+  deletedAt = Infinity,
+): { kind: string; raised: string | undefined; calls: number; sleeps: readonly number[] } {
+  let calls = 0;
+  const denyIfPending = (name: string, p: string): void => {
+    if (name !== call || path.basename(p) !== "x.lock") {
+      return;
+    }
+    if (calls === deletedAt) {
+      fs.rmSync(p, { recursive: true });
+    }
+    calls += 1;
+    if (calls <= denials) {
+      throw makeErrnoError("EPERM", "deletion pending", p);
+    }
+  };
+  const rt = createFaultRuntime({
+    platform,
+    fsOverrides: (inner) => ({
+      lstat(p) {
+        denyIfPending("lstat", p);
+        return inner.lstat(p);
+      },
+      readdir(p) {
+        denyIfPending("readdir", p);
+        return inner.readdir(p);
+      },
+    }),
+  });
+  try {
+    const lockPath = path.join(rt.rootDir, "x.lock");
+    writeOwnerFile(lockPath);
+    const { kind } = runSync(inspectLockPathGen(rt.ops, lockPath), rt.ops);
+    const seen = { kind, calls, sleeps: [...rt.clock.sleeps] };
+    let raised: string | undefined;
+    if (denials === Infinity) {
+      try {
+        runSync(inspectLockPathGen(rt.ops, lockPath, { raiseOnError: true }), rt.ops);
+      } catch (err) {
+        raised = getErrnoCode(err);
+      }
+    }
+    return { ...seen, raised };
   } finally {
     rt.cleanup();
   }
@@ -719,6 +776,73 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       }
     } finally {
       rt.cleanup();
+    }
+
+    // 3. Windows denies calls on a lock while its deletion is pending.
+    for (const call of ["lstat", "readdir"] as const) {
+      // A short denial hides neither the holder nor, after the deletion, that the lock is gone.
+      expect(inspectDeniedLock("win32", call, 2), call).toMatchObject({
+        kind: "valid",
+        sleeps: [10, 10],
+      });
+      expect(inspectDeniedLock("win32", call, 2, 1), call).toMatchObject({ kind: "absent" });
+      // A lasting one ends after a fixed number of calls, and does not say that the lock is free.
+      expect(inspectDeniedLock("win32", call, Infinity), call).toEqual({
+        kind: "io_error",
+        raised: "EPERM",
+        calls: 5,
+        sleeps: [10, 10, 10, 10],
+      });
+      // Elsewhere a denial does not end by itself.
+      expect(inspectDeniedLock("linux", call, Infinity), call).toEqual({
+        kind: "io_error",
+        raised: "EPERM",
+        calls: 1,
+        sleeps: [],
+      });
+    }
+
+    // 4. It also refuses to publish over that lock, although it shows no lock.
+    for (const [denials, timeoutMs] of [
+      [3, 5000],
+      [Infinity, 200],
+    ] as const) {
+      let publishes = 0;
+      const rtPending = createFaultRuntime({
+        platform: "win32",
+        fsOverrides: (inner) => ({
+          rename(src, dst) {
+            if (path.basename(dst) === "x.lock") {
+              publishes += 1;
+              if (publishes <= denials) {
+                throw makeErrnoError("EPERM", "deletion pending", dst);
+              }
+            }
+            inner.rename(src, dst);
+          },
+        }),
+      });
+      try {
+        const acquire = (): XfLock =>
+          acquireXflockSyncWithOps(
+            path.join(rtPending.rootDir, "x.lock"),
+            { timeoutMs, fsync: false },
+            rtPending.ops,
+          );
+        if (denials === Infinity) {
+          expect(acquire).toThrow(LockTimeoutError);
+          expect(publishes).toBeLessThan(50);
+        } else {
+          expect(acquire().releaseSync()).toBe(true);
+          expect(publishes).toBe(denials + 1);
+        }
+        const slept = rtPending.clock.sleeps.reduce((sum, ms) => sum + ms, 0);
+        expect(slept).toBeGreaterThan(0);
+        expect(slept).toBeLessThan(300);
+        expect(fs.readdirSync(rtPending.rootDir)).toEqual([]);
+      } finally {
+        rtPending.cleanup();
+      }
     }
   },
 
