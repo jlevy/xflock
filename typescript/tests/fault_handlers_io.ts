@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { expect } from "vitest";
 
-import { getErrnoCode, makeErrnoError } from "../src/fs.js";
+import { type FsOps, getErrnoCode, makeErrnoError } from "../src/fs.js";
 import {
   acquireXflockSyncWithOps,
   inspectLockPathGen,
@@ -24,6 +24,29 @@ import {
   patchStat,
   writeOwnerFile,
 } from "./fault_helpers.js";
+
+const STAGE_NAME = /^stage-/;
+const OWNER_NAME = /^owner-/;
+
+/** Perform each `rename` of an entry with a matching name, then report `EINTR`. */
+function applyThenInterrupt(name: RegExp, errors: string[]): (inner: FsOps) => Partial<FsOps> {
+  return (inner) => ({
+    rename(src, dst) {
+      if (!name.test(path.basename(src))) {
+        inner.rename(src, dst);
+        return;
+      }
+      try {
+        inner.rename(src, dst);
+      } catch (err) {
+        errors.push(getErrnoCode(err) ?? String(err));
+        throw err;
+      }
+      errors.push("EINTR");
+      throw makeErrnoError("EINTR", "interrupted system call");
+    },
+  });
+}
 
 export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
   // ==== publish_commit (21) ====
@@ -1697,6 +1720,161 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
           rt.cleanup();
         }
       }
+    }
+  },
+
+  "retire-rename-failed-handle-retryable": () => {
+    const rt = createFaultRuntime();
+    try {
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      const retireRenames: string[] = [];
+      let failing = true;
+      const ops = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          rename(src: string, dst: string) {
+            if (failing && src.includes("owner-")) {
+              retireRenames.push(path.basename(dst));
+              throw makeErrnoError("EIO", "Input/output error", src);
+            }
+            rt.baseFs.rename(src, dst);
+          },
+        },
+      };
+      const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, ops);
+      expect(() => held.releaseSync()).toThrow(expect.objectContaining({ code: "EIO" }));
+      expect(retireRenames).toEqual([expect.stringMatching(/^retire-/)]);
+      expect(held.released).toBe(false);
+      expect(fs.existsSync(path.join(lockPath, ownerFilename(held.token)))).toBe(true);
+      failing = false;
+      expect(held.releaseSync()).toBe(true);
+      expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+    } finally {
+      rt.cleanup();
+    }
+  },
+
+  "eintr-calls-reissued": () => {
+    // The phase, the `FsOps` member, and the entry name of the one call that is interrupted.
+    const cases: readonly (readonly ["acquire" | "release", keyof FsOps, RegExp?])[] = [
+      ["acquire", "rename", STAGE_NAME],
+      ["acquire", "mkdir", STAGE_NAME],
+      ["acquire", "open", OWNER_NAME],
+      ["acquire", "write"],
+      ["acquire", "fsync"],
+      ["release", "rename", OWNER_NAME],
+      ["release", "rmdir", /^x\.lock$/],
+      ["release", "unlink", /^retire-/],
+      ["release", "lstat", /^x\.lock$/],
+      ["release", "readdir", /^x\.lock$/],
+      ["release", "lutimes", OWNER_NAME],
+      ["release", "fstat"],
+      ["release", "read"],
+    ];
+    for (const [phase, name, entry] of cases) {
+      const label = `${phase} ${name}`;
+      const calls: unknown[][] = [];
+      let armed = phase === "acquire";
+      let interruptedAt = -1;
+      const rt = createFaultRuntime({
+        fsOverrides: (inner) => ({
+          [name]: (...args: unknown[]): unknown => {
+            calls.push(args);
+            if (armed && (entry === undefined || entry.test(path.basename(String(args[0]))))) {
+              armed = false;
+              interruptedAt = calls.length - 1;
+              throw makeErrnoError("EINTR", "interrupted system call");
+            }
+            return (inner[name] as (...args: unknown[]) => unknown)(...args);
+          },
+        }),
+      });
+      try {
+        const lockPath = path.join(rt.rootDir, "x.lock");
+        const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops);
+        armed ||= phase === "release";
+        expect(held.releaseSync(), label).toBe(true);
+        expect(interruptedAt, label).toBeGreaterThanOrEqual(0);
+        expect(calls[interruptedAt + 1], label).toEqual(calls[interruptedAt]);
+        expect(rt.clock.sleeps, label).toEqual([]);
+        expect(fs.readdirSync(rt.rootDir), label).toEqual([]);
+      } finally {
+        rt.cleanup();
+      }
+    }
+  },
+
+  "eintr-publish-rename-applied": () => {
+    const errors: string[] = [];
+    const stages: string[] = [];
+    const rt = createFaultRuntime({
+      fsOverrides: (inner) => ({
+        ...applyThenInterrupt(STAGE_NAME, errors)(inner),
+        mkdir(p, mode, recursive) {
+          inner.mkdir(p, mode, recursive);
+          if (path.basename(p).startsWith("stage-")) {
+            stages.push(path.basename(p));
+          }
+        },
+      }),
+    });
+    try {
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops);
+      expect(errors).toEqual(["EINTR", "ENOENT"]);
+      expect(stages).toEqual([`stage-${held.token}`]);
+      expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(held.token)]);
+      expect(held.releaseSync()).toBe(true);
+      expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+    } finally {
+      rt.cleanup();
+    }
+  },
+
+  "eintr-retire-rename-applied": () => {
+    const errors: string[] = [];
+    const rt = createFaultRuntime({ fsOverrides: applyThenInterrupt(OWNER_NAME, errors) });
+    try {
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops);
+      expect(held.releaseSync()).toBe(true);
+      expect(errors).toEqual(["EINTR", "ENOENT"]);
+      expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+    } finally {
+      rt.cleanup();
+    }
+  },
+
+  "eintr-close-issued-once": () => {
+    const openFds = new Set<number>();
+    let closes = 0;
+    const rt = createFaultRuntime({
+      fsOverrides: (inner) => ({
+        open(p, flags, mode) {
+          const fd = inner.open(p, flags, mode);
+          openFds.add(fd);
+          return fd;
+        },
+        close(fd) {
+          closes += 1;
+          if (!openFds.delete(fd)) {
+            throw makeErrnoError("EBADF", "descriptor closed twice");
+          }
+          inner.close(fd);
+          throw makeErrnoError("EINTR", "interrupted system call");
+        },
+      }),
+    });
+    try {
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops);
+      expect(closes).toBeGreaterThan(0);
+      expect(held.releaseSync()).toBe(true);
+      expect(openFds.size).toBe(0);
+      expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+    } finally {
+      rt.cleanup();
     }
   },
 };

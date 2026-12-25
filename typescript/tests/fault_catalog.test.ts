@@ -17,7 +17,6 @@ interface FaultEntry {
 
 interface FaultCatalog {
   readonly schema_version: number;
-  readonly fault_count: number;
   readonly faults: readonly FaultEntry[];
 }
 
@@ -37,10 +36,8 @@ const ALL_FAULT_HANDLERS: Readonly<Record<string, FaultHandler>> = {
 const executedFaultIds = new Set<string>();
 
 describe("Tier 3 Fault Catalog (100% of conformance/faults/catalog.json)", () => {
-  it("declares exact 1-to-1 handler bijection for all 103 catalog fault IDs", () => {
+  it("has exactly one handler for each catalog fault", () => {
     expect(catalog.schema_version).toBe(1);
-    expect(catalog.fault_count).toBe(103);
-    expect(catalog.faults.length).toBe(103);
 
     const catalogIds = new Set(catalog.faults.map((f) => f.id));
     const handlerIds = new Set(Object.keys(ALL_FAULT_HANDLERS));
@@ -60,9 +57,9 @@ describe("Tier 3 Fault Catalog (100% of conformance/faults/catalog.json)", () =>
     });
   }
 
-  it("verifies programmatically that 100% of all 103 catalog faults executed", () => {
+  it("executed every catalog fault", () => {
     const unexecuted = catalog.faults.map((f) => f.id).filter((id) => !executedFaultIds.has(id));
     expect(unexecuted).toEqual([]);
-    expect(executedFaultIds.size).toBe(catalog.fault_count);
+    expect(executedFaultIds.size).toBe(catalog.faults.length);
   });
 });
