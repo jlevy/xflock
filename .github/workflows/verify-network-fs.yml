@@ -117,7 +117,8 @@ jobs:
   # devtools/netfs/evidence/ once the NFS cache-refresh rules are decided.
   nfs-layout-evidence:
     name: NFS evidence (two NFS clients; xflock without timestamp refresh)
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    # Only on the pull request that decides these rules, and on demand.
+    if: github.head_ref == 'feat/layer6-review-followups' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -222,6 +223,8 @@ jobs:
     # of ordinary use, for the source tree as it is and for one with
     # devtools/netfs/usage-variant.patch applied. It fails only if two holds overlap or a
     # run gives no result: read the table at the end of its log.
+    # Only on the pull request that decides these rules, and on demand.
+    if: github.head_ref == 'feat/layer6-review-followups' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-26.04
     permissions:
       contents: read
