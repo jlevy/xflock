@@ -843,7 +843,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
   },
 
   "win-wait-for-single-object-still-active-259": () => {
-    // Pure Node cannot make these calls (conformance/fs-policy-matrix.md #18), so no Windows
+    // Pure Node cannot make these calls (conformance/fs-policy-matrix.md #19), so no Windows
     // holder is ever judged dead, and `kill(pid, 0)`, which would mislead, is never issued.
     for (const pid of [4242, 7777]) {
       const kills: number[] = [];

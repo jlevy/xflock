@@ -432,6 +432,8 @@ export function createDefaultFsOps(): FsOps {
       return fs.readFileSync(targetPath);
     },
     accessWx(targetPath: string): void {
+      // HACK(conformance/fs-policy-matrix.md #13): Node `fs.accessSync` calls `access(2)` and
+      // checks real UID/GID rather than effective UID/GID (`faccessat(..., AT_EACCESS)`).
       fs.accessSync(targetPath, fs.constants.W_OK | fs.constants.X_OK);
     },
     statfsMagic(targetPath: string): number | null {

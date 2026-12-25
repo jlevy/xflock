@@ -1046,6 +1046,35 @@ pub(crate) fn inspect_lock_path(
         let Some(filename_token) = protocol::match_owner_file(&entry) else {
             return bad(format!("unexpected entry {entry:?} in lock directory"));
         };
+        if let Some(wanted) = target_token {
+            if filename_token != wanted {
+                return Ok(LockInspection::absent());
+            }
+            let record_path = lock_path.join(&entry);
+            let st = match retry_delete_pending(fs, clock, || fs.lstat(&record_path)) {
+                Ok(st) => st,
+                Err(err) if err.kind() == ErrorKind::NotFound || is_estale_error(&err) => {
+                    if attempt < INSPECT_TRANSITION_RETRIES {
+                        continue; // The listing is out of date.
+                    }
+                    if try_rmdir_empty_lock(lock_path, None, fs, clock) {
+                        return Ok(LockInspection::absent());
+                    }
+                    return failed(err);
+                }
+                Err(err) => return failed(err),
+            };
+            if st.is_symlink_or_reparse || !st.is_file {
+                return bad(format!("unreadable {entry}"));
+            }
+            return Ok(LockInspection {
+                kind: InspectionKind::Valid,
+                mtime,
+                record: None,
+                owner_file: Some(entry),
+                detail: String::new(),
+            });
+        }
 
         let read = retry_delete_pending(fs, clock, || {
             fs.read_regular_file(&lock_path.join(&entry), MAX_OWNER_BYTES)
@@ -1838,22 +1867,46 @@ fn find_unsettled_token(
         return None;
     }
     let parent = state.path.parent().unwrap_or_else(|| Path::new(""));
-    let mut insp = look(&state.path, fs, clock);
+    let mut ambiguous = false;
     for attempt in 0..=LOSS_RECHECKS {
         if attempt > 0 {
             drop_stale_dir_cache(fs, parent, &[&state.path]);
-            insp = look(&state.path, fs, clock);
         }
-        if let Some(tok) = insp.token() {
-            if state.unsettled_tokens.iter().any(|u| u == tok) {
-                return Some(tok.to_owned());
+        ambiguous = false;
+        let dir_st = match fs.lstat(&state.path) {
+            Ok(st) => st,
+            Err(err) if err.kind() == ErrorKind::NotFound || is_enotdir_error(&err) => continue,
+            Err(_) => {
+                ambiguous = true;
+                continue;
+            }
+        };
+        if dir_st.is_symlink_or_reparse || !dir_st.is_dir {
+            continue;
+        }
+        for tok in state.unsettled_tokens.iter().rev() {
+            let rec_path = state.path.join(protocol::owner_filename(tok));
+            match fs.lstat(&rec_path) {
+                Ok(st) if st.is_file && !st.is_symlink_or_reparse => return Some(tok.clone()),
+                Ok(_) => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(_) => ambiguous = true,
             }
         }
-        if insp.kind == InspectionKind::Valid {
-            return None;
+    }
+    if !ambiguous {
+        return None;
+    }
+    let insp = look(&state.path, fs, clock);
+    if let Some(tok) = insp.token() {
+        if state.unsettled_tokens.iter().any(|u| u == tok) {
+            return Some(tok.to_owned());
         }
     }
-    if matches!(insp.kind, InspectionKind::Absent | InspectionKind::Empty) {
+    if matches!(
+        insp.kind,
+        InspectionKind::Valid | InspectionKind::Absent | InspectionKind::Empty
+    ) {
         None
     } else {
         state.unsettled_tokens.last().cloned()
@@ -1871,6 +1924,7 @@ fn rollback_token(
     for attempt in 0..ROLLBACK_ATTEMPTS {
         match release_checked_with_ops(path, token, Some(give_up_at), fs, clock) {
             Ok(released) => return (released, None),
+            Err(LockError::ForeignEntriesLeftover { .. }) => return (true, None),
             Err(err) => {
                 last_err = Some(err);
                 if attempt + 1 < ROLLBACK_ATTEMPTS {
@@ -1981,16 +2035,32 @@ fn look_on_smb(
     }
     let seen = match lstat_lock_dir(&state.path, false, fs, clock) {
         Ok(Ok(st)) => Some(st.mtime_s.to_bits()),
-        Ok(Err(insp)) => return Some(insp),
-        Err(err) => return Some(LockInspection::io_error(0.0, err.to_string())),
+        Ok(Err(insp)) => {
+            (state.seen_dir, state.listed, state.look) = (None, false, None);
+            return Some(insp);
+        }
+        Err(err) => {
+            (state.seen_dir, state.listed, state.look) = (None, false, None);
+            return Some(LockInspection::io_error(0.0, err.to_string()));
+        }
     };
     let now = clock.monotonic_s();
     if seen != state.seen_dir {
         (state.seen_dir, state.seen_since) = (seen, now);
         (state.listed, state.look) = (false, None);
     } else if !state.listed && now - state.seen_since >= SMB_LOOK_AFTER_S {
-        state.listed = true;
-        state.look = Some(look(&state.path, fs, clock));
+        let insp = look(&state.path, fs, clock);
+        if matches!(
+            insp.kind,
+            InspectionKind::Valid | InspectionKind::Unexpected
+        ) {
+            state.listed = true;
+            state.look = Some(insp.clone());
+        } else {
+            state.seen_since = now;
+            (state.listed, state.look) = (false, None);
+        }
+        return Some(insp);
     }
     state.look.clone()
 }

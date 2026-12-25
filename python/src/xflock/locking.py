@@ -131,6 +131,7 @@ _SPACE_EXHAUSTED_ERRNOS: frozenset[int] = frozenset(
 )
 # What a publish rename answers while somebody holds the lock.
 _CONTENTION_ERRNOS: frozenset[int] = frozenset({errno.ENOTEMPTY, errno.EEXIST})
+_ACCESS_SUPPORTS_EFFECTIVE_IDS: bool = os.access in os.supports_effective_ids
 _EMPTY_NAMES: frozenset[str] = frozenset()
 
 # Per-path release serialization locks and sidecar prune throttle state.
@@ -904,6 +905,21 @@ def _inspect_lock_path(
         m = _protocol._OWNER_FILE_RE.fullmatch(entry)
         if m is None:
             return _bad(f"unexpected entry {entry!r} in lock directory")
+        if target_token is not None:
+            if m.group(1) != target_token:
+                return _protocol._LockInspection("absent")
+            try:
+                st = _retry_delete_pending(functools.partial(os.lstat, lock_path / entry))
+            except OSError as exc:
+                if isinstance(exc, FileNotFoundError) or exc.errno == errno.ESTALE:
+                    if attempt + 1 < _INSPECT_TRANSITION_RETRIES:
+                        continue  # The listing is out of date.
+                    if _try_rmdir_empty_lock(lock_path):
+                        return _protocol._LockInspection("absent")
+                return _failed(exc)
+            if _fs._is_symlink_or_reparse_point(st) or not stat.S_ISREG(st.st_mode):
+                return _bad(f"unreadable {entry}")
+            return _protocol._LockInspection("valid", mtime, owner_file=entry)
 
         try:
             _, raw = _retry_delete_pending(
@@ -1524,21 +1540,45 @@ def _rollback_failed_acquire(state: _AcquireState, exc: BaseException) -> None:
 
 def _find_unsettled_token(state: _AcquireState) -> str | None:
     """
-    The unsettled token that `<lock>` holds, or `None`. If `<lock>` stays unreadable, returns the
-    latest one, so that the attempt to release it reports the problem.
+    The unsettled token that `<lock>` holds, or `None`. Checks each unsettled token by `lstat`
+    first so neither listing `<lock>` nor reading its record is needed. Only if `lstat` itself
+    cannot confirm presence or absence does it fall back to `_inspect_lock_path` (and, if `<lock>`
+    remains unreadable, the latest unsettled token so the release attempt reports the problem).
     """
     if not state.unsettled_tokens:
         return None
-    insp = _inspect_lock_path(state.path)
+    ambiguous = False
     for attempt in range(1 + _LOSS_RECHECKS):
         if attempt > 0:
             _fs._drop_stale_dir_cache(state.path.parent, state.path)
-            insp = _inspect_lock_path(state.path)
-        if insp.token in state.unsettled_tokens:
-            return insp.token
-        if insp.kind == "valid":
-            return None
-    return None if insp.kind in {"absent", "empty"} else state.unsettled_tokens[-1]
+        ambiguous = False
+        try:
+            st = _fs._retry_eintr(os.lstat, state.path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            ambiguous = True
+            continue
+        if _fs._is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
+            continue
+        for tok in reversed(state.unsettled_tokens):
+            try:
+                rec_st = _fs._retry_eintr(os.lstat, state.path / _protocol._owner_filename(tok))
+            except FileNotFoundError:
+                continue
+            except OSError:
+                ambiguous = True
+                continue
+            if stat.S_ISREG(rec_st.st_mode) and not _fs._is_symlink_or_reparse_point(rec_st):
+                return tok
+    if not ambiguous:
+        return None
+    insp = _inspect_lock_path(state.path)
+    if insp.token in state.unsettled_tokens:
+        return insp.token
+    if insp.kind in {"valid", "absent", "empty"}:
+        return None
+    return state.unsettled_tokens[-1]
 
 
 def _rollback_token(path: Path, token: str, exc: BaseException, *, give_up_at: float) -> bool:
@@ -1547,6 +1587,8 @@ def _rollback_token(path: Path, token: str, exc: BaseException, *, give_up_at: f
     for attempt in range(_ROLLBACK_ATTEMPTS):
         try:
             return _release_checked(path, token=token, retry_deadline=give_up_at)
+        except ForeignEntriesLeftoverError:
+            return True
         except OSError as release_exc:
             cleanup_error = release_exc
             if attempt + 1 < _ROLLBACK_ATTEMPTS:
@@ -1587,14 +1629,22 @@ def _look_on_smb(state: _AcquireState) -> _protocol._LockInspection | None:
         state.seen_dir = None
     seen = _lstat_lock_dir(state.path)
     if isinstance(seen, _protocol._LockInspection):
+        state.seen_dir = None
+        state.listed, state.look = False, None
         return seen
     now = time.monotonic()
     if seen.st_mtime_ns != state.seen_dir:
         state.seen_dir, state.seen_since = seen.st_mtime_ns, now
         state.listed, state.look = False, None
     elif not state.listed and now - state.seen_since >= _SMB_LOOK_AFTER_S:
-        state.listed = True
-        state.look = _inspect_lock_path(state.path)
+        insp = _inspect_lock_path(state.path)
+        if insp.kind in {"valid", "unexpected"}:
+            state.listed = True
+            state.look = insp
+        else:
+            state.seen_since = now
+            state.listed, state.look = False, None
+        return insp
     return state.look
 
 
@@ -1672,7 +1722,12 @@ def _try_commit_stage(state: _AcquireState) -> Literal["committed", "contended",
             state.last_denied = None if exc.errno in _CONTENTION_ERRNOS else exc
             if isinstance(exc, PermissionError) and sys.platform != "win32":
                 denied = _with_cross_user_hint(exc, f"cannot publish lock {state.path}")
-                if not _fs._retry_eintr(os.access, state.path.parent, os.W_OK | os.X_OK):
+                if not _fs._retry_eintr(
+                    os.access,
+                    state.path.parent,
+                    os.W_OK | os.X_OK,
+                    effective_ids=_ACCESS_SUPPORTS_EFFECTIVE_IDS,
+                ):
                     raise denied from exc
                 state.last_denied = denied
             return "contended"

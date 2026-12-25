@@ -1703,10 +1703,15 @@ impl FsOps for RealFs {
         {
             path_to_cstring(path).is_ok_and(|cstr| {
                 raw_call(|| {
-                    #[expect(unsafe_code, reason = "std has no equivalent of access(2)")]
+                    #[expect(unsafe_code, reason = "std has no equivalent of faccessat(2)")]
                     // SAFETY: `cstr` is a valid NUL-terminated string.
                     unsafe {
-                        libc::access(cstr.as_ptr(), libc::W_OK | libc::X_OK)
+                        libc::faccessat(
+                            libc::AT_FDCWD,
+                            cstr.as_ptr(),
+                            libc::W_OK | libc::X_OK,
+                            libc::AT_EACCESS,
+                        )
                     }
                 })
                 .is_ok()

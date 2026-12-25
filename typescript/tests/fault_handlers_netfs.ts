@@ -780,4 +780,108 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
       }
     }
   },
+
+  "smb-waiter-recovers-from-transient-look-errors": () => {
+    for (const errCase of ["eio", "enoent", "not_a_dir"] as const) {
+      const rt = createFaultRuntime({ linuxSmb: true });
+      try {
+        const lockPath = path.join(rt.rootDir, `smb_${errCase}.lock`);
+        writeOwnerFile(lockPath, { owner: { pid: 77777 } });
+        let readdirCalls = 0;
+        let fakeNonDirLstats = 0;
+        const ops = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            readdir(p: string) {
+              if (p === lockPath) {
+                readdirCalls += 1;
+                if (readdirCalls === 1) {
+                  if (errCase === "eio") {
+                    throw makeErrnoError("EIO", "transient SMB EIO", p);
+                  }
+                  if (errCase === "enoent") {
+                    throw makeErrnoError("ENOENT", "transient SMB ENOENT", p);
+                  }
+                  fakeNonDirLstats = 4;
+                  throw makeErrnoError("ENOTDIR", "transient SMB ENOTDIR", p);
+                }
+              }
+              return rt.baseFs.readdir(p);
+            },
+            lstat(p: string) {
+              const st = rt.baseFs.lstat(p);
+              if (p === lockPath && fakeNonDirLstats > 0) {
+                fakeNonDirLstats -= 1;
+                return patchStat(st, { isDirectory: false, isFile: true });
+              }
+              return st;
+            },
+          },
+        };
+        const lease = acquireXflockSyncWithOps(
+          lockPath,
+          { timeoutMs: 10_000, pollIntervalMs: 125 },
+          ops,
+        );
+        expect(readdirCalls).toBe(2);
+        expect(lease.releaseSync()).toBe(true);
+        expect(fs.existsSync(lockPath)).toBe(false);
+      } finally {
+        rt.cleanup();
+      }
+    }
+
+    // Absence between identical coarse mtimes clears cached "unexpected" state.
+    const rtSwap = createFaultRuntime({ linuxSmb: true });
+    try {
+      const lockPath = path.join(rtSwap.rootDir, "smb_swap.lock");
+      const deadSrc = path.join(rtSwap.rootDir, "dead_src");
+      writeOwnerFile(deadSrc, { owner: { pid: 77777 } });
+      fs.mkdirSync(lockPath);
+      fs.writeFileSync(path.join(lockPath, "junk.txt"), "stale");
+      let swapped = false;
+      let emitAbsent = false;
+      let readdirCalls = 0;
+      const startMs = rtSwap.clock.monotonicMs();
+      const ops = {
+        ...rtSwap.ops,
+        fs: {
+          ...rtSwap.ops.fs,
+          lstat(p: string) {
+            if (p === lockPath) {
+              if (!swapped && rtSwap.clock.monotonicMs() - startMs >= 1500) {
+                swapped = true;
+                emitAbsent = true;
+                fs.rmSync(lockPath, { recursive: true, force: true });
+                fs.renameSync(deadSrc, lockPath);
+              }
+              if (emitAbsent) {
+                emitAbsent = false;
+                throw makeErrnoError("ENOENT", "absent during swap", p);
+              }
+              return patchStat(rtSwap.baseFs.lstat(p), { mtimeMs: 500_000 });
+            }
+            return rtSwap.baseFs.lstat(p);
+          },
+          readdir(p: string) {
+            if (p === lockPath) {
+              readdirCalls += 1;
+            }
+            return rtSwap.baseFs.readdir(p);
+          },
+        },
+      };
+      const lease = acquireXflockSyncWithOps(
+        lockPath,
+        { timeoutMs: 10_000, pollIntervalMs: 125 },
+        ops,
+      );
+      expect(readdirCalls).toBe(2);
+      expect(lease.releaseSync()).toBe(true);
+      expect(fs.existsSync(lockPath)).toBe(false);
+    } finally {
+      rtSwap.cleanup();
+    }
+  },
 };

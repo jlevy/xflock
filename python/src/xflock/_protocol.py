@@ -503,7 +503,13 @@ class _LockInspection:
 
     @property
     def token(self) -> str | None:
-        return None if self.info is None else self.info["token"]
+        if self.info is not None:
+            tok = self.info["token"]
+            return tok if isinstance(tok, str) else None
+        if self.owner_file is not None:
+            m = _OWNER_FILE_RE.fullmatch(self.owner_file)
+            return None if m is None else m.group(1)
+        return None
 
 
 #

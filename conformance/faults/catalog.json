@@ -929,6 +929,42 @@
       "injected_fault": "close closes the descriptor and then reports EINTR.",
       "expected_outcome": "The close counts as a success and is never issued again, and the lock is acquired.",
       "python_test": "test_eintr_from_close_is_success_and_close_is_issued_once"
+    },
+    {
+      "id": "smb-waiter-recovers-from-transient-look-errors",
+      "category": "linux_smb",
+      "spec_ids": ["XF-INS-05", "XF-PUB-07"],
+      "syscall_boundary": "listdir(lock) / lstat(lock) at the 1 s SMB look",
+      "injected_fault": "On Linux SMB with a dead lock, the first listdir(lock) at the 1 s look fails once with EIO, separately once with ENOENT, and separately with ENOTDIR plus transient non-directory fallback lstat; separately, an absence between identical coarse mtimes clears cached unexpected state.",
+      "expected_outcome": "Transient look results are not permanently cached: the waiter recovers during SMB not-a-dir recheck without raising NotADirectoryError and reclaims the dead lock after the bounded 1 s retry.",
+      "python_test": "test_linux_smb_waiter_recovers_from_transient_look_errors"
+    },
+    {
+      "id": "release-skips-successor-read-and-damaged-own-read",
+      "category": "release_retire",
+      "spec_ids": ["XF-RET-01", "XF-PUB-03"],
+      "syscall_boundary": "listdir(lock) / lstat(owner) / read_regular_file(owner) during release",
+      "injected_fault": "release(lock, token=T1) runs against a sole corrupt/unreadable or healthy successor owner-T2.json; separately against a damaged own owner-T1.json whose initial retire rename hits transient EINVAL or ENOENT; separately against a planted symlink at owner-T1.json.",
+      "expected_outcome": "Successor release returns False without opening owner-T2.json; own damaged record retires cleanly returning True without opening owner-T1.json; symlinked owner-T1.json fails closed with OSError.",
+      "python_test": "test_release_skips_successor_read_and_damaged_own_record_read"
+    },
+    {
+      "id": "unsettled-tokens-rollback-checks-lstat-with-foreign-sibling",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-05"],
+      "syscall_boundary": "find_unsettled_token / lstat(owner-<token>.json) during failed-acquire rollback",
+      "injected_fault": "Failed acquire has unsettled_tokens=[T1, T2] while <lock> holds owner-T1.json alongside foreign sibling junk.txt, and separately while listdir(lock) raises EIO.",
+      "expected_outcome": "Rollback finds T1 via lstat without listing <lock>, retires owner-T1.json cleanly without stranding T1, and does not attach a false 'may still hold' note.",
+      "python_test": "test_rollback_unsettled_tokens_finds_earlier_token_with_foreign_sibling"
+    },
+    {
+      "id": "release-lock-lstat-eio-propagates-and-retries",
+      "category": "release_retire",
+      "spec_ids": ["XF-INS-04", "XF-RET-01"],
+      "syscall_boundary": "lstat(lock_path) -> EIO during release",
+      "injected_fault": "lstat(lock_path) raises EIO throughout the first release attempt, then succeeds on retry.",
+      "expected_outcome": "First release propagates OSError (EIO) instead of falsely returning False, leaving <lock> held and retryable; subsequent release succeeds and removes <lock>.",
+      "python_test": "test_release_propagates_eio_from_lock_lstat_and_recovers_on_retry"
     }
   ]
 }

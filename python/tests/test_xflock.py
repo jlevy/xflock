@@ -3276,12 +3276,18 @@ def test_posix_permission_errors_name_the_cross_user_precondition(
         acquire_xflock(lock_path, timeout=0.05, poll_interval=0.01)
     assert timeout_info.value.holder_state == "contended"
 
+    seen_effective_ids: list[bool] = []
+
     def read_only_parent(path: Any, mode: int, **kwargs: Any) -> bool:
-        return False if Path(path) == tmp_path else real_access(path, mode, **kwargs)
+        if Path(path) == tmp_path:
+            seen_effective_ids.append(bool(kwargs.get("effective_ids", False)))
+            return False
+        return real_access(path, mode, **kwargs)
 
     monkeypatch.setattr("os.access", read_only_parent)
     with pytest.raises(PermissionError, match=r"cannot publish lock .*same user"):
         acquire_xflock(lock_path, timeout=30.0)
+    assert seen_effective_ids == [real_access in os.supports_effective_ids]
     monkeypatch.undo()
     assert _entries(tmp_path) == []
 
@@ -9884,3 +9890,280 @@ def test_layer1_calls_use_eintr_helpers() -> None:
             '_platform_pid_info: Path(f"/proc/{pid}/stat").read_text',
         ],
     }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
+def test_linux_smb_waiter_recovers_from_transient_look_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Transient EIO/ENOENT/not_a_dir at the 1 s SMB look and mid-wait absences never wedge."""
+    real_listdir = os.listdir
+    real_lstat = os.lstat
+
+    def run_transient_case(case: str) -> None:
+        lock_path = tmp_path / f"smb_{case}.lock"
+        _leave_dead_lock(lock_path)
+        now = 100.0
+        listdir_calls = 0
+        fake_nondir_lstats = 0
+
+        def advance(seconds: float) -> None:
+            nonlocal now
+            now += seconds
+
+        def fake_listdir(path: Any = ".") -> list[str]:
+            nonlocal listdir_calls, fake_nondir_lstats
+            if Path(path) == lock_path:
+                listdir_calls += 1
+                if listdir_calls == 1:
+                    if case == "eio":
+                        raise OSError(errno.EIO, "transient SMB EIO", str(path))
+                    if case == "enoent":
+                        raise FileNotFoundError(errno.ENOENT, "transient SMB ENOENT", str(path))
+                    fake_nondir_lstats = 4
+                    raise NotADirectoryError(errno.ENOTDIR, "transient SMB ENOTDIR", str(path))
+            return cast("list[str]", real_listdir(path))
+
+        def fake_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            nonlocal fake_nondir_lstats
+            st = real_lstat(path, *args, **kwargs)
+            if Path(path) == lock_path and fake_nondir_lstats > 0:
+                fake_nondir_lstats -= 1
+                return os.stat_result(
+                    (stat.S_IFREG | 0o644, *st[1:]),
+                    {"st_mtime_ns": st.st_mtime_ns, "st_mtime": st.st_mtime},
+                )
+            return st
+
+        monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+        monkeypatch.setattr(ml, "_poll_jitter", lambda: 1.0)
+        monkeypatch.setattr(time, "monotonic", lambda: now)
+        monkeypatch.setattr(time, "sleep", advance)
+        monkeypatch.setattr(os, "listdir", fake_listdir)
+        monkeypatch.setattr(os, "lstat", fake_lstat)
+        with xflock(lock_path, timeout=10.0, poll_interval=0.125):
+            assert listdir_calls == 2
+        monkeypatch.undo()
+        assert not lock_path.exists()
+
+    for case in ("eio", "enoent", "not_a_dir"):
+        run_transient_case(case)
+
+    # Absence between identical coarse mtimes clears cached "unexpected" state.
+    lock_swap = tmp_path / "smb_swap.lock"
+    dead_staging = tmp_path / "dead_replacement"
+    dead_staging.mkdir()
+    dead_src = dead_staging / lock_swap.name
+    _leave_dead_lock(dead_src)
+    os.utime(dead_src, (500, 500))
+    lock_swap.mkdir()
+    (lock_swap / "junk.txt").write_text("stale", encoding="utf-8")
+    os.utime(lock_swap, (500, 500))
+
+    now = 200.0
+    swapped = False
+    emit_absent_once = False
+    swap_lists = 0
+
+    def advance_swap(seconds: float) -> None:
+        nonlocal now, swapped, emit_absent_once
+        now += seconds
+        if not swapped and now >= 201.5:
+            swapped = True
+            emit_absent_once = True
+            (lock_swap / "junk.txt").unlink()
+            lock_swap.rmdir()
+            os.rename(dead_src, lock_swap)
+            os.utime(lock_swap, (500, 500))
+
+    def swap_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        nonlocal emit_absent_once
+        if Path(path) == lock_swap and emit_absent_once:
+            emit_absent_once = False
+            raise FileNotFoundError(errno.ENOENT, "absent during swap", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    def swap_listdir(path: Any = ".") -> list[str]:
+        nonlocal swap_lists
+        if Path(path) == lock_swap:
+            swap_lists += 1
+        return cast("list[str]", real_listdir(path))
+
+    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+    monkeypatch.setattr(ml, "_poll_jitter", lambda: 1.0)
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(time, "sleep", advance_swap)
+    monkeypatch.setattr(os, "lstat", swap_lstat)
+    monkeypatch.setattr(os, "listdir", swap_listdir)
+    with xflock(lock_swap, timeout=10.0, poll_interval=0.125):
+        assert swap_lists == 2
+    monkeypatch.undo()
+    assert not lock_swap.exists()
+
+
+def test_release_skips_successor_read_and_damaged_own_record_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Release fallback inspection never opens a sole successor's record, never opens a damaged own
+    record after transient rename EINVAL/ENOENT, and still fails closed on a symlinked own record.
+    """
+    # 1. Sole successor (healthy and corrupt/unreadable): release(T1) returns False with 0 reads.
+    for corrupt in (False, True):
+        lock_path = tmp_path / f"succ_{corrupt}.lock"
+        lease_t2 = acquire_xflock(lock_path, timeout=0.1)
+        token_t1 = _protocol._new_lock_token()
+        if corrupt:
+            _owner_file(lock_path, lease_t2.token).write_bytes(b"{corrupt")
+        reads = _count_record_reads(monkeypatch, lock_path)
+        assert release_xflock(lock_path, token=token_t1) is False
+        assert reads == []
+        monkeypatch.undo()
+        assert lease_t2.release() is True
+
+    # 2. Damaged own record + transient EINVAL / ENOENT on first retire rename: retires cleanly.
+    real_rename = os.rename
+
+    def run_damaged_own(err_code: int) -> None:
+        lock_path = tmp_path / f"damaged_{err_code}.lock"
+        lease = acquire_xflock(lock_path, timeout=0.1)
+        owner_path = _owner_file(lock_path, lease.token)
+        owner_path.write_bytes(b"{corrupt")
+        reads = _count_record_reads(monkeypatch, lock_path)
+        failed_once = False
+
+        def transient_rename(src: Any, dst: Any, **kwargs: Any) -> None:
+            nonlocal failed_once
+            if Path(src) == owner_path and not failed_once:
+                failed_once = True
+                if err_code == errno.ENOENT:
+                    raise FileNotFoundError(errno.ENOENT, "transient ENOENT", str(src))
+                raise OSError(errno.EINVAL, "transient macOS EINVAL", str(src))
+            real_rename(src, dst, **kwargs)
+
+        monkeypatch.setattr("os.rename", transient_rename)
+        assert lease.release() is True
+        assert failed_once is True
+        assert reads == []
+        monkeypatch.undo()
+        assert not lock_path.exists()
+
+    for err_code in (errno.EINVAL, errno.ENOENT):
+        run_damaged_own(err_code)
+
+    # 3. Planted symlink at own owner-<T1>.json fails closed per XF-PUB-03.
+    if sys.platform != "win32":
+        lock_sym = tmp_path / "sym_own.lock"
+        lease_sym = acquire_xflock(lock_sym, timeout=0.1)
+        owner_sym = _owner_file(lock_sym, lease_sym.token)
+        decoy = tmp_path / "decoy.json"
+        decoy.write_text("{}", encoding="utf-8")
+        owner_sym.unlink()
+        owner_sym.symlink_to(decoy)
+        with pytest.raises(OSError, match="unreadable"):
+            release_xflock(lock_sym, token=lease_sym.token)
+        owner_sym.unlink()
+        lock_sym.rmdir()
+
+
+def test_rollback_unsettled_tokens_finds_earlier_token_with_foreign_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    When `unsettled_tokens = [T1, T2]` and `<lock>` holds `owner-T1.json` alongside foreign entry
+    `junk.txt` (or while `listdir(lock)` raises EIO), rollback discovers T1 via lstat and retires
+    it without stranding T1 or attaching a false 'may still hold' note.
+    """
+    real_rename = os.rename
+    real_lstat = os.lstat
+    real_listdir = os.listdir
+
+    def run_rollback_mode(mode: str) -> None:
+        lock_path = tmp_path / f"unset_{mode}.lock"
+        rename_count = 0
+        listdir_calls = 0
+
+        def drive_rename(src: Any, dst: Any, **kwargs: Any) -> None:
+            nonlocal rename_count
+            if Path(dst) == lock_path:
+                rename_count += 1
+                if rename_count == 1:
+                    # Commit stage 1 (T1) on disk, drop optional foreign sibling, report ENOENT.
+                    real_rename(src, dst, **kwargs)
+                    if mode == "foreign_sibling":
+                        (lock_path / "junk.txt").write_text("foreign", encoding="utf-8")
+                    raise FileNotFoundError(errno.ENOENT, "lost reply T1", str(src))
+                if rename_count == 2:
+                    # Stage 2 (T2) vanishes so unsettled_tokens becomes [T1, T2].
+                    for child in list(Path(src).iterdir()):
+                        child.unlink()
+                    Path(src).rmdir()
+                    raise FileNotFoundError(errno.ENOENT, "vanished stage T2", str(src))
+                # Stage 3 fails fast with ENOSPC, triggering _rollback_failed_acquire.
+                raise OSError(errno.ENOSPC, "no space for stage 3", str(dst))
+            real_rename(src, dst, **kwargs)
+
+        def stale_once_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            if rename_count == 1 and Path(path) == lock_path:
+                raise FileNotFoundError(errno.ENOENT, "stale negative cache after T1", str(path))
+            return real_lstat(path, *args, **kwargs)
+
+        def guarded_listdir(path: Any = ".") -> list[str]:
+            nonlocal listdir_calls
+            if Path(path) == lock_path:
+                listdir_calls += 1
+                if mode == "listdir_eio":
+                    raise OSError(errno.EIO, "listdir EIO", str(path))
+            return cast("list[str]", real_listdir(path))
+
+        monkeypatch.setattr("os.rename", drive_rename)
+        monkeypatch.setattr("os.lstat", stale_once_lstat)
+        monkeypatch.setattr("os.listdir", guarded_listdir)
+        with pytest.raises(OSError) as exc_info:
+            acquire_xflock(lock_path, timeout=1.0, fsync=False)
+        monkeypatch.undo()
+        assert exc_info.value.errno == errno.ENOSPC
+        assert rename_count == 3
+        notes = getattr(exc_info.value, "__notes__", [])
+        assert not any("may still hold" in note for note in notes), notes
+        if mode == "foreign_sibling":
+            # T1's owner record was retired cleanly; only the foreign sibling remains.
+            assert real_listdir(lock_path) == ["junk.txt"]
+            (lock_path / "junk.txt").unlink()
+            lock_path.rmdir()
+        else:
+            assert listdir_calls == 0
+            assert not lock_path.exists()
+
+    for mode in ("foreign_sibling", "listdir_eio"):
+        run_rollback_mode(mode)
+
+
+def test_release_propagates_eio_from_lock_lstat_and_recovers_on_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EIO from lstat(lock_path) fails release closed (not False) and leaves the handle retryable."""
+    lock_path = tmp_path / "lstat_eio.lock"
+    lease = acquire_xflock(lock_path, timeout=0.1)
+    real_lstat = os.lstat
+    fail_lstat = True
+
+    def eio_on_lock_lstat(
+        p: os.PathLike[str] | str, *, dir_fd: int | None = None
+    ) -> os.stat_result:
+        if fail_lstat and Path(p) == lock_path:
+            raise OSError(errno.EIO, "simulated EIO on lock lstat", str(p))
+        return real_lstat(p, dir_fd=dir_fd)
+
+    monkeypatch.setattr("os.lstat", eio_on_lock_lstat)
+    with pytest.raises(OSError) as exc_info:
+        lease.release()
+    assert exc_info.value.errno == errno.EIO
+    fail_lstat = False
+    monkeypatch.undo()
+
+    assert lease.released is False
+    assert _owner_file(lock_path, lease.token).is_file()
+    assert _in_sidecar(lock_path) == []
+    assert lease.release() is True
+    assert _entries(tmp_path) == []

@@ -1230,6 +1230,30 @@ export function* inspectLockPathGen(
     if (filenameToken === undefined) {
       return bad(`unexpected entry ${reprString(entry)} in lock directory`);
     }
+    if (targetToken !== null) {
+      if (filenameToken !== targetToken) {
+        return makeLockInspection("absent");
+      }
+      const recordPath = joinChildPath(lockPath, entry);
+      let st: StatInfo;
+      try {
+        st = yield* retryDeletePendingGen(ops, () => ops.fs.lstat(recordPath));
+      } catch (err) {
+        if (isMissingError(err)) {
+          if (attempt < INSPECT_TRANSITION_RETRIES) {
+            continue; // The listing is out of date.
+          }
+          if (tryRmdirEmptyLock(ops, lockPath)) {
+            return makeLockInspection("absent");
+          }
+        }
+        return yield* failedGen(err);
+      }
+      if (isSymlinkOrReparsePoint(st) || !st.isFile) {
+        return bad(`unreadable ${entry}`);
+      }
+      return makeLockInspection("valid", { mtime, ownerFile: entry });
+    }
 
     let raw: Uint8Array;
     try {
@@ -1885,6 +1909,9 @@ function* rollbackTokenGen(
     try {
       return yield* releaseCheckedGen(ops, state.path, token, giveUpAtMs);
     } catch (releaseErr) {
+      if (releaseErr instanceof ForeignEntriesLeftoverError) {
+        return true;
+      }
       rethrowIfNonFsError(releaseErr);
       lastErr = releaseErr;
       if (attempt + 1 < ROLLBACK_ATTEMPTS) {
@@ -1905,21 +1932,49 @@ function* findUnsettledTokenGen(ops: RuntimeOps, state: AcquireState): StepGen<s
   if (state.unsettledTokens.length === 0) {
     return null;
   }
-  let insp = yield* inspectLockPathGen(ops, state.path);
+  let ambiguous = false;
   for (let attempt = 0; attempt < 1 + LOSS_RECHECKS; attempt += 1) {
     if (attempt > 0) {
       dropStaleDirCache(ops, parentDirPath(state.path), state.path);
-      insp = yield* inspectLockPathGen(ops, state.path);
     }
-    const tok = inspectionToken(insp);
-    if (tok !== null && state.unsettledTokens.includes(tok)) {
-      return tok;
+    ambiguous = false;
+    let dirSt: StatInfo;
+    try {
+      dirSt = ops.fs.lstat(state.path);
+    } catch (err) {
+      rethrowIfNonFsError(err);
+      if (!isNotFoundError(err) && !isNotDirError(err)) {
+        ambiguous = true;
+      }
+      continue;
     }
-    if (insp.kind === "valid") {
-      return null;
+    if (isSymlinkOrReparsePoint(dirSt) || !dirSt.isDirectory) {
+      continue;
+    }
+    for (let i = state.unsettledTokens.length - 1; i >= 0; i -= 1) {
+      const tok = state.unsettledTokens[i]!;
+      try {
+        const recSt = ops.fs.lstat(joinChildPath(state.path, ownerFilename(tok)));
+        if (recSt.isFile && !isSymlinkOrReparsePoint(recSt)) {
+          return tok;
+        }
+      } catch (err) {
+        rethrowIfNonFsError(err);
+        if (!isNotFoundError(err)) {
+          ambiguous = true;
+        }
+      }
     }
   }
-  return insp.kind === "absent" || insp.kind === "empty"
+  if (!ambiguous) {
+    return null;
+  }
+  const insp = yield* inspectLockPathGen(ops, state.path);
+  const tok = inspectionToken(insp);
+  if (tok !== null && state.unsettledTokens.includes(tok)) {
+    return tok;
+  }
+  return insp.kind === "valid" || insp.kind === "absent" || insp.kind === "empty"
     ? null
     : state.unsettledTokens[state.unsettledTokens.length - 1]!;
 }
@@ -1984,6 +2039,9 @@ function* lookOnSmbGen(ops: RuntimeOps, state: AcquireState): StepGen<LockInspec
   }
   const { st, insp } = yield* lstatLockDirGen(ops, state.path);
   if (st === null) {
+    state.seenDir = null;
+    state.listed = false;
+    state.look = null;
     return insp;
   }
   const now = ops.clock.monotonicMs();
@@ -1993,8 +2051,16 @@ function* lookOnSmbGen(ops: RuntimeOps, state: AcquireState): StepGen<LockInspec
     state.listed = false;
     state.look = null;
   } else if (!state.listed && now - state.seenSinceMonoMs >= SMB_LOOK_AFTER_MS) {
-    state.listed = true;
-    state.look = yield* inspectLockPathGen(ops, state.path);
+    const found = yield* inspectLockPathGen(ops, state.path);
+    if (found.kind === "valid" || found.kind === "unexpected") {
+      state.listed = true;
+      state.look = found;
+    } else {
+      state.seenSinceMonoMs = now;
+      state.listed = false;
+      state.look = null;
+    }
+    return found;
   }
   return state.look;
 }

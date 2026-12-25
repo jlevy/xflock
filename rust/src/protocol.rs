@@ -549,7 +549,10 @@ impl LockInspection {
     }
 
     pub(crate) fn token(&self) -> Option<&str> {
-        self.record.as_ref().map(|r| r.token.as_str())
+        self.record
+            .as_ref()
+            .map(|r| r.token.as_str())
+            .or_else(|| self.owner_file.as_deref().and_then(match_owner_file))
     }
 
     pub(crate) fn owner(&self) -> Option<&OwnerIdentity> {

@@ -170,7 +170,10 @@ export function makeLockInspection(
 }
 
 export function inspectionToken(insp: LockInspection): string | null {
-  return insp.info?.token ?? null;
+  return (
+    insp.info?.token ??
+    (insp.ownerFile !== null ? (OWNER_FILE_RE.exec(insp.ownerFile)?.[1] ?? null) : null)
+  );
 }
 
 export function inspectionOwner(insp: LockInspection): OwnerIdentity | null {
