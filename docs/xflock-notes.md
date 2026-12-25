@@ -120,7 +120,7 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   `multiprocessing` and `concurrent.futures`.
 - **Network-mount dentry and Linux CIFS/SMB 3.0 resilience:**
   - On default-caching Linux NFSv3/v4.2 (`acdirmin` is 30 s), `_prepare_stage_dir()`,
-    `_retire_lock()`, and `_reconcile_lost_rename()` revalidate the parent directory
+    `_retire_lock()`, and `_try_commit_stage()` revalidate the parent directory
     (`os.listdir`) on transient `ENOENT`/`ESTALE`.
     This is skipped on a verified local filesystem. No path on Windows counts as one, so
     a contradiction between two answers costs a listing of the parent on a local drive
@@ -132,16 +132,20 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     finds it taken. Listing the parent does not clear this.
     Setting the timestamp of the entry and of its parent does, so the library does that
     after such a contradiction.
+  - An error from the publish `rename` does not decide anything by its number.
+    While the stage is in place, the lock is not acquired, and the next attempt follows after
+    a sleep. On a Linux SMB mount, the rename can fail for a moment with `EACCES`, `ENOENT`,
+    `EIO`, or `ENOTDIR` although nothing is wrong.
   - On Linux `cifs.ko` mounts (`SMB_SUPER_MAGIC`, `CIFS_SUPER_MAGIC`,
-    `SMB2_SUPER_MAGIC`), transient `EIO` (`STATUS_SHARING_VIOLATION`) and `ENOTDIR`
-    contended rename collisions are retried (a symlink fails at once, and a real regular
-    file after about 2 s; if the timeout ends first, `acquire` raises `LockTimeoutError`,
-    because the answer may be wrong); release retries a refused
-    retire rename for up to 60 s, or until the acquire deadline when it reclaims a dead
-    holder’s lock, and does not unlink the record in place; mid-inspection
-    synthetic `st_ino` shifts (`noserverino` or `cifs_autodisable_serverino`) never trigger
-    spurious `LockLostError`; and ephemeral Linux CIFS `.__smb*` silly-rename
-    placeholders are ignored during inspection and release cleanup.
+    `SMB2_SUPER_MAGIC`), `lstat` can say for a moment that `<lock>` is not a directory.
+    A symlink there fails at once, and a real regular file after about 2 s. If the timeout
+    ends first, `acquire` raises `LockTimeoutError`, because the answer may be wrong.
+  - A release on these mounts retries a refused retire rename for up to 60 s, or until the
+    acquire deadline when it reclaims a dead holder’s lock, and does not unlink the record in
+    place.
+  - The client can make up inode numbers (`noserverino`), and it switches to that by itself
+    once it distrusts those of the server.
+    No rule compares inode numbers, on any file system.
   - Samba renames a directory through a handle, not by name.
     If the process that serves a client is held up after it opened the stage, a holder can
     prune that stage and release in the meantime, and Samba 4.19 and 4.23 then move the
@@ -156,11 +160,22 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     blocks the lock for good, while a rename succeeds once the server gives up on the
     handle (35 s on Samba).
     An open record can also refuse that rename (`EIO`).
-    On these mounts, each process therefore remembers a valid record after reading it, and a
-    waiter with a timeout of 2 s or more does not read the record of a holder that it first
-    saw less than 2 s ago, unless its deadline has passed.
-    Recovering a lock whose holder just died can take 2 s longer as a result.
-    With `timeout=0`, recovery tries the rename only once, so a refusal ends the attempt.
+    So a waiter reads the record of a holder only once.
+  - The Linux client can keep a directory that it has listed open under a lease, more often
+    since Samba 4.22, which grants leases on directories.
+    The rename onto `<lock>` and the `rmdir` of a release then wait until the lease is
+    given back, and stalls of 5 to 9 s were seen.
+    `lstat` takes no such lease.
+    `_look_on_smb()` is therefore the only place where a waiter lists `<lock>`: once for
+    each directory that it has seen there for 1 s.
+    After that, `lstat` of the record shows whether the same holder still holds, and its
+    process is probed at each attempt.
+    The `mtime` of `<lock>` alone does not tell two holders apart, because it is the time of
+    staging, and two waiters can stage at the same moment.
+    `rmdir` answers whether `<lock>` is empty, so a release leaves an entry that the server
+    still shows (`.__smb*`) to the next acquire.
+    Measured on a Samba server in runs of 40 s, this gives 629 to 805 acquires, and 34 to 142
+    if waiters list `<lock>` at each attempt and holders at each release.
 
 ### Verification Boundary
 
@@ -172,7 +187,7 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   ownership checks, and deterministic fault-injection replays (lost NFSv3 `RENAME`,
   `ESTALE`, stale directory views, one wrong answer at each release step, a `.locktmp`
   deleted by hand, empty-`<lock>` races, Linux SMB
-  `EIO`/`ENOTDIR`/`.__smb*`/synthetic-`st_ino` shifts, NFS close-time flush errors,
+  `EIO`/`ENOTDIR`/`.__smb*`, NFS close-time flush errors,
   post-commit interrupts).
   Time namespaces are tested with synthetic values only.
 - **Live-executed network-filesystem CI (`verify-network-fs.yml`):** Runs on PRs

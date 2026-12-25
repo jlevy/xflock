@@ -47,6 +47,9 @@ across Python, Rust, and TypeScript.
 - **Lock names**: The last component of a lock path is up to 128 ASCII letters, digits, `_`,
   `-`, and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device
   name such as `NUL`.
+- **SMB mounts on Linux**: With a timeout under 1 second, an acquire names no holder and does
+  not take over the lock of a dead one. If many processes wait for one lock, mount the share
+  with `nohandlecache`, which avoids a rare deadlock in the kernel of the client.
 - **FUSE mounts**: Not supported. On Linux, an acquire on one fails with an error.
 - **Windows paths**: `C:name`, `\name`, and a drive that is not a letter are refused.
 - **TypeScript on Windows**: Never reclaims the lock of a dead holder, and two concurrent

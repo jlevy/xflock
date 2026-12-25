@@ -513,7 +513,10 @@ runs).
   cross-user locks because non-owners cannot rename onto or `rmdir` another user’s
   directory. Outside this precondition the protocol fails closed.
   The error then names this rule, but not which permission is missing.
-- **Full disk:** An acquire fails with the error of the file system (`ENOSPC` or
+  An acquire fails at once if the parent directory is missing or this user may not write it.
+  Any other refusal can end by itself, so the acquire waits until its timeout, and the
+  `LockTimeoutError` names the refusal.
+- **Full disk:** An acquire fails at once with the error of the file system (`ENOSPC` or
   `EDQUOT`), and a release still works.
 - **Foreign entries inside `<lock>/`:** If an external actor—such as Finder
   (`.DS_Store`), macOS AppleDouble metadata (`._*`), Windows Explorer (`Thumbs.db`), an
@@ -523,10 +526,25 @@ runs).
   Implementations never blindly delete unknown foreign entries: after retirement,
   `rmdir(<lock>)` leaves the foreign entries in place and reports the leftovers clearly.
   Those foreign entries prevent new acquisitions until removed.
-- **Killed processes on Linux SMB mounts:** If a process is killed with `SIGKILL` while it
-  reads a lock’s record, the Linux client can leave the file open on the server until the
-  share is unmounted.
-  The next release can then take about 35 s, until Samba gives up on that handle.
+- **Linux SMB mounts:** If a program lists a directory there, the client can keep it open,
+  and whoever wants to replace or remove the directory waits for that, up to several
+  seconds.
+  So a waiter lists `<lock>/` only once it has seen the same holder for 1 second
+  ([`XF-INS-05`](xflock-spec.md#32-inspection)), and a release does not list it.
+  This has some effects:
+  - With a `timeout` under 1 s, the `LockTimeoutError` names no holder
+    (`holder_state == "contended"`), and the lock of a dead holder is not taken over.
+  - With a longer one, the lock of a dead holder is taken over after about 1 s.
+  - Not the release, but the next waiter that looks reports foreign entries in `<lock>/`
+    (`holder_state == "invalid"`).
+  - In rare cases, a listing of `<lock>/` and an acquire through the same mount block each
+    other in the kernel of the client (seen with Linux 7.0 and Samba 4.23). Both processes
+    then hang, `timeout` does not end it, and they cannot be killed.
+    The mount option `nohandlecache` avoids this, because the client then keeps no
+    directory open. Use it for a share on which many processes wait for one lock.
+  - If a process is killed with `SIGKILL` while it reads a lock’s record, the client can
+    leave the file open on the server until the share is unmounted.
+    The next release can then take about 35 s, until Samba gives up on that handle.
 - **Co-tenant metadata visibility:** `owner-<token>.json` is created with mode `0o664`
   (umask-masked), readable by anyone who can traverse `<parent>` (`host`, `pid`,
   `boot_id`, namespaces, and keyed `machine_id` hash—never the raw machine ID). Restrict
@@ -601,6 +619,8 @@ runs).
 - **Branching on `LockTimeoutError.holder_state`:** Surface `str(exc)` (names host, PID,
   token, and—except when `"running"`—the release call) and branch on `exc.holder_state`:
   - `"running"` or `"contended"`: lock is busy; retry with backoff or a longer timeout.
+    If the message says that the last attempt to publish the lock was refused, check that
+    refusal first, because nobody may hold the lock.
   - `"unknown"`: holder could not be proven dead (remote host, other
     container/namespace, unverified local PID, or an inspection I/O error such as
     `EMFILE` or `EIO`); retry within busy budget, then escalate (checking any reported
