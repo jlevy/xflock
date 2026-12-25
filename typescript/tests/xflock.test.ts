@@ -508,8 +508,9 @@ describe("xflock native mapped tests", () => {
       }
     }
 
-    // On a host that is really called "(none)", the boot ID decides. A generic name without a
-    // machine ID never proves an earlier boot (Rule 6.2).
+    // On a host that is really called "(none)", the name matches and the boot ID decides (XF-LIV-01),
+    // so a holder that is gone is dead, as in Python. A generic name without a machine ID never
+    // proves an earlier boot (Rule 6.2).
     const rtNone = createFaultRuntime({ host: "(none)", machineIdBytes: null });
     try {
       const lockPath = path.join(rtNone.rootDir, "none.lock");

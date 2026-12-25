@@ -760,6 +760,9 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
       token: null,
       staleTokens: [],
     }));
+    // The runtime reports the PID of the actor that acts, and a respawned actor has a new start time.
+    // With one fixed PID, /proc belonged to somebody else, every holder was "unknown", and no lock of
+    // a crashed actor was ever reclaimed. `reclaims` shows that it happens now.
     let current = actors[0]!;
     let reclaims = 0;
     const rt = createFaultRuntime({
