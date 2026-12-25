@@ -60,10 +60,8 @@ __all__ = (
     "_is_symlink",
     "_is_symlink_or_reparse_point",
     "_is_verified_local_filesystem",
-    "_linux_overflow_uid",
     "_lstat_dir_or_recheck_smb",
     "_macos_libc",
-    "_parent_is_sticky",
     "_read_regular_file",
     "_rename_file_exclusive_on_win32",
     "_require_real_dir",
@@ -924,21 +922,3 @@ def _fsync_dir_if_supported(path: Path) -> bool:
     finally:
         _close(dir_fd)
     return True
-
-
-def _parent_is_sticky(lock_path: Path) -> bool:
-    """Return `True` if `lock_path.parent` has the POSIX sticky bit (`S_ISVTX`) set."""
-    try:
-        return bool(_retry_eintr(os.stat, lock_path.parent).st_mode & stat.S_ISVTX)
-    except OSError:
-        return False
-
-
-def _linux_overflow_uid() -> int | None:
-    """Return Linux `/proc/sys/kernel/overflowuid`, or `None` off Linux or if unreadable."""
-    if not sys.platform.startswith("linux"):
-        return None
-    with contextlib.suppress(OSError, ValueError):
-        # Python loads the ASCII codec on first use, and a lock operation must not import.
-        return int(Path("/proc/sys/kernel/overflowuid").read_text(encoding="utf-8").strip())
-    return None

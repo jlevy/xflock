@@ -210,9 +210,6 @@ struct FaultFs {
     verified_local: AtomicBool,
     linux_smb: AtomicBool,
     linux_fuse: AtomicBool,
-    sticky_parent: AtomicBool,
-    overflow_uid: Mutex<Option<u32>>,
-    xattrs: Mutex<Vec<String>>,
     events: Mutex<Vec<String>>,
     /// Selects the event of one call, which then fails with `EINTR` and has no effect.
     interrupt_once: Mutex<Option<fn(&str) -> bool>>,
@@ -226,9 +223,6 @@ impl FaultFs {
             verified_local: AtomicBool::new(true),
             linux_smb: AtomicBool::new(false),
             linux_fuse: AtomicBool::new(false),
-            sticky_parent: AtomicBool::new(false),
-            overflow_uid: Mutex::new(None),
-            xattrs: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             interrupt_once: Mutex::new(None),
             hooks: Mutex::new(FaultHooks::default()),
@@ -476,10 +470,6 @@ impl FsOps for FaultFs {
         RealFs.utime_now(path, follow_symlinks)
     }
 
-    fn list_xattr_names(&self, _path: &Path) -> Vec<String> {
-        self.xattrs.lock().unwrap().clone()
-    }
-
     fn is_verified_local_filesystem(&self, _path: &Path) -> bool {
         self.verified_local.load(Ordering::Acquire)
     }
@@ -490,14 +480,6 @@ impl FsOps for FaultFs {
 
     fn is_linux_fuse_mount(&self, _dir: &Path) -> bool {
         self.linux_fuse.load(Ordering::Acquire)
-    }
-
-    fn parent_is_sticky(&self, _lock_path: &Path) -> bool {
-        self.sticky_parent.load(Ordering::Acquire)
-    }
-
-    fn linux_overflow_uid(&self) -> Option<u32> {
-        *self.overflow_uid.lock().unwrap()
     }
 
     fn realpath(&self, path: &Path) -> PathBuf {
@@ -2102,42 +2084,6 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             assert!(err.to_string().contains("uid 9999"));
             assert_dir_empty(&protocol::locktmp_dir(&lock));
         }),
-        (
-            "waiter-fails-fast-when-shutting-out-other-user-holder",
-            |lock| {
-                let fs = FaultFs::new(PlatformOs::Linux);
-                let live = FakeLiveness::new();
-                let clock = FakeClock::new();
-                let _tok = plant_lock(&lock, &live.build_owner_identity());
-                let lock_c = lock.clone();
-                let lt_c = protocol::locktmp_dir(&lock);
-                fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, real| {
-                    let mut st = real.lstat(p).ok()?;
-                    if p == lock_c {
-                        st.uid = Some(9999);
-                        st.gid = Some(9999);
-                    } else if p == lt_c {
-                        st.uid = Some(1000);
-                        st.gid = Some(1000);
-                        st.mode = 0o700;
-                    } else {
-                        st.uid = Some(1000);
-                    }
-                    Some(Ok(st))
-                }));
-                let err = acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock)
-                    .unwrap_err();
-                assert!(err.to_string().contains("could not release it"));
-                // With POSIX ACL xattr present, waiter is NOT blocked.
-                fs.xattrs
-                    .lock()
-                    .unwrap()
-                    .push(String::from("system.posix_acl_access"));
-                let err2 =
-                    acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
-                assert!(matches!(err2, LockError::Timeout { .. }));
-            },
-        ),
         ("flush-ignores-only-unsupported-errnos", |_| {
             assert!(crate::fs::is_fsync_unsupported_errno(&err_einval()));
             assert!(!crate::fs::is_fsync_unsupported_errno(&err_eio()));
@@ -2155,32 +2101,6 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     &io::Error::from_raw_os_error(libc::EBADF)
                 ));
             }
-        }),
-        ("root-holder-not-shut-out-of-waiter-locktmp", |lock| {
-            let fs = FaultFs::new(PlatformOs::Linux);
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let _tok = plant_lock(&lock, &live.build_owner_identity());
-            let lock_c = lock.clone();
-            let lt_c = protocol::locktmp_dir(&lock);
-            fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, real| {
-                let mut st = real.lstat(p).ok()?;
-                if p == lock_c {
-                    st.uid = Some(0);
-                    st.gid = Some(0);
-                } else if p == lt_c {
-                    st.uid = Some(1000);
-                    st.gid = Some(1000);
-                    st.mode = 0o700;
-                } else {
-                    st.uid = Some(1000);
-                }
-                Some(Ok(st))
-            }));
-            let err =
-                acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
-            // Proceeds to timeout (NOT permission shutout).
-            assert!(matches!(err, LockError::Timeout { .. }));
         }),
         ("bsd-nofollow-emlink-eftype-symlink-refusal", |lock| {
             let _ = &lock; // Used on some platforms only.
@@ -2336,7 +2256,6 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 mtime_s: 100.0,
                 ctime_s: 990.0,
                 uid: Some(1000),
-                gid: Some(1000),
                 mode: 0o664,
             };
             assert!(retire_receipt_age_s(&st_fresh_ctime, 1000.0, PlatformOs::Linux) < 300.0);
@@ -3102,14 +3021,9 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
             let _tok = plant_lock(&lock, &live.make_dead_owner());
-            fs.sticky_parent.store(true, Ordering::Release);
-            let lock_c = lock.clone();
-            fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, real| {
-                let mut st = real.lstat(p).ok()?;
-                st.uid = Some(if p == lock_c { 9999 } else { 1000 });
-                st.gid = Some(1000);
-                st.mode = (st.mode & !0o777) | 0o775;
-                Some(Ok(st))
+            fs.hooks.lock().unwrap().rename = Some(Box::new(|_, dst, _| {
+                let name = dst.file_name()?.to_string_lossy();
+                name.starts_with("retire-").then(|| Err(err_eacces()))
             }));
             let err =
                 acquire_xflock_with_ops(&lock, &opts_fast(50), &fs, &live, &clock).unwrap_err();
@@ -3120,11 +3034,16 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     ..
                 } => {
                     assert_eq!(holder_state, LockHolderState::Dead);
-                    assert!(message.contains("permission denied"));
+                    assert!(message.contains("was not reclaimed before the timeout"));
+                    assert!(message.contains("must run as the same user, or share a group"));
                     assert!(message.contains("release_xflock("));
                 }
                 other => panic!("expected Timeout(Dead), got {other:?}"),
             }
+            fs.hooks.lock().unwrap().rename = None;
+            let lease = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+            assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+            std::mem::forget(lease);
         }),
         ("aba-two-waiters-reclaim", |lock| {
             // Waiter 2 begins retiring `dead_tok`; while Waiter 2 pauses at `rename(owner, retire)`,
@@ -3175,54 +3094,6 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             assert_eq!(judge(None), PidIdentityVerdict::Unverified);
             assert_eq!(judge(Some(500)), PidIdentityVerdict::Verified);
             assert_eq!(judge(Some(501)), PidIdentityVerdict::Dead);
-        }),
-        ("reclaim-denial-distinguishes-own-vs-other-uid", |lock| {
-            let fs = FaultFs::new(PlatformOs::Linux);
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let tok = plant_lock(&lock, &live.make_dead_owner());
-            fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eacces()))));
-            let mut insp = inspect_lock_path(&lock, true, Some(&tok), None, &fs, &clock).unwrap();
-            insp.uid = Some(1000);
-            // Same UID -> Failed (transient)
-            assert_eq!(
-                reclaim_dead_lock(
-                    &lock,
-                    &insp,
-                    Some(1000),
-                    Some(clock.monotonic_s()),
-                    &fs,
-                    &clock
-                ),
-                ReclaimOutcome::Failed
-            );
-            // Different UID -> Denied (cross-user)
-            insp.uid = Some(2000);
-            assert_eq!(
-                reclaim_dead_lock(
-                    &lock,
-                    &insp,
-                    Some(1000),
-                    Some(clock.monotonic_s()),
-                    &fs,
-                    &clock
-                ),
-                ReclaimOutcome::Denied
-            );
-        }),
-        ("sticky-parent-cross-user-reclaim-denied", |lock| {
-            let fs = FaultFs::new(PlatformOs::Linux);
-            fs.sticky_parent.store(true, Ordering::Release);
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let tok = plant_lock(&lock, &live.make_dead_owner());
-            let mut insp = inspect_lock_path(&lock, true, Some(&tok), None, &fs, &clock).unwrap();
-            insp.uid = Some(2000);
-            assert_eq!(
-                reclaim_dead_lock(&lock, &insp, Some(1000), None, &fs, &clock),
-                ReclaimOutcome::Denied
-            );
-            assert!(lock.join(protocol::owner_filename(&tok)).is_file());
         }),
         ("linux-boot-id-bind-mount-rejected", |lock| {
             let _ = &lock; // Used on some platforms only.
@@ -3319,20 +3190,6 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 assert_eq!(verdict, expected);
             }
         }),
-        ("sticky-parent-overflowuid", |lock| {
-            let fs = FaultFs::new(PlatformOs::Linux);
-            fs.sticky_parent.store(true, Ordering::Release);
-            *fs.overflow_uid.lock().unwrap() = Some(65534);
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let tok = plant_lock(&lock, &live.make_dead_owner());
-            let mut insp = inspect_lock_path(&lock, true, Some(&tok), None, &fs, &clock).unwrap();
-            insp.uid = Some(65534);
-            assert_eq!(
-                reclaim_dead_lock(&lock, &insp, Some(65534), None, &fs, &clock),
-                ReclaimOutcome::Denied
-            );
-        }),
         // ==================== RELEASE / RETIRE ====================
         ("release-unreadable-lock-or-owner-raises-oserror", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
@@ -3369,7 +3226,6 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         mtime_s: 0.0,
                         ctime_s: 0.0,
                         uid: None,
-                        gid: None,
                         mode: 0,
                     }))
                 }));
@@ -4234,7 +4090,7 @@ fn native_fork_pid_collision_never_releases_parents_lock() {
 }
 
 #[test]
-fn native_timeout_zero_no_disk_probe_and_acl_xattrs() {
+fn native_timeout_zero_no_disk_probe() {
     let fs = FaultFs::new(PlatformOs::Linux);
     let live = FakeLiveness::new();
     let clock = FakeClock::new();
@@ -4244,29 +4100,6 @@ fn native_timeout_zero_no_disk_probe_and_acl_xattrs() {
     assert!(acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).is_err());
     // Zero probe_fs_now retire-* probes on timeout=0!
     assert!(!fs.events().iter().any(|e| e.contains("retire-")));
-
-    // ACL xattr allows cross-user waiting on .locktmp.
-    let lt = protocol::locktmp_dir(&lock);
-    std::fs::create_dir_all(&lt).unwrap();
-    let mut insp = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
-    insp.uid = Some(2000);
-    insp.gid = Some(2000);
-    let lt_c = lt.clone();
-    fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, real| {
-        let mut st = real.lstat(p).ok()?;
-        if p == lt_c {
-            st.uid = Some(1000);
-            st.gid = Some(1000);
-            st.mode = 0o700;
-        }
-        Some(Ok(st))
-    }));
-    assert!(locktmp_shuts_out_holder(&lock, &insp, &fs));
-    fs.xattrs
-        .lock()
-        .unwrap()
-        .push(String::from("system.nfs4_acl"));
-    assert!(!locktmp_shuts_out_holder(&lock, &insp, &fs));
 }
 
 #[test]
@@ -5361,16 +5194,10 @@ fn native_eintr_wrapper_repeats_every_fallible_call_and_forwards_the_rest() {
     inner.verified_local.store(false, Ordering::Release);
     inner.linux_smb.store(true, Ordering::Release);
     inner.linux_fuse.store(true, Ordering::Release);
-    inner.sticky_parent.store(true, Ordering::Release);
-    *inner.overflow_uid.lock().unwrap() = Some(7);
-    inner.xattrs.lock().unwrap().push(String::from("user.x"));
     assert_eq!(fs.platform_os(), PlatformOs::Win32);
     assert!(!fs.is_verified_local_filesystem(dir.path()));
     assert!(fs.is_linux_smb_filesystem(dir.path()));
     assert!(fs.is_linux_fuse_mount(dir.path()));
-    assert!(fs.parent_is_sticky(dir.path()));
-    assert_eq!(fs.linux_overflow_uid(), Some(7));
-    assert_eq!(fs.list_xattr_names(dir.path()), ["user.x"]);
     assert_eq!(fs.realpath(&at("a")), inner.realpath(&at("a")));
 }
 

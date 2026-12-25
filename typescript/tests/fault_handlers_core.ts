@@ -282,9 +282,9 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
           lstat(p: string) {
             const st = rt.baseFs.lstat(p);
             if (p === lockPath) {
-              return patchStat(st, { uid: 2000, gid: 1000 });
+              return patchStat(st, { uid: 2000 });
             }
-            return patchStat(st, { uid: 1000, gid: 1000, mode: st.mode | 0o070 });
+            return patchStat(st, { uid: 1000 });
           },
           rename(src: string, dst: string) {
             if (dst === lockPath) {
@@ -298,56 +298,6 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
         /belongs to uid 2000/,
       );
       expect(fs.readdirSync(locktmpDir(lockPath))).toEqual([]);
-    } finally {
-      rt.cleanup();
-    }
-  },
-
-  "waiter-fails-fast-when-shutting-out-other-user-holder": () => {
-    const rt = createFaultRuntime();
-    try {
-      const lockPath = path.join(rt.rootDir, "shutout.lock");
-      writeOwnerFile(lockPath, { owner: { pid: 4242, start: TEST_SELF_START } });
-      const lt = locktmpDir(lockPath);
-
-      // With restrictive 0o700 mode -> fails fast with EACCES.
-      const opsDeny = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          lstat(p: string) {
-            const st = rt.baseFs.lstat(p);
-            if (p === lockPath) {
-              return patchStat(st, { uid: 2000, gid: 2000 });
-            }
-            if (p === lt) {
-              return patchStat(st, { uid: 1000, gid: 1000, mode: 0o040700 });
-            }
-            return patchStat(st, { uid: 1000, gid: 1000 });
-          },
-        },
-      };
-      expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 100 }, opsDeny)).toThrow(
-        /could not release it while this process waits/,
-      );
-      expect(fs.readdirSync(lt)).toEqual([]);
-
-      // With permission for the holder's group, or for all -> waiter times out instead.
-      for (const access of [{ gid: 2000, mode: 0o040770 }, { mode: 0o041777 }]) {
-        const opsShared = {
-          ...opsDeny,
-          fs: {
-            ...opsDeny.fs,
-            lstat(p: string) {
-              const st = opsDeny.fs.lstat(p);
-              return p === lt ? patchStat(st, access) : st;
-            },
-          },
-        };
-        expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, opsShared)).toThrow(
-          LockTimeoutError,
-        );
-      }
     } finally {
       rt.cleanup();
     }
@@ -424,37 +374,6 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
       } finally {
         rt.cleanup();
       }
-    }
-  },
-
-  "root-holder-not-shut-out-of-waiter-locktmp": () => {
-    const rt = createFaultRuntime();
-    try {
-      const lockPath = path.join(rt.rootDir, "rootheld.lock");
-      writeOwnerFile(lockPath, { owner: { pid: 4242, start: TEST_SELF_START } });
-      const lt = locktmpDir(lockPath);
-      const ops = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          lstat(p: string) {
-            const st = rt.baseFs.lstat(p);
-            if (p === lockPath) {
-              return patchStat(st, { uid: 0, gid: 0 });
-            }
-            if (p === lt) {
-              return patchStat(st, { uid: 1000, gid: 1000, mode: 0o040700 });
-            }
-            return patchStat(st, { uid: 1000, gid: 1000 });
-          },
-        },
-      };
-      // Must NOT raise EACCES shutout because root (uid 0) can always write into .locktmp.
-      expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, ops)).toThrow(
-        LockTimeoutError,
-      );
-    } finally {
-      rt.cleanup();
     }
   },
 
@@ -700,19 +619,11 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
         ...rt.ops,
         fs: {
           ...rt.ops.fs,
-          lstat(p: string) {
-            const st = rt.baseFs.lstat(p);
-            if (p === lockPath) {
-              return patchStat(st, { uid: 2000, gid: 1000 });
+          rename(src: string, dst: string) {
+            if (path.basename(dst).startsWith("retire-")) {
+              throw makeErrnoError("EACCES", "Permission denied", src);
             }
-            return patchStat(st, { uid: 1000, gid: 1000, mode: st.mode | 0o070 });
-          },
-          stat(p: string) {
-            const st = rt.baseFs.stat(p);
-            if (p === rt.rootDir) {
-              return patchStat(st, { mode: st.mode | 0o1000 }); // sticky parent -> denied
-            }
-            return st;
+            rt.ops.fs.rename(src, dst);
           },
         },
       };
@@ -724,9 +635,11 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
         const te = err as LockTimeoutError;
         expect(te.holderState).toBe("dead");
         expect(te.holderToken).toBe(tok);
-        expect(te.message).toContain("permission denied");
+        expect(te.message).toContain("was not reclaimed before the timeout");
+        expect(te.message).toContain("must run as the same user, or share a group");
         expect(te.message).toContain("releaseXflock");
       }
+      expect(acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops).releaseSync()).toBe(true);
     } finally {
       rt.cleanup();
     }
@@ -816,94 +729,6 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
-  "reclaim-denial-distinguishes-own-vs-other-uid": () => {
-    const rt = createFaultRuntime();
-    try {
-      const lockPath = path.join(rt.rootDir, "reclaimuid.lock");
-      writeOwnerFile(lockPath, { owner: { pid: 77777 } });
-      const sameUidOps = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          lstat: (p: string) => patchStat(rt.baseFs.lstat(p), { uid: 1000 }),
-          rename(src: string, dst: string) {
-            if (src.includes("owner-")) {
-              throw makeErrnoError("EACCES", "transient", src);
-            }
-            rt.baseFs.rename(src, dst);
-          },
-        },
-      };
-      try {
-        acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, reclaimDead: true }, sameUidOps);
-        expect.unreachable();
-      } catch (err) {
-        expect(err).toBeInstanceOf(LockTimeoutError);
-        expect((err as LockTimeoutError).message).not.toContain("permission denied; every process");
-      }
-
-      const otherUidOps = {
-        ...sameUidOps,
-        fs: {
-          ...sameUidOps.fs,
-          lstat(p: string) {
-            const st = rt.baseFs.lstat(p);
-            return p === lockPath
-              ? patchStat(st, { uid: 2000, gid: 1000 })
-              : patchStat(st, { uid: 1000, gid: 1000, mode: st.mode | 0o070 });
-          },
-        },
-      };
-      try {
-        acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, reclaimDead: true }, otherUidOps);
-        expect.unreachable();
-      } catch (err) {
-        expect(err).toBeInstanceOf(LockTimeoutError);
-        expect((err as LockTimeoutError).message).toContain("permission denied");
-      }
-    } finally {
-      rt.cleanup();
-    }
-  },
-
-  "sticky-parent-cross-user-reclaim-denied": () => {
-    const rt = createFaultRuntime();
-    try {
-      const lockPath = path.join(rt.rootDir, "sticky.lock");
-      const tok = writeOwnerFile(lockPath, { owner: { pid: 77777 } });
-      let retireRenames = 0;
-      const ops = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          stat(p: string) {
-            const st = rt.baseFs.stat(p);
-            return p === rt.rootDir ? patchStat(st, { mode: st.mode | 0o1000 }) : st;
-          },
-          lstat(p: string) {
-            const st = rt.baseFs.lstat(p);
-            return p === lockPath
-              ? patchStat(st, { uid: 2000, gid: 1000 })
-              : patchStat(st, { uid: 1000, gid: 1000, mode: st.mode | 0o070 });
-          },
-          rename(src: string, dst: string) {
-            if (src.includes("owner-")) {
-              retireRenames += 1;
-            }
-            rt.baseFs.rename(src, dst);
-          },
-        },
-      };
-      expect(() =>
-        acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, reclaimDead: true }, ops),
-      ).toThrow(LockTimeoutError);
-      expect(retireRenames).toBe(0);
-      expect(fs.existsSync(path.join(lockPath, ownerFilename(tok)))).toBe(true);
-    } finally {
-      rt.cleanup();
-    }
-  },
-
   "linux-boot-id-bind-mount-rejected": () => {
     const bootIdPath = "/proc/sys/kernel/random/boot_id";
     const mountinfo =
@@ -990,7 +815,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
   },
 
   "win-wait-for-single-object-still-active-259": () => {
-    // Pure Node cannot make these calls (conformance/fs-policy-matrix.md #19), so no Windows
+    // Pure Node cannot make these calls (conformance/fs-policy-matrix.md #18), so no Windows
     // holder is ever judged dead, and `kill(pid, 0)`, which would mislead, is never issued.
     for (const pid of [4242, 7777]) {
       const kills: number[] = [];
@@ -1019,46 +844,6 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
     // and a process that could not be waited for is never dead.
     expect(evaluatePidProbe("win32", "dead", null, 1_700_000_000_000)).toBe("dead");
     expect(evaluatePidProbe("win32", "alive", null, 1_700_000_000_000)).toBe("unverified");
-  },
-
-  "sticky-parent-overflowuid": () => {
-    const rt = createFaultRuntime();
-    try {
-      const lockPath = path.join(rt.rootDir, "overflow.lock");
-      const tok = writeOwnerFile(lockPath, { owner: { pid: 77777 } });
-      const ops = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          stat(p: string) {
-            const st = rt.baseFs.stat(p);
-            return p === rt.rootDir ? patchStat(st, { mode: st.mode | 0o1000 }) : st;
-          },
-          lstat(p: string) {
-            // Both stage and lock have squashed uid 65534 == overflowuid!
-            return patchStat(rt.baseFs.lstat(p), { uid: 65534 });
-          },
-          readFileBytes(p: string) {
-            if (p === "/proc/sys/kernel/overflowuid") {
-              return Buffer.from("65534\n", "ascii");
-            }
-            return rt.baseFs.readFileBytes(p);
-          },
-        },
-      };
-      try {
-        acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, reclaimDead: true }, ops);
-        expect.unreachable();
-      } catch (err) {
-        expect(err).toBeInstanceOf(LockTimeoutError);
-        const te = err as LockTimeoutError;
-        expect(te.holderState).toBe("dead");
-        expect(te.message).toContain("permission denied");
-      }
-      expect(fs.existsSync(path.join(lockPath, ownerFilename(tok)))).toBe(true);
-    } finally {
-      rt.cleanup();
-    }
   },
 
   // ==== windows_compat (8) ====

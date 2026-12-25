@@ -16,9 +16,9 @@
       "id": "timeout-dead-holder-unreclaimed-reason",
       "category": "reclaim_liveness",
       "spec_ids": ["XF-PUB-07", "XF-LIV-06"],
-      "syscall_boundary": "reclaim_dead_lock / retire_rename",
-      "injected_fault": "Dead holder reclaim is denied with EACCES (cross-user lock) or stalls past deadline.",
-      "expected_outcome": "LockTimeoutError reports holder_state='dead', names permission denial or incomplete reclaim, and provides release_xflock guidance.",
+      "syscall_boundary": "rename(owner, retire)",
+      "injected_fault": "Each rename that would retire the record of a dead holder is refused with EACCES, until the deadline.",
+      "expected_outcome": "LockTimeoutError reports holder_state='dead', names the same-user or shared-group rule, and gives the release_xflock call. Without the refusal, the next acquire takes the lock.",
       "python_test": "test_timeout_names_why_a_dead_holder_was_not_reclaimed"
     },
     {
@@ -319,15 +319,6 @@
       "python_test": "test_persistent_release_denial_raises_after_bounded_retry"
     },
     {
-      "id": "reclaim-denial-distinguishes-own-vs-other-uid",
-      "category": "reclaim_liveness",
-      "spec_ids": ["XF-PUB-07", "XF-LAY-04"],
-      "syscall_boundary": "reclaim_dead_lock / stat uid",
-      "injected_fault": "Dead-lock reclaim hits EACCES on same-UID lock versus different-UID lock.",
-      "expected_outcome": "Same-UID denial is treated as transient; different-UID denial reports cross-user permission failure.",
-      "python_test": "test_reclaim_denial_names_cross_user_only_for_another_users_lock"
-    },
-    {
       "id": "contender-fails-fast-on-other-users-lock",
       "category": "posix_compat",
       "spec_ids": ["XF-LAY-04", "XF-PUB-01"],
@@ -335,15 +326,6 @@
       "injected_fault": "Commit rename onto another user's held lock is refused with EACCES/EPERM.",
       "expected_outcome": "Contender fails fast with PermissionError and leaves no stage in .locktmp.",
       "python_test": "test_contender_fails_fast_on_another_users_lock"
-    },
-    {
-      "id": "waiter-fails-fast-when-shutting-out-other-user-holder",
-      "category": "posix_compat",
-      "spec_ids": ["XF-LAY-04", "XF-LAY-02"],
-      "syscall_boundary": "mkdir(.locktmp) / stat uid+gid+mode / listxattr",
-      "injected_fault": "Waiter creates .locktmp owned by waiter's UID with permissions preventing another-UID holder from writing a retire receipt.",
-      "expected_outcome": "Waiter refuses to wait (fails fast and removes .locktmp) unless group/ACL permissions allow holder to write.",
-      "python_test": "test_waiter_fails_fast_when_it_would_shut_out_another_users_holder"
     },
     {
       "id": "record-durable-fsync-before-commit",
@@ -380,15 +362,6 @@
       "injected_fault": "lock_path is a regular file so commit rename fails with ENOTDIR/NotADirectoryError.",
       "expected_outcome": "Raises not_a_directory without invoking any cleanup retire_lock attempt.",
       "python_test": "test_regular_file_at_lock_path_fails_without_release_attempts"
-    },
-    {
-      "id": "root-holder-not-shut-out-of-waiter-locktmp",
-      "category": "posix_compat",
-      "spec_ids": ["XF-LAY-04", "XF-LAY-02"],
-      "syscall_boundary": "stat uid == 0 / locktmp_shuts_out_holder",
-      "injected_fault": "Non-root waiter contends on a lock held by UID 0 (root).",
-      "expected_outcome": "Waiter proceeds normally because root can always write into .locktmp.",
-      "python_test": "test_root_holder_is_never_shut_out_of_a_waiters_locktmp"
     },
     {
       "id": "delayed-operator-stale-name-preserves-successor",
@@ -472,15 +445,6 @@
       "python_test": "test_guard_8_release_ordering_no_open_dir_fds_and_nfs_silly_rename_safety"
     },
     {
-      "id": "sticky-parent-cross-user-reclaim-denied",
-      "category": "reclaim_liveness",
-      "spec_ids": ["XF-PUB-07", "XF-LAY-04"],
-      "syscall_boundary": "stat(parent) S_ISVTX / stat(lock_path) uid",
-      "injected_fault": "Parent has sticky bit (S_ISVTX) and dead lock is owned by another UID while caller is non-root.",
-      "expected_outcome": "Reclaim returns denied immediately without touching owner-<token>.json.",
-      "python_test": "test_guard_9_sticky_parent_cross_user_reclaim_guard"
-    },
-    {
       "id": "retire-lock-caps-retry-window-at-win-retry",
       "category": "release_retire",
       "spec_ids": ["XF-RET-01", "XF-PUB-07"],
@@ -560,15 +524,6 @@
       "injected_fault": "O_NOFOLLOW open on a symlink raises EMLINK or EFTYPE instead of ELOOP.",
       "expected_outcome": "Classified identically to ELOOP as invalid symlink refusal (fail-closed, never io_error).",
       "python_test": "test_bsd_nofollow_emlink_treated_as_symlink_refusal"
-    },
-    {
-      "id": "sticky-parent-overflowuid",
-      "category": "reclaim_liveness",
-      "spec_ids": ["XF-PUB-07", "XF-LAY-04"],
-      "syscall_boundary": "stat(parent) S_ISVTX / /proc/sys/kernel/overflowuid",
-      "injected_fault": "On Linux under a sticky parent, caller UID equals /proc/sys/kernel/overflowuid matching a squashed dead lock UID.",
-      "expected_outcome": "Reclaim fails closed as denied because overflowuid cannot prove true ownership under a sticky parent.",
-      "python_test": "test_sticky_parent_reclaim_fails_closed_when_own_uid_equals_linux_overflowuid"
     },
     {
       "id": "release-successor-before-rmdir-returns-true",

@@ -57,7 +57,6 @@ export const WIN_RETRY_POLL_MS = 10;
 export const WIN_ERROR_DIR_NOT_EMPTY = 145;
 
 const MAX_SET_TIMEOUT_MS = 2_147_483_647;
-const S_ISVTX = 0o1000;
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
 const MACOS_MOUNT_LINE_RE = /^(.+) on (.+) \(([^,)]+)(?:,\s*(.*))?\)$/;
@@ -75,7 +74,6 @@ export interface StatInfo {
   readonly mtimeMs: number;
   readonly ctimeMs: number;
   readonly uid: number;
-  readonly gid: number;
 }
 
 export interface ReadRegularFileResult {
@@ -323,7 +321,6 @@ function statsToStatInfo(st: fs.BigIntStats): StatInfo {
     mtimeMs: nsToMs(st.mtimeNs),
     ctimeMs: nsToMs(st.ctimeNs),
     uid: Number(st.uid),
-    gid: Number(st.gid),
   };
 }
 
@@ -954,29 +951,4 @@ export function fsyncDirIfSupported(ops: RuntimeOps, dirPath: string): boolean {
     ops.fs.close(dirFd);
   }
   return true;
-}
-
-export function parentIsSticky(ops: RuntimeOps, lockPath: string): boolean {
-  try {
-    return (ops.fs.stat(parentDirPath(lockPath)).mode & S_ISVTX) !== 0;
-  } catch {
-    return false;
-  }
-}
-
-export function linuxOverflowUid(ops: RuntimeOps): number | null {
-  if (ops.fs.platform !== "linux") {
-    return null;
-  }
-  try {
-    const text = Buffer.from(ops.fs.readFileBytes("/proc/sys/kernel/overflowuid"))
-      .toString("ascii")
-      .trim();
-    if (/^[0-9]+$/.test(text)) {
-      return Number(text);
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }

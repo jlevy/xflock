@@ -2652,11 +2652,11 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       try {
         const expected = fs.lstatSync(file);
         const { ino } = fs.lstatSync(file, { bigint: true });
-        const { mode, size, dev, mtimeMs, ctimeMs, uid, gid } = expected;
+        const { mode, size, dev, mtimeMs, ctimeMs, uid } = expected;
         expect(mtimeMs % 1).not.toBe(0);
         const ops = defaultRuntimeOps.fs;
         for (const st of [ops.lstat(file), ops.stat(file), ops.fstat(fd)]) {
-          expect(st).toMatchObject({ mode, size, dev, ino, mtimeMs, ctimeMs, uid, gid });
+          expect(st).toMatchObject({ mode, size, dev, ino, mtimeMs, ctimeMs, uid });
           expect([st.isFile, st.isDirectory, st.isSymbolicLink]).toEqual([true, false, false]);
         }
       } finally {

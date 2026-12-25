@@ -126,13 +126,6 @@ _SMB_LEAKED_HANDLE_WAIT_S = 60.0
 _WIN_DELETE_PENDING_RETRIES = 5
 _INSPECT_TRANSITION_RETRIES = 4
 
-_ACL_XATTR_NAMES = frozenset(
-    {
-        "system.posix_acl_access",
-        "system.posix_acl_default",
-        "system.nfs4_acl",
-    }
-)
 _SPACE_EXHAUSTED_ERRNOS: frozenset[int] = frozenset(
     e for e in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) if e is not None
 )
@@ -926,7 +919,6 @@ def _inspect_lock_path(
             dir_st.st_mtime,
             detail=detail,
             uid=dir_st.st_uid,
-            gid=dir_st.st_gid,
         )
 
     def _io_err(detail: str) -> _protocol._LockInspection:
@@ -937,7 +929,6 @@ def _inspect_lock_path(
             dir_st.st_mtime,
             detail=detail,
             uid=dir_st.st_uid,
-            gid=dir_st.st_gid,
         )
 
     last_detail = ""
@@ -984,7 +975,6 @@ def _inspect_lock_path(
                 dir_st.st_ino,
                 dir_st.st_mtime,
                 uid=dir_st.st_uid,
-                gid=dir_st.st_gid,
             )
         if len(visible_entries) > 1:
             if target_token is not None:
@@ -1020,7 +1010,6 @@ def _inspect_lock_path(
                 owner_file=entry,
                 detail="record not read yet",
                 uid=dir_st.st_uid,
-                gid=dir_st.st_gid,
             )
         for dp_attempt in range(_WIN_DELETE_PENDING_RETRIES):
             if raw is not None:
@@ -1100,7 +1089,6 @@ def _inspect_lock_path(
             info=info,
             owner_file=entry,
             uid=dir_st.st_uid,
-            gid=dir_st.st_gid,
         )
     return _io_err(last_detail or "lock directory changed repeatedly during inspection")
 
@@ -1121,37 +1109,6 @@ def _is_transient_denial(exc: OSError) -> bool:
 
 def _is_other_users_lock(insp: _protocol._LockInspection, own_uid: int | None) -> bool:
     return own_uid is not None and insp.uid >= 0 and insp.uid != own_uid
-
-
-def _locktmp_shuts_out_holder(lock_path: Path, insp: _protocol._LockInspection) -> bool:
-    """
-    Return `True` if another user's holder could not write into `.<name>.locktmp/`.
-
-    Allows root (`uid == 0`), same UID, matching group with `wx`, other `wx`, and
-    POSIX/NFSv4 ACL xattrs reported by `os.listxattr(locktmp, follow_symlinks=False)`.
-    """
-    if insp.uid == 0:
-        return False
-    locktmp = _protocol._locktmp_dir(lock_path)
-    try:
-        st = _fs._retry_eintr(os.lstat, locktmp)
-    except OSError:
-        return False
-    if st.st_uid == insp.uid:
-        return False
-    group_wx = stat.S_IWGRP | stat.S_IXGRP
-    if st.st_mode & group_wx == group_wx and insp.gid >= 0 and st.st_gid == insp.gid:
-        return False
-    other_wx = stat.S_IWOTH | stat.S_IXOTH
-    if st.st_mode & other_wx == other_wx:
-        return False
-    listxattr = getattr(os, "listxattr", None)
-    if listxattr is not None:
-        with contextlib.suppress(OSError):
-            xattrs = _fs._retry_eintr(listxattr, locktmp, follow_symlinks=False)
-            if any(attr in _ACL_XATTR_NAMES for attr in xattrs):
-                return False
-    return True
 
 
 _TimeoutVerdict = Literal[
@@ -1199,7 +1156,6 @@ def _format_timeout_message(
     *,
     verdict: _TimeoutVerdict,
     reclaim_dead: bool = True,
-    reclaim_denied: bool = False,
     last_denied: OSError | None = None,
     stage_error: OSError | None = None,
 ) -> str:
@@ -1246,15 +1202,10 @@ def _format_timeout_message(
                 f"the holder is not running, but its lock was not reclaimed (reclaim_dead=False): "
                 f"once you have confirmed that, release the lock with {release}"
             )
-        elif verdict == "dead" and reclaim_denied:
-            action = (
-                f"the holder is not running, but this process may not reclaim its lock "
-                f"(permission denied; {_protocol._CROSS_USER_HINT}): once you have confirmed that, "
-                f"release the lock as a user who may replace it, with {release}"
-            )
         elif verdict == "dead":
             action = (
-                f"the holder is not running, but its lock was not reclaimed before the timeout: "
+                f"the holder is not running, but its lock was not reclaimed before the timeout "
+                f"({_protocol._CROSS_USER_HINT}): "
                 f"retry, or once you have confirmed that, release the lock with {release}"
             )
         elif verdict == "unverified":
@@ -1632,50 +1583,18 @@ def _release_checked(path: Path, *, token: str, retry_deadline: float | None = N
 
 
 def _reclaim_dead_lock(
-    lock_path: Path,
-    inspection: _protocol._LockInspection,
-    *,
-    own_uid: int | None,
-    deadline: float | None = None,
-) -> Literal["reclaimed", "failed", "denied"]:
-    """
-    Retire a verified dead holder's `owner-<token>.json` via unified retirement (Rule 4).
-
-    Enforces the sticky-parent (`S_ISVTX`) guard (Guard #9): on POSIX, refuses to touch
-    another UID's `owner-<token>.json` when `lock_path.parent` has the sticky bit set and
-    `own_uid != 0`.
-    """
+    lock_path: Path, inspection: _protocol._LockInspection, *, deadline: float | None = None
+) -> bool:
+    """Retire the record of a verified dead holder via unified retirement (Rule 4)."""
     if (token := inspection.token) is None:
-        return "failed"
-    if (
-        sys.platform != "win32"
-        and own_uid != 0
-        and _fs._parent_is_sticky(lock_path)
-        and (
-            _is_other_users_lock(inspection, own_uid)
-            or (
-                own_uid is not None
-                and (overflow_uid := _fs._linux_overflow_uid()) is not None
-                and own_uid == overflow_uid
-            )
-        )
-    ):
-        return "denied"
+        return False
     try:
-        retired = _retire_lock(lock_path, token=token, retry_deadline=deadline)
+        if _retire_lock(lock_path, token=token, retry_deadline=deadline):
+            return True
     except OSError as exc:
         log.debug("Could not retire dead lock %s (token=%s): %s", lock_path, token, exc)
-        if (
-            sys.platform != "win32"
-            and _is_transient_denial(exc)
-            and _is_other_users_lock(inspection, own_uid)
-        ):
-            return "denied"
-        return "failed"
-    if retired:
-        return "reclaimed"
-    cur = _inspect_lock_path(lock_path)
-    return "reclaimed" if cur.kind in {"absent", "empty"} else "failed"
+        return False
+    return _inspect_lock_path(lock_path).kind in {"absent", "empty"}
 
 
 #
@@ -1746,8 +1665,6 @@ class _AcquireState:
     retried_after_empty: bool = False
     rename_enoent_retries: int = 0
     restage_retries: int = 0
-    reclaim_denied_logged: bool = False
-    reclaim_denied_token: str | None = None
     on_linux_smb: bool | None = None
     smb_holder: str | None = None
     smb_holder_seen_mono: float = 0.0
@@ -1813,7 +1730,6 @@ def _build_timeout_error(
             time.time(),
             verdict=verdict,
             reclaim_dead=state.reclaim_dead,
-            reclaim_denied=insp.token is not None and insp.token == state.reclaim_denied_token,
             last_denied=state.last_denied,
             stage_error=state.stage_error,
         ),
@@ -2086,7 +2002,6 @@ def _handle_contention(
     state: _AcquireState, insp: _protocol._LockInspection | None
 ) -> tuple[Literal["committed", "retry_now", "sleep"], _protocol._LockInspection]:
     """Handle one contention cycle after `os.rename()` did not commit."""
-    assert state.stage_stat is not None
     state.denied_while_absent = False
     state.rename_enoent_retries = 0
     state.restage_retries = 0
@@ -2139,19 +2054,6 @@ def _handle_contention(
 
     state.retried_after_empty = False
 
-    if (
-        sys.platform != "win32"
-        and insp.kind == "valid"
-        and _is_other_users_lock(insp, state.stage_stat.st_uid)
-        and _locktmp_shuts_out_holder(state.path, insp)
-    ):
-        raise PermissionError(
-            errno.EACCES,
-            f"cannot wait for lock {state.path}: it belongs to uid {insp.uid}, who could not "
-            f"release it while this process waits ({_protocol._CROSS_USER_HINT})",
-            str(_protocol._locktmp_dir(state.path)),
-        )
-
     if insp.kind == "unread":
         # `acquire_xflock()` does not time out on this result: past the deadline, the next
         # inspection reads the record.
@@ -2171,29 +2073,13 @@ def _handle_contention(
         and insp.info is not None
         and _liveness._probe_owner_liveness(insp.info, lock_path=state.path, token=insp.token)
         is False
+        and _reclaim_dead_lock(state.path, insp, deadline=state.deadline)
     ):
-        outcome = _reclaim_dead_lock(
-            state.path,
-            insp,
-            own_uid=state.stage_stat.st_uid,
-            deadline=state.deadline,
-        )
-        if outcome == "denied":
-            state.reclaim_denied_token = insp.token
-            if not state.reclaim_denied_logged:
-                state.reclaim_denied_logged = True
-                log.warning(
-                    "Cannot reclaim lock %s from dead owner pid=%s: permission denied (%s)",
-                    state.path,
-                    insp.info["pid"],
-                    _protocol._CROSS_USER_HINT,
-                )
-        elif outcome == "reclaimed":
-            if time.monotonic() < state.deadline:
-                return "retry_now", insp
-            if state.post_deadline_reclaim_retries < 1:
-                state.post_deadline_reclaim_retries += 1
-                return "retry_now", insp
+        if time.monotonic() < state.deadline:
+            return "retry_now", insp
+        if state.post_deadline_reclaim_retries < 1:
+            state.post_deadline_reclaim_retries += 1
+            return "retry_now", insp
 
     return "sleep", insp
 
@@ -2251,7 +2137,7 @@ def acquire_xflock(
             junction/reparse point, or regular file.
         LockTimeoutError: If the lock remains contended, unreadable, or unexpected past
             `timeout`.
-        PermissionError: On POSIX permission failure or cross-user `.locktmp/` shutout.
+        PermissionError: On POSIX permission failure.
         OSError: On other unrecoverable filesystem errors, and with `ENOTSUP` if the parent
             directory is on a FUSE mount on Linux.
     """

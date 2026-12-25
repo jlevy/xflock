@@ -521,7 +521,6 @@ pub(crate) struct LockInspection {
     pub owner_file: Option<String>,
     pub detail: String,
     pub uid: Option<u32>,
-    pub gid: Option<u32>,
 }
 
 impl LockInspection {
@@ -535,7 +534,6 @@ impl LockInspection {
             owner_file: None,
             detail: String::new(),
             uid: None,
-            gid: None,
         }
     }
 
@@ -549,7 +547,6 @@ impl LockInspection {
             owner_file: None,
             detail: detail.into(),
             uid: None,
-            gid: None,
         }
     }
 

@@ -151,7 +151,6 @@ export interface LockInspection {
   readonly ownerFile: string | null;
   readonly detail: string;
   readonly uid: number;
-  readonly gid: number;
 }
 
 export function makeLockInspection(
@@ -167,7 +166,6 @@ export function makeLockInspection(
     ownerFile: overrides?.ownerFile ?? null,
     detail: overrides?.detail ?? "",
     uid: overrides?.uid ?? -1,
-    gid: overrides?.gid ?? -1,
   };
 }
 

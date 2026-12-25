@@ -524,7 +524,7 @@ source shortcuts or `PATH` lookups):
 The 116 fault-injection tests in `python/tests/test_xflock.py` prove the hardest
 invariants (NFSv3 lost `RENAME`, `ESTALE`, Linux SMB `EIO`/`ENOTDIR`/`.__smb*`/cached
 non-dir/`noserverino`, `fsync` ordering, close-time `ENOSPC`, a `.locktmp` deleted by hand,
-post-commit interrupts, Win32 sharing violations, sticky parent and `overflowuid`).
+post-commit interrupts, Win32 sharing violations).
 
 To guarantee all three languages test every single one of these faults without a brittle
 cross-process syscall-interception daemon:
@@ -541,7 +541,7 @@ cross-process syscall-interception daemon:
    `lost-nfs3-retire-rename`, `locktmp-deleted-by-hand`, `smb-cached-non-dir-acquire`,
    `smb-leaked-handle-eio-release`, `nfs-close-enospc`, `post-commit-interrupt`,
    `aba-two-waiters-reclaim`, `win-movefileex-no-replace-junction`,
-   `macos-fsync-not-fullfsync`, `sticky-parent-overflowuid`), its `spec_ids`, the exact
+   `macos-fsync-not-fullfsync`), its `spec_ids`, the exact
    Layer 1 syscall boundary and injected error/sequence, and the required observable
    outcome (`error_kind`, `holder_state`, on-disk cleanup, no double-close).
 3. **Per-language native runners against Layer 1 seams:**

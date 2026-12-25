@@ -49,12 +49,6 @@ const INSPECT_TRANSITION_RETRIES: usize = 4;
 const RECONCILE_ATTEMPTS: usize = 3;
 const RECONCILE_POLL_S: f64 = 0.01;
 
-const ACL_XATTR_NAMES: &[&str] = &[
-    "system.posix_acl_access",
-    "system.posix_acl_default",
-    "system.nfs4_acl",
-];
-
 // ---- Fork-Safe Process-Local Tables ----
 
 #[derive(Default)]
@@ -1121,7 +1115,6 @@ pub(crate) fn inspect_lock_path(
         owner_file: None,
         detail,
         uid: cur.uid,
-        gid: cur.gid,
     };
 
     let make_io_err = |cur: &StatInfo, detail: String| LockInspection {
@@ -1133,7 +1126,6 @@ pub(crate) fn inspect_lock_path(
         owner_file: None,
         detail,
         uid: cur.uid,
-        gid: cur.gid,
     };
 
     let mut last_detail = String::new();
@@ -1199,7 +1191,6 @@ pub(crate) fn inspect_lock_path(
                 owner_file: None,
                 detail: String::new(),
                 uid: dir_st.uid,
-                gid: dir_st.gid,
             });
         }
 
@@ -1251,7 +1242,6 @@ pub(crate) fn inspect_lock_path(
                         owner_file: Some(entry),
                         detail: String::from("record not read yet"),
                         uid: dir_st.uid,
-                        gid: dir_st.gid,
                     });
                 }
             }
@@ -1376,7 +1366,6 @@ pub(crate) fn inspect_lock_path(
             owner_file: Some(entry),
             detail: String::new(),
             uid: dir_st.uid,
-            gid: dir_st.gid,
         });
     }
 
@@ -1401,38 +1390,6 @@ fn is_transient_denial(err: &io::Error) -> bool {
 
 fn is_other_users_lock(insp: &LockInspection, own_uid: Option<u32>) -> bool {
     matches!((own_uid, insp.uid), (Some(own), Some(other)) if other != own)
-}
-
-pub(crate) fn locktmp_shuts_out_holder(
-    lock_path: &Path,
-    insp: &LockInspection,
-    fs: &dyn FsOps,
-) -> bool {
-    let Some(holder_uid) = insp.uid else {
-        return false;
-    };
-    if holder_uid == 0 {
-        return false;
-    }
-    let locktmp = protocol::locktmp_dir(lock_path);
-    let Ok(st) = fs.lstat(&locktmp) else {
-        return false;
-    };
-    if st.uid == Some(holder_uid) {
-        return false;
-    }
-    let group_wx = 0o030u32; // S_IWGRP | S_IXGRP
-    if (st.mode & group_wx) == group_wx && insp.gid.is_some() && st.gid == insp.gid {
-        return false;
-    }
-    let other_wx = 0o003u32; // S_IWOTH | S_IXOTH
-    if (st.mode & other_wx) == other_wx {
-        return false;
-    }
-    let xattrs = fs.list_xattr_names(&locktmp);
-    !xattrs
-        .iter()
-        .any(|attr| ACL_XATTR_NAMES.contains(&attr.as_str()))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1505,7 +1462,6 @@ fn format_timeout_message(
     now_s: f64,
     verdict: TimeoutVerdict,
     reclaim_dead: bool,
-    reclaim_denied: bool,
     last_denied: Option<&io::Error>,
     stage_error: Option<&io::Error>,
     liveness: &dyn LivenessOps,
@@ -1575,13 +1531,9 @@ fn format_timeout_message(
                     "the holder is not running, but its lock was not reclaimed (reclaim_dead=False): \
                      once you have confirmed that, release the lock with {release}"
                 ),
-                TimeoutVerdict::Dead if reclaim_denied => format!(
-                    "the holder is not running, but this process may not reclaim its lock \
-                     (permission denied; {CROSS_USER_HINT}): once you have confirmed that, \
-                     release the lock as a user who may replace it, with {release}"
-                ),
                 TimeoutVerdict::Dead => format!(
-                    "the holder is not running, but its lock was not reclaimed before the timeout: \
+                    "the holder is not running, but its lock was not reclaimed before the timeout \
+                     ({CROSS_USER_HINT}): \
                      retry, or once you have confirmed that, release the lock with {release}"
                 ),
                 TimeoutVerdict::Unverified => {
@@ -2050,48 +2002,22 @@ pub(crate) fn release_checked_with_ops(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ReclaimOutcome {
-    Reclaimed,
-    Failed,
-    Denied,
-}
-
+/// Retires the record of a verified dead holder, and says whether the lock is gone.
 fn reclaim_dead_lock(
     lock_path: &Path,
     inspection: &LockInspection,
-    own_uid: Option<u32>,
-    deadline: Option<f64>,
+    deadline: f64,
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
-) -> ReclaimOutcome {
+) -> bool {
     let Some(token) = inspection.token() else {
-        return ReclaimOutcome::Failed;
+        return false;
     };
-    if fs.platform_os() != PlatformOs::Win32
-        && own_uid != Some(0)
-        && fs.parent_is_sticky(lock_path)
-        && (is_other_users_lock(inspection, own_uid)
-            || (own_uid.is_some() && fs.linux_overflow_uid() == own_uid))
-    {
-        return ReclaimOutcome::Denied;
-    }
-    match retire_lock(lock_path, token, deadline, fs, clock) {
-        Ok(true) => ReclaimOutcome::Reclaimed,
-        Ok(false) => match inspect_lock_path(lock_path, false, None, None, fs, clock) {
-            Ok(cur) if matches!(cur.kind, InspectionKind::Absent | InspectionKind::Empty) => {
-                ReclaimOutcome::Reclaimed
-            }
-            _ => ReclaimOutcome::Failed,
-        },
-        Err(LockError::Io { source, .. })
-            if fs.platform_os() != PlatformOs::Win32
-                && is_transient_denial(&source)
-                && is_other_users_lock(inspection, own_uid) =>
-        {
-            ReclaimOutcome::Denied
-        }
-        Err(_) => ReclaimOutcome::Failed,
+    match retire_lock(lock_path, token, Some(deadline), fs, clock) {
+        Ok(true) => true,
+        Ok(false) => inspect_lock_path(lock_path, false, None, None, fs, clock)
+            .is_ok_and(|cur| matches!(cur.kind, InspectionKind::Absent | InspectionKind::Empty)),
+        Err(_) => false,
     }
 }
 
@@ -2169,7 +2095,6 @@ struct AcquireState {
     retried_after_empty: bool,
     rename_enoent_retries: usize,
     restage_retries: usize,
-    reclaim_denied_token: Option<String>,
     on_linux_smb: Option<bool>,
     smb_holder: Option<String>,
     smb_holder_seen_mono: f64,
@@ -2204,7 +2129,6 @@ impl AcquireState {
             retried_after_empty: false,
             rename_enoent_retries: 0,
             restage_retries: 0,
-            reclaim_denied_token: None,
             on_linux_smb: None,
             smb_holder: None,
             smb_holder_seen_mono: 0.0,
@@ -2297,8 +2221,6 @@ fn build_timeout_error(
         })
     });
     let verdict = judge_holder_at_timeout(&insp, &state.path, liveness);
-    let reclaim_denied =
-        insp.token().is_some() && insp.token() == state.reclaim_denied_token.as_deref();
     let message = format_timeout_message(
         &state.path,
         state.timeout,
@@ -2306,7 +2228,6 @@ fn build_timeout_error(
         clock.wall_time_s(),
         verdict,
         state.reclaim_dead,
-        reclaim_denied,
         state.last_denied.as_ref(),
         state.stage_error.as_ref(),
         liveness,
@@ -2742,7 +2663,6 @@ fn handle_contention(
     liveness: &dyn LivenessOps,
     clock: &dyn ClockOps,
 ) -> Result<ContentionAction, LockError> {
-    let stage_stat = state.stage_stat.expect("stage_stat present in contention");
     let parent = state
         .path
         .parent()
@@ -2806,23 +2726,6 @@ fn handle_contention(
 
     state.retried_after_empty = false;
 
-    if fs.platform_os() != PlatformOs::Win32
-        && insp.kind == InspectionKind::Valid
-        && is_other_users_lock(&insp, stage_stat.uid)
-        && locktmp_shuts_out_holder(&state.path, &insp, fs)
-    {
-        let uid = insp.uid.unwrap_or(0);
-        let err = io::Error::new(
-            ErrorKind::PermissionDenied,
-            format!(
-                "cannot wait for lock {}: it belongs to uid {uid}, who could not release it while \
-                 this process waits ({CROSS_USER_HINT})",
-                state.path.display()
-            ),
-        );
-        return Err(LockError::io(err));
-    }
-
     if insp.kind == InspectionKind::Unread {
         return Ok(ContentionAction::Sleep(Box::new(insp)));
     }
@@ -2839,29 +2742,14 @@ fn handle_contention(
     if state.reclaim_dead {
         if let Some(owner) = insp.owner() {
             if liveness.probe_owner_liveness(owner, Some(&state.path), insp.token()) == Some(false)
+                && reclaim_dead_lock(&state.path, &insp, state.deadline, fs, clock)
             {
-                let outcome = reclaim_dead_lock(
-                    &state.path,
-                    &insp,
-                    stage_stat.uid,
-                    Some(state.deadline),
-                    fs,
-                    clock,
-                );
-                match outcome {
-                    ReclaimOutcome::Denied => {
-                        state.reclaim_denied_token = insp.token().map(str::to_owned);
-                    }
-                    ReclaimOutcome::Reclaimed => {
-                        if clock.monotonic_s() < state.deadline {
-                            return Ok(ContentionAction::RetryNow);
-                        }
-                        if state.post_deadline_reclaim_retries < 1 {
-                            state.post_deadline_reclaim_retries += 1;
-                            return Ok(ContentionAction::RetryNow);
-                        }
-                    }
-                    ReclaimOutcome::Failed => {}
+                if clock.monotonic_s() < state.deadline {
+                    return Ok(ContentionAction::RetryNow);
+                }
+                if state.post_deadline_reclaim_retries < 1 {
+                    state.post_deadline_reclaim_retries += 1;
+                    return Ok(ContentionAction::RetryNow);
                 }
             }
         }

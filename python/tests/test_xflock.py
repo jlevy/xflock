@@ -544,32 +544,32 @@ def test_timeout_names_why_a_dead_holder_was_not_reclaimed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    A proven-dead holder that was not reclaimed is reported with the reason: a denied
-    reclaim (another user's lock) says permission denied, not the timeout, and a reclaim
-    that did not finish in time says so. Both name the release call.
+    If the lock of a dead holder cannot be reclaimed in time, the error says that the holder
+    is dead, names the rule for locks that users share, and names the release call.
     """
     lock_path = tmp_path / "dead.lock"
-    for outcome, expected in [
-        ("denied", "may not reclaim its lock (permission denied;"),
-        ("failed", "was not reclaimed before the timeout: retry"),
-    ]:
-        token = _tok(f"dead-not-reclaimed-{outcome}")
-        _write_owner_record(lock_path, _dead_owner_record(token))
+    token = _tok("dead-not-reclaimed")
+    _write_owner_record(lock_path, _dead_owner_record(token))
+    real_rename = os.rename
 
-        def fixed_outcome(*_args: object, _outcome: str = outcome, **_kwargs: object) -> str:
-            return _outcome
+    def deny_reclaim(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(dst).name.startswith("retire-"):
+            raise PermissionError(errno.EACCES, "Permission denied", str(src))
+        real_rename(src, dst, *args, **kwargs)
 
-        with monkeypatch.context() as patched, pytest.raises(LockTimeoutError) as exc_info:
-            patched.setattr(ml, "_reclaim_dead_lock", fixed_outcome)
-            acquire_xflock(lock_path, timeout=0.05, poll_interval=0.01)
-        msg = str(exc_info.value)
-        assert "the holder is not running" in msg
-        assert expected in msg
-        if outcome == "denied":
-            assert "before the timeout" not in msg
-        assert f"release_xflock({str(lock_path)!r}, token={token!r})" in msg
-        assert exc_info.value.holder_state == "dead"
-        assert _operator_release(lock_path) is True
+    monkeypatch.setattr(_fs, "_WIN_RETRY_S", 0.02)
+    monkeypatch.setattr("os.rename", deny_reclaim)
+    with pytest.raises(LockTimeoutError) as exc_info:
+        acquire_xflock(lock_path, timeout=0.05, poll_interval=0.01)
+    msg = str(exc_info.value)
+    assert "the holder is not running" in msg
+    assert "was not reclaimed before the timeout" in msg
+    assert "must run as the same user, or share a group" in msg
+    assert f"release_xflock({str(lock_path)!r}, token={token!r})" in msg
+    assert exc_info.value.holder_state == "dead"
+    monkeypatch.undo()
+    assert acquire_xflock(lock_path, timeout=0.0).release() is True
+    assert _entries(tmp_path) == []
 
 
 def test_timeout_holder_state_for_a_contended_or_invalid_lock_path(
@@ -623,9 +623,8 @@ def test_two_waiters_dead_reclaim_aba_never_admits_two_holders(
         path: Path,
         inspection: _LockInspection,
         *,
-        own_uid: int | None = None,
         deadline: float | None = None,
-    ) -> str:
+    ) -> bool:
         nonlocal call_count
         with results_lock:
             call_count += 1
@@ -633,7 +632,7 @@ def test_two_waiters_dead_reclaim_aba_never_admits_two_holders(
         if num == 1:
             w2_paused.set()
             assert w1_acquired.wait(timeout=5.0)
-        return real_reclaim(path, inspection, own_uid=own_uid, deadline=deadline)
+        return real_reclaim(path, inspection, deadline=deadline)
 
     monkeypatch.setattr(ml, "_reclaim_dead_lock", gated_reclaim)
 
@@ -1703,7 +1702,7 @@ def test_release_and_reclaim_monotonicity_under_windows_retry_and_concurrency(
 
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr("os.rename", win_retry_race_reclaim)
-    assert ml._reclaim_dead_lock(lock_path, dead_snap, own_uid=None) == "failed"
+    assert ml._reclaim_dead_lock(lock_path, dead_snap) is False
     monkeypatch.setattr("os.rename", real_rename)
     monkeypatch.undo()
     assert len(h2_q) == 1
@@ -2282,7 +2281,6 @@ if holder == 0:
 os.waitpid(holder, 0)
 with xflock.xflock(lock_path, timeout=5):  # Reclaims the dead holder's lock.
     pass
-_fs._linux_overflow_uid()
 print(sorted(set(sys.modules) - loaded))
 """
 
@@ -4498,40 +4496,6 @@ def test_persistent_release_denial_raises_after_bounded_retry(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission semantics")
-def test_reclaim_denial_names_cross_user_only_for_another_users_lock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A denied reclaim of this user's dead lock is transient; of another user's, it is not."""
-    lock_path = tmp_path / "reclaim_denied.lock"
-    _write_owner_record(lock_path, _dead_owner_record(_tok("q-denied")))
-    insp = ml._inspect_lock_path(lock_path)
-    real_rename = os.rename
-    denials = 0
-
-    def deny_reclaim(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
-        nonlocal denials
-        if Path(dst).name.startswith("retire-"):
-            denials += 1
-            raise PermissionError(errno.EACCES, "Permission denied", str(src))
-        real_rename(src, dst, *args, **kwargs)
-
-    monkeypatch.setattr(_fs, "_WIN_RETRY_S", 0.02)
-    monkeypatch.setattr("os.rename", deny_reclaim)
-    assert ml._reclaim_dead_lock(lock_path, insp, own_uid=insp.uid) == "failed"
-    assert ml._reclaim_dead_lock(lock_path, insp, own_uid=insp.uid + 1) == "denied"
-    with caplog.at_level(logging.WARNING, logger=ml.log.name):
-        with pytest.raises(LockTimeoutError):
-            acquire_xflock(lock_path, timeout=0.05, poll_interval=0.01)
-    assert denials >= 3
-    assert "Cannot reclaim" not in caplog.text
-    monkeypatch.undo()
-    lease = acquire_xflock(lock_path, timeout=0.0)
-    assert lease.release() is True
-    # Unified protocol deletes the receipt immediately — zero leftover `.locktmp/`!
-    assert _entries(tmp_path) == []
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission semantics")
 def test_contender_fails_fast_on_another_users_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5022,51 +4986,6 @@ def test_initial_pid_namespace_still_reclaims_an_earlier_boot_owner(tmp_path: Pa
     assert out["dead-bind-boot"]["operator_release"] is True, out
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission semantics")
-def test_waiter_fails_fast_when_it_would_shut_out_another_users_holder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Waiting on another user's lock is refused unless that user can write into `.locktmp/`."""
-    lock_path = tmp_path / "shut_out.lock"
-    holder = acquire_xflock(lock_path)
-    real_inspect = ml._inspect_lock_path
-
-    def other_users_lock(path: Path, **kwargs: Any) -> _LockInspection:
-        insp = real_inspect(path, **kwargs)
-        if path == lock_path and insp.kind == "valid":
-            return dataclasses.replace(insp, uid=insp.uid + 1)
-        return insp
-
-    monkeypatch.setattr(ml, "_inspect_lock_path", other_users_lock)
-    # NFSv4 exposes a synthetic `system.nfs4_acl` xattr on every directory, which intentionally
-    # disables the POSIX mode-only shutout heuristic; isolate pure POSIX mode bits here.
-    if hasattr(os, "listxattr"):
-
-        def _no_xattrs(*_a: Any, **_kw: Any) -> list[str]:
-            return []
-
-        monkeypatch.setattr(os, "listxattr", _no_xattrs)
-    os.chmod(_locktmp(lock_path), 0o755)
-    old_umask = os.umask(0o022)
-    try:
-        # A private (0755) .locktmp/ would stop the holder from publishing its guard.
-        start = time.monotonic()
-        with pytest.raises(PermissionError, match="who could not release it"):
-            acquire_xflock(lock_path, timeout=30.0)
-        assert time.monotonic() - start < 5.0
-        assert _in_sidecar(lock_path) == []
-        # Shared-group setup: .locktmp/ is group-writable with the lock's group, so wait.
-        os.umask(0o002)
-        os.chmod(_locktmp(lock_path), 0o775)
-        with pytest.raises(LockTimeoutError):
-            acquire_xflock(lock_path, timeout=0.1, poll_interval=0.01)
-    finally:
-        os.umask(old_umask)
-    monkeypatch.undo()
-    assert holder.release() is True
-    assert _entries(tmp_path) == []
-
-
 def test_same_named_machine_never_takes_a_live_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5459,31 +5378,6 @@ def test_early_release_inside_the_with_block_ends_it_cleanly(
         raise ValueError("body")
     assert not caplog.records
     assert _entries(tmp_path) == []
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission semantics")
-def test_root_holder_is_never_shut_out_of_a_waiters_locktmp(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Root can write into any `.locktmp/`, so a waiter on root's lock may wait."""
-    if hasattr(os, "listxattr"):
-
-        def _no_xattrs(*_a: Any, **_kw: Any) -> list[str]:
-            return []
-
-        monkeypatch.setattr(os, "listxattr", _no_xattrs)
-    lock_path = tmp_path / "root.lock"
-    locktmp = _locktmp(lock_path)
-    locktmp.mkdir()
-    os.chmod(locktmp, 0o755)
-    geteuid = getattr(os, "geteuid", None)
-    if geteuid is not None and geteuid() == 0:
-        os.chown(locktmp, 12345, 12345)  # a waiter that is not root
-    own_uid = os.lstat(locktmp).st_uid
-    other_user = _protocol._LockInspection(kind="valid", uid=own_uid + 1)
-    assert ml._locktmp_shuts_out_holder(lock_path, other_user) is True
-    root = _protocol._LockInspection(kind="valid", uid=0)
-    assert ml._locktmp_shuts_out_holder(lock_path, root) is False
 
 
 def test_public_function_signatures_and_trimmed_exports() -> None:
@@ -6544,52 +6438,12 @@ def test_guard_8_release_ordering_no_open_dir_fds_and_nfs_silly_rename_safety(
     assert _entries(tmp_path) == []
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sticky bit semantics")
-def test_guard_9_sticky_parent_cross_user_reclaim_guard(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    Guard #9: when `lock_path.parent` has the sticky bit (`S_ISVTX`, e.g. `/tmp`) and the
-    dead lock belongs to another UID (and caller is non-root), `_reclaim_dead_lock` returns
-    `"denied"` immediately without touching `owner-<token>.json`.
-    """
-    sticky_dir = tmp_path / "sticky"
-    sticky_dir.mkdir()
-    sticky_dir.chmod(0o1777)
-    if not (os.stat(sticky_dir).st_mode & stat.S_ISVTX):
-        pytest.skip("filesystem does not honor S_ISVTX")
-
-    lock_path = sticky_dir / "other.lock"
-    tok = _protocol._new_lock_token()
-    _write_owner_record(lock_path, _dead_owner_record(tok))
-    insp = ml._inspect_lock_path(lock_path)
-    rename_called = [False]
-    real_rename = os.rename
-
-    def forbid_rename(*args: Any, **kwargs: Any) -> None:
-        rename_called[0] = True
-        real_rename(*args, **kwargs)
-
-    monkeypatch.setattr("os.rename", forbid_rename)
-    assert ml._reclaim_dead_lock(lock_path, insp, own_uid=insp.uid + 1) == "denied"
-    assert rename_called == [False]
-    assert _owner_file(lock_path, tok).is_file()
-
-    # Same UID (or root UID 0) is NOT blocked by the sticky guard.
-    monkeypatch.setattr("os.rename", real_rename)
-    assert ml._reclaim_dead_lock(lock_path, insp, own_uid=0) == "reclaimed"
-    assert not lock_path.exists()
-    shutil.rmtree(sticky_dir)
-    assert _entries(tmp_path) == []
-
-
-def test_audit_a_timeout_zero_no_disk_probe_acl_xattrs_and_macos_gethostuuid(
+def test_audit_a_timeout_zero_no_disk_probe_and_macos_gethostuuid(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     Audit A fixes:
     - `timeout=0.0` against a contended lock performs zero `_probe_fs_now` disk probes.
-    - `_locktmp_shuts_out_holder()` checks POSIX/NFSv4 ACL xattrs via `os.listxattr`.
     - macOS `libc.gethostuuid` has explicit `argtypes` and `restype`.
     """
     # 1. Zero disk probes on timeout=0.0
@@ -6608,45 +6462,7 @@ def test_audit_a_timeout_zero_no_disk_probe_acl_xattrs_and_macos_gethostuuid(
     assert probe_calls == [0]
     assert holder.release() is True
 
-    # 2. POSIX/NFSv4 ACL xattr detection in _locktmp_shuts_out_holder
-    if sys.platform != "win32":
-        acl_lock = tmp_path / "acl.lock"
-        acl_lt = _locktmp(acl_lock)
-        acl_lt.mkdir()
-        os.chmod(acl_lt, 0o755)
-        own_uid = os.lstat(acl_lt).st_uid
-        other_user = _protocol._LockInspection(kind="valid", uid=own_uid + 1)
-
-        def empty_listxattr(*_args: Any, **_kwargs: Any) -> list[str]:
-            return []
-
-        monkeypatch.setattr(os, "listxattr", empty_listxattr, raising=False)
-        assert ml._locktmp_shuts_out_holder(acl_lock, other_user) is True
-
-        for acl_xattr in (
-            "system.posix_acl_access",
-            "system.posix_acl_default",
-            "system.nfs4_acl",
-        ):
-            seen_kwargs: list[dict[str, Any]] = []
-
-            def fake_listxattr(
-                _p: Any,
-                *,
-                _attr: str = acl_xattr,
-                _seen: list[dict[str, Any]] = seen_kwargs,
-                **kw: Any,
-            ) -> list[str]:
-                _seen.append(kw)
-                return [_attr]
-
-            monkeypatch.setattr(os, "listxattr", fake_listxattr, raising=False)
-            assert ml._locktmp_shuts_out_holder(acl_lock, other_user) is False
-            assert seen_kwargs == [{"follow_symlinks": False}]
-        monkeypatch.undo()
-        acl_lt.rmdir()
-
-    # 3. macOS libc.gethostuuid explicit argtypes/restype
+    # 2. macOS libc.gethostuuid explicit argtypes/restype
     if sys.platform == "darwin":
         libc = _fs._macos_libc()
         assert libc is not None
@@ -7740,38 +7556,6 @@ def test_serialize_in_process_release_resets_after_native_c_fork(
         assert ml._RELEASE_LOCKS == {}
     finally:
         ml._RELEASE_LOCKS.pop(stale_key, None)
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sticky-parent semantics")
-def test_sticky_parent_reclaim_fails_closed_when_own_uid_equals_linux_overflowuid(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    strif-165v: On Linux under a sticky parent (`S_ISVTX`), `_reclaim_dead_lock()` fails closed
-    when `own_uid == /proc/sys/kernel/overflowuid` even if `insp.uid == own_uid`.
-    """
-    lock_path = tmp_path / "sticky_overflow.lock"
-    dead_token = _tok("sticky-overflow")
-    _write_owner_record(lock_path, _dead_owner_record(dead_token))
-    insp = ml._inspect_lock_path(lock_path)
-    assert insp.kind == "valid"
-
-    def _always_sticky(_path: Path) -> bool:
-        return True
-
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(_fs, "_parent_is_sticky", _always_sticky)
-    monkeypatch.setattr(_fs, "_linux_overflow_uid", lambda: 65534)
-
-    overflow_insp = dataclasses.replace(insp, uid=65534)
-    assert ml._reclaim_dead_lock(lock_path, overflow_insp, own_uid=65534) == "denied"
-    assert lock_path.is_dir()
-
-    # Non-overflow same UID under sticky parent is still reclaimed normally.
-    mapped_insp = dataclasses.replace(insp, uid=1000)
-    assert ml._reclaim_dead_lock(lock_path, mapped_insp, own_uid=1000) == "reclaimed"
-    assert not lock_path.exists()
-    assert _entries(tmp_path) == []
 
 
 #
@@ -10296,7 +10080,7 @@ def test_acquire_reports_why_the_parent_cannot_be_examined(tmp_path: Path) -> No
 _EINTR_OS_CALLS = frozenset(
     """
     rename replace mkdir makedirs rmdir unlink remove lstat stat fstat listdir scandir utime
-    readlink access listxattr open read write fsync
+    readlink open read write fsync
     """.split()
 )
 _EINTR_PATH_METHODS = frozenset(
@@ -10374,7 +10158,6 @@ def test_layer1_calls_use_eintr_helpers() -> None:
         "_fs.py": [
             "_read_proc_mountinfo: _LINUX_MOUNTINFO_PATH.read_bytes",
             '_linux_mount_id: Path(f"/proc/self/fdinfo/{fd}").read_text',
-            '_linux_overflow_uid: Path("/proc/sys/kernel/overflowuid").read_text',
         ],
         "_liveness.py": [
             "_linux_boot_id_is_authentic: _fs._LINUX_MOUNTINFO_PATH.read_text",

@@ -43,7 +43,6 @@ pub(crate) struct StatInfo {
     pub mtime_s: f64,
     pub ctime_s: f64,
     pub uid: Option<u32>,
-    pub gid: Option<u32>,
     pub mode: u32,
 }
 
@@ -148,12 +147,9 @@ pub(crate) trait FsOps: Send + Sync {
     fn fsync_dir_if_supported(&self, path: &Path) -> io::Result<bool>;
     fn read_regular_file(&self, path: &Path, max_bytes: usize) -> io::Result<ReadRegularResult>;
     fn utime_now(&self, path: &Path, follow_symlinks: bool) -> io::Result<()>;
-    fn list_xattr_names(&self, path: &Path) -> Vec<String>;
     fn is_verified_local_filesystem(&self, path: &Path) -> bool;
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool;
     fn is_linux_fuse_mount(&self, dir: &Path) -> bool;
-    fn parent_is_sticky(&self, lock_path: &Path) -> bool;
-    fn linux_overflow_uid(&self) -> Option<u32>;
     fn realpath(&self, path: &Path) -> PathBuf;
     fn fill_random_bytes(&self, buf: &mut [u8]) -> io::Result<()>;
 }
@@ -261,10 +257,6 @@ impl FsOps for EintrRetry<'_> {
         retry_eintr(|| self.0.utime_now(path, follow_symlinks))
     }
 
-    fn list_xattr_names(&self, path: &Path) -> Vec<String> {
-        self.0.list_xattr_names(path)
-    }
-
     fn is_verified_local_filesystem(&self, path: &Path) -> bool {
         self.0.is_verified_local_filesystem(path)
     }
@@ -275,14 +267,6 @@ impl FsOps for EintrRetry<'_> {
 
     fn is_linux_fuse_mount(&self, dir: &Path) -> bool {
         self.0.is_linux_fuse_mount(dir)
-    }
-
-    fn parent_is_sticky(&self, lock_path: &Path) -> bool {
-        self.0.parent_is_sticky(lock_path)
-    }
-
-    fn linux_overflow_uid(&self) -> Option<u32> {
-        self.0.linux_overflow_uid()
     }
 
     fn realpath(&self, path: &Path) -> PathBuf {
@@ -936,7 +920,6 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         mtime_s,
         ctime_s,
         uid: Some(meta.uid()),
-        gid: Some(meta.gid()),
         mode: meta.mode(),
     }
 }
@@ -969,7 +952,6 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         mtime_s,
         ctime_s,
         uid: None,
-        gid: None,
         mode: 0,
     }
 }
@@ -1685,104 +1667,6 @@ impl FsOps for RealFs {
         }
     }
 
-    fn list_xattr_names(&self, path: &Path) -> Vec<String> {
-        #[cfg(target_os = "linux")]
-        {
-            let Ok(c_path) = path_to_cstring(path) else {
-                return Vec::new();
-            };
-            #[expect(
-                unsafe_code,
-                reason = "Querying POSIX/NFSv4 ACL xattrs without following symlinks"
-            )]
-            // SAFETY: `c_path` is a valid NUL-terminated C string; NULL buffer queries required size.
-            let needed =
-                raw_call(|| unsafe { libc::llistxattr(c_path.as_ptr(), std::ptr::null_mut(), 0) })
-                    .unwrap_or(0);
-            if needed <= 0 {
-                return Vec::new();
-            }
-            #[expect(
-                clippy::cast_sign_loss,
-                reason = "needed > 0 verified immediately above"
-            )]
-            let mut buf = vec![0u8; needed as usize];
-            #[expect(unsafe_code, reason = "Reading xattr name list via libc::llistxattr")]
-            // SAFETY: `c_path` is valid and `buf` has length `buf.len()`.
-            let actual = raw_call(|| unsafe {
-                libc::llistxattr(c_path.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
-            })
-            .unwrap_or(0);
-            if actual <= 0 {
-                return Vec::new();
-            }
-            #[expect(
-                clippy::cast_sign_loss,
-                reason = "actual > 0 verified immediately above"
-            )]
-            let slice = &buf[..(actual as usize).min(buf.len())];
-            slice
-                .split(|&b| b == 0)
-                .filter(|part| !part.is_empty())
-                .map(|part| String::from_utf8_lossy(part).into_owned())
-                .collect()
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let Ok(c_path) = path_to_cstring(path) else {
-                return Vec::new();
-            };
-            #[expect(unsafe_code, reason = "Querying macOS xattrs with XATTR_NOFOLLOW")]
-            // SAFETY: `c_path` is a valid NUL-terminated C string; NULL buffer queries size.
-            let needed = raw_call(|| unsafe {
-                libc::listxattr(
-                    c_path.as_ptr(),
-                    std::ptr::null_mut(),
-                    0,
-                    libc::XATTR_NOFOLLOW,
-                )
-            })
-            .unwrap_or(0);
-            if needed <= 0 {
-                return Vec::new();
-            }
-            #[expect(
-                clippy::cast_sign_loss,
-                reason = "needed > 0 verified immediately above"
-            )]
-            let mut buf = vec![0u8; needed as usize];
-            #[expect(unsafe_code, reason = "Reading macOS xattr names with XATTR_NOFOLLOW")]
-            // SAFETY: `c_path` is valid and `buf` has length `buf.len()`.
-            let actual = raw_call(|| unsafe {
-                libc::listxattr(
-                    c_path.as_ptr(),
-                    buf.as_mut_ptr().cast(),
-                    buf.len(),
-                    libc::XATTR_NOFOLLOW,
-                )
-            })
-            .unwrap_or(0);
-            if actual <= 0 {
-                return Vec::new();
-            }
-            #[expect(
-                clippy::cast_sign_loss,
-                reason = "actual > 0 verified immediately above"
-            )]
-            let slice = &buf[..(actual as usize).min(buf.len())];
-            slice
-                .split(|&b| b == 0)
-                .filter(|part| !part.is_empty())
-                .map(|part| String::from_utf8_lossy(part).into_owned())
-                .collect()
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let _ = path;
-            Vec::new()
-        }
-    }
-
     fn is_verified_local_filesystem(&self, path: &Path) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -1849,42 +1733,6 @@ impl FsOps for RealFs {
         {
             let _ = (dir, LINUX_FUSE_FS_MAGIC);
             false
-        }
-    }
-
-    fn parent_is_sticky(&self, lock_path: &Path) -> bool {
-        #[cfg(unix)]
-        {
-            let Some(parent) = lock_path.parent() else {
-                return false;
-            };
-            #[allow(
-                clippy::cast_lossless,
-                clippy::unnecessary_cast,
-                reason = "libc::S_ISVTX is u16 on macOS and u32 on Linux"
-            )]
-            let sticky_bit = libc::S_ISVTX as u32;
-            retry_eintr(|| self.stat(parent)).is_ok_and(|st| (st.mode & sticky_bit) != 0)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = lock_path;
-            false
-        }
-    }
-
-    fn linux_overflow_uid(&self) -> Option<u32> {
-        #[cfg(target_os = "linux")]
-        {
-            std::fs::read_to_string("/proc/sys/kernel/overflowuid")
-                .ok()?
-                .trim()
-                .parse::<u32>()
-                .ok()
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            None
         }
     }
 
@@ -2149,22 +1997,6 @@ mod tests {
         }
         let flush_dir = || assert!(RealFs.fsync_dir_if_supported(dir.path()).unwrap());
         assert_eq!(flushes(&flush_dir), 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_parent_sticky_bit_is_read_from_disk() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        for (mode, sticky) in [(0o1777, true), (0o755, false)] {
-            std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(mode)).unwrap();
-            assert_eq!(
-                RealFs.parent_is_sticky(&dir.path().join("x.lock")),
-                sticky,
-                "{mode:o}"
-            );
-        }
     }
 
     #[cfg(target_os = "linux")]

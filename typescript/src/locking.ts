@@ -35,9 +35,7 @@ import {
   isPermissionError,
   isSymlinkOrReparsePoint,
   isWindowsSharingError,
-  linuxOverflowUid,
   makeErrnoError,
-  parentIsSticky,
   readRegularFile,
   renameNoReplace,
   revalidateParentDir,
@@ -1253,7 +1251,6 @@ export function* inspectLockPathGen(
       mtime: dirSt.mtimeMs / 1000.0,
       detail,
       uid: dirSt.uid,
-      gid: dirSt.gid,
     });
 
   const makeIoErr = (detail: string): LockInspection =>
@@ -1263,7 +1260,6 @@ export function* inspectLockPathGen(
       mtime: dirSt.mtimeMs / 1000.0,
       detail,
       uid: dirSt.uid,
-      gid: dirSt.gid,
     });
 
   let lastDetail = "";
@@ -1323,7 +1319,6 @@ export function* inspectLockPathGen(
         ino: dirSt.ino,
         mtime: dirSt.mtimeMs / 1000.0,
         uid: dirSt.uid,
-        gid: dirSt.gid,
       });
     }
 
@@ -1366,7 +1361,6 @@ export function* inspectLockPathGen(
         ownerFile: entry,
         detail: "record not read yet",
         uid: dirSt.uid,
-        gid: dirSt.gid,
       });
     }
 
@@ -1478,7 +1472,6 @@ export function* inspectLockPathGen(
       info,
       ownerFile: entry,
       uid: dirSt.uid,
-      gid: dirSt.gid,
     });
   }
 
@@ -1489,30 +1482,6 @@ export function* inspectLockPathGen(
 
 function isOtherUsersLock(insp: LockInspection, ownUid: number | null): boolean {
   return ownUid !== null && insp.uid >= 0 && insp.uid !== ownUid;
-}
-
-function locktmpShutsOutHolder(ops: RuntimeOps, lockPath: string, insp: LockInspection): boolean {
-  if (insp.uid === 0) {
-    return false;
-  }
-  const locktmp = locktmpDir(lockPath);
-  let st: StatInfo;
-  try {
-    st = ops.fs.lstat(locktmp);
-  } catch {
-    return false;
-  }
-  if (st.uid === insp.uid) {
-    return false;
-  }
-  const groupWx = 0o030;
-  if ((st.mode & groupWx) === groupWx && insp.gid >= 0 && st.gid === insp.gid) {
-    return false;
-  }
-  // HACK(conformance/fs-policy-matrix.md #12): Pure Node lacks `llistxattr`, so this pure-Node
-  // package does not see an ACL that lets the holder in.
-  const otherWx = 0o003;
-  return (st.mode & otherWx) !== otherWx;
 }
 
 type TimeoutVerdict =
@@ -1573,7 +1542,6 @@ function formatTimeoutMessage(params: {
   readonly nowS: number;
   readonly verdict: TimeoutVerdict;
   readonly reclaimDead: boolean;
-  readonly reclaimDenied: boolean;
   readonly lastDenied: unknown;
   readonly stageError: unknown;
 }): string {
@@ -1621,14 +1589,10 @@ function formatTimeoutMessage(params: {
       action =
         `the holder is not running, but its lock was not reclaimed (reclaimDead=false): ` +
         `once you have confirmed that, release the lock with ${releaseCall}`;
-    } else if (verdict === "dead" && params.reclaimDenied) {
-      action =
-        `the holder is not running, but this process may not reclaim its lock ` +
-        `(permission denied; ${CROSS_USER_HINT}): once you have confirmed that, ` +
-        `release the lock as a user who may replace it, with ${releaseCall}`;
     } else if (verdict === "dead") {
       action =
-        `the holder is not running, but its lock was not reclaimed before the timeout: ` +
+        `the holder is not running, but its lock was not reclaimed before the timeout ` +
+        `(${CROSS_USER_HINT}): ` +
         `retry, or once you have confirmed that, release the lock with ${releaseCall}`;
     } else if (verdict === "unverified") {
       const whose = owner !== null && owner.pid === ops.fs.getPid() ? " (this process)" : "";
@@ -2092,44 +2056,27 @@ function* releaseCheckedGen(
   }
 }
 
+/** Retires the record of a verified dead holder, and returns whether the lock is gone. */
 function* reclaimDeadLockGen(
   ops: RuntimeOps,
   lockPath: string,
   inspection: LockInspection,
-  ownUid: number | null,
-  deadlineMonoMs: number | null,
-): StepGen<"reclaimed" | "failed" | "denied"> {
+  deadlineMonoMs: number,
+): StepGen<boolean> {
   const tok = inspectionToken(inspection);
   if (tok === null) {
-    return "failed";
+    return false;
   }
-  if (
-    ops.fs.platform !== "win32" &&
-    ownUid !== 0 &&
-    parentIsSticky(ops, lockPath) &&
-    (isOtherUsersLock(inspection, ownUid) || (ownUid !== null && ownUid === linuxOverflowUid(ops)))
-  ) {
-    return "denied";
-  }
-  let retired: boolean;
   try {
-    retired = yield* retireLockGen(ops, lockPath, tok, deadlineMonoMs);
+    if (yield* retireLockGen(ops, lockPath, tok, deadlineMonoMs)) {
+      return true;
+    }
   } catch (err) {
     rethrowIfNonFsError(err);
-    if (
-      ops.fs.platform !== "win32" &&
-      isTransientDenial(err) &&
-      isOtherUsersLock(inspection, ownUid)
-    ) {
-      return "denied";
-    }
-    return "failed";
-  }
-  if (retired) {
-    return "reclaimed";
+    return false;
   }
   const cur = yield* inspectLockPathGen(ops, lockPath);
-  return cur.kind === "absent" || cur.kind === "empty" ? "reclaimed" : "failed";
+  return cur.kind === "absent" || cur.kind === "empty";
 }
 
 // ---- Acquisition Helpers ----
@@ -2193,7 +2140,6 @@ interface AcquireState {
   retriedAfterEmpty: boolean;
   renameEnoentRetries: number;
   restageRetries: number;
-  reclaimDeniedToken: string | null;
   onLinuxSmb: boolean | null;
   smbHolder: string | null;
   smbHolderSeenMonoMs: number;
@@ -2281,7 +2227,6 @@ function* buildTimeoutErrorGen(
     nowS: ops.clock.nowMs() / 1000.0,
     verdict,
     reclaimDead: state.reclaimDead,
-    reclaimDenied: tok !== null && tok === state.reclaimDeniedToken,
     lastDenied: state.lastDenied,
     stageError: state.stageError,
   });
@@ -2622,7 +2567,6 @@ function* handleContentionGen(
   state: AcquireState,
   initialInsp: LockInspection | null,
 ): StepGen<{ readonly action: ContentionAction; readonly insp: LockInspection }> {
-  const stageStat = state.stageStat!;
   state.deniedWhileAbsent = false;
   state.renameEnoentRetries = 0;
   state.restageRetries = 0;
@@ -2678,20 +2622,6 @@ function* handleContentionGen(
 
   state.retriedAfterEmpty = false;
 
-  if (
-    ops.fs.platform !== "win32" &&
-    insp.kind === "valid" &&
-    isOtherUsersLock(insp, stageStat.uid) &&
-    locktmpShutsOutHolder(ops, state.path, insp)
-  ) {
-    throw makeErrnoError(
-      "EACCES",
-      `cannot wait for lock ${state.path}: it belongs to uid ${insp.uid}, who could not ` +
-        `release it while this process waits (${CROSS_USER_HINT})`,
-      locktmpDir(state.path),
-    );
-  }
-
   if (insp.kind === "unread") {
     return { action: "sleep", insp };
   }
@@ -2711,25 +2641,15 @@ function* handleContentionGen(
     state.reclaimDead &&
     owner !== null &&
     isHolderProbeDue(ops, state, holderToken) &&
-    probeOwnerLiveness(ops, owner, { lockPath: state.path, token: holderToken }) === false
+    probeOwnerLiveness(ops, owner, { lockPath: state.path, token: holderToken }) === false &&
+    (yield* reclaimDeadLockGen(ops, state.path, insp, state.deadlineMonoMs))
   ) {
-    const outcome = yield* reclaimDeadLockGen(
-      ops,
-      state.path,
-      insp,
-      stageStat.uid,
-      state.deadlineMonoMs,
-    );
-    if (outcome === "denied") {
-      state.reclaimDeniedToken = holderToken;
-    } else if (outcome === "reclaimed") {
-      if (ops.clock.monotonicMs() < state.deadlineMonoMs) {
-        return { action: "retry_now", insp };
-      }
-      if (state.postDeadlineReclaimRetries < 1) {
-        state.postDeadlineReclaimRetries += 1;
-        return { action: "retry_now", insp };
-      }
+    if (ops.clock.monotonicMs() < state.deadlineMonoMs) {
+      return { action: "retry_now", insp };
+    }
+    if (state.postDeadlineReclaimRetries < 1) {
+      state.postDeadlineReclaimRetries += 1;
+      return { action: "retry_now", insp };
     }
   }
 
@@ -2796,7 +2716,6 @@ function* acquireXflockGen(
     retriedAfterEmpty: false,
     renameEnoentRetries: 0,
     restageRetries: 0,
-    reclaimDeniedToken: null,
     onLinuxSmb: null,
     smbHolder: null,
     smbHolderSeenMonoMs: 0,

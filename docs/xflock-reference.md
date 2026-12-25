@@ -512,6 +512,7 @@ runs).
   `/dev/shm`, where only an entry’s owner can remove or rename it) cannot host
   cross-user locks because non-owners cannot rename onto or `rmdir` another user’s
   directory. Outside this precondition the protocol fails closed.
+  The error then names this rule, but not which permission is missing.
 - **Full disk:** An acquire fails with the error of the file system (`ENOSPC` or
   `EDQUOT`), and a release still works.
 - **Foreign entries inside `<lock>/`:** If an external actor—such as Finder
