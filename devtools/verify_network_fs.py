@@ -291,6 +291,11 @@ class OverlapResult:
     error: str | None = None
 
 
+# A killed process can leave a file open on the SMB server. The next operation that needs that file
+# then waits until Samba gives up on the handle (docs/xflock-reference.md), 39 s in one CI run.
+_SMB_LEAKED_HANDLE_STALL_S = 45.0
+
+
 @dataclass(frozen=True)
 class SigkillResult:
     mounts: list[str]
@@ -300,6 +305,7 @@ class SigkillResult:
     kills: int
     overlaps: int
     recovery_ms: float
+    stop_ms: float = 0.0
     error: str | None = None
 
 
@@ -709,6 +715,7 @@ def _driver_sigkill_worker(
     log_path_str: str,
     stop_file_str: str,
     acquire_timeout: float,
+    release_timeout: float,
     fsync: bool,
 ) -> None:
     if os.name == "posix":
@@ -740,7 +747,7 @@ def _driver_sigkill_worker(
                 # so SIGKILL arriving right after release never creates a false overlap.
                 log_fh.write(f"L {pid} {enter:.9f} {leave:.9f}\n")
                 log_fh.flush()
-                rel = _release_driver_hold(proc)
+                rel = _release_driver_hold(proc, timeout=release_timeout)
                 if rel.get("released") is not True:
                     raise RuntimeError(f"driver release failed: {rel}")
             except Exception as exc:  # noqa: BLE001
@@ -751,6 +758,22 @@ def _driver_sigkill_worker(
                 if proc is not None:
                     _cleanup_driver_proc(proc)
             time.sleep(rng.uniform(0.0, 0.005))
+
+
+def _describe_blocked_worker(pid: int) -> str:
+    """List a worker and its driver with the kernel function that each one waits in (Linux)."""
+    lines: list[str] = []
+    for stat in sorted(Path("/proc").glob("[0-9]*/stat")):
+        with contextlib.suppress(OSError, IndexError, ValueError):
+            state, _ppid, pgrp = stat.read_text(encoding="utf-8").rpartition(")")[2].split()[:3]
+            if pid not in (int(stat.parent.name), int(pgrp)):
+                continue
+            argv = (
+                (stat.parent / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+            )
+            wchan = (stat.parent / "wchan").read_text(encoding="utf-8")
+            lines.append(f"  blocked {stat.parent.name} state={state} wchan={wchan} {argv[-200:]}")
+    return "\n".join(lines)
 
 
 def _kill_process_tree(pid: int) -> None:
@@ -774,11 +797,20 @@ def run_sigkill_stress(
     kill_interval_min: float = 0.06,
     kill_interval_max: float = 0.18,
     acquire_timeout: float = 30.0,
+    stop_timeout: float = 10.0,
+    stall_seconds: float = 0.0,
     fsync: bool = True,
     impl: str = "python",
     driver_cmds: Sequence[str] | None = None,
 ) -> SigkillResult:
-    """Run concurrent workers across mounts while randomly SIGKILLing holders."""
+    """
+    Run concurrent workers across mounts while randomly SIGKILLing holders.
+
+    After the end, each worker must finish its last hold within `stop_timeout`. One file operation
+    may block for `stall_seconds`, which extends every time limit.
+    """
+    acquire_timeout += stall_seconds
+    stop_timeout += stall_seconds
     if os.name == "nt":
         raise RuntimeError("SIGKILL stress harness requires POSIX")
     if not mounts:
@@ -796,7 +828,6 @@ def run_sigkill_stress(
         active: list[tuple[int, BaseProcess]] = []
         kill_times: dict[int, float] = {}
         kills = 0
-        hung = 0
         seq = 0
 
         def spawn_worker(slot: int) -> BaseProcess:
@@ -819,6 +850,7 @@ def run_sigkill_stress(
                         str(log_path),
                         str(stop_file),
                         acquire_timeout,
+                        15.0 + stall_seconds,
                         fsync,
                     ),
                 )
@@ -856,16 +888,23 @@ def run_sigkill_stress(
                 active[victim_idx] = (slot, spawn_worker(slot))
         finally:
             stop_file.write_text("stop", encoding="utf-8")
+            stop_began = time.monotonic()
             for _, proc in active:
-                proc.join(timeout=10.0)
-                if proc.is_alive() and proc.pid is not None:
-                    hung += 1
-                    _kill_process_tree(proc.pid)
-                    proc.join(timeout=5.0)
+                proc.join(timeout=max(0.0, stop_began + stop_timeout - time.monotonic()))
+            stop_ms = (time.monotonic() - stop_began) * 1000.0
+            blocked = [proc.pid for _, proc in active if proc.is_alive() and proc.pid is not None]
+            for pid in blocked:
+                print(_describe_blocked_worker(pid), flush=True)
+            for pid in blocked:
+                _kill_process_tree(pid)
+            for _, proc in active:
+                proc.join(timeout=5.0)
 
         completed, overlaps, first_error = _parse_sigkill_logs(log_dir, kill_times)
-        if hung and first_error is None:
-            first_error = f"{hung} worker(s) still blocked 10 s after the stop signal"
+        if blocked and first_error is None:
+            first_error = (
+                f"{len(blocked)} worker(s) still blocked {stop_timeout:g} s after the stop signal"
+            )
 
     # Confirm that the lock is free through every mount (no wedge) after all kills stop.
     recovery_error: str | None = None
@@ -877,7 +916,12 @@ def run_sigkill_stress(
             if resolved_drivers is None:
                 with (
                     _trace_os_calls(trace),
-                    xflock.xflock(mount / lock_name, timeout=10.0, poll_interval=0.01, fsync=fsync),
+                    xflock.xflock(
+                        mount / lock_name,
+                        timeout=10.0 + stall_seconds,
+                        poll_interval=0.01,
+                        fsync=fsync,
+                    ),
                 ):
                     pass
             else:
@@ -888,7 +932,7 @@ def run_sigkill_stress(
                         "--lock",
                         str(mount / lock_name),
                         "--timeout",
-                        "10.0",
+                        str(10.0 + stall_seconds),
                         "--poll-interval",
                         "0.01",
                         "--fsync",
@@ -896,6 +940,7 @@ def run_sigkill_stress(
                         "--release-after",
                         "true",
                     ],
+                    timeout=60.0 + 2 * stall_seconds,
                 )
                 if rc != 0 or not res.get("ok") or res.get("released") is not True:
                     raise RuntimeError(f"driver recovery failed: {res}")
@@ -923,6 +968,7 @@ def run_sigkill_stress(
         kills=kills,
         overlaps=overlaps,
         recovery_ms=round(recovery_ms, 2),
+        stop_ms=round(stop_ms, 2),
         error=first_error or recovery_error,
     )
 
@@ -1269,6 +1315,7 @@ def main(argv: list[str] | None = None) -> int:
                     duration_seconds=4 * args.sigkill_seconds,
                     kill_interval_min=0.3,
                     kill_interval_max=0.9,
+                    stall_seconds=_SMB_LEAKED_HANDLE_STALL_S,
                     impl=args.impl,
                     driver_cmds=args.driver_cmd,
                 )
@@ -1288,8 +1335,8 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"sigkill-stress: {'PASS' if sigkill_ok else 'FAIL'} "
                 f"holds={sigkill.completed_holds} kills={sigkill.kills} "
-                f"overlaps={sigkill.overlaps} recovery_ms={sigkill.recovery_ms}"
-                + (f" error={sigkill.error}" if sigkill.error else "")
+                f"overlaps={sigkill.overlaps} recovery_ms={sigkill.recovery_ms} "
+                f"stop_ms={sigkill.stop_ms}" + (f" error={sigkill.error}" if sigkill.error else "")
             )
 
         summary: dict[str, Any] = {
