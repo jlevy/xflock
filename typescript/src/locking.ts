@@ -1552,7 +1552,6 @@ export function* inspectLockPathGen(
 
     let raw: Uint8Array | null = null;
     let readError: unknown = null;
-    let badResult: LockInspection | null = null;
     const remembered = rState.smbRecords.get(smbRecordKey(lockPath, filenameToken));
     if (remembered !== undefined) {
       raw = remembered;
@@ -1574,21 +1573,8 @@ export function* inspectLockPathGen(
       }
       try {
         const res = readRegularFile(ops, recPath, MAX_OWNER_BYTES);
-        if (res.status === "invalid") {
-          if (!(yield* stillSameDirGen())) {
-            return makeLockInspection("absent");
-          }
-          badResult = makeBad(`invalid ${entry}`);
-          break;
-        }
-        if (res.status === "oversized") {
-          if (!(yield* stillSameDirGen())) {
-            return makeLockInspection("absent");
-          }
-          badResult = makeBad(`${entry} exceeds max size`);
-          break;
-        }
-        raw = res.data;
+        // What is no regular file, or too large, is as unreadable as an empty file.
+        raw = res.data ?? new Uint8Array();
         break;
       } catch (err) {
         rethrowIfNonFsError(err);
@@ -1606,9 +1592,6 @@ export function* inspectLockPathGen(
       }
     }
 
-    if (badResult !== null) {
-      return badResult;
-    }
     if (readError !== null && isNotFoundError(readError)) {
       if (!(yield* stillSameDirGen())) {
         return makeLockInspection("absent");
@@ -1655,7 +1638,7 @@ export function* inspectLockPathGen(
         return makeIoErr(lastDetail);
       }
       if (errCode !== undefined && NOFOLLOW_OR_NONREG_CODES.has(errCode)) {
-        return makeBad(`invalid ${entry}`);
+        return makeBad(`unreadable ${entry}`);
       }
       if (raiseOnError) {
         throw toError(readError);
@@ -1665,12 +1648,6 @@ export function* inspectLockPathGen(
 
     if (raw === null) {
       return makeIoErr(`could not read ${entry}`);
-    }
-    if (raw.byteLength > MAX_OWNER_BYTES) {
-      if (!(yield* stillSameDirGen())) {
-        return makeLockInspection("absent");
-      }
-      return makeBad(`${entry} exceeds max size`);
     }
     const { info, detail: parseDetail } = parseOwnerRecordWithDetail(raw, {
       filename: entry,

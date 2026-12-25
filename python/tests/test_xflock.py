@@ -923,7 +923,7 @@ def test_windows_inspect_transient_oserror_race_and_owner_size_cap(
     monkeypatch.setattr("os.lstat", spoof_small_size)
     oversized_insp = ml._inspect_lock_path(oversized_lock)
     assert oversized_insp.kind == "unexpected"
-    assert "exceeds max size" in oversized_insp.detail
+    assert oversized_insp.detail == f"unreadable {owner_file.name}"
 
 
 def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> None:

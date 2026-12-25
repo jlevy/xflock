@@ -1432,28 +1432,17 @@ pub(crate) fn inspect_lock_path(
         }
 
         let mut read_error: Option<io::Error> = None;
-        let mut bad_result: Option<LockInspection> = None;
         for dp_attempt in 0..WIN_DELETE_PENDING_RETRIES {
             if raw.is_some() {
                 break;
             }
             match fs.read_regular_file(&rec_path, MAX_OWNER_BYTES) {
-                Ok(ReadRegularResult::Invalid) => {
-                    if !still_same_dir(&dir_st, fs, clock)? {
-                        return Ok(LockInspection::absent());
-                    }
-                    bad_result = Some(make_bad(&dir_st, format!("invalid {entry}")));
-                    break;
-                }
-                Ok(ReadRegularResult::Oversized) => {
-                    if !still_same_dir(&dir_st, fs, clock)? {
-                        return Ok(LockInspection::absent());
-                    }
-                    bad_result = Some(make_bad(&dir_st, format!("{entry} exceeds max size")));
-                    break;
-                }
-                Ok(ReadRegularResult::Ok(bytes)) => {
-                    raw = Some(bytes);
+                Ok(result) => {
+                    // What is no regular file, or too large, is as unreadable as an empty file.
+                    raw = Some(match result {
+                        ReadRegularResult::Ok(bytes) => bytes,
+                        ReadRegularResult::Invalid | ReadRegularResult::Oversized => Vec::new(),
+                    });
                     break;
                 }
                 Err(err) if is_permission_error(&err) => {
@@ -1475,9 +1464,6 @@ pub(crate) fn inspect_lock_path(
             }
         }
 
-        if let Some(bad) = bad_result {
-            return Ok(bad);
-        }
         if let Some(err) = read_error {
             if err.kind() == ErrorKind::NotFound {
                 if !still_same_dir(&dir_st, fs, clock)? {
@@ -1526,7 +1512,7 @@ pub(crate) fn inspect_lock_path(
                 return Ok(make_io_err(&dir_st, last_detail));
             }
             if is_nofollow_or_nonreg_errno(&err) {
-                return Ok(make_bad(&dir_st, format!("invalid {entry}")));
+                return Ok(make_bad(&dir_st, format!("unreadable {entry}")));
             }
             if raise_on_error {
                 return Err(err);
@@ -1534,14 +1520,7 @@ pub(crate) fn inspect_lock_path(
             return Ok(make_io_err(&dir_st, err.to_string()));
         }
 
-        let raw_bytes = raw.expect("raw bytes present when no read error or bad result");
-        if raw_bytes.len() > MAX_OWNER_BYTES {
-            if !still_same_dir(&dir_st, fs, clock)? {
-                return Ok(LockInspection::absent());
-            }
-            return Ok(make_bad(&dir_st, format!("{entry} exceeds max size")));
-        }
-
+        let raw_bytes = raw.expect("raw bytes present when no read error");
         let parsed =
             protocol::parse_owner_record_with_detail(&raw_bytes, &entry, Some(&filename_token));
         let Some(live_after) = lstat_live_dir(fs, clock)? else {

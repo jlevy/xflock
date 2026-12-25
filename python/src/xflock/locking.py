@@ -1164,7 +1164,6 @@ def _inspect_lock_path(
 
         raw: bytes | None = None
         read_error: OSError | None = None
-        bad_result: _protocol._LockInspection | None = None
         remembered = _smb_records.get((str(lock_path), filename_token))
         if remembered is not None:
             raw = remembered
@@ -1183,20 +1182,9 @@ def _inspect_lock_path(
             if raw is not None:
                 break
             try:
-                read_status, read_bytes = _fs._read_regular_file(
-                    rec_path, _protocol._MAX_OWNER_BYTES
-                )
-                if read_status == "invalid":
-                    if not _still_same_dir():
-                        return _protocol._LockInspection(kind="absent")
-                    bad_result = _bad(f"invalid {entry}")
-                    break
-                if read_status == "oversized":
-                    if not _still_same_dir():
-                        return _protocol._LockInspection(kind="absent")
-                    bad_result = _bad(f"{entry} exceeds max size")
-                    break
-                raw = read_bytes
+                _, read_bytes = _fs._read_regular_file(rec_path, _protocol._MAX_OWNER_BYTES)
+                # What is no regular file, or too large, is as unreadable as an empty file.
+                raw = read_bytes or b""
                 break
             except PermissionError as exc:
                 if sys.platform == "win32" and dp_attempt + 1 < _WIN_DELETE_PENDING_RETRIES:
@@ -1210,8 +1198,6 @@ def _inspect_lock_path(
                 read_error = exc
                 break
 
-        if bad_result is not None:
-            return bad_result
         if isinstance(read_error, FileNotFoundError):
             if not _still_same_dir():
                 return _protocol._LockInspection(kind="absent")
@@ -1242,16 +1228,12 @@ def _inspect_lock_path(
                     raise read_error
                 return _io_err(last_detail)
             if read_error.errno in _fs._NOFOLLOW_OR_NONREG_ERRNOS:
-                return _bad(f"invalid {entry}")
+                return _bad(f"unreadable {entry}")
             if raise_on_error:
                 raise read_error
             return _io_err(str(read_error))
 
         assert raw is not None
-        if len(raw) > _protocol._MAX_OWNER_BYTES:
-            if not _still_same_dir():
-                return _protocol._LockInspection(kind="absent")
-            return _bad(f"{entry} exceeds max size")
         info, parse_detail = _protocol._parse_owner_record_with_detail(
             raw, filename=entry, filename_token=filename_token
         )

@@ -112,8 +112,8 @@ does not know, or that does not fit the form of its member, is written as `null`
 A reader parses the file with the JSON parser of its language and then checks each
 member below [`XF-JSN-03`]. If the file is not a JSON object, or a member is missing or
 does not have its form, the record is **unreadable**: the lock is held, and no reader
-ever reclaims or prunes it. An empty, truncated, or oversized file is unreadable in the
-same way. Readers need not agree on a file that no writer writes; each of them judges a
+ever reclaims it. An empty, truncated, or oversized file is unreadable in the same way.
+Readers need not agree on a file that no writer writes; each of them judges a
 holder only by values that it has checked.
 
 | Member | Form | Meaning |
@@ -258,7 +258,8 @@ On a filesystem not verified as local, a waiter may set the timestamps of `<lock
   `EIO`) MUST NOT be classified as invalid on-disk content; it MUST fail closed as
   `unknown`.
 - **Anything else [`XF-INS-01`]** (non-owner entries with no valid owner file, multiple
-  owner files, symlink/FIFO owner file, or an unreadable record): invalid (fail closed; never auto-reclaimed).
+  owner files, symlink/FIFO owner file, or an unreadable record): invalid (fail closed;
+  never auto-reclaimed).
 
 ### 3.3 Release and Dead-Owner Reclaim
 
@@ -334,7 +335,8 @@ strictly by age, never by liveness inference:
 - **Strict scope [`XF-PRN-04`]:** Pruners MUST only remove entries matching
   `^stage-(<TOKEN>)$`, `^retire-(<TOKEN>)\.json$`, or `^clean-(<TOKEN>)$`, MUST NOT
   follow symlinks or reparse points, and MUST ignore all other names (including
-  `.nfs*`).
+  `.nfs*`). They MUST keep an entry whose record is unreadable, except one whose record
+  file is empty, which is what a crash leaves behind.
 
 ## 4. Conservative Process Liveness Contract
 

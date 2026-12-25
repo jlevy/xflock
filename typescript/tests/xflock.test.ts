@@ -2469,7 +2469,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       } catch (err) {
         expect(err).toBeInstanceOf(LockTimeoutError);
         expect((err as LockTimeoutError).holderState).toBe("invalid");
-        expect((err as LockTimeoutError).message).toContain("exceeds max size");
+        expect((err as LockTimeoutError).message).toContain("unreadable owner-");
       }
 
       // Unsettled token rollback when another valid holder owns <lock> leaves other holder untouched!
