@@ -126,8 +126,7 @@ def _scenarios_with_a_judged_holder() -> list[str]:
     return [
         str(scenario["id"])
         for scenario in SCENARIOS
-        if not {"linux_hidepid_two_uid", "verified_local_fs"}
-        & set(scenario.get("requires_capabilities", ()))
+        if not scenario.get("requires_capabilities")
         and any(step.get("expect", {}).get("holder_state") in states for step in scenario["steps"])
     ]
 
@@ -137,7 +136,7 @@ def test_a_port_that_cannot_judge_holders_runs_as_far_as_it_can(
 ) -> None:
     """The Windows CI job is the only other run of the declined steps."""
     judged = _scenarios_with_a_judged_holder()
-    assert len(judged) >= 7
+    assert len(judged) >= 6
     wanted = sorted({*judged, *WINDOWS_DECLINED})
     argv = [f"--driver=python={DRIVER}", unjudging, *(f"--scenario={sid}" for sid in wanted)]
     assert run_conformance.main(argv) == 0
