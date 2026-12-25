@@ -309,7 +309,6 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
     )
     assert "--self-test-broken-lock" in build_job
     assert "devtools/verify_release_plan.py" in build_job
-    assert "--require-rust" in build_job
     assert "--artifacts-dir release-dist" in build_job
     assert "--write-manifest release-dist/release-manifest.json" in build_job
     assert "--check-main-ancestry" in build_job

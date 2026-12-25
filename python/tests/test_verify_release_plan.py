@@ -53,13 +53,13 @@ def _write_minimal_repo(
             encoding="utf-8",
         )
 
-    if rust_version is not None:
-        rust_dir = root / "rust"
-        rust_dir.mkdir(parents=True, exist_ok=True)
-        (rust_dir / "Cargo.toml").write_text(
-            f'[package]\nname = "xflock"\nversion = "{rust_version}"\nedition = "2024"\n',
-            encoding="utf-8",
-        )
+    rust_dir = root / "rust"
+    rust_dir.mkdir(parents=True, exist_ok=True)
+    cargo_version = version if rust_version is None else rust_version
+    (rust_dir / "Cargo.toml").write_text(
+        f'[package]\nname = "xflock"\nversion = "{cargo_version}"\nedition = "2024"\n',
+        encoding="utf-8",
+    )
 
     if pyproject_toml is not None:
         py_dir = root / "python"
@@ -363,17 +363,14 @@ def test_typescript_package_and_index_drift_fail(tmp_path: Path):
         vrp.verify_release_plan(repo_missing_pkg)
 
 
-def test_rust_cargo_toml_optional_required_drift_and_workspace_inheritance(tmp_path: Path):
+def test_rust_cargo_toml_is_required_and_drift_and_workspace_inheritance(tmp_path: Path):
     repo_no_rust = _write_minimal_repo(tmp_path / "no_rust", version="0.1.0")
-    res_optional = vrp.verify_release_plan(repo_no_rust, require_rust=False)
-    assert "rust/Cargo.toml" not in res_optional.checked_targets
+    (repo_no_rust / "rust" / "Cargo.toml").unlink()
+    with pytest.raises(vrp.ReleasePlanError, match="Missing Rust manifest"):
+        vrp.verify_release_plan(repo_no_rust)
 
-    with pytest.raises(vrp.ReleasePlanError, match="Missing required Rust manifest"):
-        vrp.verify_release_plan(repo_no_rust, require_rust=True)
-
-    repo_rust_ok = _write_minimal_repo(tmp_path / "rust_ok", version="0.1.0", rust_version="0.1.0")
-    res_rust = vrp.verify_release_plan(repo_rust_ok, require_rust=True)
-    assert "rust/Cargo.toml" in res_rust.checked_targets
+    repo_rust_ok = _write_minimal_repo(tmp_path / "rust_ok", version="0.1.0")
+    assert "rust/Cargo.toml" in vrp.verify_release_plan(repo_rust_ok).checked_targets
 
     repo_rust_drift = _write_minimal_repo(
         tmp_path / "rust_drift", version="0.1.0", rust_version="0.2.0"
@@ -382,15 +379,12 @@ def test_rust_cargo_toml_optional_required_drift_and_workspace_inheritance(tmp_p
         vrp.verify_release_plan(repo_rust_drift)
 
     repo_rust_ws = _write_minimal_repo(tmp_path / "rust_ws", version="0.1.0")
-    rust_dir = repo_rust_ws / "rust"
-    rust_dir.mkdir()
-    (rust_dir / "Cargo.toml").write_text(
+    (repo_rust_ws / "rust" / "Cargo.toml").write_text(
         '[workspace.package]\nversion = "0.1.0"\n\n'
         '[package]\nname = "xflock"\nversion.workspace = true\n',
         encoding="utf-8",
     )
-    res_ws = vrp.verify_release_plan(repo_rust_ws, require_rust=True)
-    assert "rust/Cargo.toml" in res_ws.checked_targets
+    assert "rust/Cargo.toml" in vrp.verify_release_plan(repo_rust_ws).checked_targets
 
 
 def test_python_pyproject_static_and_dynamic_checks(tmp_path: Path):
@@ -521,9 +515,7 @@ def test_check_main_ancestry_against_real_git_repo(tmp_path: Path):
 
 
 def test_artifacts_validation_across_all_four_formats_and_prerelease(tmp_path: Path):
-    repo = _write_minimal_repo(
-        tmp_path / "repo_pre", version="0.1.0-rc.1", rust_version="0.1.0-rc.1"
-    )
+    repo = _write_minimal_repo(tmp_path / "repo_pre", version="0.1.0-rc.1")
     dist_dir = tmp_path / "dist_pre"
     _make_wheel(dist_dir / "python", filename_version="0.1.0rc1", metadata_version="0.1.0rc1")
     _make_sdist(dist_dir / "python", root_version="0.1.0rc1", metadata_version="0.1.0rc1")
@@ -533,8 +525,6 @@ def test_artifacts_validation_across_all_four_formats_and_prerelease(tmp_path: P
     res = vrp.verify_release_plan(
         repo,
         expect_tag="v0.1.0-rc.1",
-        require_rust=True,
-        require_channels=frozenset({"pypi", "npm", "crates.io"}),
         artifacts_dir=dist_dir,
     )
     assert {a.artifact_type for a in res.artifacts} == {
@@ -547,11 +537,25 @@ def test_artifacts_validation_across_all_four_formats_and_prerelease(tmp_path: P
 
 
 def test_artifact_mismatch_and_structural_error_modes(tmp_path: Path):
-    # Empty artifacts directory must fail.
+    # Every one of the four artifacts is required.
     empty_dir = tmp_path / "empty"
     empty_dir.mkdir()
-    with pytest.raises(vrp.ReleasePlanError, match="No release artifacts"):
+    with pytest.raises(vrp.ReleasePlanError, match="missing release artifact") as empty_err:
         vrp.inspect_artifacts(empty_dir, "0.1.0")
+    artifacts = {
+        "python_wheel": "xflock-0.1.0-py3-none-any.whl",
+        "python_sdist": "xflock-0.1.0.tar.gz",
+        "npm_tarball": "xflock-0.1.0.tgz",
+        "rust_crate": "xflock-0.1.0.crate",
+    }
+    for artifact_type, filename in artifacts.items():
+        assert artifact_type in str(empty_err.value)
+        partial = tmp_path / f"without_{artifact_type}"
+        _make_all_artifacts(partial)
+        assert len(vrp.inspect_artifacts(partial, "0.1.0")) == 4
+        (partial / filename).unlink()
+        with pytest.raises(vrp.ReleasePlanError, match=rf"missing release artifact.*{artifact_type}"):
+            vrp.inspect_artifacts(partial, "0.1.0")
 
     # Wheel METADATA Version mismatch.
     bad_whl = tmp_path / "bad_whl"
@@ -583,14 +587,6 @@ def test_artifact_mismatch_and_structural_error_modes(tmp_path: Path):
     with pytest.raises(vrp.ReleasePlanError, match=r"Cargo\.toml version drift"):
         vrp.inspect_artifacts(bad_crate, "0.1.0")
 
-    # Missing required Rust .crate or missing required channel.
-    no_rust_dist = tmp_path / "no_rust_dist"
-    _make_wheel(no_rust_dist)
-    with pytest.raises(vrp.ReleasePlanError, match="Missing required Rust"):
-        vrp.inspect_artifacts(no_rust_dist, "0.1.0", require_rust=True)
-    with pytest.raises(vrp.ReleasePlanError, match="missing required channel"):
-        vrp.inspect_artifacts(no_rust_dist, "0.1.0", require_channels=frozenset({"pypi", "npm"}))
-
     # Duplicate filenames across subdirectories.
     dup_dist = tmp_path / "dup_dist"
     _make_npm_tarball(dup_dist / "a")
@@ -600,7 +596,7 @@ def test_artifact_mismatch_and_structural_error_modes(tmp_path: Path):
 
 
 def test_artifact_manifest_determinism_separation_and_tamper_detection(tmp_path: Path):
-    repo = _write_minimal_repo(tmp_path / "repo", version="0.1.0", rust_version="0.1.0")
+    repo = _write_minimal_repo(tmp_path / "repo", version="0.1.0")
     dist_dir = tmp_path / "dist"
     _make_all_artifacts(dist_dir)
 
@@ -610,14 +606,12 @@ def test_artifact_manifest_determinism_separation_and_tamper_detection(tmp_path:
     res_a = vrp.verify_release_plan(
         repo,
         expect_tag="v0.1.0",
-        require_rust=True,
         artifacts_dir=dist_dir,
         write_manifest_path=manifest_a,
     )
     res_b = vrp.verify_release_plan(
         repo,
         expect_tag="v0.1.0",
-        require_rust=True,
         artifacts_dir=dist_dir,
         write_manifest_path=manifest_b,
     )
@@ -629,7 +623,6 @@ def test_artifact_manifest_determinism_separation_and_tamper_detection(tmp_path:
     res_verified = vrp.verify_release_plan(
         repo,
         expect_tag="v0.1.0",
-        require_rust=True,
         artifacts_dir=dist_dir,
         verify_manifest_path=manifest_a,
     )
@@ -640,7 +633,6 @@ def test_artifact_manifest_determinism_separation_and_tamper_detection(tmp_path:
                 "--manifest-only",
                 "--expect-tag",
                 "v0.1.0",
-                "--require-rust",
                 "--artifacts-dir",
                 str(dist_dir),
                 "--verify-manifest",
@@ -743,13 +735,7 @@ def test_artifact_filename_package_name_channel_completeness_and_commit_checks(
     with pytest.raises(vrp.ReleasePlanError, match="name mismatch"):
         vrp.inspect_artifacts(wrong_pkg_dir, "0.1.0")
 
-    # 3. `--require-channels pypi` requires BOTH wheel AND sdist (wheel-only fails).
-    wheel_only_dir = tmp_path / "wheel_only"
-    _make_wheel(wheel_only_dir, filename_version="0.1.0")
-    with pytest.raises(vrp.ReleasePlanError, match="python_sdist"):
-        vrp.inspect_artifacts(wheel_only_dir, "0.1.0", require_channels=frozenset({"pypi"}))
-
-    # 4. Duplicate artifact type (two wheels with distinct platform tags) fails loudly.
+    # 3. Duplicate artifact type (two wheels with distinct platform tags) fails loudly.
     dup_dir = tmp_path / "dup_wheels"
     _make_wheel(dup_dir / "a", filename_version="0.1.0")
     whl_b = _make_wheel(dup_dir / "b", filename_version="0.1.0")
@@ -757,18 +743,13 @@ def test_artifact_filename_package_name_channel_completeness_and_commit_checks(
     with pytest.raises(vrp.ReleasePlanError, match="Duplicate release artifact type"):
         vrp.inspect_artifacts(dup_dir, "0.1.0")
 
-    # 5. `--manifest-only --expect-commit` and `--expect-version` catch commit/version drift.
+    # 4. `--manifest-only --expect-commit` and `--expect-version` catch commit/version drift.
     full_dir = tmp_path / "full_dist"
     _make_wheel(full_dir, filename_version="0.1.0")
     _make_sdist(full_dir, root_version="0.1.0")
     _make_npm_tarball(full_dir, filename_version="0.1.0")
     _make_rust_crate(full_dir, root_version="0.1.0")
-    records = vrp.inspect_artifacts(
-        full_dir,
-        "0.1.0",
-        require_rust=True,
-        require_channels=frozenset({"pypi", "npm", "crates.io"}),
-    )
+    records = vrp.inspect_artifacts(full_dir, "0.1.0")
     manifest_path = tmp_path / "release-manifest.json"
     vrp.write_artifact_manifest(
         vrp.build_artifact_manifest("0.1.0", records, source_commit="a" * 40, release_tag="v0.1.0"),
@@ -788,9 +769,6 @@ def test_artifact_filename_package_name_channel_completeness_and_commit_checks(
                 "0.1.0",
                 "--expect-commit",
                 "a" * 40,
-                "--require-rust",
-                "--require-channels",
-                "pypi,npm,crates.io",
             ]
         )
         == 0
@@ -812,7 +790,7 @@ def test_artifact_filename_package_name_channel_completeness_and_commit_checks(
     )
     assert "source_commit" in capsys.readouterr().err
 
-    # 6. Inline trailing HTML comment after an earlier standalone comment preserves content.
+    # 5. Inline trailing HTML comment after an earlier standalone comment preserves content.
     changelog = (
         "# Changelog\n\n"
         "## [0.1.0]\n\n"

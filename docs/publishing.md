@@ -27,19 +27,19 @@ fields) from **per-channel publication evidence**:
 # Verify version agreement, tag, main ancestry, Rust manifest, and CHANGELOG.md:
 UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
   python devtools/verify_release_plan.py \
-  --require-rust --expect-tag "v$(cat VERSION)" --check-main-ancestry
+  --expect-tag "v$(cat VERSION)" --check-main-ancestry
 
 # Build-stage manifest generation (after building all artifacts into release-dist/):
 UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
   python devtools/verify_release_plan.py \
-  --require-rust --expect-tag "v$(cat VERSION)" \
+  --expect-tag "v$(cat VERSION)" \
   --artifacts-dir release-dist --write-manifest artifact-manifest.json
 
 # Checkout-pinned publish-stage verification against the frozen manifest (as run by
 # `publish-crates`; checkout-free jobs `publish-pypi`, `publish-npm`, and `github-release`
 # run the equivalent SHA-256 and metadata checks with stdlib Python inline):
 python3 devtools/verify_release_plan.py --manifest-only \
-  --require-rust --expect-tag "v$(cat VERSION)" \
+  --expect-tag "v$(cat VERSION)" \
   --expect-version "$(cat VERSION)" --expect-commit "$(git rev-parse HEAD)" \
   --artifacts-dir release-dist --verify-manifest artifact-manifest.json
 
@@ -121,7 +121,7 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
    git pull origin main
    git status
    UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
-     python devtools/verify_release_plan.py --require-rust --check-main-ancestry
+     python devtools/verify_release_plan.py --check-main-ancestry
    ```
 
 2. Run the full local verification, 3-way conformance, differential fuzzing, and

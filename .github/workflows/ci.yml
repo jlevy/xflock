@@ -522,7 +522,7 @@ jobs:
           uv run --project python --locked python devtools/generate_vectors.py --check
           uv run --project python --locked python devtools/check_spec_coverage.py
           uv run --project python --locked python devtools/check_test_mapping.py
-          uv run --project python --locked python devtools/verify_release_plan.py --require-rust
+          uv run --project python --locked python devtools/verify_release_plan.py
 
       - name: Run conformance meta-tests
         run: uv run --project python --locked pytest -rs conformance/tests

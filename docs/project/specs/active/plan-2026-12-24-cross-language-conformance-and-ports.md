@@ -991,7 +991,7 @@ general-testing-rules` and `ci-and-gates-rules`:
 5. **Fast inner loop vs. explicit outer tiers:**
    - `make check` runs lockfile checks, verify-only lint/format/typecheck, unit and
      property tests, Tier 1 JSON vectors (`generate_vectors.py --check`), Tier 3 fault
-     catalogs, pinned `diff_fuzz.py`, `verify_release_plan.py --require-rust`,
+     catalogs, pinned `diff_fuzz.py`, `verify_release_plan.py`,
      `check_spec_coverage.py`, `check_test_mapping.py`, and conformance meta-tests in
      one local command matching `ci.yml` (`make conformance` runs the packaged Tier 2
      3-way scenarios and live interop, while merged multi-OS coverage runs across the CI

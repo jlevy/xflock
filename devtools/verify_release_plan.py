@@ -51,7 +51,6 @@ FORBIDDEN_EVIDENCE_KEYS = frozenset(
 )
 
 VALID_CHANNELS = frozenset({"pypi", "npm", "crates.io"})
-EMPTY_CHANNELS: frozenset[str] = frozenset()
 VALID_ARTIFACT_TYPES = frozenset({"python_wheel", "python_sdist", "npm_tarball", "rust_crate"})
 
 # The release grammar: SemVer limited to the prereleases that map one-to-one to PEP 440 and
@@ -359,18 +358,11 @@ def _extract_cargo_package_version(cargo_data: dict[str, Any], source_label: str
     )
 
 
-def verify_rust_crate_manifest(
-    repo_root: Path,
-    expected_version: str,
-    *,
-    require_rust: bool = False,
-) -> str | None:
-    """Verify `rust/Cargo.toml` when present, or fail if `require_rust` is set and missing."""
+def verify_rust_crate_manifest(repo_root: Path, expected_version: str) -> str:
+    """Verify that `rust/Cargo.toml` declares `expected_version`."""
     cargo_path = repo_root / "rust" / "Cargo.toml"
     if not cargo_path.is_file():
-        if require_rust:
-            raise ReleasePlanError(f"Missing required Rust manifest (--require-rust): {cargo_path}")
-        return None
+        raise ReleasePlanError(f"Missing Rust manifest: {cargo_path}")
 
     try:
         parsed = tomllib.loads(cargo_path.read_text(encoding="utf-8"))
@@ -816,21 +808,12 @@ def _classify_artifact(path: Path) -> str | None:
     return None
 
 
-def inspect_artifacts(
-    artifacts_dir: Path,
-    expected_version: str,
-    *,
-    require_rust: bool = False,
-    require_channels: frozenset[str] = EMPTY_CHANNELS,
-) -> tuple[ArtifactRecord, ...]:
-    """Validate all release artifacts under `artifacts_dir` against `expected_version`."""
-    validate_semver(expected_version)
-    unknown_channels = require_channels - VALID_CHANNELS
-    if unknown_channels:
-        raise ReleasePlanError(
-            f"Unknown required channel(s): {sorted(unknown_channels)} "
-            f"(expected subset of {sorted(VALID_CHANNELS)})"
-        )
+def inspect_artifacts(artifacts_dir: Path, expected_version: str) -> tuple[ArtifactRecord, ...]:
+    """
+    Validate the release artifacts under `artifacts_dir` against `expected_version`.
+
+    A release has exactly one artifact of each type: wheel, sdist, npm tarball, and crate.
+    """
     if not artifacts_dir.is_dir():
         raise ReleasePlanError(f"Artifacts directory does not exist: {artifacts_dir}")
 
@@ -864,37 +847,17 @@ def inspect_artifacts(
         elif artifact_kind == "rust_crate":
             records.append(_inspect_rust_crate(candidate, relpath, expected_version))
 
-    if not records:
-        raise ReleasePlanError(
-            f"No release artifacts (.whl, .tar.gz, .tgz, .crate) found in {artifacts_dir}"
-        )
-
-    counts_by_type: dict[str, int] = {}
-    for rec in records:
-        counts_by_type[rec.artifact_type] = counts_by_type.get(rec.artifact_type, 0) + 1
-    duplicates = sorted(t for t, c in counts_by_type.items() if c > 1)
+    types = [rec.artifact_type for rec in records]
+    duplicates = sorted({t for t in types if types.count(t) > 1})
     if duplicates:
         raise ReleasePlanError(
             f"Duplicate release artifact type(s) found in {artifacts_dir}: {duplicates}"
         )
-
-    if require_rust and counts_by_type.get("rust_crate", 0) != 1:
+    missing = sorted(VALID_ARTIFACT_TYPES.difference(types))
+    if missing:
         raise ReleasePlanError(
-            f"Missing required Rust .crate artifact (--require-rust) in {artifacts_dir}"
+            f"Artifacts directory {artifacts_dir} is missing release artifact type(s): {missing}"
         )
-
-    required_types_by_channel: dict[str, tuple[str, ...]] = {
-        "pypi": ("python_wheel", "python_sdist"),
-        "npm": ("npm_tarball",),
-        "crates.io": ("rust_crate",),
-    }
-    for channel in sorted(require_channels):
-        for required_type in required_types_by_channel[channel]:
-            if counts_by_type.get(required_type, 0) != 1:
-                raise ReleasePlanError(
-                    f"Artifacts directory {artifacts_dir} is missing required channel "
-                    f"{channel!r} artifact {required_type!r}"
-                )
 
     records.sort(key=lambda r: r.relpath)
     return tuple(records)
@@ -1015,8 +978,6 @@ def verify_artifact_manifest(
     expected_version: str | None = None,
     expected_tag: str | None = None,
     expected_commit: str | None = None,
-    require_rust: bool = False,
-    require_channels: frozenset[str] = EMPTY_CHANNELS,
 ) -> tuple[ArtifactManifest, str]:
     """Verify an immutable SHA-256 artifact manifest against files on disk in `artifacts_dir`."""
     if not manifest_path.is_file():
@@ -1118,12 +1079,7 @@ def verify_artifact_manifest(
             f"Unmanifested artifact(s) present in {artifacts_dir}: {extra_on_disk}"
         )
 
-    actual_records = inspect_artifacts(
-        artifacts_dir,
-        release_version,
-        require_rust=require_rust,
-        require_channels=require_channels,
-    )
+    actual_records = inspect_artifacts(artifacts_dir, release_version)
     actual_by_relpath = {r.relpath: r for r in actual_records}
 
     for relpath, expected in sorted(expected_by_relpath.items()):
@@ -1164,8 +1120,6 @@ def verify_release_plan(
     check_main_ancestry: bool = False,
     commit_ref: str = "HEAD",
     main_ref: str = "origin/main",
-    require_rust: bool = False,
-    require_channels: frozenset[str] = EMPTY_CHANNELS,
     extract_notes_version: str | None = None,
     artifacts_dir: Path | None = None,
     write_manifest_path: Path | None = None,
@@ -1209,9 +1163,7 @@ def verify_release_plan(
 
     checked_targets.extend(verify_typescript_package(repo_root, version))
 
-    rust_target = verify_rust_crate_manifest(repo_root, version, require_rust=require_rust)
-    if rust_target is not None:
-        checked_targets.append(rust_target)
+    checked_targets.append(verify_rust_crate_manifest(repo_root, version))
 
     py_target = verify_python_pyproject(repo_root, version)
     if py_target is not None:
@@ -1231,17 +1183,10 @@ def verify_release_plan(
                 expected_version=version,
                 expected_tag=resolved_tag,
                 expected_commit=expect_commit,
-                require_rust=require_rust,
-                require_channels=require_channels,
             )
             artifacts = manifest.artifacts
         else:
-            artifacts = inspect_artifacts(
-                artifacts_dir,
-                version,
-                require_rust=require_rust,
-                require_channels=require_channels,
-            )
+            artifacts = inspect_artifacts(artifacts_dir, version)
             if write_manifest_path is not None:
                 manifest = build_artifact_manifest(
                     version,
@@ -1260,15 +1205,6 @@ def verify_release_plan(
         artifacts=artifacts,
         manifest_sha256=manifest_sha256,
     )
-
-
-def _parse_channels_arg(raw: str | None) -> frozenset[str]:
-    if raw is None:
-        return frozenset()
-    items = frozenset(part.strip() for part in raw.split(",") if part.strip())
-    if not items:
-        raise ReleasePlanError("--require-channels must list at least one channel")
-    return items
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -1315,16 +1251,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Main branch ref used by --check-main-ancestry (default: origin/main).",
     )
     parser.add_argument(
-        "--require-rust",
-        action="store_true",
-        help="Require rust/Cargo.toml (and a .crate file when --artifacts-dir is provided).",
-    )
-    parser.add_argument(
-        "--require-channels",
-        default=None,
-        help="Comma-separated artifact channels required under --artifacts-dir (pypi,npm,crates.io).",
-    )
-    parser.add_argument(
         "--extract-notes",
         metavar="VERSION",
         default=None,
@@ -1334,7 +1260,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--artifacts-dir",
         type=Path,
         default=None,
-        help="Optional directory of built release artifacts (.whl, .tar.gz, .tgz, .crate).",
+        help="Directory that holds all four built artifacts (.whl, .tar.gz, .tgz, .crate).",
     )
     parser.add_argument(
         "--write-manifest",
@@ -1372,8 +1298,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.json and args.extract_notes is not None:
             raise ReleasePlanError("--json cannot be combined with --extract-notes")
 
-        require_channels = _parse_channels_arg(args.require_channels)
-
         if args.manifest_only:
             if args.verify_manifest is None or args.artifacts_dir is None:
                 raise ReleasePlanError(
@@ -1387,8 +1311,6 @@ def main(argv: list[str] | None = None) -> int:
                 expected_version=args.expect_version,
                 expected_tag=args.expect_tag,
                 expected_commit=args.expect_commit,
-                require_rust=args.require_rust,
-                require_channels=require_channels,
             )
             if args.json:
                 print(
@@ -1419,8 +1341,6 @@ def main(argv: list[str] | None = None) -> int:
             check_main_ancestry=args.check_main_ancestry,
             commit_ref=args.commit,
             main_ref=args.main_ref,
-            require_rust=args.require_rust,
-            require_channels=require_channels,
             extract_notes_version=args.extract_notes,
             artifacts_dir=args.artifacts_dir,
             write_manifest_path=args.write_manifest,

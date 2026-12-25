@@ -308,8 +308,6 @@ jobs:
         run: |
           set -euo pipefail
           args=(
-            --require-rust
-            --require-channels pypi,npm,crates.io
             --commit "$GITHUB_SHA"
             --artifacts-dir release-dist
             --write-manifest release-dist/release-manifest.json
@@ -328,8 +326,6 @@ jobs:
 
           verify_args=(
             --manifest-only
-            --require-rust
-            --require-channels pypi,npm,crates.io
             --artifacts-dir release-dist
             --verify-manifest release-dist/release-manifest.json
           )
@@ -338,7 +334,7 @@ jobs:
           fi
           uv run --project python --locked python devtools/verify_release_plan.py "${verify_args[@]}"
 
-          notes_args=(--require-rust --extract-notes "$version")
+          notes_args=(--extract-notes "$version")
           if [[ "$IS_TAG" == "true" ]]; then
             notes_args+=(--expect-tag "$GITHUB_REF_NAME")
           fi
@@ -618,8 +614,6 @@ jobs:
             --expect-tag "$GITHUB_REF_NAME" \
             --expect-version "$EXPECTED_VERSION" \
             --expect-commit "$EXPECTED_COMMIT_SHA" \
-            --require-rust \
-            --require-channels pypi,npm,crates.io \
             --artifacts-dir "$RELEASE_DIST" \
             --verify-manifest "$RELEASE_DIST/release-manifest.json"
           sha256sum "$RELEASE_DIST"/rust/*

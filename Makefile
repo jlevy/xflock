@@ -49,7 +49,7 @@ diff-fuzz:
 	uv run --project $(PYTHON_DIR) --locked python conformance/diff_fuzz.py --count 120 --self-test-detect-divergence
 
 verify-release-plan:
-	uv run --project $(PYTHON_DIR) --locked python devtools/verify_release_plan.py --require-rust
+	uv run --project $(PYTHON_DIR) --locked python devtools/verify_release_plan.py
 
 generate-vectors-check:
 	uv run --project $(PYTHON_DIR) --locked python devtools/generate_vectors.py --check
