@@ -3,9 +3,9 @@ type: is
 id: is-01maphks7kg6hda4ad48p0x2pc
 title: "Review D (round 5) of #8, #9, #11, #12, #13: the commits after Review C"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 3
+version: 4
 delegate: claude-code@vm
 labels: []
 dependencies:
@@ -15,8 +15,12 @@ parent_id: is-01makt5gyqdj4v474s33pvxn8k
 hold: null
 hold_until: null
 created_at: 2026-12-25T12:08:05.107Z
-updated_at: 2026-12-25T12:10:17.687Z
+updated_at: 2026-12-25T15:33:41.385Z
 started_at: 2026-12-25T12:10:17.687Z
+closed_at: 2026-12-25T15:33:41.385Z
+close_reason: "Done: fixes on #15 with CI green; dispositions for Review D posted on #8 to #13."
+resolution: null
+duplicate_of: null
 ---
 Last review round. It covers only commits that Reviews A, B and C did not see:
 

@@ -5,7 +5,7 @@ title: "xflock in Python, TypeScript and Rust: PR stack #8 to #15 (START HERE fo
 kind: epic
 status: open
 priority: 1
-version: 32
+version: 34
 labels: []
 dependencies: []
 child_order_hints:
@@ -31,20 +31,20 @@ child_order_hints:
   - is-01mapqeh723phmfzd0dhw68d8j
   - is-01maprgphbcj61kn5afw35snr2
 created_at: 2026-12-24T10:39:51.767Z
-updated_at: 2026-12-25T14:08:44.075Z
+updated_at: 2026-12-25T15:33:40.880Z
 ---
 
 ## Notes
 
-START HERE. State on 2026-12-25, 13:33 UTC. The PR descriptions carry the same status.
+START HERE. State on 2026-12-25, 15:33 UTC. The PR descriptions carry the same status.
 
 The work: GitHub stack 10, merged in this order: #8 specification and Python, #9 conformance suite, #11 TypeScript, #12 Rust, #13 fuzzer, release workflow and docs. #15 (draft) sits on top of #13 and answers Review D. #14 is separate and small: install lines in python/README.md on main.
 
-Reviews: every finding of Reviews A, B and C has a disposition in a marked reply on its PR ("Dispositions for review X"). Review D covers the commits after Review C: xf-1yb8, answered under xf-e8e4. Its findings are all Low and are fixed in #15, so that the reviewed heads do not move.
+Reviews: every finding of Reviews A, B and C has a disposition in a marked reply on its PR ("Dispositions for review X"). Review D covers the commits after Review C: xf-1yb8, answered under xf-e8e4. Its findings are all Low, are fixed in #15 and have dispositions on each PR, so that the reviewed heads do not move.
 
 Next, in order:
 1. xf-e8e4: finish #15, which also takes the beads in progress under xf-kw0u.
-2. xf-ntc6: an acquire on Linux SMB failed with a false ENOENT in CI of #15. Find out whether #15 caused it. Wait with the merge of #8 to #13 until then.
+2. xf-vkkn: two studies (SMB and Windows; NFS, 9p and FUSE) look for one design that avoids the file system bugs, from the sources. The cause of the SMB errors (xf-ntc6) is known: directory leases of Samba 4.22 and later. No new workaround before they report, and wait with the merge of #8 to #13 until then. xf-i1hf: simplifications for a PR on top of #15; the owner decided the record format (xf-4phk).
 3. xf-jg9u: merge. Only the owner's own message authorizes that.
 4. xf-elsm: rehearse release.yml on main. It has never run.
 5. xf-gk07: owner's settings, before the first v* tag.
