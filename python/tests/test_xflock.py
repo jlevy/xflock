@@ -4704,6 +4704,53 @@ def test_ambiguous_commit_recovery_matrix(
 # ---- Review I: pickling, namespaces, re-entry, crash leftovers, transient denials ----
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX errno injection")
+def test_scoped_release_error_names_lock_and_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    When the release at the end of a `with` block fails, the lock stays held. The error then
+    names the lock and the token, with which `release_xflock` can release it later.
+    """
+    lock_path = tmp_path / "x.lock"
+    real_rename = os.rename
+    held: list[XfLock] = []
+
+    def fail_retire(src: Any, dst: Any, **kwargs: Any) -> None:
+        if Path(dst).name.startswith("retire-"):
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(src))
+        real_rename(src, dst, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "rename", fail_retire)
+        with pytest.raises(OSError) as failed, xflock(lock_path, timeout=0) as lock:
+            held.append(lock)
+    assert failed.value.errno == errno.EIO
+    notes = "\n".join(getattr(failed.value, "__notes__", []))
+    assert str(lock_path) in notes and held[0].token in notes
+    assert held[0].released is False
+    assert _only_owner_file(lock_path) == _owner_file(lock_path, held[0].token)
+    assert release_xflock(lock_path, token=held[0].token) is True
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_foreign_entries_leftover_error_is_public_and_marks_released(tmp_path: Path) -> None:
+    """The error means that the lock is released and that only its directory is left."""
+    assert "ForeignEntriesLeftoverError" in xflock_pkg.__all__
+    lock_path = tmp_path / "x.lock"
+    lock = acquire_xflock(lock_path)
+    for name in ("b.txt", "a.txt"):
+        (lock_path / name).write_bytes(b"")
+    with pytest.raises(ForeignEntriesLeftoverError) as left:
+        lock.release()
+    assert left.value.lock_path == lock_path
+    assert left.value.entries == ("a.txt", "b.txt")
+    assert lock.released is True
+    assert lock.release() is False
+    assert sorted(p.name for p in lock_path.iterdir()) == ["a.txt", "b.txt"]
+    assert not _locktmp(lock_path).exists()
+
+
 def test_lock_errors_survive_pickling() -> None:
     """The exceptions keep their message and keyword-only attributes across pickling."""
     timeout_exc = LockTimeoutError(
