@@ -1250,6 +1250,31 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     }
   });
 
+  it("acquire_reports_why_the_parent_cannot_be_examined", () => {
+    const tmpDir = makeTempDir("xflock-parent-error-");
+    try {
+      const options = { timeoutMs: 0, makeParents: false };
+      const acquireBelow = (parent: string): unknown => {
+        try {
+          return acquireXflockSync(path.join(tmpDir, parent, "x.lock"), options);
+        } catch (err) {
+          return err;
+        }
+      };
+      const missing = /lock parent directory does not exist/;
+      expect(acquireBelow("missing")).toMatchObject({ code: "ENOENT", message: missing });
+      fs.writeFileSync(path.join(tmpDir, "file"), "");
+      expect(acquireBelow("file")).toMatchObject({ code: "ENOENT", message: missing });
+      if (process.platform !== "win32") {
+        fs.symlinkSync("loop", path.join(tmpDir, "loop"));
+        expect(acquireBelow("loop")).toMatchObject({ code: "ENOENT", message: missing });
+        expect(acquireBelow("a".repeat(300))).toMatchObject({ code: "ENAMETOOLONG" });
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("handles foreign leftover entries on sync and async release (including >10 leftovers & SMB silly-rename)", async () => {
     const rt = createFaultRuntime();
     try {

@@ -82,6 +82,8 @@ import {
 // ---- Protocol Timing & Retry Constants ----
 
 const LOCKTMP_RACE_RETRIES = 64;
+/** The errors that mean "there is no such path". Any other one leaves open what is there. */
+const PATH_ABSENT_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "EBADF", "ELOOP"]);
 const LOCKTMP_RACE_CODES: ReadonlySet<string> = new Set(["ENOENT", "EINVAL", "ESTALE"]);
 const MAX_PRUNE_CANDIDATES_PER_ACQUIRE = 64;
 const MAX_PRUNE_EXPIRED_ATTEMPT_MULTIPLIER = 4;
@@ -373,11 +375,15 @@ function isLocktmpRaceError(err: unknown): boolean {
   return code !== undefined && LOCKTMP_RACE_CODES.has(code);
 }
 
+/** Whether the parent of `lockPath` is a directory. Throws if that cannot be found out. */
 function isParentDir(ops: RuntimeOps, lockPath: string): boolean {
   try {
     return ops.fs.stat(parentDirPath(lockPath)).isDirectory;
-  } catch {
-    return false;
+  } catch (err) {
+    if (PATH_ABSENT_CODES.has(getErrnoCode(err) ?? "")) {
+      return false;
+    }
+    throw err;
   }
 }
 
@@ -2904,7 +2910,8 @@ function* tryCommitStageGen(
  * Whether this poll probes the process that holds the lock.
  *
  * On macOS a probe starts subprocesses. Probe a new holder at once, and then again after each
- * second and at the deadline. To skip a probe only delays a reclaim.
+ * second. To skip a probe only delays a reclaim. Probe at the deadline too: a waiter with less than
+ * a second left would otherwise time out on a holder that died while it waited.
  */
 function isHolderProbeDue(ops: RuntimeOps, state: AcquireState, token: string | null): boolean {
   if (ops.fs.platform !== "darwin") {
