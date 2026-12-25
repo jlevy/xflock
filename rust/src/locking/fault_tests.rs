@@ -1592,7 +1592,9 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let token = plant_lock(&lock, &live.build_owner_identity());
             std::fs::write(lock.join(".__smb0001"), b"ephemeral").unwrap();
             let (fs, clock) = (FaultFs::linux_smb(), FakeClock::new());
+            let tried = fail_calls(&fs, Call::Rmdir, &lock, |_| true, err_enotempty);
             assert!(retire_lock(&lock, &token, Some(clock.monotonic_s()), &fs, &clock).unwrap());
+            assert_ne!(tried.load(Ordering::Acquire), 0);
             assert!(clock.sleeps().is_empty(), "{:?}", clock.sleeps());
         }),
         ("smb-transient-non-dir-lstat-rechecked", |lock| {
