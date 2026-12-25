@@ -5,7 +5,7 @@ title: "xflock in Python, TypeScript and Rust: PR stack #8 to #15 (START HERE fo
 kind: epic
 status: open
 priority: 1
-version: 38
+version: 39
 labels: []
 dependencies: []
 child_order_hints:
@@ -30,8 +30,9 @@ child_order_hints:
   - is-01maphkt4bhbg3p8sn2cqqhca8
   - is-01mapqeh723phmfzd0dhw68d8j
   - is-01maprgphbcj61kn5afw35snr2
+  - is-01maq7y7wnqx8k01y0svnh3w51
 created_at: 2026-12-24T10:39:51.767Z
-updated_at: 2026-12-25T15:48:41.483Z
+updated_at: 2026-12-25T18:38:16.469Z
 ---
 
 ## Notes

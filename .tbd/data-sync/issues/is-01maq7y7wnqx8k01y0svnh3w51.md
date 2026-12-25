@@ -1,0 +1,19 @@
+---
+type: is
+id: is-01maq7y7wnqx8k01y0svnh3w51
+title: "Correctness review of #15 and #16 before the merge"
+kind: task
+status: open
+priority: 1
+version: 1
+labels: []
+dependencies: []
+parent_id: is-01makt5gyqdj4v474s33pvxn8k
+created_at: 2026-12-25T18:38:16.469Z
+updated_at: 2026-12-25T18:38:16.469Z
+---
+Both are drafts and have had no review yet. Two reviews are wanted: correctness of the lock logic, and simplicity (docs/development.md, "Stability Without Overengineering"). Post them as reviews on the PRs, answer every finding, then take the PRs out of draft.
+
+The owner asked for Fable for all reviews. Its monthly limit is used up until 2026-12-28, 06:00 UTC. The owner has been asked whether a review by Opus is enough until then; no answer yet.
+
+Start after the SMB change (xf-4n3p, xf-ntc6) is in #16. Points to look at: the rules in the bead with the tested SMB version; the comparisons of inode numbers that remain, because the Linux SMB client can switch off the server's numbers; the full-disk release (XF-RET-02); start times and boot IDs on macOS.
