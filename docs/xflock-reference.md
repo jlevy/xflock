@@ -21,9 +21,10 @@ should not get lost in the protocol details:
 2. **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) generally do not work reliably
    on network drives:** They silently degrade to host-local locks, wedge when a client
    crashes, or break across mounts.
-3. **FUSE mounts over object stores or remote transports (`gcsfuse`, `s3fs`,
-   `rclone mount`, `sshfs`) are not built for concurrent POSIX I/O or file locking:**
-   They funnel POSIX metadata calls through a userspace daemon over non-POSIX HTTP or
+3. **FUSE mounts are not supported, whatever is behind them:** They are almost always
+   unreliable for locks. That includes virtiofs, which uses the FUSE protocol.
+   Mounts over object stores or remote transports (`gcsfuse`, `s3fs`, `rclone mount`,
+   `sshfs`) are the clearest case: They funnel POSIX metadata calls through a userspace daemon over non-POSIX HTTP or
    SFTP transports, where missing atomic directory semantics, stale caches, and
    transport stalls cause hangs and races under real concurrent workloads even without
    locks. They are fine for light single-client access, not for production concurrency or

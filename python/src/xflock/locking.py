@@ -32,7 +32,7 @@ Contract in brief (full specification in the reference below):
   hardware UUID, or the Windows `MachineGuid`; only a keyed hash is recorded), or pass
   `reclaim_dead=False`, which acts on no liveness inference. Cold-booted Linux and macOS
   VM/container clones with distinct kernel `boot_id` UUIDs fail closed on shared mounts
-  (including `9p` and FUSE); Windows VMs (which lack a kernel boot UUID) and live
+  (including `9p`); Windows VMs (which lack a kernel boot UUID) and live
   RAM-snapshot-cloned VMs or `CRIU` restores sharing a mount under the same `boot_id`
   require unique machine IDs (or hostnames) or `reclaim_dead=False`. Hostname and machine
   ID are read live on each acquire/reclaim probe so processes running before a snapshot
@@ -46,8 +46,8 @@ Contract in brief (full specification in the reference below):
 - The library exclusively owns `lock_path`, `<lock_path>/owner-<token>.json`, and
   `.<name>.locktmp/`; never create, edit, or delete entries there by hand. Operators
   release a stuck lock with `release_xflock(lock_path, token=...)`.
-- Not for object-store FUSE mounts (`gcsfuse`, `s3fs`, `rclone mount`) or SFTP FUSE mounts
-  (`sshfs`), which lack atomic directory rename or POSIX status/cache guarantees.
+- Not for FUSE mounts of any kind (`gcsfuse`, `s3fs`, `rclone mount`, `sshfs`, virtiofs),
+  which lack atomic directory rename or POSIX status/cache guarantees.
 
 Design rationale, the `xflock/v1.0` specification, semantics and limits, and the
 verification boundary:
@@ -2541,8 +2541,7 @@ def acquire_xflock(
             closed on shared mounts; Windows VMs (which lack a kernel boot UUID) and live
             RAM-snapshot-cloned VMs or `CRIU` restores sharing a mount under an identical
             `boot_id` must use unique machine IDs (or hostnames) or pass
-            `reclaim_dead=False`. Object-store (`gcsfuse`, `s3fs`, `rclone mount`) and
-            SFTP (`sshfs`) FUSE mounts are unsupported. Pass `False` for operator-only
+            `reclaim_dead=False`. FUSE mounts of any kind are unsupported. Pass `False` for operator-only
             mode.
         make_parents: When `True`, create missing parent directories (default `False`).
         fsync: When `True` (default), flush `owner-<token>.json` and `stage-<token>/` to
@@ -2712,9 +2711,8 @@ def xflock(
         reclaim_dead: Whether to automatically reclaim proven-dead local holders
             (default `True`). Pass `False` for operator-only mode, or whenever Windows
             VM clones without `sysprep` or live RAM-snapshot-cloned VMs / `CRIU` restores
-            share a mount without unique machine IDs (or hostnames). Object-store
-            (`gcsfuse`, `s3fs`, `rclone mount`) and SFTP (`sshfs`) FUSE mounts are
-            unsupported.
+            share a mount without unique machine IDs (or hostnames). FUSE mounts of any
+            kind are unsupported.
         make_parents: Whether to create missing parent directories (default `False`).
         fsync: Whether to flush staged files/directories before committing (default
             `True` for ext4 power-cut safety; pass `False` to opt out in try-lock loops).

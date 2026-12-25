@@ -13,9 +13,10 @@ Simple, portable file locking has been a messy systems problem for decades:
 2. **OS advisory locks (`flock` / `fcntl` / `LockFileEx`) fail silently on shared
    mounts:** They degrade to host-local locks, wedge on crashed clients, or break across
    mounts.
-3. **Ad-hoc FUSE mounts over object stores or SFTP (`gcsfuse`, `s3fs`, `rclone mount`,
-   `sshfs`) are unsupported:** They lack atomic directory semantics and POSIX cache
-   guarantees under concurrent workloads.
+3. **FUSE mounts are unsupported, whatever is behind them** (`gcsfuse`, `s3fs`,
+   `rclone mount`, `sshfs`, and host folders shared through virtiofs or gRPC FUSE): They
+   are almost always unreliable for locks, because they lack atomic directory semantics
+   or POSIX cache guarantees under concurrent workloads.
 4. **`xflock` uses standard atomic directory operations instead:** Acquirers stage
    `.<name>.locktmp/stage-<token>/owner-<token>.json`, flush it by default
    (`fsync=True`), publish it to `<lock>` in one atomic rename, and retire only
