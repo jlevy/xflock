@@ -2557,6 +2557,7 @@ interface AcquireState {
   stageDir: string | null;
   stageStat: StatInfo | null;
   stageConsumed: boolean;
+  /** False means that a failed acquire asks its stage directory whether the rename ran. */
   renameAttempted: boolean;
   readonly unsettledTokens: string[];
   postDeadlineReclaimRetries: number;
@@ -2730,9 +2731,26 @@ function* findUnsettledTokenGen(ops: RuntimeOps, state: AcquireState): StepGen<s
     : state.unsettledTokens[state.unsettledTokens.length - 1]!;
 }
 
+/**
+ * Whether `stage-<token>` is still in `.locktmp`, which proves that no rename has published it.
+ *
+ * Both calls set a timestamp, so that a network client asks the server instead of its cache: the
+ * change to `.locktmp` makes an NFS client look the stage up again, and an SMB client sends the
+ * change to the stage by path.
+ */
+function isStageStillStaged(ops: RuntimeOps, state: AcquireState): boolean {
+  return (
+    state.stageDir !== null &&
+    touchDirNofollow(ops, locktmpDir(state.path)) &&
+    touchDirNofollow(ops, state.stageDir)
+  );
+}
+
 function* rollbackFailedAcquireGen(ops: RuntimeOps, state: AcquireState): StepGen<void> {
   const giveUpAt = ops.clock.monotonicMs() + SMB_LEAKED_HANDLE_WAIT_MS;
-  if (state.renameAttempted && state.stageStat !== null) {
+  // A publish rename can run and still report contention or a denial, and the inspection that
+  // follows can fail. Only a stage that is still in place proves that it did not run.
+  if (state.stageStat !== null && (state.renameAttempted || !isStageStillStaged(ops, state))) {
     if (yield* rollbackTokenGen(ops, state, state.token, giveUpAt)) {
       return;
     }

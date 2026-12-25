@@ -11,6 +11,7 @@ import {
 } from "../src/locking.js";
 import { LockTimeoutError, locktmpDir, ownerFilename } from "../src/protocol.js";
 import type { FaultHandler } from "./fault_handlers_core.js";
+import { expectRefusedPublishRollsBack } from "./fault_handlers_io.js";
 import {
   TEST_SELF_START_TICKS,
   createFaultRuntime,
@@ -531,7 +532,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
-  // ==== linux_smb (15) ====
+  // ==== linux_smb (16) ====
 
   "smb-transient-eio-retried-only-on-smb": () => {
     // 1. On Linux SMB: transient EIO retries and succeeds.
@@ -1091,6 +1092,14 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
       expect(fakeOnce).toBe(false);
     } finally {
       rt.cleanup();
+    }
+  },
+
+  "smb-applied-publish-eio-rolls-back": async () => {
+    for (const code of ["EIO", "ENOTDIR"]) {
+      for (const ending of ["timeout", "sync abort", "async abort"] as const) {
+        await expectRefusedPublishRollsBack(code, ending, { linuxSmb: true });
+      }
     }
   },
 };

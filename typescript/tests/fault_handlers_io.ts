@@ -3,9 +3,10 @@ import path from "node:path";
 
 import { expect } from "vitest";
 
-import { type FsOps, getErrnoCode, makeErrnoError } from "../src/fs.js";
+import { type FsOps, getErrnoCode, makeErrnoError, throwIfAborted } from "../src/fs.js";
 import {
   acquireXflockSyncWithOps,
+  acquireXflockWithOps,
   inspectLockPathGen,
   releaseXflockSyncWithOps,
   withXflockSyncWithOps,
@@ -19,6 +20,8 @@ import {
 } from "../src/protocol.js";
 import type { FaultHandler } from "./fault_handlers_core.js";
 import {
+  type FaultRuntime,
+  type FaultRuntimeConfig,
   TEST_SELF_START_TICKS,
   createFaultRuntime,
   patchStat,
@@ -27,6 +30,12 @@ import {
 
 const STAGE_NAME = /^stage-/;
 const OWNER_NAME = /^owner-/;
+
+const EACH_PLATFORM: readonly FaultRuntimeConfig[] = [
+  { platform: "linux" },
+  { platform: "darwin", pidns: null, timens: null },
+  { platform: "win32", pidns: null, timens: null },
+];
 
 /** Perform each `rename` of an entry with a matching name, then report `EINTR`. */
 function applyThenInterrupt(name: RegExp, errors: string[]): (inner: FsOps) => Partial<FsOps> {
@@ -48,8 +57,101 @@ function applyThenInterrupt(name: RegExp, errors: string[]): (inner: FsOps) => P
   });
 }
 
+const MAY_HOLD_NOTE = "may still hold this process's record";
+
+/**
+ * A runtime in which the first rename onto `x.lock` runs and reports `code`. After that,
+ * `failedListings` listings of `x.lock` fail.
+ */
+function createRefusedPublishRuntime(
+  code: string,
+  failedListings: number,
+  config: FaultRuntimeConfig = {},
+): {
+  readonly rt: FaultRuntime;
+  readonly lockPath: string;
+  readonly seen: { token: string; listingsLeft: number };
+} {
+  const seen = { token: "", listingsLeft: 0 };
+  const rt = createFaultRuntime({
+    ...config,
+    fsOverrides: (inner) => ({
+      rename(src, dst) {
+        inner.rename(src, dst);
+        if (path.basename(dst) === "x.lock" && seen.token === "") {
+          seen.token = path.basename(src).replace(STAGE_NAME, "");
+          seen.listingsLeft = failedListings;
+          throw makeErrnoError(code, "rename ran and reported an error", dst);
+        }
+      },
+      readdir(p) {
+        if (path.basename(p) === "x.lock" && seen.listingsLeft > 0) {
+          seen.listingsLeft -= 1;
+          throw makeErrnoError("EIO", "listing failed", p);
+        }
+        return inner.readdir(p);
+      },
+    }),
+  });
+  return { rt, lockPath: path.join(rt.rootDir, "x.lock"), seen };
+}
+
+/**
+ * A call whose publish rename ran and reported `code`, and that could not list the lock, leaves
+ * nothing behind when it ends by its timeout or by an abort in the poll sleep.
+ */
+export async function expectRefusedPublishRollsBack(
+  code: string,
+  ending: "timeout" | "sync abort" | "async abort",
+  config: FaultRuntimeConfig = {},
+): Promise<void> {
+  const { rt, lockPath, seen } = createRefusedPublishRuntime(code, 1, config);
+  try {
+    const ctrl = new AbortController();
+    const reason = new Error("cancelled");
+    const ops = {
+      ...rt.ops,
+      clock: {
+        ...rt.ops.clock,
+        sleepSync(ms: number): void {
+          rt.ops.clock.sleepSync(ms);
+          ctrl.abort(reason);
+        },
+        async sleepAsync(ms: number, signal?: AbortSignal): Promise<void> {
+          await rt.ops.clock.sleepAsync(ms, signal);
+          ctrl.abort(reason);
+          throwIfAborted(signal);
+        },
+      },
+    };
+    const options = { timeoutMs: ending === "timeout" ? 0 : 5000, signal: ctrl.signal };
+    let err: unknown;
+    try {
+      if (ending === "async abort") {
+        await acquireXflockWithOps(lockPath, options, ops);
+      } else {
+        acquireXflockSyncWithOps(lockPath, options, ops);
+      }
+    } catch (e) {
+      err = e;
+    }
+    expect(seen.token).not.toBe("");
+    expect(seen.listingsLeft).toBe(0);
+    if (ending === "timeout") {
+      expect(err).toBeInstanceOf(LockTimeoutError);
+      expect((err as Error).message).not.toContain(MAY_HOLD_NOTE);
+    } else {
+      expect(err).toBe(reason);
+      expect(reason.message).toBe("cancelled");
+    }
+    expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+  } finally {
+    rt.cleanup();
+  }
+}
+
 export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
-  // ==== publish_commit (21) ====
+  // ==== publish_commit (25) ====
 
   "nfs-close-enospc": () => {
     const closedFds = new Map<number, number>();
@@ -909,6 +1011,98 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       expect(rt.clock.sleeps.length).toBeGreaterThanOrEqual(4);
     } finally {
       rt.cleanup();
+    }
+  },
+
+  "applied-publish-refused-timeout-rolls-back": async () => {
+    for (const config of EACH_PLATFORM) {
+      for (const code of ["EEXIST", "ENOTEMPTY", "EACCES", "EPERM", "EBUSY"]) {
+        await expectRefusedPublishRollsBack(code, "timeout", config);
+      }
+    }
+  },
+
+  "applied-publish-refused-unreadable-names-token": () => {
+    for (const code of ["ENOTEMPTY", "EACCES"]) {
+      const { rt, lockPath, seen } = createRefusedPublishRuntime(code, Infinity);
+      try {
+        let err: unknown;
+        try {
+          acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops);
+        } catch (e) {
+          err = e;
+        }
+        expect(err).toBeInstanceOf(LockTimeoutError);
+        expect((err as Error).message).toContain(`${MAY_HOLD_NOTE} (token=${seen.token})`);
+        expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(seen.token)]);
+        seen.listingsLeft = 0;
+        expect(releaseXflockSyncWithOps(lockPath, { token: seen.token }, rt.ops)).toBe(true);
+        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+      } finally {
+        rt.cleanup();
+      }
+    }
+  },
+
+  "applied-publish-refused-interrupt-rolls-back": async () => {
+    for (const code of ["ENOTEMPTY", "EACCES"]) {
+      await expectRefusedPublishRollsBack(code, "sync abort");
+      await expectRefusedPublishRollsBack(code, "async abort");
+    }
+  },
+
+  "plain-timeout-runs-no-rollback": () => {
+    for (const config of EACH_PLATFORM) {
+      for (const holderState of ["valid", "unreadable", "invalid"]) {
+        const renames: string[] = [];
+        let listings = 0;
+        const rt = createFaultRuntime({
+          ...config,
+          fsOverrides: (inner) => ({
+            rename(src, dst) {
+              renames.push(path.basename(dst));
+              listings = 0;
+              inner.rename(src, dst);
+            },
+            readdir(p) {
+              if (path.basename(p) === "x.lock") {
+                listings += 1;
+                if (holderState === "unreadable") {
+                  // On Windows, the inspection itself waits for a listing that reports `EACCES`.
+                  const code = config.platform === "win32" ? "EIO" : "EACCES";
+                  throw makeErrnoError(code, "listing failed", p);
+                }
+              }
+              return inner.readdir(p);
+            },
+          }),
+        });
+        try {
+          const lockPath = path.join(rt.rootDir, "x.lock");
+          const holder = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops);
+          const record = path.join(lockPath, ownerFilename(holder.token));
+          if (holderState === "invalid") {
+            fs.writeFileSync(record, "{");
+          }
+          const before = [fs.readFileSync(record), fs.lstatSync(lockPath).mtimeMs];
+          renames.length = 0;
+          let err: unknown;
+          try {
+            acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops);
+          } catch (e) {
+            err = e;
+          }
+          expect(err).toBeInstanceOf(LockTimeoutError);
+          expect((err as Error).message).not.toContain(MAY_HOLD_NOTE);
+          expect(rt.clock.sleeps).toEqual([]);
+          expect(renames).toEqual(["x.lock"]);
+          expect(listings).toBe(1);
+          expect([fs.readFileSync(record), fs.lstatSync(lockPath).mtimeMs]).toEqual(before);
+          expect(fs.readdirSync(rt.rootDir)).toEqual(["x.lock"]);
+        } finally {
+          rt.cleanup();
+        }
+      }
     }
   },
 
