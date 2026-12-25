@@ -192,6 +192,7 @@ fn poll_jitter(fs: &dyn FsOps) -> f64 {
 /// A forked child never owns or releases its parent's lock, even across PID-1 collisions in
 /// nested Linux PID namespaces. For deliberate cross-process operator recovery, call
 /// [`release_xflock`].
+#[must_use = "the lock is released when this handle is dropped"]
 pub struct XfLock {
     lock_path: PathBuf,
     token: String,

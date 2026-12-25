@@ -4253,6 +4253,21 @@ fn make_parents_below_a_regular_file_is_refused() {
     }
 }
 
+// ---- Handle State ----
+
+/// `?` or `unwrap` uses up the `Result`, so only the handle itself can warn. Without its
+/// `#[must_use]` the expectation is not met, and this does not compile.
+#[test]
+fn discarded_handle_is_a_warning_and_releases_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    #[expect(unused_must_use, reason = "the slip under test")]
+    {
+        acquire_xflock(&lock, &opts_fast(0)).unwrap();
+    }
+    assert_dir_empty(dir.path());
+}
+
 // ---- Handle State After a Failed Release ----
 
 fn fail_renames(fs: &FaultFs) {
