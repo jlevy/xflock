@@ -12,7 +12,9 @@ nothing to refresh.
 The ports' tests are found by a text search that ignores comments and the contents of strings.
 It sees a test that is missing, renamed, commented out, or switched off by one of the usual
 means. It cannot see a test that starts and then returns early, for example on one platform,
-nor a file that the configuration of a test runner leaves out. Reviewers must look for those.
+nor a file that the configuration of a test runner leaves out. It also does not see a test
+that is registered only under a condition, a test or handler table that nothing calls, or a
+Rust `cfg` that is never true. Reviewers must look for those.
 
 Zero third-party dependencies (Python stdlib only).
 """
