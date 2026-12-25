@@ -11,6 +11,7 @@ import {
   type StatInfo,
   createDefaultFsOps,
   makeErrnoError,
+  withEintrRetry,
 } from "../src/fs.js";
 import {
   INITIAL_PIDNS,
@@ -305,7 +306,9 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
   };
 
   return {
-    ops: { fs: syntheticFs, clock },
+    // Like production. A test that spreads over `ops.fs` replaces wrapped members, so a test that
+    // injects `EINTR` must pass its fault through `fsOverrides`.
+    ops: { fs: withEintrRetry(syntheticFs), clock },
     clock,
     baseFs,
     rootDir,

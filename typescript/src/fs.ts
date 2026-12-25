@@ -269,6 +269,45 @@ export function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
+// ---- Interrupted System Calls (`EINTR`) ----
+
+/**
+ * Apply the `EINTR` rule of `conformance/fs-policy-matrix.md` to every operation of `fsOps`.
+ *
+ * A call that fails with `EINTR` is issued again at once, unchanged, until it returns anything
+ * else. An interrupted call may have taken effect. Its repeat then fails with another error (such
+ * as `ENOENT` for `rename`), and that error takes the caller's normal path.
+ *
+ * `close` is issued once. `EINTR` means that the descriptor is closed, and its number may be in
+ * use again.
+ *
+ * libuv already repeats every request except `read` and `close`.
+ */
+export function withEintrRetry(fsOps: FsOps): FsOps {
+  const wrapped: Record<string, unknown> = { ...fsOps };
+  for (const [name, member] of Object.entries(fsOps) as [string, unknown][]) {
+    if (typeof member !== "function") {
+      continue;
+    }
+    const call = member as (...args: unknown[]) => unknown;
+    wrapped[name] = (...args: unknown[]): unknown => {
+      for (;;) {
+        try {
+          return call(...args);
+        } catch (err) {
+          if (getErrnoCode(err) !== "EINTR") {
+            throw err;
+          }
+          if (name === "close") {
+            return undefined;
+          }
+        }
+      }
+    };
+  }
+  return wrapped as unknown as FsOps;
+}
+
 // ---- Platform Detection & Native Helpers ----
 
 export function detectPlatformOs(rawPlatform: NodeJS.Platform = process.platform): PlatformOs {
@@ -824,7 +863,7 @@ export function createDefaultFsOps(): FsOps {
     },
   };
 
-  return fsOps;
+  return withEintrRetry(fsOps);
 }
 
 export function createDefaultClockOps(): ClockOps {
