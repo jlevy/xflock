@@ -527,7 +527,8 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePat
     path = flavour(raw)
     if win:
         # Python 3.11 takes these for names below the working directory, later versions do not.
-        if raw[1:2] == ":" and not (raw[0].isascii() and raw[0].isalpha()):
+        # After a leading separator, `:` is part of a name.
+        if raw[1:2] == ":" and raw[0] not in seps and not (raw[0].isascii() and raw[0].isalpha()):
             raise ValueError(
                 f"unsupported lock path: {raw!r} (its drive is not a letter from A to Z)"
             )
@@ -541,12 +542,15 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePat
             f"or ' ', no Windows reserved device name, and must not match the reserved "
             f"'.<name>{_LOCKTMP_SUFFIX}' administration-directory pattern in any letter case)"
         )
-    return path if path.is_absolute() else flavour(cwd()) / path
+    # Join the text, not `path`: Python 3.11 would parse each part of `path` again and take a part
+    # such as `c:x` for a drive.
+    return path if path.is_absolute() else flavour(cwd()) / raw
 
 
 def _validate_lock_path(lock_path: str | os.PathLike[str]) -> Path:
     raw = os.fspath(lock_path)
-    path = Path(_anchor_lock_path(raw, cwd=os.getcwd, win=os.name == "nt"))
+    # By way of `str`, for the reason given at the join above.
+    path = Path(str(_anchor_lock_path(raw, cwd=os.getcwd, win=os.name == "nt")))
     # Only Windows knows the working directory of another drive.
     return path if path.is_absolute() else Path(os.path.abspath(raw))
 

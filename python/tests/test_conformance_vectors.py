@@ -9,9 +9,12 @@ multi-language repository root.
 from __future__ import annotations
 
 import json
+import ntpath
+import os
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
@@ -186,6 +189,22 @@ def test_vectors_names_and_paths() -> None:
             assert exp["valid"] is True, cid
             assert path.is_absolute(), cid
             assert str(path) == exp.get("anchored", str(path)), cid
+
+
+def test_windows_lock_path_is_not_split_a_second_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    `_validate_lock_path` with the paths of Windows, on any host. Python 3.11 parses each part of a
+    path object again when it makes a path of it, and takes `d:` in a later part for the drive.
+    """
+    fake_os = SimpleNamespace(name="nt", fspath=os.fspath, getcwd=lambda: "C:\\work", path=ntpath)
+    monkeypatch.setattr(proto, "os", fake_os)
+    monkeypatch.setattr(proto, "Path", PureWindowsPath)
+    for raw, expected in (
+        ("C:\\dir\\..\\d:app.lock", "C:\\dir\\..\\d:app.lock"),
+        ("..\\c:app.lock", "C:\\work\\..\\c:app.lock"),
+        ("\\:app.lock", "C:\\:app.lock"),
+    ):
+        assert str(proto._validate_lock_path(raw)) == expected
 
 
 def test_vectors_owner_records() -> None:

@@ -1489,6 +1489,45 @@
       }
     },
     {
+      "id": "win-path-rooted-colon-name",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\:app.lock"
+      }
+    },
+    {
+      "id": "win-path-rooted-slash-colon-name",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "/:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\:app.lock"
+      }
+    },
+    {
+      "id": "win-path-rooted-drive-like-name",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\d:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\d:app.lock"
+      }
+    },
+    {
       "id": "win-path-rooted-in-verbatim-drive",
       "spec_ids": [
         "XF-NAM-04"
@@ -1632,6 +1671,45 @@
       }
     },
     {
+      "id": "win-path-relative-drive-like-name",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "dir\\c:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\work\\dir\\c:app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-other-drive-like-name",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": ".\\d:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\work\\d:app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-drive-like-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "dir\\c:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\work\\dir\\c:\\app.lock"
+      }
+    },
+    {
       "id": "win-path-relative-dotdot-is-kept",
       "spec_ids": [
         "XF-NAM-04"
@@ -1668,6 +1746,19 @@
       "expected": {
         "valid": true,
         "anchored": "C:\\work\\sub\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-drive-relative-drive-like-name",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:c:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\work\\c:app.lock"
       }
     },
     {

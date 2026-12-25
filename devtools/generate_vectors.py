@@ -208,6 +208,10 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | bool], ...] = (
     ("rooted-nested-in-share", r"\sub\app.lock", r"\\server\share", r"\\server\share\sub\app.lock"),
     ("rooted-in-drive", r"\app.lock", r"C:\work", r"C:\app.lock"),
     ("rooted-slash-in-drive", "/app.lock", r"C:\work", r"C:\app.lock"),
+    # A separator is not a drive, although `:` follows it.
+    ("rooted-colon-name", r"\:app.lock", r"C:\work", r"C:\:app.lock"),
+    ("rooted-slash-colon-name", "/:app.lock", r"C:\work", r"C:\:app.lock"),
+    ("rooted-drive-like-name", r"\d:app.lock", r"C:\work", r"C:\d:app.lock"),
     ("rooted-in-verbatim-drive", r"\app.lock", r"\\?\C:\work", r"\\?\C:\app.lock"),
     (
         "rooted-in-verbatim-unc-dir",
@@ -225,10 +229,15 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | bool], ...] = (
     ("relative-nested", r"sub\app.lock", r"C:\work", r"C:\work\sub\app.lock"),
     ("relative-nested-slash", "sub/app.lock", r"C:\work", r"C:\work\sub\app.lock"),
     ("relative-leading-dot", r".\app.lock", r"C:\work", r"C:\work\app.lock"),
+    # Only the start of a path can be a drive.
+    ("relative-drive-like-name", r"dir\c:app.lock", r"C:\work", r"C:\work\dir\c:app.lock"),
+    ("relative-other-drive-like-name", r".\d:app.lock", r"C:\work", r"C:\work\d:app.lock"),
+    ("relative-drive-like-dir", r"dir\c:\app.lock", r"C:\work", r"C:\work\dir\c:\app.lock"),
     ("relative-dotdot-is-kept", r"..\app.lock", r"C:\work\x", r"C:\work\x\..\app.lock"),
     # Relative to the working directory of the same drive.
     ("drive-relative", "C:app.lock", r"C:\work", r"C:\work\app.lock"),
     ("drive-relative-nested", r"C:sub\app.lock", r"C:\work", r"C:\work\sub\app.lock"),
+    ("drive-relative-drive-like-name", "C:c:app.lock", r"C:\work", r"C:\work\c:app.lock"),
     ("drive-relative-other-case", "c:app.lock", r"C:\work", True),
     # Absolute: the working directory plays no part.
     ("absolute-drive", r"C:\app.lock", r"D:\work", r"C:\app.lock"),
