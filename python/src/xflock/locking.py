@@ -59,7 +59,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import functools
-import json
 import logging
 import os
 import secrets
@@ -898,15 +897,9 @@ class _StageVanishedError(Exception):
 def _prepare_stage_dir(
     lock_path: Path, token: str, *, fsync: bool = True, deadline: float | None = None
 ) -> tuple[Path, os.stat_result]:
-    encoded = json.dumps(
-        {
-            "format": LOCK_FORMAT_VERSION,
-            "lock_name": lock_path.name,
-            "token": token,
-            "owner": _liveness._build_owner_identity(),
-        },
-        sort_keys=True,
-    ).encode("utf-8")
+    encoded = _protocol._serialize_owner_record(
+        lock_path.name, token, _liveness._build_owner_identity()
+    )
     owner_name = _protocol._owner_filename(token)
     candidate = _protocol._locktmp_dir(lock_path) / f"stage-{token}"
     stage_dir: Path | None = None

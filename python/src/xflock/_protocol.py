@@ -100,6 +100,7 @@ __all__ = (
     "_parse_owner_record",
     "_parse_owner_record_with_detail",
     "_parse_token_timestamp_utc",
+    "_serialize_owner_record",
     "_unescape_mountinfo_path",
     "_validate_lock_path",
     "_validate_timing",
@@ -688,6 +689,11 @@ def _parse_owner_record(
 ) -> dict[str, object] | None:
     info, _detail = _parse_owner_record_with_detail(raw, filename_token=filename_token)
     return info
+
+
+def _serialize_owner_record(lock_name: str, token: str, owner: Mapping[str, object]) -> bytes:
+    record = {"format": LOCK_FORMAT_VERSION, "lock_name": lock_name, "token": token, "owner": owner}
+    return json.dumps(record, sort_keys=True).encode("utf-8")
 
 
 @dataclass(frozen=True)
