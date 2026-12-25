@@ -341,6 +341,18 @@ fn parent_is_dir(fs: &dyn FsOps, lock_path: &Path) -> Result<bool, LockError> {
     }
 }
 
+fn refuse_fuse_mount(fs: &dyn FsOps, dir: &Path, lock_path: &Path) -> Result<(), LockError> {
+    if !fs.is_linux_fuse_mount(dir) {
+        return Ok(());
+    }
+    let message = format!(
+        "{} is on a FUSE mount, and xflock does not support FUSE file systems",
+        dir.display()
+    );
+    let err = LockError::io(io::Error::new(io::ErrorKind::Unsupported, message));
+    Err(err.with_lock_context(lock_path, None))
+}
+
 /// Create `<parent>/.<name>.locktmp` if it is missing (refusing symlinks/non-dirs).
 ///
 /// Nothing in xflock removes it again. A directory that disappears while others use it would make
@@ -2274,6 +2286,11 @@ pub(crate) fn acquire_xflock_with_ops(
                 ),
             });
         }
+        // Look at the deepest directory that exists first, so that a refused mount stays untouched.
+        let existing = parent
+            .ancestors()
+            .find(|dir| fs.stat(dir).is_ok_and(|st| st.is_dir));
+        refuse_fuse_mount(fs, existing.unwrap_or(parent), &path)?;
         fs.mkdir_all(parent).map_err(|err| {
             let err = if is_enotdir_error(&err) {
                 let message = format!("{err}: {}", parent.display());
@@ -2284,14 +2301,7 @@ pub(crate) fn acquire_xflock_with_ops(
             err.with_lock_context(&path, None)
         })?;
     }
-    if fs.is_linux_fuse_mount(parent) {
-        let message = format!(
-            "{} is on a FUSE mount, and xflock does not support FUSE file systems",
-            parent.display()
-        );
-        let err = LockError::io(io::Error::new(io::ErrorKind::Unsupported, message));
-        return Err(err.with_lock_context(&path, None));
-    }
+    refuse_fuse_mount(fs, parent, &path)?;
 
     let mut guard = AcquireGuard {
         state: AcquireState::new(path, options, clock),

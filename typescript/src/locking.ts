@@ -407,6 +407,16 @@ function isParentDir(ops: RuntimeOps, lockPath: string): boolean {
   }
 }
 
+function refuseFuseMount(ops: RuntimeOps, dir: string): void {
+  if (isLinuxFuseMount(ops, dir)) {
+    throw makeErrnoError(
+      "ENOTSUP",
+      "this directory is on a FUSE mount, and xflock does not support FUSE file systems",
+      dir,
+    );
+  }
+}
+
 function isDirWritable(ops: RuntimeOps, targetPath: string): boolean {
   try {
     ops.fs.accessWx(targetPath);
@@ -2244,15 +2254,15 @@ function* acquireXflockGen(
         parentDir,
       );
     }
+    // Look at the deepest directory that exists first, so that a refused mount stays untouched.
+    let existing = validatedPath;
+    while (!isParentDir(ops, existing) && parentDirPath(existing) !== existing) {
+      existing = parentDirPath(existing);
+    }
+    refuseFuseMount(ops, parentDirPath(existing));
     ops.fs.mkdir(parentDir, LOCK_DIR_MODE, true);
   }
-  if (isLinuxFuseMount(ops, parentDir)) {
-    throw makeErrnoError(
-      "ENOTSUP",
-      "this directory is on a FUSE mount, and xflock does not support FUSE file systems",
-      parentDir,
-    );
-  }
+  refuseFuseMount(ops, parentDir);
 
   const nowMono = ops.clock.monotonicMs();
   const state: AcquireState = {

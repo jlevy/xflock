@@ -316,6 +316,15 @@ def _ensure_locktmp_dir(lock_path: Path) -> Path:
     return locktmp
 
 
+def _refuse_fuse_mount(directory: Path) -> None:
+    if _fs._is_linux_fuse_mount(directory):
+        raise OSError(
+            errno.ENOTSUP,
+            "this directory is on a FUSE mount, and xflock does not support FUSE file systems",
+            str(directory),
+        )
+
+
 def _try_rmdir_empty_lock(path: Path, *, retry_win_deadline: float | None = None) -> bool:
     """Remove an unlocked empty lock directory after verifying it is not a symlink/reparse point."""
     try:
@@ -1827,13 +1836,10 @@ def acquire_xflock(
                 "lock parent directory does not exist (pass make_parents=True to create it)",
                 str(path.parent),
             )
+        # Look at the deepest directory that exists first, so that a refused mount stays untouched.
+        _refuse_fuse_mount(next((p for p in path.parents if _fs._is_dir(p)), path.parent))
         _fs._retry_eintr(path.parent.mkdir, parents=True, exist_ok=True)
-    if _fs._is_linux_fuse_mount(path.parent):
-        raise OSError(
-            errno.ENOTSUP,
-            "this directory is on a FUSE mount, and xflock does not support FUSE file systems",
-            str(path.parent),
-        )
+    _refuse_fuse_mount(path.parent)
 
     state = _AcquireState(
         path=path,

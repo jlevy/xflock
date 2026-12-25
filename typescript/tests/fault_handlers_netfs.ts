@@ -298,18 +298,31 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     const rt = createFaultRuntime();
     try {
       const held = acquireXflockSyncWithOps(path.join(rt.rootDir, "held.lock"), {}, rt.ops);
-      const statfsMagic = (p: string) => (p === rt.rootDir ? 0x65735546 : null);
+      let mount = rt.rootDir;
+      const statfsMagic = (p: string) =>
+        p === mount || p.startsWith(mount + path.sep) ? 0x65735546 : null;
       const ops = { ...rt.ops, fs: { ...rt.ops.fs, statfsMagic } };
-      expect(() =>
-        acquireXflockSyncWithOps(path.join(rt.rootDir, "x.lock"), { timeoutMs: 0 }, ops),
-      ).toThrow(
-        expect.objectContaining({
-          code: "ENOTSUP",
-          path: rt.rootDir,
-          message: expect.stringContaining("FUSE mount") as string,
-        }),
-      );
+      const options = { timeoutMs: 0, makeParents: true };
+      for (const lockPath of [
+        path.join(rt.rootDir, "x.lock"),
+        path.join(rt.rootDir, "a/b/x.lock"),
+      ]) {
+        expect(() => acquireXflockSyncWithOps(lockPath, options, ops)).toThrow(
+          expect.objectContaining({
+            code: "ENOTSUP",
+            path: rt.rootDir,
+            message: expect.stringContaining("FUSE mount") as string,
+          }),
+        );
+      }
       expect(entriesOf(rt.rootDir)).toEqual(["held.lock"]);
+      // A parent directory that turns out to be on a FUSE mount once it is made is refused too.
+      mount = path.join(rt.rootDir, "c");
+      expect(() => acquireXflockSyncWithOps(path.join(mount, "x.lock"), options, ops)).toThrow(
+        expect.objectContaining({ code: "ENOTSUP", path: mount }),
+      );
+      expect(entriesOf(rt.rootDir)).toEqual(["c", "held.lock"]);
+      expect(entriesOf(mount)).toEqual([]);
       expect(releaseXflockSyncWithOps(held.lockPath, { token: held.token }, ops)).toBe(true);
     } finally {
       rt.cleanup();

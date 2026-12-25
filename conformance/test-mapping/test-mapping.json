@@ -634,6 +634,9 @@
     "test_linux_statfs_type_is_read_at_the_width_of_the_machine": {
       "excluded": "Python decodes the raw struct statfs bytes itself. Rust uses the struct of the libc crate, and Node.js uses fs.statfsSync()."
     },
+    "test_linux_statfs_is_repeated_after_eintr": {
+      "excluded": "Python calls statfs through ctypes, which does not repeat a call after EINTR. Rust repeats it in raw_call, and libuv repeats it for fs.statfsSync()."
+    },
     "test_mountinfo_carriage_return_cannot_forge_a_mount": {
       "covered_by": [
         "vector:proc_and_mountinfo:covers-cr-forged-line-false",

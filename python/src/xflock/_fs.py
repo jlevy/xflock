@@ -556,8 +556,9 @@ def _linux_statfs_magic(path: Path) -> int | None:
         # Far larger than the 120-byte Linux struct: a test that fakes `sys.platform` on macOS gets
         # the 2168-byte macOS struct here, which must not overflow the buffer.
         buf = ct.create_string_buffer(4096)
-        if statfs_fn(os.fsencode(path), buf) != 0:
-            return None
+        while statfs_fn(os.fsencode(path), buf) != 0:
+            if ct.get_errno() != errno.EINTR:
+                return None
         return _decode_linux_statfs_type(
             buf[:8],
             machine=platform.machine(),

@@ -101,6 +101,8 @@ Before performing filesystem mutations, implementations MUST validate the lock p
    No other rule applies to parent components.
 4. [`XF-NAM-05`] On Linux, refuse to acquire a lock whose parent directory is on a FUSE
    mount (`statfs` type `0x65735546`, which virtiofs has too).
+   If the caller asks for missing parent directories, check the deepest directory that
+   exists before making any, and the parent again after.
    A release does not check this.
 
 ## 2. Owner Record

@@ -209,7 +209,8 @@ struct FaultFs {
     platform: PlatformOs,
     verified_local: AtomicBool,
     linux_smb: AtomicBool,
-    linux_fuse: AtomicBool,
+    /// A FUSE mount: this directory and everything below it.
+    linux_fuse: Mutex<Option<PathBuf>>,
     may_write_dir: AtomicBool,
     events: Mutex<Vec<String>>,
     /// Selects the event of one call, which then fails with `EINTR` and has no effect.
@@ -223,7 +224,7 @@ impl FaultFs {
             platform,
             verified_local: AtomicBool::new(true),
             linux_smb: AtomicBool::new(false),
-            linux_fuse: AtomicBool::new(false),
+            linux_fuse: Mutex::new(None),
             may_write_dir: AtomicBool::new(true),
             events: Mutex::new(Vec::new()),
             interrupt_once: Mutex::new(None),
@@ -480,8 +481,9 @@ impl FsOps for FaultFs {
         self.linux_smb.load(Ordering::Acquire)
     }
 
-    fn is_linux_fuse_mount(&self, _dir: &Path) -> bool {
-        self.linux_fuse.load(Ordering::Acquire)
+    fn is_linux_fuse_mount(&self, dir: &Path) -> bool {
+        let mount = self.linux_fuse.lock().unwrap();
+        mount.as_ref().is_some_and(|mount| dir.starts_with(mount))
     }
 
     fn may_write_dir(&self, _path: &Path) -> bool {
@@ -1467,17 +1469,25 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let (live, clock) = (FakeLiveness::new(), FakeClock::new());
             let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
-            fs.linux_fuse.store(true, Ordering::Release);
-            let other = lock.with_file_name("other.lock");
-            let err =
-                acquire_xflock_with_ops(&other, &opts_fast(0), &fs, &live, &clock).unwrap_err();
-            assert!(
-                matches!(&err, LockError::Io { source, .. }
-                    if source.kind() == io::ErrorKind::Unsupported),
-                "{err:?}"
-            );
-            assert!(err.to_string().contains("FUSE mount"), "{err}");
-            assert!(!other.exists() && !protocol::locktmp_dir(&other).exists());
+            let root = lock.parent().unwrap();
+            let refused = |other: &Path, mount: &Path| {
+                *fs.linux_fuse.lock().unwrap() = Some(mount.to_path_buf());
+                let opts = opts_fast(0).make_parents(true);
+                let err = acquire_xflock_with_ops(other, &opts, &fs, &live, &clock).unwrap_err();
+                assert!(
+                    matches!(&err, LockError::Io { source, .. }
+                        if source.kind() == io::ErrorKind::Unsupported),
+                    "{err:?}"
+                );
+                assert!(err.to_string().contains("FUSE mount"), "{err}");
+                assert!(!other.exists() && !protocol::locktmp_dir(other).exists());
+            };
+            // Nothing is made on a refused mount, also with make_parents.
+            refused(&root.join("other.lock"), root);
+            refused(&root.join("a/b/other.lock"), root);
+            assert!(!root.join("a").exists());
+            // A parent directory that turns out to be on a FUSE mount once it is made is refused.
+            refused(&root.join("c/other.lock"), &root.join("c"));
             assert!(retire_lock(&lock, held.token(), None, &fs, &clock).unwrap());
             std::mem::forget(held);
         }),
@@ -5151,7 +5161,7 @@ fn native_eintr_wrapper_repeats_every_fallible_call_and_forwards_the_rest() {
 
     inner.verified_local.store(false, Ordering::Release);
     inner.linux_smb.store(true, Ordering::Release);
-    inner.linux_fuse.store(true, Ordering::Release);
+    *inner.linux_fuse.lock().unwrap() = Some(dir.path().to_path_buf());
     assert_eq!(fs.platform_os(), PlatformOs::Win32);
     assert!(!fs.is_verified_local_filesystem(dir.path()));
     assert!(fs.is_linux_smb_filesystem(dir.path()));

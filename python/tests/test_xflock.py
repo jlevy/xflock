@@ -8425,16 +8425,60 @@ def test_mountinfo_carriage_return_cannot_forge_a_mount(
 
 
 def test_acquire_refuses_a_fuse_mount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A FUSE mount is refused at the start of an acquire. A release does not look at it."""
+    """
+    A FUSE mount is refused at the start of an acquire, before it makes a parent directory there.
+    A release does not look at it.
+    """
     held = acquire_xflock(tmp_path / "held.lock", timeout=0)
-    magics = {tmp_path: 0x65735546}
-    monkeypatch.setattr(_fs, "_linux_statfs_magic", magics.get)
-    with pytest.raises(OSError, match="FUSE mount") as refused:
-        acquire_xflock(tmp_path / "x.lock", timeout=0)
-    assert refused.value.errno == errno.ENOTSUP
-    assert refused.value.filename == str(tmp_path)
+    mount = [tmp_path]
+
+    def statfs_magic(path: Path) -> int | None:
+        return 0x65735546 if path.is_relative_to(mount[0]) else None
+
+    monkeypatch.setattr(_fs, "_linux_statfs_magic", statfs_magic)
+    for lock_path in (tmp_path / "x.lock", tmp_path / "a" / "b" / "x.lock"):
+        with pytest.raises(OSError, match="FUSE mount") as refused:
+            acquire_xflock(lock_path, timeout=0, make_parents=True)
+        assert refused.value.errno == errno.ENOTSUP
+        assert refused.value.filename == str(tmp_path)
     assert _entries(tmp_path) == [tmp_path / "held.lock"]
+    # A parent directory that turns out to be on a FUSE mount once it is made is refused too.
+    mount[0] = tmp_path / "c"
+    with pytest.raises(OSError, match="FUSE mount"):
+        acquire_xflock(tmp_path / "c" / "x.lock", timeout=0, make_parents=True)
+    assert _entries(tmp_path) == [tmp_path / "c", tmp_path / "held.lock"]
+    assert list((tmp_path / "c").iterdir()) == []
     assert held.release() is True
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux statfs")
+def test_linux_statfs_is_repeated_after_eintr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signal in `statfs`, which FUSE allows, must not make a FUSE mount look like another one."""
+    expected = _fs._linux_statfs_magic(tmp_path)
+    assert expected is not None
+    real_statfs = ctypes.CDLL(None, use_errno=True).statfs
+    real_statfs.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+    calls: list[bytes] = []
+
+    def statfs(path: bytes, buf: Any) -> int:
+        calls.append(path)
+        if len(calls) == 1:
+            ctypes.set_errno(errno.EINTR)
+            return -1
+        return int(real_statfs(path, buf))
+
+    class Ctypes:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(ctypes, name)
+
+        def CDLL(self, *_args: Any, **_kwargs: Any) -> Any:  # noqa: N802
+            return SimpleNamespace(statfs=statfs, statfs64=statfs)
+
+    monkeypatch.setattr(_fs, "_import_ctypes", Ctypes)
+    assert _fs._linux_statfs_magic(tmp_path) == expected
+    assert calls == [os.fsencode(tmp_path)] * 2
 
 
 @pytest.mark.parametrize("refusal", [errno.ENOTDIR, errno.ENOTEMPTY])
