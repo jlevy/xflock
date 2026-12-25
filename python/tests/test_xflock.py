@@ -11197,3 +11197,57 @@ def test_ka9m_strict_rfc8259_json_and_u64_start_ticks() -> None:
             f'"owner":{{"host":"worker-01","pid":42,"extra":{bad_const}}}}}'
         ).encode()
         assert _protocol._parse_owner_record(nested_raw, filename_token=tok) is None
+
+
+def test_parse_owner_record_portable_json_depth_and_unknown_bigint_budget() -> None:
+    """XF-JSN-01 portable budget: container depth <= 128 and arbitrary-length unknown ints."""
+    tok = "20261223T193000Z-123456-abc123def456"
+    prefix = (
+        f'{{"format":"xflock/v1.1","token":"{tok}","owner":{{"host":"worker-01","pid":42}},"ext":'
+    )
+
+    # Root object is depth 1; 127 nested arrays reach total container depth 128 (accepted).
+    depth_128 = (prefix + ("[" * 127) + "1" + ("]" * 127) + "}").encode()
+    assert len(depth_128) <= _protocol._MAX_OWNER_BYTES
+    parsed_128 = _protocol._parse_owner_record(depth_128, filename_token=tok)
+    assert parsed_128 is not None
+    assert parsed_128["format"] == "xflock/v1.1"
+
+    # 128 nested arrays reach total container depth 129 (rejected).
+    depth_129 = (prefix + ("[" * 128) + "1" + ("]" * 128) + "}").encode()
+    assert _protocol._parse_owner_record(depth_129, filename_token=tok) is None
+
+    # Same boundary for nested objects inside an unknown field.
+    obj_128 = (prefix + ('{"a":' * 127) + "1" + ("}" * 127) + "}").encode()
+    assert _protocol._parse_owner_record(obj_128, filename_token=tok) is not None
+    obj_129 = (prefix + ('{"a":' * 128) + "1" + ("}" * 128) + "}").encode()
+    assert _protocol._parse_owner_record(obj_129, filename_token=tok) is None
+
+    # 4,301-digit unknown integer exceeds CPython int_max_str_digits but is valid RFC 8259.
+    big_unknown = (prefix + ("9" * 4301) + "}").encode()
+    assert len(big_unknown) <= _protocol._MAX_OWNER_BYTES
+    parsed_big = _protocol._parse_owner_record(big_unknown, filename_token=tok)
+    assert parsed_big is not None
+    assert cast(dict[str, object], parsed_big["owner"])["pid"] == 42
+
+    # Invalid RFC 8259 syntax (leading zero) on a long unknown integer is still rejected.
+    bad_big_unknown = (prefix + "0" + ("9" * 4300) + "}").encode()
+    assert _protocol._parse_owner_record(bad_big_unknown, filename_token=tok) is None
+
+    # Long integers in known numeric fields remain strictly rejected.
+    big_pid = (
+        f'{{"format":"xflock/v1.1","token":"{tok}",'
+        f'"owner":{{"host":"worker-01","pid":{"9" * 4301}}}}}'
+    ).encode()
+    assert _protocol._parse_owner_record(big_pid, filename_token=tok) is None
+    big_ct = (
+        f'{{"format":"xflock/v1.1","token":"{tok}",'
+        f'"owner":{{"host":"worker-01","pid":42,"create_time":{"9" * 4301}}}}}'
+    ).encode()
+    assert _protocol._parse_owner_record(big_ct, filename_token=tok) is None
+
+    # Direct Layer 0 parser enforces the 64 KiB byte bound.
+    oversize = (prefix + '"' + ("a" * _protocol._MAX_OWNER_BYTES) + '"}').encode()
+    parsed_over, detail = _protocol._parse_owner_record_with_detail(oversize, filename_token=tok)
+    assert parsed_over is None
+    assert "exceeds max size" in detail

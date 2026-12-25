@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, final
 
 __all__ = (
     "DEFAULT_LOCK_POLL_INTERVAL_S",
@@ -50,6 +50,7 @@ __all__ = (
     "_MACHINE_ID_HMAC_MESSAGE",
     "_MACOS_LOCAL_FS_TYPES",
     "_MACOS_MNT_LOCAL",
+    "_MAX_JSON_DEPTH",
     "_MAX_OWNER_BYTES",
     "_MAX_POSIX_PID",
     "_MAX_WIN_PID",
@@ -143,6 +144,8 @@ _LOCKTMP_CASE_FOLD = str.maketrans(
 )
 _UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format"
 _MAX_OWNER_BYTES = 65_536
+_MAX_JSON_DEPTH = 128
+_MAX_JSON_INT_CHARS = 30
 
 _BASE36_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 _TOKEN_RAND_BITS = 96
@@ -383,8 +386,46 @@ def _optional_text_or_none(raw: str | None) -> str | None:
     return raw if raw is not None and _is_text_field(raw, allow_empty=False) else None
 
 
+@final
+class _JsonBigInt:
+    """Syntax-validated RFC 8259 integer exceeding `_MAX_JSON_INT_CHARS` characters."""
+
+    __slots__ = ("raw",)
+    raw: str
+
+    def __init__(self, raw: str) -> None:
+        self.raw = raw
+
+
+def _parse_json_int(raw: str) -> int | _JsonBigInt:
+    """Parse short integers as `int` and keep long unknown integers syntax-checked only."""
+    if len(raw) <= _MAX_JSON_INT_CHARS:
+        return int(raw)
+    return _JsonBigInt(raw)
+
+
+def _within_json_depth(root: object, max_depth: int = _MAX_JSON_DEPTH) -> bool:
+    """Return `True` iff JSON container nesting depth does not exceed `max_depth`."""
+    stack: list[tuple[object, int]] = [(root, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > max_depth:
+            return False
+        if isinstance(node, dict):
+            for v in cast("dict[object, object]", node).values():
+                if isinstance(v, (dict, list)):
+                    stack.append((cast(object, v), depth + 1))
+        elif isinstance(node, list):
+            for v in cast("list[object]", node):
+                if isinstance(v, (dict, list)):
+                    stack.append((cast(object, v), depth + 1))
+    return True
+
+
 def _is_valid_create_time(raw: object) -> bool:
     """Process start time: finite number of Unix seconds `> 0` (bools excluded)."""
+    if isinstance(raw, _JsonBigInt):
+        raw = float(raw.raw)
     if not (_is_int(raw) or isinstance(raw, float)):
         return False
     try:
@@ -423,8 +464,11 @@ def _validate_owner(raw_owner: object) -> dict[str, object] | None:
             return None
         owner.setdefault(key, None)
     create_time = owner.get("create_time")
-    if create_time is not None and not _is_valid_create_time(create_time):
-        return None
+    if create_time is not None:
+        if not _is_valid_create_time(create_time):
+            return None
+        if isinstance(create_time, _JsonBigInt):
+            owner["create_time"] = float(create_time.raw)
     owner.setdefault("create_time", None)
     start_ticks = owner.get("start_ticks")
     if start_ticks is not None and not (
@@ -523,13 +567,22 @@ def _parse_owner_record_with_detail(
     `lock_name` is informational and optional on read (emitted by writers for human
     readability, never a reason to reject a record if missing or renamed).
     """
+    if len(raw) > _MAX_OWNER_BYTES:
+        return None, f"{filename} exceeds max size"
     try:
         decoded = cast(
-            object, json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+            object,
+            json.loads(
+                raw.decode("utf-8"),
+                parse_constant=_reject_json_constant,
+                parse_int=_parse_json_int,
+            ),
         )
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None, f"invalid {filename}"
-    if not isinstance(decoded, dict):
+    if not isinstance(decoded, dict) or not _within_json_depth(
+        cast(object, decoded), _MAX_JSON_DEPTH
+    ):
         return None, f"invalid {filename}"
     info = {str(k): v for k, v in cast("dict[object, object]", decoded).items()}
     raw_fmt = info.get("format")

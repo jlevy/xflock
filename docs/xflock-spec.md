@@ -110,11 +110,15 @@ Before performing filesystem mutations, implementations MUST validate the lock p
 ## 2. Owner Record JSON Schema and Versioning
 
 `owner-<token>.json` is the sole JSON record format in `xflock/v1.0` [`XF-JSN-01`]: a
-strict RFC 8259 UTF-8 JSON object (no non-standard `NaN`, `Infinity`, or `-Infinity`
-tokens anywhere, including unknown keys) whose serialized byte length MUST NOT exceed
-**64 KiB** (65,536 bytes).
-Readers MUST reject records larger than 64 KiB, invalid UTF-8, malformed or non-standard
-JSON, or non-object top-level values.
+strict RFC 8259 UTF-8 JSON object (no UTF-8 BOM and no non-standard `NaN`, `Infinity`,
+or `-Infinity` tokens anywhere, including unknown keys) whose serialized byte length
+MUST NOT exceed **64 KiB** (65,536 bytes) and whose JSON container (object/array)
+nesting depth MUST NOT exceed **128** (counting the top-level object as depth 1).
+Readers MUST reject records larger than 64 KiB, container nesting depth greater than
+128, invalid UTF-8, malformed or non-standard JSON, or non-object top-level values.
+Readers MUST validate ignored unknown numeric fields for RFC 8259 syntax without
+failing on arbitrary-length digit counts (do not require converting ignored unknown
+numbers to host-native or digit-capped integers).
 
 ```json
 {
