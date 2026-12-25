@@ -39,7 +39,7 @@
     },
     "test_malformed_owner_json_huge_ints_and_deep_nesting_fail_closed": {
       "covered_by": [
-        "vector:owner_records:rec-invalid-deep-nesting",
+        "vector:owner_records:rec-invalid-depth-129-objects",
         "vector:owner_records:rec-invalid-create-time-huge-overflow",
         "vector:owner_records:rec-invalid-malformed-json"
       ],
@@ -254,6 +254,21 @@
       ],
       "native": {}
     },
+    "test_boot_seconds_grammar_is_exact_ascii_digits": {
+      "covered_by": [
+        "vector:liveness_rule6:boot-match-seconds-minus-5",
+        "vector:liveness_rule6:boot-match-seconds-minus-6-false",
+        "vector:liveness_rule6:boot-match-seconds-plus-sign-false",
+        "vector:liveness_rule6:boot-match-seconds-leading-space-false",
+        "vector:liveness_rule6:boot-match-seconds-underscore-false",
+        "vector:liveness_rule6:boot-match-seconds-leading-zero-false",
+        "vector:liveness_rule6:boot-match-seconds-arabic-indic-digits-false",
+        "vector:liveness_rule6:boot-match-seconds-trailing-newline-false",
+        "vector:liveness_rule6:boot-match-seconds-15-digits-plus-5",
+        "vector:liveness_rule6:boot-match-seconds-16-digits-false",
+        "vector:liveness_rule6:boot-match-seconds-outside-grammar-identical"
+      ]
+    },
     "test_local_boot_id_is_in_the_canonical_form_rule_6_2_takes": {
       "native": {}
     },
@@ -460,6 +475,25 @@
         "vector:owner_records:rec-valid-v1.1-depth-128-arrays",
         "vector:owner_records:rec-invalid-v1.1-depth-129-arrays",
         "vector:owner_records:rec-valid-v1.1-unknown-4301-digit-int"
+      ]
+    },
+    "test_parse_owner_record_rejects_duplicate_member_names": {
+      "covered_by": [
+        "vector:owner_records:rec-invalid-dup-key-in-unknown-object",
+        "vector:owner_records:rec-invalid-dup-key-in-array-element",
+        "vector:owner_records:rec-invalid-dup-key-escaped-equal",
+        "vector:owner_records:rec-invalid-dup-key-unpaired-surrogate",
+        "vector:owner_records:rec-valid-distinct-unpaired-surrogate-keys",
+        "vector:owner_records:rec-invalid-dup-key-escaped-surrogate-pair",
+        "vector:owner_records:rec-valid-keys-differ-only-by-normalization"
+      ]
+    },
+    "test_duplicate_member_name_in_a_known_field_is_malformed_json": {
+      "covered_by": [
+        "vector:owner_records:rec-invalid-dup-top-level-key",
+        "vector:owner_records:rec-invalid-dup-format-v2-then-v1",
+        "vector:owner_records:rec-invalid-dup-key-in-owner",
+        "vector:owner_records:rec-invalid-dup-key-hides-depth-129"
       ]
     }
   }

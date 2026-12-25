@@ -104,6 +104,116 @@
       "expected": false
     },
     {
+      "id": "boot-match-seconds-minus-5",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-01"
+      ],
+      "recorded": "boot:95",
+      "current": "boot:100",
+      "expected": true
+    },
+    {
+      "id": "boot-match-seconds-minus-6-false",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-01"
+      ],
+      "recorded": "boot:94",
+      "current": "boot:100",
+      "expected": false
+    },
+    {
+      "id": "boot-match-seconds-plus-sign-false",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-01"
+      ],
+      "recorded": "boot:+100",
+      "current": "boot:100",
+      "expected": false
+    },
+    {
+      "id": "boot-match-seconds-leading-space-false",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-01"
+      ],
+      "recorded": "boot: 100",
+      "current": "boot:100",
+      "expected": false
+    },
+    {
+      "id": "boot-match-seconds-underscore-false",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-01"
+      ],
+      "recorded": "boot:1_00",
+      "current": "boot:100",
+      "expected": false
+    },
+    {
+      "id": "boot-match-seconds-leading-zero-false",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-01"
+      ],
+      "recorded": "boot:0100",
+      "current": "boot:100",
+      "expected": false
+    },
+    {
+      "id": "boot-match-seconds-arabic-indic-digits-false",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-01"
+      ],
+      "recorded": "boot:\u0661\u0660\u0660",
+      "current": "boot:100",
+      "expected": false
+    },
+    {
+      "id": "boot-match-seconds-trailing-newline-false",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-01"
+      ],
+      "recorded": "boot:100\n",
+      "current": "boot:100",
+      "expected": false
+    },
+    {
+      "id": "boot-match-seconds-15-digits-plus-5",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-01"
+      ],
+      "recorded": "boot:999999999999994",
+      "current": "boot:999999999999999",
+      "expected": true
+    },
+    {
+      "id": "boot-match-seconds-16-digits-false",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-01"
+      ],
+      "recorded": "boot:1000000000000000",
+      "current": "boot:999999999999999",
+      "expected": false
+    },
+    {
+      "id": "boot-match-seconds-outside-grammar-identical",
+      "spec_ids": [
+        "XF-JSN-08",
+        "XF-LIV-01"
+      ],
+      "recorded": "boot:+100",
+      "current": "boot:+100",
+      "expected": true
+    },
+    {
       "id": "boot-match-none-left",
       "spec_ids": [
         "XF-JSN-08"
@@ -1534,7 +1644,7 @@
       "expected_verdict": "dead"
     },
     {
-      "id": "s2b-other-platform-alive-unverified-is-unknown",
+      "id": "s2b-other-platform-alive-unverified",
       "spec_ids": [
         "XF-LIV-05"
       ],

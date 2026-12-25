@@ -444,6 +444,66 @@ def _make_record_json(
     return f'{{"format":{fmt},"token":{token}{extra_top},"owner":{{{owner_body}}}}}'
 
 
+def _make_ext_record_json(ext: str) -> str:
+    """A valid record with the JSON text `ext` under an unknown key."""
+    return _make_record_json(fmt='"xflock/v1.1"', extra_top=f',"ext":{ext}')
+
+
+def _duplicate_name_specs() -> list[tuple[str, list[str], str]]:
+    """`(case_id, spec_ids, raw_utf8)`. An escape such as `\\ud800` is part of the JSON text."""
+    owner = '"host":"worker-01","pid":42'
+    jsn, ext = ["XF-JSN-01"], ["XF-JSN-01", "XF-JSN-02"]
+    return [
+        (
+            "rec-invalid-dup-top-level-key",
+            jsn,
+            _make_record_json(extra_top=f',"token":"{_SAMPLE_TOKEN}"'),
+        ),
+        (
+            "rec-invalid-dup-format-v2-then-v1",
+            jsn,
+            _make_record_json(fmt='"xflock/v2.0","format":"xflock/v1.0"'),
+        ),
+        (
+            "rec-invalid-dup-key-in-owner",
+            jsn,
+            _make_record_json(owner_body=f'{owner},"pid":43'),
+        ),
+        (
+            "rec-invalid-dup-key-escaped-equal",
+            jsn,
+            _make_record_json(owner_body=owner + r',"p\u0069d":43'),
+        ),
+        ("rec-invalid-dup-key-in-unknown-object", ext, _make_ext_record_json('{"a":1,"a":2}')),
+        ("rec-invalid-dup-key-in-array-element", ext, _make_ext_record_json('[{"a":1,"a":2}]')),
+        (
+            "rec-invalid-dup-key-unpaired-surrogate",
+            ext,
+            _make_ext_record_json(r'{"\ud800":1,"\ud800":2}'),
+        ),
+        (
+            "rec-invalid-dup-key-escaped-surrogate-pair",
+            ext,
+            _make_ext_record_json('{"\U0001f600":1,' + r'"\ud83d\ude00":2}'),
+        ),
+        (
+            "rec-invalid-dup-key-hides-depth-129",
+            ext,
+            _make_ext_record_json("[" * 128 + "]" * 128 + ',"ext":0'),
+        ),
+        (
+            "rec-valid-distinct-unpaired-surrogate-keys",
+            ext,
+            _make_ext_record_json(r'{"\ud800":1,"\ud801":2}'),
+        ),
+        (
+            "rec-valid-keys-differ-only-by-normalization",
+            ext,
+            _make_ext_record_json(r'{"\u00e9":1,"e\u0301":2}'),
+        ),
+    ]
+
+
 def _build_owner_records_vectors() -> dict[str, Any]:
     # Each spec: (id, spec_ids, filename_token, raw_utf8_or_none, raw_hex_or_none, pad_trailing_spaces)
     # Note: start_ticks in expected output is serialized as `start_ticks_str` (decimal string or null)
@@ -609,6 +669,15 @@ def _build_owner_records_vectors() -> dict[str, Any]:
             "7b2261223a22c3227d",
             0,
         ),
+        # Otherwise valid: a decoder that replaces or skips bad bytes would accept it.
+        (
+            "rec-invalid-utf8-in-lock-name",
+            ["XF-JSN-01"],
+            _SAMPLE_TOKEN,
+            None,
+            _make_record_json().encode("utf-8").replace(b"index.lock", b"index\xff.lock").hex(),
+            0,
+        ),
         (
             "rec-invalid-utf8-bom-prefix",
             ["XF-JSN-01"],
@@ -631,13 +700,11 @@ def _build_owner_records_vectors() -> dict[str, Any]:
         ("rec-invalid-non-object-number", ["XF-JSN-01"], _SAMPLE_TOKEN, "123", None, 0),
         ("rec-invalid-non-object-null", ["XF-JSN-01"], _SAMPLE_TOKEN, "null", None, 0),
         ("rec-invalid-non-object-bool", ["XF-JSN-01"], _SAMPLE_TOKEN, "true", None, 0),
-        (
-            "rec-invalid-deep-nesting",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            ('{"a":' * 1500) + "1" + ("}" * 1500),
-            None,
-            0,
+        # Duplicate member names, at any depth and after resolving escapes. A reader that keeps
+        # one of the two values would accept each invalid record here.
+        *(
+            (case_id, spec_ids, _SAMPLE_TOKEN, raw, None, 0)
+            for case_id, spec_ids, raw in _duplicate_name_specs()
         ),
         # Portable XF-JSN-01 reader budget: depth <= 128 accepted, depth 129 rejected,
         # and arbitrary-length RFC 8259 integers in ignored unknown fields accepted.
@@ -660,6 +727,22 @@ def _build_owner_records_vectors() -> dict[str, Any]:
                 fmt='"xflock/v1.1"',
                 extra_top=',"ext":' + ("[" * 128) + "1" + ("]" * 128),
             ),
+            None,
+            0,
+        ),
+        (
+            "rec-valid-depth-128-objects",
+            ["XF-JSN-01", "XF-JSN-02"],
+            _SAMPLE_TOKEN,
+            _make_ext_record_json(('{"a":' * 127) + "1" + ("}" * 127)),
+            None,
+            0,
+        ),
+        (
+            "rec-invalid-depth-129-objects",
+            ["XF-JSN-01", "XF-JSN-02"],
+            _SAMPLE_TOKEN,
+            _make_ext_record_json(('{"a":' * 128) + "1" + ("}" * 128)),
             None,
             0,
         ),
@@ -1776,6 +1859,23 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         ),
         ("boot-match-fallback-invalid-int", ["XF-JSN-08"], "boot:abc", "boot:1700000000"),
         ("boot-match-uuid-vs-fallback", ["XF-JSN-08"], _UUID_A, "boot:1700000000"),
+        # `<seconds>` is `0|[1-9][0-9]{0,14}`. Lenient integer parsers accept several of these.
+        *(
+            (f"boot-match-seconds-{name}", ["XF-JSN-08", "XF-LIV-01"], recorded, current)
+            for name, recorded, current in (
+                ("minus-5", "boot:95", "boot:100"),
+                ("minus-6-false", "boot:94", "boot:100"),
+                ("plus-sign-false", "boot:+100", "boot:100"),
+                ("leading-space-false", "boot: 100", "boot:100"),
+                ("underscore-false", "boot:1_00", "boot:100"),
+                ("leading-zero-false", "boot:0100", "boot:100"),
+                ("arabic-indic-digits-false", "boot:\u0661\u0660\u0660", "boot:100"),
+                ("trailing-newline-false", "boot:100\n", "boot:100"),
+                ("15-digits-plus-5", "boot:999999999999994", "boot:999999999999999"),
+                ("16-digits-false", "boot:1000000000000000", "boot:999999999999999"),
+                ("outside-grammar-identical", "boot:+100", "boot:+100"),
+            )
+        ),
         ("boot-match-none-left", ["XF-JSN-08"], None, _UUID_A),
         ("boot-match-none-both", ["XF-JSN-08"], None, None),
     ]
@@ -2409,7 +2509,7 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
             None,
         ),
         (
-            "s2b-other-platform-alive-unverified-is-unknown",
+            "s2b-other-platform-alive-unverified",
             ["XF-LIV-05"],
             "other",
             "alive",
