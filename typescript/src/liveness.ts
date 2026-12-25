@@ -567,6 +567,11 @@ export function probeOwnerLiveness(
   },
 ): boolean | null {
   const plat = ops.fs.platform;
+  if (plat === "win32") {
+    // Pure Node cannot prove a death there: it has no process times, and no holder of an earlier
+    // boot qualifies. So do not start `reg.exe` to compare machine IDs.
+    return null;
+  }
   const hostNow = localHost(ops);
   if (!isTextField(hostNow, false)) {
     return null;
@@ -586,7 +591,7 @@ export function probeOwnerLiveness(
     return null;
   }
 
-  const curBoot = plat === "win32" ? null : cached.bootId;
+  const curBoot = cached.bootId;
 
   // Keep `timens` strictly lazy on Linux: only probe after pidns and boot_id match.
   let curTimens: string | null = null;

@@ -12,6 +12,7 @@ import {
   type FaultRuntime,
   type FaultRuntimeConfig,
   TEST_BOOT_TIME_UTC,
+  TEST_MACHINE_ID_HASH,
   createFaultRuntime,
   createVirtualClock,
   writeOwnerFile,
@@ -160,6 +161,66 @@ describe("macOS: probes of the holder while waiting", () => {
       } finally {
         rt.cleanup();
       }
+    }
+  });
+});
+
+describe("Windows: runs of reg.exe", () => {
+  const isReg = ({ command }: Subprocess): boolean => command.startsWith("reg.exe query ");
+
+  it("start once per acquire, and never while waiting", () => {
+    const { rt, started } = countingRuntime({ platform: "win32" });
+    try {
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      const options = { timeoutMs: 0, fsync: false };
+      const first = acquireXflockSyncWithOps(lockPath, options, rt.ops);
+      expect(started.filter(isReg)).toHaveLength(1);
+      expect(first.releaseSync()).toBe(true);
+      const held = acquireXflockSyncWithOps(lockPath, options, rt.ops);
+      expect(started.filter(isReg)).toHaveLength(2);
+
+      started.length = 0;
+      expect(() =>
+        acquireXflockSyncWithOps(lockPath, { timeoutMs: 1000, pollIntervalMs: 50 }, rt.ops),
+      ).toThrow(LockTimeoutError);
+      expect(rt.clock.sleeps.length).toBeGreaterThanOrEqual(20);
+      // The one run is for the record that the waiter stages.
+      expect(started.map(({ atMs }) => atMs)).toEqual([0]);
+      expect(started.every(isReg)).toBe(true);
+      expect(held.releaseSync()).toBe(true);
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("affect one record if they fail", () => {
+    let runs = 0;
+    const rt = createFaultRuntime({
+      platform: "win32",
+      pidns: null,
+      timens: null,
+      fsOverrides: (base) => ({
+        execText(exe, args) {
+          runs += 1;
+          return runs === 1 ? null : base.execText(exe, args);
+        },
+      }),
+    });
+    try {
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      const recorded = (): unknown => {
+        const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
+        const file = path.join(lockPath, ownerFilename(held.token));
+        const record = JSON.parse(fs.readFileSync(file, "utf8")) as {
+          owner: { machine_id: unknown };
+        };
+        expect(held.releaseSync()).toBe(true);
+        return record.owner.machine_id;
+      };
+      expect(recorded()).toBeNull();
+      expect(recorded()).toBe(TEST_MACHINE_ID_HASH);
+    } finally {
+      rt.cleanup();
     }
   });
 });
