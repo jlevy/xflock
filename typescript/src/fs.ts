@@ -178,8 +178,18 @@ export function getErrnoCode(err: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * Whether `err` reports a failed system call. Node also gives a string `code` to programming errors
+ * (`ERR_INVALID_ARG_VALUE`) and to aborts (`ABORT_ERR`), which no cleanup may swallow.
+ */
 export function isErrnoError(err: unknown): boolean {
-  return getErrnoCode(err) !== undefined;
+  const code = getErrnoCode(err) ?? "";
+  return (
+    /^E[A-Z0-9]+$/.test(code) ||
+    code === "UNKNOWN" ||
+    UNNAMED_ERRNO_RE.test(code) ||
+    getWinError(err) !== undefined
+  );
 }
 
 export function getWinError(err: unknown): number | undefined {

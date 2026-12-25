@@ -1,9 +1,10 @@
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { getErrnoCode, makeErrnoError } from "../src/fs.js";
+import { getErrnoCode, isErrnoError, makeErrnoError } from "../src/fs.js";
 import { acquireXflockSyncWithOps } from "../src/locking.js";
 import { createFaultRuntime } from "./fault_helpers.js";
 
@@ -23,6 +24,31 @@ describe("codes of file-system errors", () => {
     expect(getErrnoCode(unnamedErrno(99_999))).toBe("Unknown system error -99999");
     expect(getErrnoCode(makeErrnoError("ENOENT", "gone"))).toBe("ENOENT");
     expect(getErrnoCode(new Error("no code"))).toBeUndefined();
+  });
+
+  it("do not include the codes that Node gives to programming errors and aborts", () => {
+    const thrownBy = (body: () => void): unknown => {
+      try {
+        body();
+      } catch (err) {
+        return err;
+      }
+      return undefined;
+    };
+    const nulInPath = thrownBy(() => fs.statSync("a\0b"));
+    expect(nulInPath).toMatchObject({ code: "ERR_INVALID_ARG_VALUE" });
+    expect(isErrnoError(nulInPath)).toBe(false);
+    for (const code of ["ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE", "ABORT_ERR", ""]) {
+      expect(isErrnoError(makeErrnoError(code, "not from the file system")), code).toBe(false);
+    }
+    expect(isErrnoError(new Error("no code"))).toBe(false);
+
+    expect(isErrnoError(thrownBy(() => fs.statSync("does-not-exist")))).toBe(true);
+    for (const code of ["ENOENT", "E2BIG", "UNKNOWN", "Unknown system error -99999"]) {
+      expect(isErrnoError(makeErrnoError(code, "from the file system")), code).toBe(true);
+    }
+    expect(isErrnoError(unnamedErrno(116))).toBe(true);
+    expect(isErrnoError(Object.assign(new Error("Win32"), { winerror: 5 }))).toBe(true);
   });
 
   it("let an acquisition outlast one ESTALE as node:fs reports it", () => {
