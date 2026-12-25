@@ -200,7 +200,7 @@ def test_vectors_owner_records() -> None:
         cid = case["id"]
         exp = dict(case["expected"])
         info, detail = proto._parse_owner_record_with_detail(
-            case["raw"].encode("ascii"), filename_token=doc["filename_token"]
+            case["raw"].encode("latin-1"), filename_token=doc["filename_token"]
         )
         if not exp.pop("valid"):
             assert info is None, cid

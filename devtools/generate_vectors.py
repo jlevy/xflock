@@ -434,6 +434,17 @@ def _record(**changes: object) -> str:
     return json.dumps({k: v for k, v in rec.items() if v is not ...}, separators=(",", ":"))
 
 
+def _example_with(old: str, new: str) -> str:
+    """The text of the version 1 example with `old` replaced by `new`."""
+    assert old in _EXAMPLE_RECORDS[1]
+    return _EXAMPLE_RECORDS[1].replace(old, new)
+
+
+def _member_added(text: str) -> str:
+    """The text of the version 1 example with one more member, written as `text`."""
+    return _example_with("}\n", f",{text}}}\n")
+
+
 def _build_owner_records_vectors() -> dict[str, Any]:
     all_unknown = dict.fromkeys(("host", "machine_id", "boot_id", "pidns", "timens", "start"))
     specs: list[tuple[str, list[str], str]] = [
@@ -481,11 +492,48 @@ def _build_owner_records_vectors() -> dict[str, Any]:
         ("rec-start-2-pow-53", ["XF-JSN-03"], _record(start=2**53)),
         ("rec-start-fraction", ["XF-JSN-03"], _record(start=987654.5)),
         ("rec-start-text", ["XF-JSN-03"], _record(start="987654")),
+        # The grammar that every version keeps. A JSON parser alone reads each of these
+        # differently in some language.
+        ("rec-size-4096", ["XF-JSN-01"], _EXAMPLE_RECORDS[1].ljust(4096)),
+        ("rec-size-4097", ["XF-JSN-01"], _EXAMPLE_RECORDS[1].ljust(4097)),
+        ("rec-byte-order-mark", ["XF-JSN-01"], "\u00ef\u00bb\u00bf" + _EXAMPLE_RECORDS[1]),
+        ("rec-utf-16", ["XF-JSN-01"], _EXAMPLE_RECORDS[1].encode("utf-16").decode("latin-1")),
+        ("rec-text-utf-8", ["XF-JSN-01"], _member_added('"note":"\u00c3\u00a9"')),
+        ("rec-text-invalid-utf-8", ["XF-JSN-01"], _member_added('"note":"\u00ff"')),
+        ("rec-text-control", ["XF-JSN-01"], _member_added('"note":"\t"')),
+        ("rec-text-escape", ["XF-JSN-01"], _example_with("worker-01", r"worker\u002d01")),
+        ("rec-name-escape", ["XF-JSN-01"], _example_with('"pid"', r'"\u0070id"')),
+        ("rec-number-leading-zero", ["XF-JSN-01"], _example_with(":12345", ":012345")),
+        ("rec-number-float", ["XF-JSN-01"], _example_with(":987654", ":987654.0")),
+        ("rec-number-exponent", ["XF-JSN-01"], _example_with(":12345", ":1.2345e4")),
+        ("rec-number-negative", ["XF-JSN-01"], _member_added('"note":-1')),
+        ("rec-number-2-pow-53", ["XF-JSN-01"], _member_added('"note":9007199254740992')),
+        ("rec-number-huge", ["XF-JSN-01"], _member_added('"note":' + "9" * 3700)),
+        ("rec-number-nan", ["XF-JSN-01"], _member_added('"note":NaN')),
+        ("rec-number-infinity", ["XF-JSN-01"], _member_added('"note":-Infinity')),
+        ("rec-true", ["XF-JSN-01"], _member_added('"note":true')),
+        ("rec-nested", ["XF-JSN-01"], _member_added('"note":{"a":[1,"b",null]}')),
+        (
+            "rec-nested-deep",
+            ["XF-JSN-01"],
+            _member_added('"note":' + '{"a":' * 600 + "1" + "}" * 600),
+        ),
+        ("rec-array-deep", ["XF-JSN-01"], "[" * 2048 + "]" * 2048),
+        ("rec-trailing-comma", ["XF-JSN-01"], _example_with("}\n", ",}\n")),
+        ("rec-trailing-text", ["XF-JSN-01"], _EXAMPLE_RECORDS[1] + "x"),
+        ("rec-newer-version-not-flat", ["XF-JSN-01"], '{"xflock":2,"fenced":true}'),
+        ("rec-repeated-member", ["XF-JSN-01"], '{"xflock":2,' + _EXAMPLE_RECORDS[1][1:]),
+        ("rec-repeated-member-newer", ["XF-JSN-01"], _member_added('"xflock":2')),
+        (
+            "rec-repeated-member-2-pow-53",
+            ["XF-JSN-01"],
+            '{"xflock":9007199254740992,' + _EXAMPLE_RECORDS[1][1:],
+        ),
     ]
     cases: list[dict[str, Any]] = []
     for case_id, spec_ids, raw in specs:
         info, detail = proto._parse_owner_record_with_detail(
-            raw.encode("ascii"), filename_token=_SAMPLE_TOKEN
+            raw.encode("latin-1"), filename_token=_SAMPLE_TOKEN
         )
         expected: dict[str, Any] = {"valid": info is not None}
         if info is None:
@@ -497,7 +545,8 @@ def _build_owner_records_vectors() -> dict[str, Any]:
     return _envelope(
         "owner_records",
         "Owner records: the example record of each version, and records that no reader accepts. "
-        "Every case is read as the file owner-<filename_token>.json.",
+        "Every case is read as the file owner-<filename_token>.json, which has one byte for each "
+        "character of raw.",
         {"filename_token": _SAMPLE_TOKEN, "cases": cases},
     )
 

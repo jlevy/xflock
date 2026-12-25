@@ -200,7 +200,7 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
     const doc = loadVectorFile("owner_records.json");
     const filenameToken = doc.filename_token as string;
     for (const rc of doc.cases as OwnerRecordCase[]) {
-      const { info, detail } = parseOwnerRecordWithDetail(Buffer.from(rc.raw, "ascii"), {
+      const { info, detail } = parseOwnerRecordWithDetail(Buffer.from(rc.raw, "latin1"), {
         filenameToken,
       });
       const { valid, ...fields } = rc.expected;

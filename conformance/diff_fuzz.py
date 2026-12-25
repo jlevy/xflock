@@ -362,7 +362,7 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
 
 
 def _gen_serialize_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
-    """The process of an owner record to write, with texts that no record can hold."""
+    """The process of an owner record to write, with values that no record can hold."""
     texts = ["worker-01.example", _UUID_A, _UUID_A_UPPER, "a b", "é", "", "x" * 255, "x" * 256]
     return [
         {
@@ -374,7 +374,7 @@ def _gen_serialize_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                 "boot_id": rng.choice([None, *texts]),
                 "pidns": rng.choice([None, _INIT_PIDNS, *texts]),
                 "timens": rng.choice([None, _TIMENS_A, *texts]),
-                "start": rng.choice([None, 0, 2**53 - 1, rng.randint(0, 2**53 - 1)]),
+                "start": rng.choice([None, 0, 2**53 - 1, rng.randint(0, 2**53 - 1), -1, 2**53]),
             },
         }
         for name in _gen_name_inputs(rng, n)

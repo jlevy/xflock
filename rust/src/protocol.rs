@@ -1065,16 +1065,21 @@ fn flat_value(src: &[u8], at: &mut usize) -> Option<FlatValue> {
             let value = digits
                 .iter()
                 .fold(0u64, |n, &b| n * 10 + u64::from(b - b'0'));
-            (value <= MAX_RECORD_INT).then_some(FlatValue::Int(value))
+            Some(FlatValue::Int(value))
         }
         _ => None,
     }
 }
 
-/// Read a JSON object whose values are strings, integers and null. This is all a record is, so
-/// the crate needs no JSON library. Any other input is unreadable. Of a repeated name the last
-/// value counts, as in `json.loads` and `JSON.parse`.
+/// Read the grammar of a record in every version (`XF-JSN-01`): a JSON object of at most 4096
+/// bytes whose values are strings of printable ASCII without escapes, integers without a sign of
+/// at most 16 digits, and null. So the crate needs no JSON library. Any other input is
+/// unreadable. Of a repeated name the last value counts, as in `json.loads` and `JSON.parse`, and
+/// no integer that counts may exceed 2^53 - 1.
 fn parse_flat_object(src: &[u8]) -> Option<BTreeMap<String, FlatValue>> {
+    if src.len() > MAX_OWNER_BYTES {
+        return None;
+    }
     let mut map = BTreeMap::new();
     let mut at = 0;
     skip_json_ws(src, &mut at);
@@ -1106,7 +1111,10 @@ fn parse_flat_object(src: &[u8]) -> Option<BTreeMap<String, FlatValue>> {
         }
     }
     skip_json_ws(src, &mut at);
-    (at == src.len()).then_some(map)
+    let exact = map
+        .values()
+        .all(|value| !matches!(value, FlatValue::Int(n) if *n > MAX_RECORD_INT));
+    (at == src.len() && exact).then_some(map)
 }
 
 fn all_hex_lower(s: &str) -> bool {
@@ -2023,8 +2031,10 @@ mod tests {
         for case in doc["cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
             let exp = &case["expected"];
-            let raw = case["raw"].as_str().unwrap().as_bytes();
-            let res = parse_owner_record_with_detail(raw, "owner record", filename_token);
+            // One byte for each character.
+            let raw = case["raw"].as_str().unwrap().chars();
+            let raw: Vec<u8> = raw.map(|c| u8::try_from(c).unwrap()).collect();
+            let res = parse_owner_record_with_detail(&raw, "owner record", filename_token);
             if !exp["valid"].as_bool().unwrap() {
                 let err = res.expect_err(cid);
                 assert_eq!(

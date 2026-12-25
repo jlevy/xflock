@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 __all__ = (
     "DEFAULT_LOCK_POLL_INTERVAL_S",
@@ -115,6 +115,15 @@ _RECORD_TEXT_FIELDS: dict[str, re.Pattern[str]] = {
     "timens": re.compile(r"time:\[[0-9]{1,10}\]"),
 }
 _MAX_RECORD_INT = 2**53 - 1
+# The grammar of a record in every version (`XF-JSN-01`), on its bytes: a flat object whose values
+# are strings of printable ASCII without `"` and `\`, integers without a sign, and `null`. A run of
+# white space is always followed by a fixed token, so no input makes the match backtrack far.
+_WS = rb"[ \t\n\r]*"
+_STR = rb'"[ !#-\[\]-~]*"'
+_MEMBER = _STR + _WS + b":" + _WS + b"(?:" + _STR + rb"|0|[1-9][0-9]{0,15}|null)" + _WS
+_RECORD_RE = re.compile(
+    _WS + rb"\{" + _WS + b"(?:" + _MEMBER + b"(?:," + _WS + _MEMBER + rb")*)?\}" + _WS
+)
 
 _LOCKTMP_SUFFIX = ".locktmp"
 _UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format"
@@ -436,21 +445,20 @@ def _parse_owner_record_with_detail(
     filename_token: str | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """
-    Read an owner record: the standard JSON parser, then one check per member.
+    Read an owner record: the grammar of every version, the standard JSON parser, and then one
+    check per member.
 
     Return the record, or `None` and the reason. Anything but a record of a known version is
     unreadable, and its lock counts as held.
     """
     unreadable = None, f"unreadable {filename}"
-    try:
-        rec = cast(object, json.loads(raw))
-    except (ValueError, RecursionError):
+    if len(raw) > _MAX_OWNER_BYTES or not _RECORD_RE.fullmatch(raw):
         return unreadable
-    if type(rec) is not dict:
+    rec: dict[str, Any] = json.loads(raw)
+    if any(type(value) is int and value > _MAX_RECORD_INT for value in rec.values()):
         return unreadable
-    rec = cast("dict[str, Any]", rec)
     version = rec.get("xflock")
-    if type(version) is not int or not 1 <= version <= _MAX_RECORD_INT:
+    if type(version) is not int or version < 1:
         return unreadable
     if version > _RECORD_VERSION:
         return None, f"{_UNSUPPORTED_FORMAT_DETAIL}: record version {version}"
@@ -459,7 +467,7 @@ def _parse_owner_record_with_detail(
         not _is_valid_token(token)
         or filename_token not in {None, token}
         or not (type(pid) is int and 1 <= pid <= _MAX_WIN_PID)
-        or not (start is None or type(start) is int and 0 <= start <= _MAX_RECORD_INT)
+        or not (start is None or type(start) is int)
     ):
         return unreadable
     for key, pattern in _RECORD_TEXT_FIELDS.items():
@@ -480,6 +488,8 @@ def _serialize_owner_record(token: str, owner: Mapping[str, object]) -> bytes:
     for key, pattern in _RECORD_TEXT_FIELDS.items():
         value = rec[key]
         rec[key] = value if isinstance(value, str) and pattern.fullmatch(value) else None
+    start = rec["start"]
+    rec["start"] = start if type(start) is int and 0 <= start <= _MAX_RECORD_INT else None
     return json.dumps(rec, separators=(",", ":")).encode("ascii") + b"\n"
 
 

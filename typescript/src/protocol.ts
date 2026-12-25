@@ -46,6 +46,13 @@ const RECORD_TEXT_FIELDS = {
   pidns: /^pid:\[[0-9]{1,10}\]$/,
   timens: /^time:\[[0-9]{1,10}\]$/,
 } as const;
+// The grammar of a record in every version (`XF-JSN-01`), on its bytes: a flat object whose values
+// are strings of printable ASCII without `"` and `\`, integers without a sign, and `null`. A run of
+// white space is always followed by a fixed token, so no input makes the match backtrack far.
+const WS = String.raw`[ \t\n\r]*`;
+const STR = String.raw`"[ !#-\[\]-~]*"`;
+const MEMBER = `${STR}${WS}:${WS}(?:${STR}|0|[1-9][0-9]{0,15}|null)${WS}`;
+const RECORD_RE = new RegExp(String.raw`^${WS}\{${WS}(?:${MEMBER}(?:,${WS}${MEMBER})*)?\}${WS}$`);
 const LOCK_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$(?<!\.)/;
 const WINDOWS_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 const GENERATED_TOKEN_PAT = "[0-9]{8}T[0-9]{6}Z-[0-9]{6}-[0-9a-z]{1,24}";
@@ -538,16 +545,17 @@ export function parseOwnerRecordWithDetail(
     info: null,
     detail: `unreadable ${options?.filename ?? "owner record"}`,
   };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(Buffer.from(raw).toString("utf8"));
-  } catch {
+  // Each byte is one character, so a byte that is not ASCII cannot match.
+  const ascii = Buffer.from(raw).toString("latin1");
+  if (raw.byteLength > MAX_OWNER_BYTES || !RECORD_RE.test(ascii)) {
     return unreadable;
   }
-  if (typeof parsed !== "object" || parsed === null) {
+  const rec = new Map<string, unknown>(Object.entries(JSON.parse(ascii) as object));
+  if (
+    [...rec.values()].some((value) => typeof value === "number" && !Number.isSafeInteger(value))
+  ) {
     return unreadable;
   }
-  const rec = new Map<string, unknown>(Object.entries(parsed));
   const version = rec.get("xflock");
   if (isIntegerFrom(1, version) && version > RECORD_VERSION) {
     return { info: null, detail: `${UNSUPPORTED_FORMAT_DETAIL}: record version ${version}` };

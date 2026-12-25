@@ -107,24 +107,31 @@ Before performing filesystem mutations, implementations MUST validate the lock p
 
 ## 2. Owner Record
 
-`owner-<token>.json` is the only record of the protocol [`XF-JSN-01`]. It is one flat
-JSON object: every value is a string of printable ASCII, a non-negative integer below
-2^53, or `null`. It is at most 4096 bytes long.
+`owner-<token>.json` is the only record of the protocol [`XF-JSN-01`]. It is at most 4096
+bytes long, and it is one flat JSON object in a smaller grammar:
+
+- Every member is `"<name>":<value>`, and every value is a string, a number, or `null`.
+- A name or a string is printable ASCII (`0x20` to `0x7E`) other than `"` and `\`, between
+  double quotes. So it has no escape sequence.
+- A number is `0`, or a digit from `1` to `9` followed by at most 15 digits.
+- White space (space, tab, LF, CR) may stand between tokens, and before and after the
+  object, as in JSON.
+- Of a name that occurs twice, the last value counts, and no number that counts is above
+  2^53 - 1.
 
 ```json
 {"xflock":1,"token":"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n","host":"worker-01.example","pid":12345,"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":"pid:[4026531836]","timens":"time:[4026531834]","start":987654}
 ```
 
-A writer writes every member below, each once, with no escape sequence in a string. The
-order of the members and the white space between them are free. A value that the writer
-does not know, or that does not fit the form of its member, is written as `null`.
+A writer writes every member below, each once. The order of the members and the white
+space between them are free. A value that the writer does not know, or that does not fit
+the form of its member, is written as `null`.
 
-A reader parses the file with the JSON parser of its language and then checks each
-member below [`XF-JSN-03`]. If the file is not a JSON object, or a member is missing or
-does not have its form, the record is **unreadable**: the lock is held, and no reader
-ever reclaims it. An empty, truncated, or oversized file is unreadable in the same way.
-Readers need not agree on a file that no writer writes; each of them judges a
-holder only by values that it has checked.
+A reader checks the size and the grammar, reads the members (a JSON parser can, once the
+grammar holds), and then checks each member below [`XF-JSN-03`]. If the file does not have
+the grammar, or a member is missing or does not have its form, the record is
+**unreadable**: the lock is held, and no reader ever reclaims it. An empty, truncated, or
+oversized file is unreadable in the same way. So every reader judges every file alike.
 
 | Member | Form | Meaning |
 | --- | --- | --- |
@@ -149,9 +156,9 @@ read the record of a later one [`XF-JSN-01`]:
 - The version is one integer. Any change to the members of the record or to their
   meaning raises it by one.
 - A reader looks at `xflock` before any other member. If it is greater than the newest
-  version that the reader knows, the record is unreadable, whatever else it contains,
-  and the timeout message says that a newer version of xflock holds the lock and that
-  this program needs an upgrade.
+  version that the reader knows, the record is unreadable, whatever its other members
+  are, and the timeout message says that a newer version of xflock holds the lock and
+  that this program needs an upgrade.
 - A reader of version *n* reads every record of versions 1 to *n*. The conformance
   vectors hold one example record of each version, and an example is never changed or
   removed.
@@ -164,8 +171,8 @@ record:
   (Section 3.1);
 - the names `owner-<token>.json`, `.<name>.locktmp/`, `stage-<token>/`,
   `retire-<id>.json`, and `clean-<id>/`, and the token grammar;
-- the record is one flat JSON object of at most 4096 bytes, whose `xflock` member is
-  its version.
+- the record has the grammar above and at most 4096 bytes, and its `xflock` member is
+  its version, so every reader finds the version of a record of any later version.
 
 ### Derived Values
 
