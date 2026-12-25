@@ -1501,6 +1501,34 @@
       ]
     },
     {
+      "id": "duplicate-key-owner-record-fails-closed",
+      "description": "An owner record that repeats a member name is invalid, whichever value a reader would keep. The lock is not reclaimed and its record stays.",
+      "spec_ids": ["XF-JSN-01"],
+      "setup": [],
+      "steps": [
+        {
+          "op": "write_owner",
+          "dir": "dup.lock",
+          "token": "20260101T000000Z-000000-dupkey00001",
+          "raw_json": "{\"format\":\"xflock/v1.0\",\"lock_name\":\"dup.lock\",\"token\":\"20260101T000000Z-000000-dupkey00001\",\"owner\":{\"host\":\"remote.invalid\",\"pid\":42,\"pid\":43}}"
+        },
+        {
+          "op": "acquire",
+          "lock": "dup.lock",
+          "timeout": 0.0,
+          "expect": {
+            "ok": false,
+            "error_kind": "timeout",
+            "holder_state": "invalid"
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": ["dup.lock/owner-20260101T000000Z-000000-dupkey00001.json"]
+        }
+      ]
+    },
+    {
       "id": "start-time-malformed-future-and-recycled",
       "description": "Malformed start times fail closed as invalid; future start times yield unknown without evicting a live owner; strictly earlier start times prove PID reuse and reclaim.",
       "spec_ids": ["XF-JSN-03", "XF-LIV-04", "XF-LIV-05", "XF-LIV-07"],

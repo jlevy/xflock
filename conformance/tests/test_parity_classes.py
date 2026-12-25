@@ -62,6 +62,7 @@ EXPECTED_SCENARIO_IDS = {
     "prune-retire-with-nul-and-surrogate-lock-name",
     "operator-release-token-validation",
     "lost-lock-normal-exit-vs-body-exception",
+    "duplicate-key-owner-record-fails-closed",
     "start-time-malformed-future-and-recycled",
     "hostile-owner-host-rejected-or-neutralized",
     "prune-zero-length-crash-leftovers",
