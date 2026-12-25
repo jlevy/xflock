@@ -464,6 +464,9 @@ source shortcuts or `PATH` lookups):
     compared stream (so provenance is a permanent classified diff hunk and an empty diff
     can never occur silently) and asserts distinct `meta.surface` plus
     `executed_scenarios > 0`.
+    The runner names every scenario it skips and the capability the host lacks.
+    CI passes `--require-capabilities` with the capabilities each runner must have, so a
+    missing one fails the job instead of dropping scenarios.
   - `identity --path <dir>`: uses **only the public API**—acquires a lock in `<dir>` to
     capture the live on-disk `owner` JSON record, and determines `is_verified_local_fs`
     **behaviorally** by planting a synthetic earlier-boot lock on `<dir>` (matching

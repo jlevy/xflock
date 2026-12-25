@@ -1322,6 +1322,7 @@ def run_driver_suite(
     scenarios: list[dict[str, Any]],
     *,
     dead_pid: int,
+    required_capabilities: set[str],
 ) -> dict[str, Any]:
     rc_meta, meta = run_driver_json(driver, ["meta"])
     if rc_meta != 0:
@@ -1336,6 +1337,11 @@ def run_driver_suite(
     caps = _probe_host_capabilities(
         dict(meta.get("capabilities", {})), bool(identity.get("is_verified_local_fs"))
     )
+    if missing := required_capabilities - caps:
+        raise RuntimeError(
+            f"driver {driver.name!r}: this host lacks required capabilities {sorted(missing)}; "
+            f"it has {sorted(caps)}"
+        )
     declined_set = parity_classes.DECLINED_SCENARIOS.get(surface, set())
 
     records: list[dict[str, Any]] = [
@@ -1344,7 +1350,7 @@ def run_driver_suite(
     ]
     executed: list[str] = []
     declined: list[str] = []
-    skipped_cap: list[str] = []
+    skipped_cap: dict[str, list[str]] = {}
 
     for scenario in scenarios:
         sid = str(scenario["id"])
@@ -1353,7 +1359,7 @@ def run_driver_suite(
             continue
         req_caps = set(str(c) for c in scenario.get("requires_capabilities", ()))
         if not req_caps <= caps:
-            skipped_cap.append(sid)
+            skipped_cap[sid] = sorted(req_caps - caps)
             continue
         step_records = run_scenario(
             driver,
@@ -1407,6 +1413,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional scenario ID filter (repeatable).",
     )
     parser.add_argument(
+        "--require-capabilities",
+        default="",
+        metavar="CAP,CAP",
+        help="Comma-separated capabilities this host must have. Fail if one is missing, "
+        "instead of skipping the scenarios that need it.",
+    )
+    parser.add_argument(
         "--json-out",
         type=Path,
         default=None,
@@ -1430,6 +1443,7 @@ def main(argv: list[str] | None = None) -> int:
     if not scenarios:
         raise ValueError("scenario list is empty")
 
+    required_capabilities = {c for c in str(args.require_capabilities).split(",") if c}
     dead_pid = _spawn_guaranteed_dead_pid()
 
     with contextlib.ExitStack() as stack:
@@ -1440,7 +1454,12 @@ def main(argv: list[str] | None = None) -> int:
 
         legs: list[dict[str, Any]] = []
         for drv in drivers:
-            leg = run_driver_suite(drv, scenarios, dead_pid=dead_pid)
+            leg = run_driver_suite(
+                drv,
+                scenarios,
+                dead_pid=dead_pid,
+                required_capabilities=required_capabilities,
+            )
             meta = leg["meta"]
             print(
                 f"driver[{meta['surface']}]: artifact={meta['artifact']} "
@@ -1450,6 +1469,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"local_fs={leg['identity']['is_verified_local_fs']}",
                 flush=True,
             )
+            for sid, missing_caps in leg["skipped_by_capability"].items():
+                print(f"  skipped {sid}: this host lacks {', '.join(missing_caps)}", flush=True)
             legs.append(leg)
 
         parity_summaries: list[dict[str, Any]] = []
