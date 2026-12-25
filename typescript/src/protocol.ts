@@ -283,7 +283,7 @@ function winSplitRoot(winPath: string): readonly [string, string, string] {
   if (winPath.startsWith("\\")) {
     return ["", "\\", winPath.slice(1)];
   }
-  if (/^[A-Za-z]:/.test(winPath)) {
+  if (winPath[1] === ":") {
     return winPath[2] === "\\"
       ? [winPath.slice(0, 2), "\\", winPath.slice(3)]
       : [winPath.slice(0, 2), "", winPath.slice(2)];
@@ -529,14 +529,26 @@ export function isValidLockName(raw: unknown): raw is string {
   return !(raw.startsWith(".") && foldLocktmpCase(raw).endsWith(LOCKTMP_SUFFIX));
 }
 
+/**
+ * Whether `drive` is one such as `1:`. Windows can define those, but `node:fs` takes only a letter
+ * for a drive, so it would look for such a path below the working directory.
+ */
+function isUnopenableDrive(drive: string): boolean {
+  return drive[1] === ":" && !/^[A-Za-z]/.test(drive);
+}
+
 /** Split the working directory into its drive or share and the path below that. */
 function winWorkingDir(cwd: string): readonly [string, string] {
   const [drive, root, rest] = winSplitRoot(cwd.replaceAll("/", "\\"));
   // A bare share (`\\server\share`) is its own root. `C:` alone names no directory.
-  if (drive.length === 0 || (root.length === 0 && !drive.startsWith("\\\\"))) {
+  if (
+    drive.length === 0 ||
+    (root.length === 0 && !drive.startsWith("\\\\")) ||
+    isUnopenableDrive(drive)
+  ) {
     throw new RangeError(
       `cannot anchor a relative lock path to the working directory ${reprString(cwd)}: ` +
-        `it has no drive or share; pass an absolute lock path`,
+        `it has no drive letter or share; pass an absolute lock path`,
     );
   }
   return [drive, rest.replace(/\\+$/, "")];
@@ -575,6 +587,12 @@ export function validateLockPath(
         `bidirectional formatting, '/', or '\\' characters, no trailing '.' or ' ', no Windows ` +
         `reserved device name, and must not match the reserved '.<name>${LOCKTMP_SUFFIX}' ` +
         `administration-directory pattern in any letter case)`,
+    );
+  }
+  if (isUnopenableDrive(drive)) {
+    throw new RangeError(
+      `unsupported lock path: ${reprString(lockPath)} ` +
+        `(Node.js can open only a drive whose name is a letter)`,
     );
   }
   if (root.length > 0 && (!win || drive.length > 0)) {

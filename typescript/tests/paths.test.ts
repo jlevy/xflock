@@ -134,6 +134,8 @@ const WINDOWS_CASES: readonly (readonly [string, string, string | null])[] = [
     "C:..",
     String.raw`C:\dir\CON.lock`,
     "C:nul.lock",
+    "1:",
+    "é:",
   ].map((input) => [input, String.raw`C:\work`, null] as const),
 ];
 
@@ -147,6 +149,20 @@ describe("lock path anchoring (XF-NAM-04)", () => {
         expect(validateLockPath(input, cwd, "win32"), label).toBe(anchored);
       }
     }
+  });
+
+  it("refuses a drive that is not a letter, which Python accepts and node:fs cannot open", () => {
+    for (const input of ["1:\\x.lock", "1:/a/x.lock", "1:x.lock", "é:\\x.lock", "::x.lock"]) {
+      // Node.js takes the whole text for a name below the working directory.
+      expect(path.win32.isAbsolute(input), input).toBe(false);
+      for (const cwd of ["C:\\work", "1:\\work"]) {
+        expect(() => validateLockPath(input, cwd, "win32"), input).toThrow(
+          /Node\.js can open only a drive whose name is a letter/,
+        );
+      }
+    }
+    expect(() => validateLockPath("x.lock", "1:\\work", "win32")).toThrow(RangeError);
+    expect(validateLockPath("a1:\\x.lock", "C:\\work", "win32")).toBe("C:\\work\\a1:\\x.lock");
   });
 
   it("refuses to anchor to a Windows working directory without a drive or share", () => {
