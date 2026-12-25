@@ -28,7 +28,6 @@ import xflock._protocol as _protocol
 __all__ = (
     "_build_owner_identity",
     "_fork_generation",
-    "_is_earlier_boot_of_this_machine",
     "_is_exact_boot_id",
     "_on_fork_in_child",
     "_owner_pid_probe_args",
@@ -247,49 +246,6 @@ def _get_current_boot_time_utc() -> float | None:
                 return time.time() - float(k32.GetTickCount64()) / 1000.0
 
     return None
-
-
-def _is_earlier_boot_of_this_machine(
-    host: str,
-    machine_id: str | None,
-    pidns: str | None,
-    recorded: str,
-    current: str,
-    *,
-    lock_path: Path | None = None,
-    token: str | None = None,
-) -> bool:
-    """
-    Return `True` if a record matching this host, machine ID, and PID namespace (initial
-    only on Linux) was written in an earlier boot of this machine (Rule 6.2).
-
-    To stop cloned VMs with a baked machine ID (`/etc/machine-id`) from reclaiming each
-    other's live locks on shared mounts, earlier-boot deadness additionally requires BOTH:
-    1. `lock_path` resides on a verified local, non-shared filesystem, AND
-    2. the lock token's embedded UTC acquisition timestamp strictly precedes this machine's
-       current boot time by at least `_EARLIER_BOOT_MARGIN_S` (60 s).
-    """
-    token_utc = _protocol._parse_token_timestamp_utc(token) if token is not None else None
-    if not _protocol._earlier_boot_preconditions_met(
-        platform=_current_platform_os(),
-        host=host,
-        machine_id=machine_id,
-        pidns=pidns,
-        recorded_boot_id=recorded,
-        current_boot_id=current,
-        token_utc=token_utc,
-    ):
-        return False
-    if lock_path is None or not _fs._is_verified_local_filesystem(lock_path):
-        return False
-    return (
-        _protocol._evaluate_earlier_boot(
-            is_verified_local_fs=True,
-            boot_time_utc=_get_current_boot_time_utc(),
-            token_utc=token_utc,
-        )
-        == "dead"
-    )
 
 
 #

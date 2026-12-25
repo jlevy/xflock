@@ -5935,14 +5935,14 @@ def test_earlier_boot_rule_needs_a_specific_host_name(
     monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _always_local_fs)
     monkeypatch.setattr(_liveness, "_get_current_boot_time_utc", lambda: 1_700_000_000.0)
     assert (
-        _liveness._is_earlier_boot_of_this_machine(
-            host,
-            "a" * 32,
-            _liveness._INITIAL_PIDNS,
-            _EARLIER_BOOT_ID,
-            _LINUX_BOOT_ID,
-            lock_path=tmp_path,
-            token=_EARLIER_BOOT_TOKEN,
+        _protocol._earlier_boot_preconditions_met(
+            platform="linux",
+            host=host,
+            machine_id="a" * 32,
+            pidns=_liveness._INITIAL_PIDNS,
+            recorded_boot_id=_EARLIER_BOOT_ID,
+            current_boot_id=_LINUX_BOOT_ID,
+            token_utc=_protocol._parse_token_timestamp_utc(_EARLIER_BOOT_TOKEN),
         )
         is expected
     )
