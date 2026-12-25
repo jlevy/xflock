@@ -233,7 +233,6 @@ class XfLock:
         default_factory=threading.RLock, init=False, repr=False, compare=False
     )
     _released: bool = field(default=False, init=False, repr=False, compare=False)
-    _released_by_handle: bool = field(default=False, init=False, repr=False, compare=False)
 
     def _is_acquiring_process(self) -> bool:
         return (
@@ -243,7 +242,7 @@ class XfLock:
     @property
     def released(self) -> bool:
         """`True` once this handle has released its acquisition."""
-        return self._released_by_handle
+        return self._released
 
     def release(self) -> bool:
         """
@@ -281,17 +280,15 @@ class XfLock:
                 released = _release_checked(self.lock_path, token=self.token)
             except ForeignEntriesLeftoverError:
                 # Ownership was retired cleanly; only directory removal was blocked by foreign files.
-                object.__setattr__(self, "_released_by_handle", True)
                 object.__setattr__(self, "_released", True)
                 raise
             if released:
-                object.__setattr__(self, "_released_by_handle", True)
                 object.__setattr__(self, "_released", True)
             return released
 
     def _release_for_context_exit(self) -> bool:
         """
-        Context-manager exit release serialized per handle.
+        Release at the exit of a context manager.
 
         Returns `True` if this handle (including an earlier or reentrant signal-handler
         `release()` call) released the lock, and `False` only if the lock was lost
@@ -299,19 +296,9 @@ class XfLock:
         """
         if not self._is_acquiring_process():
             return True
-        with self._lock:
-            if self._released:
-                return self._released_by_handle
-            try:
-                released = _release_checked(self.lock_path, token=self.token)
-            except ForeignEntriesLeftoverError:
-                object.__setattr__(self, "_released_by_handle", True)
-                object.__setattr__(self, "_released", True)
-                raise
-            if released:
-                object.__setattr__(self, "_released_by_handle", True)
-                object.__setattr__(self, "_released", True)
-            return released or self._released_by_handle
+        # `release()` returns `False` too if this handle has already released the lock, even if a
+        # signal handler did so during the call.
+        return self.release() or self._released
 
 
 def _poll_jitter() -> float:
