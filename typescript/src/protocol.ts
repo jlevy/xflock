@@ -117,7 +117,6 @@ const MACOS_LOCAL_FS_TYPES: ReadonlySet<string> = new Set([
   "exfat",
   "tmpfs",
 ]);
-const WIN_DRIVE_FIXED = 3;
 
 export type PlatformOs = "linux" | "darwin" | "win32" | "other";
 export type PidIdentityVerdict = "verified" | "unverified" | "dead" | null;
@@ -1389,40 +1388,6 @@ export function parseLinuxMountinfoFstype(mountinfo: string, mountId: string): s
   return null;
 }
 
-export function winDriveRoot(rawPath: string): string | null {
-  const upper = rawPath.toUpperCase();
-  if (
-    upper.startsWith("\\\\?\\UNC\\") ||
-    upper.startsWith("\\\\.\\UNC\\") ||
-    upper.startsWith("//?/UNC/") ||
-    upper.startsWith("//./UNC/")
-  ) {
-    return null;
-  }
-  let raw = rawPath;
-  if (
-    raw.startsWith("\\\\?\\") ||
-    raw.startsWith("\\\\.\\") ||
-    raw.startsWith("//?/") ||
-    raw.startsWith("//./")
-  ) {
-    raw = raw.slice(4);
-  }
-  if (raw.startsWith("\\\\") || raw.startsWith("//")) {
-    return null;
-  }
-  if (raw.length >= 2) {
-    const c0 = raw.charCodeAt(0);
-    const isAsciiAlpha = (c0 >= 0x41 && c0 <= 0x5a) || (c0 >= 0x61 && c0 <= 0x7a);
-    if (isAsciiAlpha && raw[1] === ":") {
-      if (raw.length === 2 || raw[2] === "\\" || raw[2] === "/") {
-        return `${raw[0]!.toUpperCase()}:\\`;
-      }
-    }
-  }
-  return null;
-}
-
 export function isLinuxLocalFs(fsMagic: number | null, fstype: string | null): boolean {
   return (
     fsMagic !== null &&
@@ -1442,14 +1407,6 @@ export function isMacosLocalFs(fFlags: number, rawFstype: Uint8Array): boolean {
   }
   const fstype = Buffer.from(rawFstype.subarray(0, nulIdx)).toString("latin1").toLowerCase();
   return MACOS_LOCAL_FS_TYPES.has(fstype);
-}
-
-/**
- * The rule for Windows, for the shared vectors only. Pure Node cannot ask for the drive type, so
- * `isVerifiedLocalFilesystem` is always `false` there.
- */
-export function isWindowsLocalFs(driveRoot: string | null, driveType: number | null): boolean {
-  return driveRoot !== null && driveType === WIN_DRIVE_FIXED;
 }
 
 // ---- Two-Stage Lazy Pure Rule 6 Liveness Evaluator ----

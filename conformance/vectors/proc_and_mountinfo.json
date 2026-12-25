@@ -3,7 +3,7 @@
   "generator": "devtools/generate_vectors.py",
   "source_commit": "xflock/v1.0",
   "domain": "proc_and_mountinfo",
-  "description": "Linux /proc status/stat/fdinfo/mountinfo strict LF-only parsers, Windows drive roots, and local-only filesystem classification.",
+  "description": "Linux /proc status/stat/fdinfo/mountinfo strict LF-only parsers and local-only filesystem classification.",
   "nstgid_cases": [
     {
       "id": "nstgid-single-match",
@@ -957,112 +957,6 @@
       "expected": null
     }
   ],
-  "win_drive_root_cases": [
-    {
-      "id": "win-drive-standard-bslash",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "C:\\foo\\bar.lock",
-      "expected": "C:\\"
-    },
-    {
-      "id": "win-drive-lower-fslash",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "c:/foo/bar.lock",
-      "expected": "C:\\"
-    },
-    {
-      "id": "win-drive-bare",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "D:",
-      "expected": "D:\\"
-    },
-    {
-      "id": "win-drive-verbatim",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "\\\\?\\C:\\foo\\bar.lock",
-      "expected": "C:\\"
-    },
-    {
-      "id": "win-drive-device-prefix",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "\\\\.\\d:\\foo.lock",
-      "expected": "D:\\"
-    },
-    {
-      "id": "win-drive-fslash-verbatim",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "//?/e:/foo.lock",
-      "expected": "E:\\"
-    },
-    {
-      "id": "win-drive-unc-bslash-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "\\\\server\\share\\x.lock",
-      "expected": null
-    },
-    {
-      "id": "win-drive-unc-fslash-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "//server/share/x.lock",
-      "expected": null
-    },
-    {
-      "id": "win-drive-verbatim-unc-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "\\\\?\\UNC\\server\\share\\x.lock",
-      "expected": null
-    },
-    {
-      "id": "win-drive-device-unc-lower-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "\\\\.\\unc\\server\\share\\x.lock",
-      "expected": null
-    },
-    {
-      "id": "win-drive-relative-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "relative\\path.lock",
-      "expected": null
-    },
-    {
-      "id": "win-drive-drive-relative-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "C:relative.lock",
-      "expected": null
-    },
-    {
-      "id": "win-drive-posix-path-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "/tmp/x.lock",
-      "expected": null
-    }
-  ],
   "linux_local_fs_cases": [
     {
       "id": "linux-fs-ext4-local",
@@ -1286,53 +1180,6 @@
       ],
       "f_flags": 0,
       "raw_fstype_utf8": "apfs",
-      "expected": false
-    }
-  ],
-  "windows_local_fs_cases": [
-    {
-      "id": "win-fs-fixed-local",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "drive_root": "C:\\",
-      "drive_type": 3,
-      "expected": true
-    },
-    {
-      "id": "win-fs-remote-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "drive_root": "Z:\\",
-      "drive_type": 4,
-      "expected": false
-    },
-    {
-      "id": "win-fs-removable-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "drive_root": "E:\\",
-      "drive_type": 2,
-      "expected": false
-    },
-    {
-      "id": "win-fs-none-root-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "drive_root": null,
-      "drive_type": 3,
-      "expected": false
-    },
-    {
-      "id": "win-fs-none-type-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "drive_root": "C:\\",
-      "drive_type": null,
       "expected": false
     }
   ]

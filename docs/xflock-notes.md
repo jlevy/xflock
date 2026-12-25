@@ -124,6 +124,9 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     the parent directory (`os.listdir`) on transient `ENOENT`/`ESTALE`, purge stuck
     stale `.locktmp/` positive dentries via `os.rmdir` on `ESTALE`, and fall back to
     token-safe direct `unlink` if `.locktmp/` remains `ESTALE` during release.
+    This is skipped on a verified local filesystem. No path on Windows counts as one, so
+    a contradiction between two answers costs a listing of the parent on a local drive
+    too. An acquire and release without contention lists nothing.
   - On Linux 7.0, NFSv4 directory delegations let a client keep a stale entry for
     `.locktmp/` or `<lock>` after another mount of the same export on the same host
     replaced it, for as long as the delegation lasts.
@@ -519,8 +522,8 @@ Full per-operation parity and boundaries are tracked in
     (`XF-LIV-06`).
   - Owner records have no `create_time`. Python and Rust reclaim the lock of a dead
     TypeScript holder by its PID.
-  - `isVerifiedLocalFilesystem` returns `false`, and `fs.Stats` does not show reparse
-    points that Node.js does not report as symbolic links.
+  - `fs.Stats` does not show reparse points that Node.js does not report as symbolic
+    links.
   - `fs.renameSync` calls `MoveFileExW`, so two concurrent releases of one token can both
     return `true`.
     It also passes the flag that replaces the target, so a file or link that appears at the

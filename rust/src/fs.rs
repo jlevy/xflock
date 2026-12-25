@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::protocol::{self, LINUX_SMB_FS_MAGICS, PlatformOs};
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+use crate::protocol;
+use crate::protocol::{LINUX_SMB_FS_MAGICS, PlatformOs};
 
 pub(crate) const WIN_RETRY_S: f64 = 1.0;
 pub(crate) const WIN_RETRY_POLL_S: f64 = 0.01;
@@ -1865,28 +1867,9 @@ impl FsOps for RealFs {
             let fstype_bytes: [u8; 16] = std::array::from_fn(|i| st.f_fstypename[i] as u8);
             protocol::is_macos_local_fs(st.f_flags, &fstype_bytes)
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStrExt;
-            use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-
-            let Some(raw) = path.to_str() else {
-                return false;
-            };
-            let Some(root) = protocol::win_drive_root(raw) else {
-                return false;
-            };
-            let mut wide: Vec<u16> = std::ffi::OsStr::new(&root).encode_wide().collect();
-            wide.push(0);
-            #[expect(
-                unsafe_code,
-                reason = "Checking Win32 GetDriveTypeW == DRIVE_FIXED for local-FS gate"
-            )]
-            // SAFETY: `wide` is a valid NUL-terminated UTF-16 drive root string.
-            let drive_type = unsafe { GetDriveTypeW(wide.as_ptr()) };
-            protocol::is_windows_local_fs(Some(&root), Some(drive_type))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        // Windows has no boot ID and so no earlier-boot reclaim, and `revalidate_parent_dir` may
+        // list a local directory there.
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = path;
             false

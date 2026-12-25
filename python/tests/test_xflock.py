@@ -9128,17 +9128,12 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
     token timestamp strictly before `my_boot_time - 60s`, preventing cloned VMs with a baked
     machine ID from taking each other's live locks.
     """
-    # 1. Token timestamp parsing & Windows drive-root validation.
+    # 1. Token timestamp parsing.
     parsed = _protocol._parse_token_timestamp_utc("20200102T030405Z-500000-abc123")
     assert parsed is not None
     assert abs(parsed - 1577934245.5) < 1e-6
     assert _protocol._parse_token_timestamp_utc("not-a-token") is None
     assert _protocol._parse_token_timestamp_utc("20200230T000000Z-000000-badcal") is None
-
-    assert _fs._win_drive_root(Path(r"C:\work\app.lock")) == "C:\\"
-    assert _fs._win_drive_root(Path(r"\\?\D:\work\app.lock")) == "D:\\"
-    assert _fs._win_drive_root(Path(r"\\server\share\app.lock")) is None
-    assert _fs._win_drive_root(Path(r"\\?\UNC\server\share\app.lock")) is None
 
     # 2. Live host boot-time helper returns a plausible Unix timestamp < now on Linux/macOS/Windows.
     live_boot = _liveness._get_current_boot_time_utc()
@@ -9239,17 +9234,7 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
 
     with monkeypatch.context() as m:
         m.setattr(sys, "platform", "win32")
-        drive_type_box = [_fs._WIN_DRIVE_FIXED]
-
-        def _fake_drive_type(_root: str) -> int:
-            return drive_type_box[0]
-
-        fake_k32 = SimpleNamespace(GetDriveTypeW=_fake_drive_type)
-        m.setattr(_fs, "_win_kernel32", lambda: fake_k32)
-        assert _fs._is_verified_local_filesystem(Path(r"C:\work\a.lock")) is True
-        assert _fs._is_verified_local_filesystem(Path(r"\\server\share\a.lock")) is False
-        drive_type_box[0] = 4  # DRIVE_REMOTE
-        assert _fs._is_verified_local_filesystem(Path(r"Z:\work\a.lock")) is False
+        assert _fs._is_verified_local_filesystem(Path(r"C:\work\a.lock")) is False
 
     # 4. End-to-end acquisition matrix: cloned VM vs non-local FS vs genuine earlier boot + 60s edge.
     lock_path = tmp_path / "q3_clone.lock"

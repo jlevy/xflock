@@ -65,7 +65,6 @@ __all__ = (
     "_TIMENS_UNSUPPORTED",
     "_UNKNOWN_HOST_FALLBACK",
     "_UNSUPPORTED_FORMAT_DETAIL",
-    "_WIN_DRIVE_FIXED",
     "_anchor_lock_path",
     "_boot_ids_match",
     "_earlier_boot_preconditions_met",
@@ -82,7 +81,6 @@ __all__ = (
     "_is_valid_lock_name",
     "_is_valid_pid_for_os",
     "_is_valid_token",
-    "_is_windows_local_fs",
     "_locktmp_dir",
     "_mountinfo_covers_path",
     "_need_create_time_for_probe",
@@ -104,7 +102,6 @@ __all__ = (
     "_unescape_mountinfo_path",
     "_validate_lock_path",
     "_validate_timing",
-    "_win_drive_root",
     "_win_split_root",
 )
 
@@ -234,7 +231,6 @@ _MACOS_MNT_LOCAL = 0x0000_1000
 _MACOS_LOCAL_FS_TYPES: frozenset[bytes] = frozenset(
     {b"apfs", b"hfs", b"ufs", b"msdos", b"exfat", b"tmpfs"}
 )
-_WIN_DRIVE_FIXED = 3
 # A drive with a letter, or a share.
 _WIN_DRIVE_RE = re.compile(r"[A-Za-z]:|\\\\.*", re.DOTALL)
 _MOUNTINFO_OCTAL_RE = re.compile(r"\\([0-7]{3})")
@@ -858,22 +854,6 @@ def _parse_linux_mountinfo_fstype(mountinfo: str, mount_id: str) -> str | None:
     return None
 
 
-def _win_drive_root(path: str | os.PathLike[str]) -> str | None:
-    """Return `'<DRIVE>:\\'` for a local Windows drive path, rejecting UNC/network paths."""
-    raw = os.fspath(path)
-    upper = raw.upper()
-    if upper.startswith(("\\\\?\\UNC\\", "\\\\.\\UNC\\", "//?/UNC/", "//./UNC/")):
-        return None
-    if raw.startswith(("\\\\?\\", "\\\\.\\", "//?/", "//./")):
-        raw = raw[4:]
-    if raw.startswith(("\\\\", "//")):
-        return None
-    if len(raw) >= 2 and raw[0].isascii() and raw[0].isalpha() and raw[1] == ":":
-        if len(raw) == 2 or raw[2] in {"\\", "/"}:
-            return f"{raw[0].upper()}:\\"
-    return None
-
-
 def _is_linux_local_fs(fs_magic: int | None, fstype: str | None) -> bool:
     """Return `True` iff both Linux `statfs` magic and `mountinfo` fstype are local-only."""
     return fs_magic in _LINUX_LOCAL_FS_MAGICS and fstype in _LINUX_LOCAL_FSTYPES
@@ -885,11 +865,6 @@ def _is_macos_local_fs(f_flags: int, raw_fstype: bytes) -> bool:
         return False
     fstype = raw_fstype.split(b"\x00", 1)[0].lower()
     return fstype in _MACOS_LOCAL_FS_TYPES
-
-
-def _is_windows_local_fs(drive_root: str | None, drive_type: int | None) -> bool:
-    """Return `True` iff Windows drive root is local and `GetDriveTypeW == DRIVE_FIXED`."""
-    return drive_root is not None and drive_type == _WIN_DRIVE_FIXED
 
 
 def _owner_pid_probe_args(owner: Mapping[str, object]) -> dict[str, Any]:

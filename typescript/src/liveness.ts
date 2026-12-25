@@ -44,7 +44,6 @@ import {
   parseLinuxBtime,
   parseLinuxProcStat,
   parseTokenTimestampUtc,
-  winDriveRoot,
 } from "./protocol.js";
 
 const LINUX_BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id";
@@ -171,10 +170,9 @@ function platformMachineId(ops: RuntimeOps): Uint8Array | null {
   }
   if (ops.fs.platform === "win32") {
     const rawSysRoot = process.env.SystemRoot;
+    // Run no program from a network share or a relative path.
     const sysRoot =
-      typeof rawSysRoot === "string" && rawSysRoot.length > 0 && winDriveRoot(rawSysRoot) !== null
-        ? rawSysRoot
-        : "C:\\Windows";
+      rawSysRoot !== undefined && /^[A-Za-z]:[\\/]/.test(rawSysRoot) ? rawSysRoot : "C:\\Windows";
     const out = ops.fs.execText(path.win32.join(sysRoot, "System32", "reg.exe"), [
       "query",
       "HKLM\\SOFTWARE\\Microsoft\\Cryptography",

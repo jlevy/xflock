@@ -400,7 +400,7 @@ def test_reader_of_another_mount_or_type_is_reported(monkeypatch: pytest.MonkeyP
 def test_language_that_takes_another_file_system_for_local_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    is_macos_local, drive_root = proto._is_macos_local_fs, proto._win_drive_root
+    is_macos_local = proto._is_macos_local_fs
 
     def linux_by_magic_only(magic: int | None, _fstype: str | None) -> bool:
         return magic in proto._LINUX_LOCAL_FS_MAGICS
@@ -414,19 +414,11 @@ def test_language_that_takes_another_file_system_for_local_is_reported(
     def macos_without_flags(_flags: int, raw_fstype: bytes) -> bool:
         return is_macos_local(proto._MACOS_MNT_LOCAL, raw_fstype)
 
-    def windows_removable(root: str | None, drive_type: int | None) -> bool:
-        return root is not None and drive_type in {2, 3}
-
-    def any_letter(path: str) -> str | None:
-        return f"{path[0]}:\\" if re.match(r"[^\W\d_]:(?:[\\/]|$)", path) else drive_root(path)
-
     for name, replacement, op in (
         ("_is_linux_local_fs", linux_by_magic_only, "linux"),
         ("_is_linux_local_fs", linux_by_type_only, "linux"),
         ("_is_macos_local_fs", macos_with_seven_bits, "macos"),
         ("_is_macos_local_fs", macos_without_flags, "macos"),
-        ("_is_windows_local_fs", windows_removable, "windows"),
-        ("_win_drive_root", any_letter, "drive_root"),
     ):
         # The default run reports each of them.
         found = _diverging_cases(monkeypatch, name, replacement, diff_fuzz.DEFAULT_COUNT)

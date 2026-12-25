@@ -25,7 +25,6 @@ import {
   isTextField,
   isValidLockName,
   isValidToken,
-  isWindowsLocalFs,
   mountinfoCoversPath,
   normalizeLinuxMachineId,
   normalizeWindowsMachineId,
@@ -39,7 +38,6 @@ import {
   serializeOwnerRecord,
   unescapeMountinfoPath,
   validateLockPath,
-  winDriveRoot,
 } from "../src/protocol.js";
 
 interface DiffFuzzCase {
@@ -293,12 +291,6 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
           const fstype = Buffer.from(asString(inp.fstype_hex, "macos.fstype_hex"), "hex");
           return { local: isMacosLocalFs(asNumber(inp.flags, "macos.flags"), fstype) };
         }
-        case "windows":
-          return {
-            local: isWindowsLocalFs(asNullableString(inp.root), asNullableNumber(inp.type)),
-          };
-        case "drive_root":
-          return { root: winDriveRoot(asString(inp.path, "drive_root.path")) };
         default:
           throw new Error(`unknown local_fs op: ${op}`);
       }

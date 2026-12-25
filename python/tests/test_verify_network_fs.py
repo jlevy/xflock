@@ -83,9 +83,9 @@ def test_verify_network_fs_cli_negative_probe_and_json_summary(tmp_path: Path):
     assert data["overlap_oracle"]["overlaps"] == 0
     assert data["invariants"]["foreign_sibling_retired"] is True
     assert data["invariants"]["operator_release_ok"] is True
-    # On local APFS / ext4 / tmpfs / NTFS test runners, tmp_path should classify as local.
+    # The temporary directory of a macOS runner is on APFS. No path counts as local on Windows.
     if sys.platform in ("darwin", "win32"):
-        assert data["invariants"]["is_verified_local_fs"] is True
+        assert data["invariants"]["is_verified_local_fs"] is (sys.platform == "darwin")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="SIGKILL stress requires POSIX")

@@ -1147,14 +1147,14 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
 def _gen_local_fs_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     while len(out) < n:
-        op = rng.choice(["linux", "macos", "windows", "drive_root"])
+        op = rng.choice(["linux", "macos"])
         if op == "linux":
             magic = rng.choice([*sorted(_proto._LINUX_LOCAL_FS_MAGICS), 0x6969, 0, 2**32, None])
             fstype = rng.choice(
                 [*sorted(_proto._LINUX_LOCAL_FSTYPES), "nfs4", "EXT4", " xfs", "", None]
             )
             out.append({"op": "linux", "magic": magic, "fstype": fstype})
-        elif op == "macos":
+        else:
             name = rng.choice([*sorted(_proto._MACOS_LOCAL_FS_TYPES), b"smbfs", b"apf", b""])
             raw = rng.choice(
                 [
@@ -1169,32 +1169,6 @@ def _gen_local_fs_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             )
             flags = rng.choice([0x1000, 0x1000, 0x8020_1000, 0xFFFF_FFFF, 0, 0xFFFF_EFFF])
             out.append({"op": "macos", "flags": flags, "fstype_hex": raw.hex()})
-        elif op == "windows":
-            root = rng.choice(["C:\\", "C:\\", "", None])
-            out.append({"op": "windows", "root": root, "type": rng.choice([3, 3, 2, 4, 0, None])})
-        else:
-            prefix = rng.choice(
-                [
-                    "",
-                    "",
-                    "\\\\?\\",
-                    "//?/",
-                    "\\\\.\\",
-                    "//./",
-                    "\\\\?/",
-                    "\\??\\",
-                    "\\\\",
-                    "\\",
-                    " ",
-                ]
-            )
-            drive = rng.choice(
-                ["C:", "z:", "C:", "UNC", "unc", "Unc", "1:", "é:", "\u212a:", "CC:", ""]
-            )
-            tail = rng.choice(
-                ["", "\\", "/", "\\dir\\app.lock", "/dir/app.lock", "app.lock", "\\\\"]
-            )
-            out.append({"op": "drive_root", "path": f"{prefix}{drive}{tail}"})
     return out
 
 
@@ -1866,10 +1840,6 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
         if op == "macos":
             raw_fstype = bytes.fromhex(inp["fstype_hex"])
             return {"local": _proto._is_macos_local_fs(inp["flags"], raw_fstype)}
-        if op == "windows":
-            return {"local": _proto._is_windows_local_fs(inp["root"], inp["type"])}
-        if op == "drive_root":
-            return {"root": _proto._win_drive_root(inp["path"])}
         raise ValueError(f"unknown local_fs op: {op!r}")
 
     if family == "rule6":

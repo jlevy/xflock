@@ -354,9 +354,6 @@ def test_vectors_proc_and_mountinfo() -> None:
             == case["expected"]
         ), case["id"]
 
-    for case in doc["win_drive_root_cases"]:
-        assert proto._win_drive_root(case["path"]) == case["expected"], case["id"]
-
     for case in doc["linux_local_fs_cases"]:
         assert proto._is_linux_local_fs(case["fs_magic"], case["fstype"]) is case["expected"], case[
             "id"
@@ -366,11 +363,6 @@ def test_vectors_proc_and_mountinfo() -> None:
         assert (
             proto._is_macos_local_fs(case["f_flags"], case["raw_fstype_utf8"].encode("ascii"))
             is case["expected"]
-        ), case["id"]
-
-    for case in doc["windows_local_fs_cases"]:
-        assert (
-            proto._is_windows_local_fs(case["drive_root"], case["drive_type"]) is case["expected"]
         ), case["id"]
 
 

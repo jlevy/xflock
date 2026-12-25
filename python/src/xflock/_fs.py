@@ -104,7 +104,6 @@ _MACOS_STATFS64_FLAGS_OFFSET = 64
 _MACOS_STATFS64_FSTYPE_OFFSET = 72
 _MACOS_STATFS64_FSTYPE_LEN = 16
 
-_WIN_DRIVE_FIXED = _protocol._WIN_DRIVE_FIXED
 _WIN_ERROR_DIR_NOT_EMPTY = 145
 _WIN_GENERIC_READ = 0x8000_0000
 _WIN_DELETE = 0x0001_0000
@@ -130,7 +129,6 @@ log = logging.getLogger(__name__)
 
 _LINUX_MOUNTINFO_PATH = Path("/proc/self/mountinfo")
 _unescape_mountinfo_path = _protocol._unescape_mountinfo_path
-_win_drive_root = _protocol._win_drive_root
 
 _FSYNC_UNSUPPORTED_ERRNOS = frozenset(
     {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, getattr(errno, "ENOSYS", errno.EINVAL)}
@@ -272,9 +270,6 @@ def _win_kernel32() -> Any | None:
         k32.CloseHandle.restype = ct.c_int
         k32.FlushFileBuffers.argtypes = [ct.c_void_p]
         k32.FlushFileBuffers.restype = ct.c_int
-        if hasattr(k32, "GetDriveTypeW"):
-            k32.GetDriveTypeW.argtypes = [ct.c_wchar_p]
-            k32.GetDriveTypeW.restype = ct.c_uint32
         return k32
     except (OSError, AttributeError, TypeError):
         return None
@@ -647,7 +642,9 @@ def _is_verified_local_filesystem(path: Path) -> bool:
     Used to gate earlier-boot reclaim (Rule 6.2): cloned VMs sharing a baked machine ID
     (e.g. `/etc/machine-id`) can only collide across boots on a shared/network mount.
     Fails closed (`False`) on any unrecognized filesystem type, passthrough mount
-    (such as `9p` forwarding the host's `statfs` magic), or OS error.
+    (such as `9p` forwarding the host's `statfs` magic), or OS error. Always `False` on
+    Windows: it has no boot ID and so no earlier-boot reclaim, and `_revalidate_parent_dir()`
+    may list a local directory there.
     """
     ct = _import_ctypes()
     if ct is None:
@@ -684,18 +681,6 @@ def _is_verified_local_filesystem(path: Path) -> bool:
             ]
             return _protocol._is_macos_local_fs(f_flags, raw_fstype)
         except (OSError, AttributeError, ValueError, struct.error):
-            return False
-
-    if sys.platform == "win32":
-        root = _win_drive_root(path)
-        if root is None:
-            return False
-        k32 = _win_kernel32()
-        if k32 is None or not hasattr(k32, "GetDriveTypeW"):
-            return False
-        try:
-            return _protocol._is_windows_local_fs(root, int(k32.GetDriveTypeW(root)))
-        except (OSError, AttributeError, ValueError):
             return False
 
     return False

@@ -54,7 +54,6 @@ _TIMENS_B = "time:[4026532201]"
 _MAX_OWNER_BYTES = 65_536
 _MAX_POSIX_PID = 2_147_483_647
 _MNT_LOCAL = 0x1000
-_DRIVE_FIXED = 3
 _NO_TIMENS_SUPPORT = ""
 
 
@@ -1889,31 +1888,6 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
         for cid, sids, mi, mid in fstype_specs
     ]
 
-    win_drive_specs: list[tuple[str, list[str], str]] = [
-        ("win-drive-standard-bslash", ["XF-LIV-02"], "C:\\foo\\bar.lock"),
-        ("win-drive-lower-fslash", ["XF-LIV-02"], "c:/foo/bar.lock"),
-        ("win-drive-bare", ["XF-LIV-02"], "D:"),
-        ("win-drive-verbatim", ["XF-LIV-02"], "\\\\?\\C:\\foo\\bar.lock"),
-        ("win-drive-device-prefix", ["XF-LIV-02"], "\\\\.\\d:\\foo.lock"),
-        ("win-drive-fslash-verbatim", ["XF-LIV-02"], "//?/e:/foo.lock"),
-        ("win-drive-unc-bslash-rejected", ["XF-LIV-02"], "\\\\server\\share\\x.lock"),
-        ("win-drive-unc-fslash-rejected", ["XF-LIV-02"], "//server/share/x.lock"),
-        ("win-drive-verbatim-unc-rejected", ["XF-LIV-02"], "\\\\?\\UNC\\server\\share\\x.lock"),
-        ("win-drive-device-unc-lower-rejected", ["XF-LIV-02"], "\\\\.\\unc\\server\\share\\x.lock"),
-        ("win-drive-relative-rejected", ["XF-LIV-02"], "relative\\path.lock"),
-        ("win-drive-drive-relative-rejected", ["XF-LIV-02"], "C:relative.lock"),
-        ("win-drive-posix-path-rejected", ["XF-LIV-02"], "/tmp/x.lock"),
-    ]
-    win_drive_root_cases = [
-        {
-            "id": cid,
-            "spec_ids": sids,
-            "path": p,
-            "expected": proto._win_drive_root(p),
-        }
-        for cid, sids, p in win_drive_specs
-    ]
-
     linux_local_specs: list[tuple[str, list[str], int | None, str | None]] = [
         ("linux-fs-ext4-local", ["XF-LIV-02", "XF-LIV-03"], 0xEF53, "ext4"),
         ("linux-fs-xfs-local", ["XF-LIV-02", "XF-LIV-03"], 0x58465342, "xfs"),
@@ -1973,27 +1947,9 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
         for cid, sids, flags, raw_fs in macos_local_specs
     ]
 
-    win_local_specs: list[tuple[str, list[str], str | None, int | None]] = [
-        ("win-fs-fixed-local", ["XF-LIV-02"], "C:\\", _DRIVE_FIXED),
-        ("win-fs-remote-rejected", ["XF-LIV-02"], "Z:\\", 4),
-        ("win-fs-removable-rejected", ["XF-LIV-02"], "E:\\", 2),
-        ("win-fs-none-root-rejected", ["XF-LIV-02"], None, _DRIVE_FIXED),
-        ("win-fs-none-type-rejected", ["XF-LIV-02"], "C:\\", None),
-    ]
-    windows_local_fs_cases = [
-        {
-            "id": cid,
-            "spec_ids": sids,
-            "drive_root": root,
-            "drive_type": dtype,
-            "expected": proto._is_windows_local_fs(root, dtype),
-        }
-        for cid, sids, root, dtype in win_local_specs
-    ]
-
     return _envelope(
         "proc_and_mountinfo",
-        "Linux /proc status/stat/fdinfo/mountinfo strict LF-only parsers, Windows drive roots, and local-only filesystem classification.",
+        "Linux /proc status/stat/fdinfo/mountinfo strict LF-only parsers and local-only filesystem classification.",
         {
             "nstgid_cases": nstgid_cases,
             "btime_cases": btime_cases,
@@ -2002,10 +1958,8 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             "mountinfo_covers_cases": mountinfo_covers_cases,
             "fdinfo_mnt_id_cases": fdinfo_mnt_id_cases,
             "mountinfo_fstype_cases": mountinfo_fstype_cases,
-            "win_drive_root_cases": win_drive_root_cases,
             "linux_local_fs_cases": linux_local_fs_cases,
             "macos_local_fs_cases": macos_local_fs_cases,
-            "windows_local_fs_cases": windows_local_fs_cases,
         },
     )
 

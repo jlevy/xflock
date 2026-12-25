@@ -805,8 +805,8 @@ export function isVerifiedLocalFilesystem(ops: RuntimeOps, targetPath: string): 
   if (ops.fs.platform === "darwin") {
     return macosIsVerifiedLocalFs(ops, targetPath);
   }
-  // HACK(conformance/fs-policy-matrix.md #10): Pure Node lacks Win32 `GetDriveTypeW`;
-  // fail closed to `false` on Windows (Windows never qualifies for Rule 6.2 anyway).
+  // Windows has no boot ID and so no earlier-boot reclaim, and `revalidateParentDir` may list a
+  // local directory there.
   return false;
 }
 

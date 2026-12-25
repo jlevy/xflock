@@ -88,8 +88,6 @@ pub(crate) const MACOS_MNT_LOCAL: u32 = 0x0000_1000;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const MACOS_LOCAL_FS_TYPES: &[&[u8]] =
     &[b"apfs", b"hfs", b"ufs", b"msdos", b"exfat", b"tmpfs"];
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) const WIN_DRIVE_FIXED: u32 = 3;
 
 const GENERIC_HOST_NAMES: &[&str] = &[
     "localhost",
@@ -2104,41 +2102,6 @@ pub(crate) fn parse_linux_mountinfo_fstype(mountinfo: &str, mount_id: &str) -> O
     None
 }
 
-/// Return `'<DRIVE>:\'` for a local Windows drive path, rejecting UNC/network paths.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn win_drive_root(raw: &str) -> Option<String> {
-    let upper = raw.to_ascii_uppercase();
-    if upper.starts_with("\\\\?\\UNC\\")
-        || upper.starts_with("\\\\.\\UNC\\")
-        || upper.starts_with("//?/UNC/")
-        || upper.starts_with("//./UNC/")
-    {
-        return None;
-    }
-    let rest = if raw.starts_with("\\\\?\\")
-        || raw.starts_with("\\\\.\\")
-        || raw.starts_with("//?/")
-        || raw.starts_with("//./")
-    {
-        &raw[4..]
-    } else {
-        raw
-    };
-    if rest.starts_with("\\\\") || rest.starts_with("//") {
-        return None;
-    }
-    let bytes = rest.as_bytes();
-    if bytes.len() >= 2
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes.len() == 2 || bytes[2] == b'\\' || bytes[2] == b'/')
-    {
-        let drive = char::from(bytes[0].to_ascii_uppercase());
-        return Some(format!("{drive}:\\"));
-    }
-    None
-}
-
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn is_linux_local_fs(fs_magic: Option<u64>, fstype: Option<&str>) -> bool {
     matches!(
@@ -2162,11 +2125,6 @@ pub(crate) fn is_macos_local_fs(f_flags: u32, raw_fstype: &[u8]) -> bool {
         .map(u8::to_ascii_lowercase)
         .collect();
     MACOS_LOCAL_FS_TYPES.contains(&lower.as_slice())
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn is_windows_local_fs(drive_root: Option<&str>, drive_type: Option<u32>) -> bool {
-    drive_root.is_some() && drive_type == Some(WIN_DRIVE_FIXED)
 }
 
 // ---- Two-Stage Lazy Pure Rule 6 Liveness Evaluator ----
@@ -2887,15 +2845,6 @@ mod tests {
             );
         }
 
-        for case in doc["win_drive_root_cases"].as_array().unwrap() {
-            let cid = case["id"].as_str().unwrap();
-            assert_eq!(
-                win_drive_root(case["path"].as_str().unwrap()).as_deref(),
-                case["expected"].as_str(),
-                "{cid}"
-            );
-        }
-
         for case in doc["linux_local_fs_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
             assert_eq!(
@@ -2911,17 +2860,6 @@ mod tests {
             let flags = case["f_flags"].as_u64().unwrap() as u32;
             assert_eq!(
                 is_macos_local_fs(flags, case["raw_fstype_utf8"].as_str().unwrap().as_bytes()),
-                case["expected"].as_bool().unwrap(),
-                "{cid}"
-            );
-        }
-
-        for case in doc["windows_local_fs_cases"].as_array().unwrap() {
-            let cid = case["id"].as_str().unwrap();
-            #[expect(clippy::cast_possible_truncation, reason = "drive_type fits in u32")]
-            let drive_type = case["drive_type"].as_u64().map(|v| v as u32);
-            assert_eq!(
-                is_windows_local_fs(case["drive_root"].as_str(), drive_type),
                 case["expected"].as_bool().unwrap(),
                 "{cid}"
             );
@@ -3655,16 +3593,6 @@ mod tests {
                     let fstype = decode_hex(inp["fstype_hex"].as_str().expect("macos.fstype_hex"));
                     serde_json::json!({ "local": is_macos_local_fs(flags, &fstype) })
                 }
-                "windows" => {
-                    let drive_type = inp["type"].as_u64().map(|t| u32::try_from(t).unwrap());
-                    serde_json::json!({
-                        "local": is_windows_local_fs(inp["root"].as_str(), drive_type),
-                    })
-                }
-                "drive_root" => {
-                    let path = inp["path"].as_str().expect("drive_root.path");
-                    serde_json::json!({ "root": win_drive_root(path) })
-                }
                 other => panic!("unknown local_fs op {other:?}"),
             },
             "rule6" => match inp["op"].as_str().expect("rule6.op") {
@@ -3945,15 +3873,11 @@ mod tests {
                         serde_json::json!({"local":true}),
                     ),
                     (
-                        serde_json::json!({"id":"s27","family":"local_fs","input":{"op":"drive_root","path":"\\\\?\\c:\\app.lock"}}),
-                        serde_json::json!({"root":"C:\\"}),
-                    ),
-                    (
-                        serde_json::json!({"id":"s28","family":"rule6","input":{"op":"earlier_boot","is_verified_local_fs":true,"boot_time_utc":"Infinity","token_utc":1_700_000_039.5}}),
+                        serde_json::json!({"id":"s27","family":"rule6","input":{"op":"earlier_boot","is_verified_local_fs":true,"boot_time_utc":"Infinity","token_utc":1_700_000_039.5}}),
                         serde_json::json!({"verdict":"unknown"}),
                     ),
                 ];
-                assert_eq!(smoke_cases.len(), 28);
+                assert_eq!(smoke_cases.len(), 27);
                 for (case, expected) in smoke_cases {
                     let cid = case["id"].as_str().expect("smoke id");
                     assert_eq!(eval_diff_fuzz_case(&case), expected, "smoke case {cid}");
