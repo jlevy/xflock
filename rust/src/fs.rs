@@ -406,6 +406,28 @@ pub(crate) fn is_enotdir_error(err: &io::Error) -> bool {
     }
 }
 
+/// Whether `err` says that there is no such path. Any other error leaves that open. The Windows
+/// codes are: not ready, bad network path or name, invalid name, bad path name, name too long,
+/// and unresolvable name.
+pub(crate) fn is_path_absent_error(err: &io::Error) -> bool {
+    let base = err.kind() == ErrorKind::NotFound || is_enotdir_error(err);
+    #[cfg(unix)]
+    {
+        base || matches!(err.raw_os_error(), Some(libc::EBADF | libc::ELOOP))
+    }
+    #[cfg(windows)]
+    {
+        base || matches!(
+            err.raw_os_error(),
+            Some(21 | 53 | 67 | 123 | 161 | 206 | 1921)
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        base
+    }
+}
+
 pub(crate) fn is_eio_error(err: &io::Error) -> bool {
     #[cfg(unix)]
     {
@@ -2010,6 +2032,36 @@ mod tests {
         let fcntl_rc = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         assert_eq!(fcntl_rc, -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
+    }
+
+    #[test]
+    fn only_some_errors_mean_that_a_path_is_absent() {
+        let absent = |code| is_path_absent_error(&io::Error::from_raw_os_error(code));
+        #[cfg(unix)]
+        {
+            for code in [libc::ENOENT, libc::ENOTDIR, libc::EBADF, libc::ELOOP] {
+                assert!(absent(code), "{code}");
+            }
+            for code in [
+                libc::EACCES,
+                libc::EPERM,
+                libc::EIO,
+                libc::ENAMETOOLONG,
+                libc::ESTALE,
+                libc::ETIMEDOUT,
+            ] {
+                assert!(!absent(code), "{code}");
+            }
+        }
+        #[cfg(windows)]
+        {
+            for code in [2, 3, 21, 53, 67, 123, 161, 206, 267, 1921] {
+                assert!(absent(code), "{code}");
+            }
+            for code in [5, 32, 59, 64, 1231] {
+                assert!(!absent(code), "{code}");
+            }
+        }
     }
 
     #[cfg(unix)]

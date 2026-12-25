@@ -200,6 +200,7 @@ struct FaultHooks {
         Box<dyn FnMut(&Path, usize, &RealFs) -> Option<io::Result<ReadRegularResult>> + Send>,
     >,
     utime: Option<Box<dyn FnMut(&Path, bool, &RealFs) -> Option<io::Result<()>> + Send>>,
+    stat: Option<Box<dyn FnMut(&Path) -> Option<io::Result<StatInfo>> + Send>>,
     scan_dir:
         Option<Box<dyn FnMut(&Path, usize, &RealFs) -> Option<io::Result<Vec<String>>> + Send>>,
 }
@@ -292,6 +293,16 @@ impl FsOps for FaultFs {
 
     fn stat(&self, path: &Path) -> io::Result<StatInfo> {
         self.record(format!("stat:{}", path.display()))?;
+        if let Some(res) = self
+            .hooks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stat
+            .as_mut()
+            .and_then(|h| h(path))
+        {
+            return res;
+        }
         RealFs.stat(path)
     }
 
@@ -3847,6 +3858,111 @@ fn native_tables_keep_byte_different_paths_apart() {
     assert!(get_remembered_smb_record(one, "t").is_some());
     forget_smb_record(one, "t");
     assert_eq!(get_remembered_smb_record(one, "t"), None);
+}
+
+// ---- Errors About the Lock's Parent Directory ----
+
+#[cfg(unix)]
+#[test]
+fn acquire_reports_why_the_parent_cannot_be_examined() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("a".repeat(300));
+    let lock = parent.join("x.lock");
+    for make_parents in [false, true] {
+        let options = opts_fast(0).make_parents(make_parents);
+        let err = acquire_xflock(&lock, &options).unwrap_err();
+        assert!(
+            matches!(&err, LockError::Io { source, .. }
+                if source.raw_os_error() == Some(libc::ENAMETOOLONG)),
+            "{err:?}"
+        );
+        assert_eq!(err.lock_path(), Some(lock.as_path()));
+        let shown = err.to_string();
+        let expected = format!(
+            "cannot examine lock parent directory {}: ",
+            parent.display()
+        );
+        assert!(shown.starts_with(&expected), "{shown}");
+    }
+
+    let own_link = dir.path().join("loop");
+    std::os::unix::fs::symlink(&own_link, &own_link).unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    for no_dir in [
+        dir.path().join("missing"),
+        own_link,
+        file.join("below"),
+        file,
+    ] {
+        let err = acquire_xflock(no_dir.join("x.lock"), &opts_fast(0)).unwrap_err();
+        assert!(
+            matches!(&err, LockError::ParentNotFound { parent, .. } if *parent == no_dir),
+            "{err:?}"
+        );
+    }
+}
+
+/// The later looks at the parent, which decide between a retry and a missing parent.
+#[test]
+fn parent_error_after_staging_began_is_reported_and_leaves_nothing() {
+    let arm: [fn(&mut FaultHooks); 2] = [
+        |hooks| hooks.rename = Some(Box::new(|_, _, _| Some(Err(err_enoent())))),
+        |hooks| {
+            hooks.mkdir = Some(Box::new(|path, _, _| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with("stage-").then(|| Err(err_enoent()))
+            }));
+        },
+    ];
+    for arm in arm {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("x.lock");
+        let fs = FaultFs::new(PlatformOs::Linux);
+        {
+            let mut hooks = fs.hooks.lock().unwrap();
+            arm(&mut hooks);
+            let mut looks = 0;
+            hooks.stat = Some(Box::new(move |_| {
+                looks += 1;
+                (looks > 1).then(|| Err(err_eio()))
+            }));
+        }
+        let live = FakeLiveness::new();
+        let err = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &FakeClock::new())
+            .unwrap_err();
+        assert!(
+            matches!(&err, LockError::Io { source, .. } if crate::fs::is_eio_error(source)),
+            "{err:?}"
+        );
+        assert_eq!(err.lock_path(), Some(lock.as_path()));
+        assert_dir_empty(dir.path());
+    }
+}
+
+#[test]
+fn make_parents_below_a_regular_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let options = opts_fast(0).make_parents(true);
+
+    let err = acquire_xflock(file.join("x.lock"), &options).unwrap_err();
+    assert!(
+        matches!(&err, LockError::Io { source, .. } if source.kind() == ErrorKind::AlreadyExists),
+        "{err:?}"
+    );
+
+    // Windows reports the file itself, as above.
+    #[cfg(unix)]
+    {
+        let below = file.join("below");
+        let err = acquire_xflock(below.join("x.lock"), &options).unwrap_err();
+        assert!(
+            matches!(&err, LockError::NotADirectory { path, .. } if *path == below),
+            "{err:?}"
+        );
+    }
 }
 
 // ---- Handle State After a Failed Release ----

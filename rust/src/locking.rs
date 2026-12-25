@@ -21,8 +21,9 @@ use crate::fs::{
     drop_stale_dir_cache, is_ebusy_error, is_enotdir_error, is_estale_error,
     is_linux_smb_silly_rename, is_linux_smb_transient_error, is_locktmp_fallback_errno,
     is_locktmp_race_error, is_nofollow_errno, is_nofollow_or_nonreg_errno, is_not_empty_error,
-    is_permission_error, is_space_exhausted_errno, lstat_dir_or_recheck_smb, require_real_dir,
-    retry_win_permission, revalidate_parent_dir, touch_dir_nofollow, touch_owner_file_best_effort,
+    is_path_absent_error, is_permission_error, is_space_exhausted_errno, lstat_dir_or_recheck_smb,
+    require_real_dir, retry_win_permission, revalidate_parent_dir, touch_dir_nofollow,
+    touch_owner_file_best_effort,
 };
 use crate::liveness::{ForkSafe, LivenessOps, RealLiveness, ReentrantLock, ReentrantLockGuard};
 use crate::protocol::{
@@ -335,10 +336,23 @@ impl Drop for XfLock {
 
 // ---- Ephemeral `.<name>.locktmp/` and Directory Helpers ----
 
-fn parent_is_dir(fs: &dyn FsOps, lock_path: &Path) -> bool {
-    lock_path
-        .parent()
-        .is_some_and(|p| fs.stat(p).is_ok_and(|st| st.is_dir))
+/// Whether the lock's parent is a directory. An error that does not say "no such path" is
+/// returned, so that no caller mistakes it for a missing parent.
+fn parent_is_dir(fs: &dyn FsOps, lock_path: &Path) -> Result<bool, LockError> {
+    let Some(parent) = lock_path.parent() else {
+        return Ok(false);
+    };
+    match fs.stat(parent) {
+        Ok(st) => Ok(st.is_dir),
+        Err(err) if is_path_absent_error(&err) => Ok(false),
+        Err(err) => {
+            let message = format!(
+                "cannot examine lock parent directory {}: {err}",
+                parent.display()
+            );
+            Err(LockError::io_with_message(err, message))
+        }
+    }
 }
 
 fn locktmp_retry_backoff(attempt: usize, clock: &dyn ClockOps) {
@@ -392,7 +406,7 @@ fn ensure_locktmp_dir(
                         if (is_locktmp_race_error(&lerr)
                             || is_linux_smb_transient_error(fs, &lerr, lock_path))
                             && may_retry_locktmp(attempt, deadline, clock)
-                            && parent_is_dir(fs, lock_path)
+                            && parent_is_dir(fs, lock_path)?
                         {
                             if is_estale_error(&lerr) {
                                 let _ = fs.rmdir(&locktmp);
@@ -408,7 +422,7 @@ fn ensure_locktmp_dir(
             Err(err) => {
                 if is_linux_smb_transient_error(fs, &err, lock_path)
                     && may_retry_locktmp(attempt, deadline, clock)
-                    && parent_is_dir(fs, lock_path)
+                    && parent_is_dir(fs, lock_path)?
                 {
                     revalidate_parent_dir(fs, parent);
                     locktmp_retry_backoff(attempt, clock);
@@ -516,7 +530,7 @@ fn probe_fs_now(lock_path: &Path, fs: &dyn FsOps, clock: &dyn ClockOps) -> f64 {
             Err(err) => {
                 if is_locktmp_race_error(&err)
                     && attempt + 1 < LOCKTMP_RACE_RETRIES
-                    && parent_is_dir(fs, lock_path)
+                    && matches!(parent_is_dir(fs, lock_path), Ok(true))
                 {
                     drop_stale_dir_cache(fs, parent, &[&locktmp]);
                     locktmp_retry_backoff(attempt, clock);
@@ -1019,18 +1033,16 @@ fn prepare_stage_dir(
     };
 
     for attempt in 0..LOCKTMP_RACE_RETRIES {
-        match ensure_locktmp_dir(lock_path, deadline, fs, clock) {
-            Ok(_) => {}
-            Err(LockError::Io { source, .. })
-                if is_locktmp_race_error(&source) && parent_is_dir(fs, lock_path) =>
-            {
-                cleanup_stage(&stage_dir);
-                return Ok(StageOutcome::Vanished(source));
-            }
-            Err(err) => {
-                cleanup_stage(&stage_dir);
-                return Err(err);
-            }
+        if let Err(err) = ensure_locktmp_dir(lock_path, deadline, fs, clock) {
+            cleanup_stage(&stage_dir);
+            return match err {
+                LockError::Io { source, .. }
+                    if is_locktmp_race_error(&source) && parent_is_dir(fs, lock_path)? =>
+                {
+                    Ok(StageOutcome::Vanished(source))
+                }
+                err => Err(err),
+            };
         }
 
         match retry_win_permission(fs, clock, None, || fs.mkdir(&candidate, LOCK_DIR_MODE)) {
@@ -1048,7 +1060,7 @@ fn prepare_stage_dir(
                 if (is_locktmp_race_error(&err)
                     || is_linux_smb_transient_error(fs, &err, lock_path))
                     && may_retry_locktmp(attempt, deadline, clock)
-                    && parent_is_dir(fs, lock_path)
+                    && parent_is_dir(fs, lock_path).inspect_err(|_| cleanup_stage(&stage_dir))?
                 {
                     drop_stale_dir_cache(fs, parent, &[&locktmp]);
                     if attempt >= SMB_PHANTOM_AFTER_RETRIES {
@@ -2592,7 +2604,7 @@ fn stage_for_acquire(
             Ok(Some((stage_token, dir, st)))
         }
         Ok(StageOutcome::Vanished(err)) => {
-            if !parent_is_dir(fs, &state.path) {
+            if !parent_is_dir(fs, &state.path)? {
                 return Err(LockError::io(err));
             }
             state.stage_error = Some(err);
@@ -2961,7 +2973,7 @@ fn try_commit_stage(
         Ok(()) => Ok(CommitOutcome::Committed),
         Err(err) if err.kind() == ErrorKind::NotFound => {
             drop_stale_dir_cache(fs, &parent, &[&locktmp]);
-            if !parent_is_dir(fs, &state.path) {
+            if !parent_is_dir(fs, &state.path)? {
                 return Err(LockError::io(err));
             }
             if reconcile_lost_rename(&state.path, &state.token, &stage_stat, fs, clock)?.is_some() {
@@ -3259,7 +3271,7 @@ pub(crate) fn acquire_xflock_with_ops(
     options.validate()?;
 
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
-    if !parent_is_dir(fs, &path) {
+    if !parent_is_dir(fs, &path).map_err(|err| err.with_lock_context(&path, None))? {
         if !options.make_parents {
             return Err(LockError::ParentNotFound {
                 parent: parent.to_path_buf(),
@@ -3269,8 +3281,13 @@ pub(crate) fn acquire_xflock_with_ops(
                 ),
             });
         }
-        fs.mkdir_all(parent)
-            .map_err(|err| LockError::io(err).with_lock_context(&path, None))?;
+        fs.mkdir_all(parent).map_err(|err| {
+            if is_enotdir_error(&err) {
+                let message = format!("{err}: {}", parent.display());
+                return LockError::not_a_directory(parent.to_path_buf(), message);
+            }
+            LockError::io(err).with_lock_context(&path, None)
+        })?;
     }
 
     let mut guard = AcquireGuard {
