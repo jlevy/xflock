@@ -22,7 +22,8 @@ Simple, portable file locking has been a messy systems problem for decades:
    `.<name>.locktmp/stage-<token>/owner-<token>.json`, flush it by default
    (`fsync=True`), publish it to `<lock>` in one atomic rename, and retire only
    `owner-<token>.json` on release or dead-owner reclaim—eliminating ABA races by
-   construction with zero unlocked clutter and **fail-closed** safety across hosts.
+   construction, with **fail-closed** safety across hosts.
+   One empty hidden directory, `.<name>.locktmp/`, stays next to an unlocked lock.
 
 For first-principles design rationale, kernel evidence, and an 8-alternative
 comparison, see the [lock reference](docs/xflock-reference.md); for the
@@ -89,7 +90,7 @@ finally:
 Recommended `.gitignore` entries (for locks named `*.lock`):
 
 ```gitignore
-# xflock lock directories and ephemeral sidecar directories
+# xflock lock directories and sidecar directories
 *.lock/
 .*.locktmp/
 ```
@@ -103,7 +104,7 @@ Recommended `.gitignore` entries (for locks named `*.lock`):
 | Safe on SMB and FAT/exFAT | ✅ | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
 | Auto-recovers after local `SIGKILL` / crash | ✅ | ✅ (kernel) | ⚠️ (local only) | ❌ (manual) | ✅ |
-| ABA-safe reclaim and zero unlocked clutter | ✅ | ❌ (stays) | ⚠️ (local only) | ⚠️ (`.filelock/`) | ❌ (DB files) |
+| ABA-safe reclaim, and nothing visible left when unlocked | ✅ (an empty hidden directory stays) | ❌ (stays) | ⚠️ (local only) | ⚠️ (`.filelock/`) | ❌ (DB files) |
 | Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ✅ |
 | Runtime dependencies | 0 | 0 | 0 | 0 | 0 (stdlib) |
 

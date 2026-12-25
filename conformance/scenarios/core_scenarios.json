@@ -3,7 +3,7 @@
   "scenarios": [
     {
       "id": "basic-lifecycle-and-make-parents",
-      "description": "Missing parent fails without make_parents; make_parents creates parent, publishes born-non-empty lock, cleans up .locktmp, and leaves parent empty on release.",
+      "description": "Missing parent fails without make_parents; make_parents creates parent, publishes born-non-empty lock, and leaves only an empty .locktmp in the parent on release.",
       "spec_ids": ["XF-LAY-01", "XF-LAY-02", "XF-NAM-04", "XF-PUB-01", "XF-RET-01"],
       "setup": [],
       "steps": [
@@ -32,8 +32,10 @@
         },
         {
           "op": "assert_exists",
-          "present": ["nested/resource.lock/owner-{{TOK1}}.json"],
-          "absent": ["nested/.resource.lock.locktmp"]
+          "present": [
+            "nested/resource.lock/owner-{{TOK1}}.json",
+            "nested/.resource.lock.locktmp"
+          ]
         },
         {
           "op": "hold_cmd",
@@ -45,7 +47,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "nested"
+          "clean_dir": "nested"
         },
         {
           "op": "with_lock",
@@ -60,7 +62,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "nested"
+          "clean_dir": "nested"
         }
       ]
     },
@@ -108,7 +110,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -288,7 +290,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -354,7 +356,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -463,11 +465,6 @@
             "symlink.lock",
             "file.lock",
             "nested.lock/foreign_subdir/data.txt"
-          ],
-          "absent": [
-            ".symlink.lock.locktmp",
-            ".file.lock.locktmp",
-            ".nested.lock.locktmp"
           ]
         }
       ]
@@ -558,7 +555,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -895,7 +892,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -934,7 +931,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -1110,8 +1107,8 @@
       ]
     },
     {
-      "id": "locktmp-ephemeral-and-symlink-refusal",
-      "description": ".locktmp is removed when empty and refused if replaced by a symlink or regular file during acquire or release.",
+      "id": "locktmp-stays-and-symlink-refusal",
+      "description": ".locktmp stays after acquire and release, and is refused if a symlink or regular file is in its place.",
       "spec_ids": ["XF-LAY-02", "XF-PUB-03", "XF-TOK-01", "XF-TOK-03"],
       "requires_capabilities": ["symlink"],
       "setup": [],
@@ -1119,14 +1116,13 @@
         {
           "op": "hold_start",
           "handle": "h1",
-          "lock": "ephem.lock",
+          "lock": "kept.lock",
           "timeout": 0.5,
           "save_token_as": "TOK1"
         },
         {
           "op": "assert_exists",
-          "present": ["ephem.lock/owner-{{TOK1}}.json"],
-          "absent": [".ephem.lock.locktmp"]
+          "present": ["kept.lock/owner-{{TOK1}}.json", ".kept.lock.locktmp"]
         },
         {
           "op": "hold_cmd",
@@ -1138,7 +1134,12 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": ".",
+          "present": [".kept.lock.locktmp"]
+        },
+        {
+          "op": "rmtree",
+          "path": ".kept.lock.locktmp"
         },
         {
           "op": "mkdir",
@@ -1151,13 +1152,13 @@
         },
         {
           "op": "symlink",
-          "path": ".ephem.lock.locktmp",
+          "path": ".kept.lock.locktmp",
           "target": "victim_dir",
           "target_is_directory": true
         },
         {
           "op": "acquire",
-          "lock": "ephem.lock",
+          "lock": "kept.lock",
           "timeout": 0.5,
           "retry_on_failure": true,
           "expect": {
@@ -1167,13 +1168,13 @@
         },
         {
           "op": "write_owner",
-          "dir": "ephem.lock",
+          "dir": "kept.lock",
           "owner_preset": "local_dead",
           "save_token_as": "DEAD_TOK"
         },
         {
           "op": "release",
-          "lock": "ephem.lock",
+          "lock": "kept.lock",
           "token": "{{DEAD_TOK}}",
           "expect": {
             "ok": false,
@@ -1182,15 +1183,15 @@
         },
         {
           "op": "assert_exists",
-          "present": ["victim_dir/precious.txt", ".ephem.lock.locktmp"]
+          "present": ["victim_dir/precious.txt", ".kept.lock.locktmp"]
         },
         {
           "op": "unlink",
-          "path": ".ephem.lock.locktmp"
+          "path": ".kept.lock.locktmp"
         },
         {
           "op": "release",
-          "lock": "ephem.lock",
+          "lock": "kept.lock",
           "token": "{{DEAD_TOK}}",
           "expect": {
             "ok": true,
@@ -1198,13 +1199,17 @@
           }
         },
         {
+          "op": "rmtree",
+          "path": ".kept.lock.locktmp"
+        },
+        {
           "op": "write_file",
-          "path": ".ephem.lock.locktmp",
+          "path": ".kept.lock.locktmp",
           "text": "not a dir"
         },
         {
           "op": "acquire",
-          "lock": "ephem.lock",
+          "lock": "kept.lock",
           "timeout": 0.5,
           "retry_on_failure": true,
           "expect": {
@@ -1214,7 +1219,7 @@
         },
         {
           "op": "assert_exists",
-          "present": [".ephem.lock.locktmp"]
+          "present": [".kept.lock.locktmp"]
         }
       ]
     },
@@ -1281,7 +1286,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -1315,7 +1320,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -1721,7 +1726,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -1890,7 +1895,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -1935,7 +1940,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -1972,7 +1977,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -2001,7 +2006,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -2081,7 +2086,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -2106,7 +2111,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -2147,7 +2152,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -2193,10 +2198,8 @@
         {
           "op": "assert_exists",
           "present": ["split_ds.lock/.DS_Store"],
-          "absent": [
-            "split_ds.lock/owner-{{TOK_DS}}.json",
-            ".split_ds.lock.locktmp"
-          ]
+          "absent": ["split_ds.lock/owner-{{TOK_DS}}.json"],
+          "clean_dir": ".split_ds.lock.locktmp"
         },
         {
           "op": "hold_cmd",
@@ -2278,7 +2281,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -2311,10 +2314,8 @@
         },
         {
           "op": "assert_exists",
-          "absent": [
-            "appledouble.lock/owner-{{TOK_AD}}.json",
-            ".appledouble.lock.locktmp"
-          ]
+          "absent": ["appledouble.lock/owner-{{TOK_AD}}.json"],
+          "clean_dir": ".appledouble.lock.locktmp"
         },
         {
           "op": "hold_cmd",
@@ -2327,54 +2328,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
-        }
-      ]
-    },
-    {
-      "id": "release-unwritable-locktmp-direct-unlink-fallback",
-      "description": "When a pre-existing .<name>.locktmp/ is unwritable (0555), release falls back to token-safe direct unlink + rmdir.",
-      "spec_ids": ["XF-RET-02"],
-      "requires_capabilities": ["posix_mode", "non_root"],
-      "setup": [],
-      "steps": [
-        {
-          "op": "hold_start",
-          "handle": "h1",
-          "lock": "q6_unwritable_lt.lock",
-          "timeout": 0.5
-        },
-        {
-          "op": "mkdir",
-          "path": ".q6_unwritable_lt.lock.locktmp"
-        },
-        {
-          "op": "write_file",
-          "path": ".q6_unwritable_lt.lock.locktmp/foreign-leftover",
-          "text": "keep"
-        },
-        {
-          "op": "chmod",
-          "path": ".q6_unwritable_lt.lock.locktmp",
-          "mode": "0555"
-        },
-        {
-          "op": "hold_cmd",
-          "handle": "h1",
-          "cmd": "release",
-          "expect": {
-            "released": true
-          }
-        },
-        {
-          "op": "assert_exists",
-          "absent": ["q6_unwritable_lt.lock"],
-          "present": [".q6_unwritable_lt.lock.locktmp/foreign-leftover"]
-        },
-        {
-          "op": "chmod",
-          "path": ".q6_unwritable_lt.lock.locktmp",
-          "mode": "0755"
+          "clean_dir": "."
         }
       ]
     },
@@ -2444,7 +2398,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     },
@@ -2495,7 +2449,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "parent"
+          "clean_dir": "parent"
         }
       ]
     },
@@ -2592,7 +2546,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "we\\ird"
+          "clean_dir": "we\\ird"
         }
       ]
     },
@@ -2661,7 +2615,7 @@
         },
         {
           "op": "assert_exists",
-          "empty_dir": "."
+          "clean_dir": "."
         }
       ]
     }

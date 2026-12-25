@@ -65,7 +65,6 @@ describe("the seam between src/ and the operating system", () => {
     // an errno error, the output of a command), never what that means ("alive", "local file
     // system", "this boot"). A test that replaces a conclusion does not run the code that draws it.
     expect(Object.keys(createDefaultFsOps()).sort()).toEqual([
-      "access",
       "close",
       "execText",
       "fstat",

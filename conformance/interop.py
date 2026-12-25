@@ -48,6 +48,7 @@ from conformance.run_conformance import (  # noqa: E402
     build_packaged_python_driver,
     build_packaged_rust_driver,
     build_packaged_ts_driver,
+    leftovers,
     resolve_drivers,
     run_driver_json,
 )
@@ -309,8 +310,8 @@ def run_pair_matrix(
         )
         if rc2 != 0 or not res2.get("ok") or res2.get("released") is not True:
             raise AssertionError(f"[{label}] contender handoff acquire failed: {res2}")
-        if list(root.iterdir()):
-            raise AssertionError(f"[{label}] handoff left clutter: {list(root.iterdir())}")
+        if left := leftovers(root):
+            raise AssertionError(f"[{label}] handoff left clutter: {left}")
         results["contention_and_handoff"] = "pass"
 
     # 2. SIGKILL crash + dead-owner reclaim
@@ -325,8 +326,8 @@ def run_pair_matrix(
             _close_proc_pipes(proc)
 
         expect_dead_holder(label, contender, lock, tok)
-        if list(root.iterdir()):
-            raise AssertionError(f"[{label}] crash reclaim left clutter: {list(root.iterdir())}")
+        if left := leftovers(root):
+            raise AssertionError(f"[{label}] crash reclaim left clutter: {left}")
         results["sigkill_crash_and_reclaim"] = "pass"
 
     # 3. Operator release by token
@@ -354,8 +355,8 @@ def run_pair_matrix(
             if proc.poll() is None:
                 _kill_hold(proc)
             _close_proc_pipes(proc)
-        if list(root.iterdir()):
-            raise AssertionError(f"[{label}] operator release left clutter: {list(root.iterdir())}")
+        if left := leftovers(root):
+            raise AssertionError(f"[{label}] operator release left clutter: {left}")
         results["operator_release_by_token"] = "pass"
 
     # 4. ABA late-releaser refusal
@@ -394,8 +395,8 @@ def run_pair_matrix(
                     if p.poll() is None:
                         _kill_hold(p)
                     _close_proc_pipes(p)
-        if list(root.iterdir()):
-            raise AssertionError(f"[{label}] ABA left clutter: {list(root.iterdir())}")
+        if left := leftovers(root):
+            raise AssertionError(f"[{label}] ABA left clutter: {left}")
         results["aba_late_releaser_refusal"] = "pass"
 
     # 5. Mixed-case aliasing (when filesystem is case-insensitive)
@@ -423,8 +424,8 @@ def run_pair_matrix(
             finally:
                 _close_proc_pipes(proc)
             expect_dead_holder(label, contender, upper, tok)
-            if list(root.iterdir()):
-                raise AssertionError(f"[{label}] mixed-case left clutter: {list(root.iterdir())}")
+            if left := leftovers(root):
+                raise AssertionError(f"[{label}] mixed-case left clutter: {left}")
             results["mixed_case_aliasing"] = "pass"
 
     return results

@@ -119,19 +119,16 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   They and `ForeignEntriesLeftoverError` implement `__reduce__` so attributes survive
   `multiprocessing` and `concurrent.futures`.
 - **Network-mount dentry and Linux CIFS/SMB 3.0 resilience:**
-  - On default-caching Linux NFSv3/v4.2 (`acdirmin` is 30 s), `_ensure_locktmp_dir()`,
-    `_prepare_stage_dir()`, `_retire_lock()`, and `_reconcile_lost_rename()` revalidate
-    the parent directory (`os.listdir`) on transient `ENOENT`/`ESTALE`, purge stuck
-    stale `.locktmp/` positive dentries via `os.rmdir` on `ESTALE`, and fall back to
-    token-safe direct `unlink` if `.locktmp/` remains `ESTALE` during release.
+  - On default-caching Linux NFSv3/v4.2 (`acdirmin` is 30 s), `_prepare_stage_dir()`,
+    `_retire_lock()`, and `_reconcile_lost_rename()` revalidate the parent directory
+    (`os.listdir`) on transient `ENOENT`/`ESTALE`.
     This is skipped on a verified local filesystem. No path on Windows counts as one, so
     a contradiction between two answers costs a listing of the parent on a local drive
     too. An acquire and release without contention lists nothing.
-  - On Linux 7.0, NFSv4 directory delegations let a client keep a stale entry for
-    `.locktmp/` or `<lock>` after another mount of the same export on the same host
-    replaced it, for as long as the delegation lasts.
-    Using a stale `.locktmp/` fails with `ENOENT` although `mkdir` returns `EEXIST`; a
-    stale `<lock>` reads as absent, empty, or `ESTALE` although the publish `rename`
+  - On Linux 7.0, NFSv4 directory delegations let a client keep a stale entry for `<lock>`
+    after another mount of the same export on the same host replaced it, for as long as the
+    delegation lasts.
+    The stale `<lock>` reads as absent, empty, or `ESTALE` although the publish `rename`
     finds it taken. Listing the parent does not clear this.
     Setting the timestamp of the entry and of its parent does, so the library does that
     after such a contradiction.
@@ -158,13 +155,6 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     saw less than 2 s ago, unless its deadline has passed.
     Recovering a lock whose holder just died can take 2 s longer as a result.
     With `timeout=0`, recovery tries the rename only once, so a refusal ends the attempt.
-  - The Linux SMB client can also keep a phantom `.locktmp/` that is gone on the server, if
-    it looked the directory up while another client deleted it.
-    `mkdir` then returns `EEXIST`, and using the directory fails with `ENOENT`, with no time
-    limit.
-    After repeated failures the library renames a new `.locktmp-<token>/` onto it,
-    which clears the phantom.
-    A process killed between those two calls leaves that empty directory behind.
 
 ### Verification Boundary
 
@@ -174,8 +164,8 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   PID namespaces via `unshare` (`XFLOCK_REQUIRE_NAMESPACE_TESTS=1`), independent
   machine-ID cross-checks (`/etc/machine-id`, `ioreg`, `reg query`), fork-into-new-PID-1
   ownership checks, and deterministic fault-injection replays (lost NFSv3 `RENAME`,
-  `ESTALE`, stale directory views, one wrong answer at each release step, `.locktmp`
-  vanish races, empty-`<lock>` races, Linux SMB
+  `ESTALE`, stale directory views, one wrong answer at each release step, a `.locktmp`
+  deleted by hand, empty-`<lock>` races, Linux SMB
   `EIO`/`ENOTDIR`/`.__smb*`/synthetic-`st_ino` shifts, NFS close-time flush errors,
   post-commit interrupts).
   Time namespaces are tested with synthetic values only.

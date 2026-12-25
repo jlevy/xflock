@@ -109,9 +109,9 @@ With `NFS_LAYOUT=one-client` both mounts belong to one client (the second with
 `nosharecache`), and the server recalls nothing between them; users get that only by
 mounting one export twice on one host.
 Set `KILL_ROUNDS` to repeat the NFSv4.2 kill test more often, for rare failures.
-The SMB command also triggers two known bugs of the Linux SMB client on purpose
-(`smb_client_bugs.py`) and checks that locks survive them.
-If a bug did not occur in time, it prints `NOT TESTED`; set `SMB_BUG_SECONDS=600` and
+The SMB command also triggers a known bug of the Linux SMB client on purpose
+(`smb_client_bugs.py`) and checks that locks survive it.
+If the bug did not occur in time, it prints `NOT TESTED`; set `SMB_BUG_SECONDS=600` and
 repeat.
 From Samba 4.22 on, the server grants leases on directories, and the Linux client then
 keeps each directory that it lists open.

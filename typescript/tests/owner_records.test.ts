@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { LockTimeoutError } from "../src/index.js";
 import { acquireXflockSyncWithOps, releaseXflockSyncWithOps } from "../src/locking.js";
 import { newLockToken, ownerFilename } from "../src/protocol.js";
-import { type FaultRuntime, createFaultRuntime } from "./fault_helpers.js";
+import { type FaultRuntime, createFaultRuntime, entriesOf } from "./fault_helpers.js";
 
 const NOW = { timeoutMs: 0, fsync: false };
 
@@ -45,7 +45,7 @@ describe("owner records that no reader understands", () => {
       expect(acquireFails(rt, byBody, ownerFilename(newLockToken()))).toContain(
         "unreadable owner-",
       );
-      expect(fs.readdirSync(rt.rootDir).sort()).toEqual(["body.lock", "name.lock"]);
+      expect(entriesOf(rt.rootDir)).toEqual(["body.lock", "name.lock"]);
     });
   });
 });
@@ -84,7 +84,7 @@ describe("names of new locks", () => {
         const lock = acquireXflockSyncWithOps(path.join(rt.rootDir, name), NOW, rt.ops);
         expect(lock.releaseSync(), name).toBe(true);
       }
-      expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
     });
   });
 });

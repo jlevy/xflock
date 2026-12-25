@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { expect } from "vitest";
+
 import {
   type ClockOps,
   type FsOps,
@@ -20,6 +22,15 @@ import {
   ownerFilename,
   serializeOwnerRecord,
 } from "../src/protocol.js";
+
+/** What is in `dir`, but for the `.<name>.locktmp` of a lock, which stays and must be empty. */
+export function entriesOf(dir: string): string[] {
+  const names = fs.readdirSync(dir).sort();
+  for (const name of names.filter((entry) => entry.endsWith(".locktmp"))) {
+    expect(fs.readdirSync(path.join(dir, name)), name).toEqual([]);
+  }
+  return names.filter((entry) => !entry.endsWith(".locktmp"));
+}
 
 export interface VirtualClock extends ClockOps {
   readonly sleeps: number[];

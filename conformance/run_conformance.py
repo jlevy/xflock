@@ -87,7 +87,6 @@ CAPABILITIES = frozenset(
         "case_insensitive_fs",
         "fifo",
         "fork",
-        "non_root",
         "posix_mode",
         "symlink",
         "verified_local_fs",
@@ -628,9 +627,6 @@ def _probe_host_capabilities(driver_caps: dict[str, Any], is_verified_local_fs: 
     caps = {name for name in _known_capabilities(driver_caps, "the driver") if driver_caps[name]}
     if is_verified_local_fs:
         caps.add("verified_local_fs")
-    geteuid = getattr(os, "geteuid", None)
-    if geteuid is None or geteuid() != 0:
-        caps.add("non_root")
     with tempfile.TemporaryDirectory(prefix="xflock-cap-probe-") as tmp_str:
         tmp = Path(tmp_str)
         probe_lo = tmp / "case_probe_lo"
@@ -710,6 +706,15 @@ class _Normalizer:
             else:
                 out[k] = v
         return out
+
+
+def leftovers(directory: Path) -> list[str]:
+    """What is in `directory`, but for the empty `.<name>.locktmp` that every used lock keeps."""
+    return sorted(
+        name
+        for name in os.listdir(directory)
+        if not (name.endswith(".locktmp") and not os.listdir(directory / name))
+    )
 
 
 def capture_normalized_tree(root: Path, normalizer: _Normalizer) -> dict[str, Any]:
@@ -1562,13 +1567,11 @@ def run_scenario(
                             raise AssertionError(
                                 f"[{driver.name}] {scenario_id}#{idx}: expected {rel!r} to be absent"
                             )
-                    if "empty_dir" in step:
-                        target = root / ctx.subst(str(step["empty_dir"]))
-                        remaining = sorted(os.listdir(target))
-                        if remaining:
+                    if "clean_dir" in step:
+                        target = root / ctx.subst(str(step["clean_dir"]))
+                        if left := leftovers(target):
                             raise AssertionError(
-                                f"[{driver.name}] {scenario_id}#{idx}: expected {target} to be "
-                                f"empty, found {remaining}"
+                                f"[{driver.name}] {scenario_id}#{idx}: left in {target}: {left}"
                             )
                     continue
 

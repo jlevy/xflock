@@ -48,6 +48,7 @@ import {
   TEST_TIMENS,
   createFaultRuntime,
   writeOwnerFile,
+  entriesOf,
 } from "./fault_helpers.js";
 
 const TS_ROOT = path.resolve(import.meta.dirname, "..");
@@ -123,7 +124,7 @@ describe("Async AbortSignal cancellation torture", () => {
       await expect(acquireXflock(lockPath, { timeoutMs: 5000, signal: ctrl.signal })).rejects.toBe(
         reason,
       );
-      expect(fs.readdirSync(tmpDir)).toEqual([]);
+      expect(entriesOf(tmpDir)).toEqual([]);
 
       let callbackRan = false;
       await expect(
@@ -132,7 +133,7 @@ describe("Async AbortSignal cancellation torture", () => {
         }),
       ).rejects.toBe(reason);
       expect(callbackRan).toBe(false);
-      expect(fs.readdirSync(tmpDir)).toEqual([]);
+      expect(entriesOf(tmpDir)).toEqual([]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -208,7 +209,7 @@ describe("Async AbortSignal cancellation torture", () => {
       expect(abortedReasons.length).toBe(10);
       expect(succeededTokens.length).toBe(10);
       expect(new Set(succeededTokens).size).toBe(10);
-      expect(fs.readdirSync(tmpDir)).toEqual([]);
+      expect(entriesOf(tmpDir)).toEqual([]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -293,7 +294,7 @@ describe("an abort while an acquisition cleans up", () => {
         expect(fs.existsSync(lockPath)).toBe(false);
         const next = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
         expect(next.releaseSync()).toBe(true);
-        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {
         rt.cleanup();
       }
@@ -385,7 +386,7 @@ describe("an abort while an acquisition cleans up", () => {
         const err: unknown = await acquire(lockPath, options, ops).catch((e: unknown) => e);
         expect(ctrl.signal.aborted).toBe(true);
         expect(err).toBeInstanceOf(LockTimeoutError);
-        expect(fs.readdirSync(rt.rootDir)).toEqual(["held.lock"]);
+        expect(entriesOf(rt.rootDir)).toEqual(["held.lock"]);
         expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
       } finally {
         rt.cleanup();
@@ -400,7 +401,7 @@ describe("an abort while an acquisition cleans up", () => {
         const options = { timeoutMs: 5000, fsync: false, signal };
         const err: unknown = await acquire(lockPath, options, rt.ops).catch((e: unknown) => e);
         expect(err).toBe(signal.reason);
-        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {
         rt.cleanup();
       }
@@ -449,7 +450,7 @@ describe("an abort while an acquisition cleans up", () => {
         expect(ctrl.signal.aborted).toBe(true);
         expect(outcome).toBe(reason);
         expect(stageRmdirs).toBeGreaterThan(1);
-        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {
         rt.cleanup();
       }
@@ -583,7 +584,7 @@ describe("Event-loop non-starvation & worker_threads contention", () => {
       expect(parsed.readCount).toBe(8);
       // 120ms window with 10ms interval should deliver >= 5 ticks cleanly without starvation!
       expect(parsed.ticks).toBeGreaterThanOrEqual(5);
-      expect(fs.readdirSync(tmpDir)).toEqual(["probe.txt"]);
+      expect(entriesOf(tmpDir)).toEqual(["probe.txt"]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -974,7 +975,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     }
 
     // 2. Abort mid-probeFsNowGen during post-commit pruning rolls back acquired lock.
-    const rt2 = createFaultRuntime();
+    const rt2 = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
     try {
       const lockPath = path.join(rt2.rootDir, "abort-prune.lock");
       const locktmp = path.join(rt2.rootDir, ".abort-prune.lock.locktmp");
@@ -983,7 +984,6 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
       });
       const ac = new AbortController();
       const abortErr = new Error("abort-during-prune");
-      let openAttempts = 0;
       let postCommitLstats = 0;
       const ops = {
         ...rt2.ops,
@@ -998,13 +998,8 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
           },
           open(targetPath: string, flags: number, mode?: number) {
             if (path.basename(targetPath).startsWith("retire-")) {
-              openAttempts += 1;
-              if (openAttempts <= 5) {
-                if (openAttempts === 5) {
-                  ac.abort(abortErr);
-                }
-                throw makeErrnoError("ENOENT", "locktmp vanished", targetPath);
-              }
+              ac.abort(abortErr);
+              throw makeErrnoError("EBUSY", "somebody has the probe open", targetPath);
             }
             return rt2.ops.fs.open(targetPath, flags, mode);
           },

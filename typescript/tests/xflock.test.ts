@@ -239,7 +239,7 @@ describe("xflock native mapped tests", () => {
       const expectedTotal = (asyncActorCount + workerCount + childCount) * incrementsPerActor;
       expect(Number(fs.readFileSync(counterPath, "utf8").trim())).toBe(expectedTotal);
       expect(fs.existsSync(lockPath)).toBe(false);
-      expect(fs.existsSync(locktmpDir(lockPath))).toBe(false);
+      expect(fs.readdirSync(locktmpDir(lockPath))).toEqual([]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -327,7 +327,7 @@ describe("xflock native mapped tests", () => {
       ) as unknown;
       expect(JSON.parse(stdout)).toEqual({ refusals: [refused, refused], absolute: true });
       const left = fs.readdirSync(tmpDir, { encoding: "buffer" }).map((n) => n.toString("latin1"));
-      expect(left.sort()).toEqual(["caf\xe9", "child.mjs"]);
+      expect(left.sort()).toEqual([".absolute.lock.locktmp", "caf\xe9", "child.mjs"]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -829,7 +829,7 @@ describe("xflock native mapped tests", () => {
         ops: rt.ops,
       });
       expect(pruned2).toBe(true);
-      expect(fs.existsSync(lt)).toBe(false);
+      expect(fs.readdirSync(lt)).toEqual([]);
     } finally {
       rt.cleanup();
     }
@@ -1305,7 +1305,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     }
   });
 
-  it("covers fs-clock probeFsNowGen (with transient locktmp race & fallback) and diverse sidecar kinds", () => {
+  it("covers fs-clock probeFsNowGen and its fallback, and diverse sidecar kinds", () => {
     const rt = createFaultRuntime();
     try {
       const lockPath = path.join(rt.rootDir, "fsclock.lock");
@@ -1356,26 +1356,9 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       fs.writeFileSync(badRetire, "not json!!!");
       fs.utimesSync(badRetire, oldS, oldS);
 
-      // Inject one transient ENOENT during probeFsNowGen open so retry loop executes!
-      let probeFailOnce = true;
-      const opsRace: RuntimeOps = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          open(p: string, flags: number, mode?: number) {
-            if (probeFailOnce && p.includes("retire-")) {
-              probeFailOnce = false;
-              throw makeErrnoError("ENOENT", "transient locktmp race on probe", p);
-            }
-            return rt.ops.fs.open(p, flags, mode);
-          },
-        },
-      };
-
       // Omit nowS so probeFsNowGen() runs live!
-      const pruned = pruneExpiredSidecarsSync(lockPath, 300, { ops: opsRace });
+      const pruned = pruneExpiredSidecarsSync(lockPath, 300, { ops: rt.ops });
       expect(pruned).toBe(true);
-      expect(probeFailOnce).toBe(false);
       expect(fs.existsSync(emptyStage)).toBe(false);
       expect(fs.existsSync(cleanValid)).toBe(false);
       expect(fs.existsSync(cleanEmptyRec)).toBe(false);
@@ -1529,7 +1512,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     }
   });
 
-  it("covers win32 DELETE_PENDING inspect retries, reconcile exhaustion, direct-unlink SMB EIO, and sync signal abort", () => {
+  it("covers win32 DELETE_PENDING inspect retries, reconcile exhaustion, and sync signal abort", () => {
     // 1. win32 DELETE_PENDING transient EACCES retries inside inspectLockPathGen (readdir + open) & rmdir empty.
     const rtWin = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
     try {
@@ -1601,39 +1584,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       rtWin.cleanup();
     }
 
-    // 2. Direct-unlink fallback with Linux SMB EIO after unlink succeeded -> recovers on ENOENT!
-    const rtSmb = createFaultRuntime({ linuxSmb: true });
-    try {
-      const lockSmb = path.join(rtSmb.rootDir, "smbunlink.lock");
-      const tok = writeOwnerFile(lockSmb);
-      let unlinkEioOnce = true;
-      const opsDirect: RuntimeOps = {
-        ...rtSmb.ops,
-        fs: {
-          ...rtSmb.ops.fs,
-          mkdir(p: string, mode: number, recursive?: boolean) {
-            if (p === locktmpDir(lockSmb)) {
-              throw makeErrnoError("ENOSPC", "full disk", p);
-            }
-            rtSmb.baseFs.mkdir(p, mode, recursive);
-          },
-          unlink(p: string) {
-            if (p.includes("owner-") && unlinkEioOnce) {
-              unlinkEioOnce = false;
-              rtSmb.baseFs.unlink(p);
-              throw makeErrnoError("EIO", "SMB EIO after unlink", p);
-            }
-            rtSmb.baseFs.unlink(p);
-          },
-        },
-      };
-      expect(releaseXflockSyncWithOps(lockSmb, { token: tok }, opsDirect)).toBe(true);
-      expect(fs.existsSync(lockSmb)).toBe(false);
-    } finally {
-      rtSmb.cleanup();
-    }
-
-    // 3. Sync acquire with AbortSignal aborted mid-sleep unwinds generator & cleans stageDir!
+    // 2. Sync acquire with AbortSignal aborted mid-sleep unwinds generator & cleans stageDir!
     const rtAbort = createFaultRuntime();
     try {
       const lockAbort = path.join(rtAbort.rootDir, "syncabort.lock");
@@ -1658,13 +1609,13 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         ),
       ).toThrow(/sync-mid-sleep-abort/);
       // Staged directory cleaned up; holder's lock still intact!
-      expect(fs.existsSync(locktmpDir(lockAbort))).toBe(false);
+      expect(fs.readdirSync(locktmpDir(lockAbort))).toEqual([]);
       expect(fs.existsSync(lockAbort)).toBe(true);
     } finally {
       rtAbort.cleanup();
     }
 
-    // 4. Operator release on non-dir / symlink / unexpected lock directory raises ENOTDIR / EIO.
+    // 3. Operator release on non-dir / symlink / unexpected lock directory raises ENOTDIR / EIO.
     const rtErr = createFaultRuntime();
     try {
       const regFile = path.join(rtErr.rootDir, "file.lock");
@@ -1799,35 +1750,6 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       expect(releaseXflockSyncWithOps(lockSmbRel, { token: tokS }, opsSmbRel)).toBe(true);
       expect(inspectEioOnce).toBe(false);
       expect(reqDirEioOnce).toBe(false);
-
-      // (c) Direct-unlink fallback with SMB EIO until deadline passes, then final lstat confirms ENOENT!
-      const lockDirect = path.join(rtRet.rootDir, "directdead.lock");
-      const tokD = writeOwnerFile(lockDirect);
-      let unlinkedOnce = false;
-      const opsDirectDead: RuntimeOps = {
-        ...rtRet.ops,
-        fs: {
-          ...rtRet.ops.fs,
-          mkdir(p: string, mode: number, recursive?: boolean) {
-            if (p === locktmpDir(lockDirect)) {
-              throw makeErrnoError("ENOSPC", "full disk", p);
-            }
-            rtRet.baseFs.mkdir(p, mode, recursive);
-          },
-          unlink(p: string) {
-            if (p.includes("owner-")) {
-              if (!unlinkedOnce) {
-                unlinkedOnce = true;
-                rtRet.baseFs.unlink(p);
-              }
-              throw makeErrnoError("EIO", "persistent SMB EIO after unlink", p);
-            }
-            rtRet.baseFs.unlink(p);
-          },
-        },
-      };
-      expect(releaseXflockSyncWithOps(lockDirect, { token: tokD }, opsDirectDead)).toBe(true);
-      expect(fs.existsSync(lockDirect)).toBe(false);
     } finally {
       rtRet.cleanup();
     }
@@ -2594,7 +2516,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           ).rejects.toThrow(/abort-async/);
         }
         expect(unlinkFails).toBe(0);
-        expect(fs.existsSync(locktmpDir(lockPath))).toBe(false);
+        expect(fs.readdirSync(locktmpDir(lockPath))).toEqual([]);
       } finally {
         rt.cleanup();
       }

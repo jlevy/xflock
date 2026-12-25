@@ -13,6 +13,7 @@ import {
   parentDirPath,
   validateLockPath,
 } from "../src/protocol.js";
+import { entriesOf } from "./fault_helpers.js";
 
 describe("path syntax belongs to the host (XF-LAY-01)", () => {
   it("treats a backslash and a drive letter as ordinary characters on POSIX", () => {
@@ -63,10 +64,10 @@ describe("path syntax belongs to the host (XF-LAY-01)", () => {
           expect(second, lockPath).toBeInstanceOf(LockTimeoutError);
           expect((second as LockTimeoutError).holderState, lockPath).toBe("running");
           expect(await held.release(), lockPath).toBe(true);
-          expect(fs.readdirSync(parent), lockPath).toEqual([]);
+          expect(entriesOf(parent), lockPath).toEqual([]);
         }
       }
-      expect(fs.readdirSync(tmpDir).sort()).toEqual(["C:dir", "we\\ird"]);
+      expect(entriesOf(tmpDir)).toEqual(["C:dir", "we\\ird"]);
     } finally {
       process.chdir(oldCwd);
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -262,11 +263,7 @@ if (process.platform === "win32") {
       fs.symlinkSync(target, path.join(tmpDir, ".other.lock.locktmp"), "junction");
       await expect(acquireXflock(other, options)).rejects.toMatchObject(notADirectory);
 
-      expect(fs.readdirSync(tmpDir).sort()).toEqual([
-        ".other.lock.locktmp",
-        "junction.lock",
-        "target",
-      ]);
+      expect(entriesOf(tmpDir)).toEqual([".other.lock.locktmp", "junction.lock", "target"]);
       expect(fs.readFileSync(sentinel, "utf8")).toBe("untouched");
     });
 
@@ -282,7 +279,7 @@ if (process.platform === "win32") {
         expect(fs.readdirSync(plain), lockPath).toEqual([ownerFilename(held.token)]);
         await expect(acquireXflock(plain, options), lockPath).rejects.toThrow(LockTimeoutError);
         expect(await held.release(), lockPath).toBe(true);
-        expect(fs.readdirSync(parent), lockPath).toEqual([]);
+        expect(entriesOf(parent), lockPath).toEqual([]);
       }
     });
   });

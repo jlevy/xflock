@@ -177,8 +177,8 @@
     {
       "id": "operator-release-unwritable-parent-or-erofs",
       "category": "release_retire",
-      "spec_ids": ["XF-RET-01", "XF-RET-02"],
-      "syscall_boundary": "mkdir(.locktmp) / rename(owner, retire) / unlink(owner)",
+      "spec_ids": ["XF-RET-01"],
+      "syscall_boundary": "mkdir(.locktmp) / rename(owner, retire)",
       "injected_fault": "Parent directory is unwritable or mounted read-only (EROFS) during operator release_xflock.",
       "expected_outcome": "release_xflock propagates OSError (io_error) and leaves the held lock intact.",
       "python_test": "test_non_self_release_propagates_oserror_on_unwritable_parent_or_erofs"
@@ -211,13 +211,13 @@
       "python_test": "test_release_propagates_eio_from_live_path_check_and_recovers_on_retry"
     },
     {
-      "id": "locktmp-concurrent-rmdir-race",
+      "id": "locktmp-deleted-by-hand",
       "category": "publish_commit",
       "spec_ids": ["XF-LAY-02", "XF-PUB-01", "XF-RET-01"],
-      "syscall_boundary": "mkdir(.locktmp) / rmdir(.locktmp) / rename",
-      "injected_fault": "Concurrent threads remove empty .locktmp while peers stage/retire, plus injected EINVAL/ESTALE/ENOENT races.",
-      "expected_outcome": "Acquirers and releasers tolerate vanishing .locktmp, recreate it boundedly, and complete with zero failures.",
-      "python_test": "test_locktmp_concurrent_rmdir_race_live_stress_and_fault_injection"
+      "syscall_boundary": "mkdir(.locktmp) / mkdir(stage-<token>) / rename(owner, retire)",
+      "injected_fault": "Someone deletes .locktmp just before it is used, once during acquire, once during release, and then before every use.",
+      "expected_outcome": "Deleted once, it is made again and the call succeeds; deleted every time, release raises io_error and the lock stays held.",
+      "python_test": "test_locktmp_deleted_by_hand_is_made_again"
     },
     {
       "id": "lost-nfs3-commit-rename-with-inspect-estale-eio",
@@ -245,15 +245,6 @@
       "injected_fault": "Release raises OSError on normal block exit, and separately after the critical-section body already raised an exception.",
       "expected_outcome": "Normal exit propagates release OSError; body exception takes precedence while release failure is logged/noted.",
       "python_test": "test_xflock_context_propagates_release_oserror_and_preserves_body_exception"
-    },
-    {
-      "id": "release-vanished-locktmp-recovery-and-exhaustion",
-      "category": "release_retire",
-      "spec_ids": ["XF-LAY-02", "XF-RET-01"],
-      "syscall_boundary": "mkdir(.locktmp) / rename(owner, retire)",
-      "injected_fault": ".locktmp vanishes mid-retire once (transient) and repeatedly past retry cap (persistent) while lock remains held.",
-      "expected_outcome": "Transient vanish auto-recovers and returns True; persistent exhaustion raises OSError and keeps lock intact (never returns False).",
-      "python_test": "test_release_reports_vanished_admin_dir_while_lock_still_held"
     },
     {
       "id": "posix-eacces-eperm-cross-user-hint",
@@ -342,7 +333,7 @@
       "spec_ids": ["XF-LAY-04", "XF-PUB-01"],
       "syscall_boundary": "rename(stage, lock) / stat uid",
       "injected_fault": "Commit rename onto another user's held lock is refused with EACCES/EPERM.",
-      "expected_outcome": "Contender fails fast with PermissionError and removes any empty .locktmp it created.",
+      "expected_outcome": "Contender fails fast with PermissionError and leaves no stage in .locktmp.",
       "python_test": "test_contender_fails_fast_on_another_users_lock"
     },
     {
@@ -475,9 +466,9 @@
       "id": "release-ordering-zero-open-dir-fds-and-nfs-silly-rename",
       "category": "release_retire",
       "spec_ids": ["XF-RET-01", "XF-LAY-03", "XF-PRN-04"],
-      "syscall_boundary": "rmdir(lock_path) -> unlink(retire) -> rmdir(.locktmp)",
+      "syscall_boundary": "rmdir(lock_path) -> unlink(retire)",
       "injected_fault": "Trace exact release ordering and directory fd lifetimes with an NFS .nfs* silly-rename file inside .locktmp.",
-      "expected_outcome": "Zero open dir fds across rmdir calls, strict rmdir(lock) -> unlink(retire) -> rmdir(.locktmp) order, and .nfs* files untouched.",
+      "expected_outcome": "Zero open dir fds across rmdir calls, strict rmdir(lock) -> unlink(retire) order, .locktmp is not removed, and .nfs* files untouched.",
       "python_test": "test_guard_8_release_ordering_no_open_dir_fds_and_nfs_silly_rename_safety"
     },
     {
@@ -497,15 +488,6 @@
       "injected_fault": "Persistent PermissionError during dead-owner reclaim across a long acquire timeout.",
       "expected_outcome": "retire_lock caps inner retry at _WIN_RETRY_S and yields to outer poll_interval instead of busy-spinning.",
       "python_test": "test_retire_lock_caps_retry_window_at_win_retry_s_and_yields_to_poll_interval"
-    },
-    {
-      "id": "estale-locktmp-lstat-retry",
-      "category": "nfs_cache",
-      "spec_ids": ["XF-LAY-02", "XF-RET-01"],
-      "syscall_boundary": "lstat(.locktmp)",
-      "injected_fault": "os.lstat(.locktmp) inside _ensure_locktmp_dir raises transient ESTALE.",
-      "expected_outcome": "Transient ESTALE is retried boundedly and release/acquire recovers.",
-      "python_test": "test_release_retries_estale_on_locktmp_lstat"
     },
     {
       "id": "inspect-stale-readdir-estale-recovery-and-live-raise",
@@ -601,10 +583,10 @@
       "id": "release-full-disk-direct-unlink-fallback",
       "category": "release_retire",
       "spec_ids": ["XF-RET-02"],
-      "syscall_boundary": "mkdir(.locktmp) -> ENOSPC/EDQUOT/EACCES/EPERM -> unlink(owner)",
-      "injected_fault": "Creating .locktmp during release or dead-owner reclaim fails with ENOSPC, EDQUOT, EACCES, or EPERM.",
-      "expected_outcome": "Falls back to token-safe direct unlink(<lock>/owner-<token>.json) + rmdir(<lock>) and returns True.",
-      "python_test": "test_q6_full_filesystem_or_inaccessible_locktmp_falls_back_to_direct_unlink"
+      "syscall_boundary": "rename(owner, retire) -> ENOSPC/EDQUOT -> unlink(owner)",
+      "injected_fault": "The retire rename of a release or of a dead-owner reclaim fails with ENOSPC or EDQUOT, as on a full XFS or btrfs disk.",
+      "expected_outcome": "Unlinks <lock>/owner-<token>.json in place, removes <lock>, and returns True.",
+      "python_test": "test_release_on_a_full_disk_unlinks_the_record_in_place"
     },
     {
       "id": "release-rename-enospc-fallback-and-body-note",
@@ -652,15 +634,6 @@
       "python_test": "test_q14_lost_reply_eexist_or_enotempty_completes_own_handoff"
     },
     {
-      "id": "nfs-negative-dentry-revalidation-ensure-locktmp",
-      "category": "nfs_cache",
-      "spec_ids": ["XF-LAY-02"],
-      "syscall_boundary": "mkdir(.locktmp) -> EEXIST; lstat(.locktmp) -> ENOENT",
-      "injected_fault": "mkdir(.locktmp) gets FileExistsError from NFS server while lstat(.locktmp) hits stale negative dentry (ENOENT).",
-      "expected_outcome": "_ensure_locktmp_dir forces parent revalidation (listdir/touch) and recovers cleanly.",
-      "python_test": "test_nfs_negative_dentry_revalidation_in_ensure_locktmp_dir"
-    },
-    {
       "id": "fuse-mount-refused",
       "category": "posix_compat",
       "spec_ids": ["XF-NAM-05"],
@@ -686,15 +659,6 @@
       "injected_fault": "Mid-inspection synthetic st_ino change (noserverino), .__smb* silly-rename sibling, and transient ENOTDIR on SMB commit rename.",
       "expected_outcome": "Synthetic st_ino change does not cause LockLostError; .__smb* ignored safely; transient ENOTDIR retries while real files raise NotADirectoryError.",
       "python_test": "test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience"
-    },
-    {
-      "id": "estale-locktmp-dentry",
-      "category": "nfs_cache",
-      "spec_ids": ["XF-LAY-02", "XF-RET-02"],
-      "syscall_boundary": "mkdir(.locktmp) -> EEXIST; lstat(.locktmp) -> ESTALE",
-      "injected_fault": "NFSv4 stale positive .locktmp dentry raises ESTALE on lstat; persistent ESTALE during release.",
-      "expected_outcome": "Acquire purges stale dentry via rmdir(.locktmp) and recovers; persistent ESTALE on release falls back to token-safe direct unlink.",
-      "python_test": "test_nfs4_estale_on_locktmp_purges_dentry_and_falls_back_on_release"
     },
     {
       "id": "smb-transient-non-dir-lstat-rechecked",
@@ -778,15 +742,6 @@
       "python_test": "test_linux_smb_release_survives_missing_file_errors_between_refusals"
     },
     {
-      "id": "smb-phantom-locktmp-replaced",
-      "category": "linux_smb",
-      "spec_ids": ["XF-LAY-02"],
-      "syscall_boundary": "lstat(.locktmp) / mkdir / rename on Linux SMB",
-      "injected_fault": "Linux SMB client caches a phantom .locktmp directory that no longer exists on the server.",
-      "expected_outcome": "Client replaces phantom .locktmp via atomic rename/recreation and completes operation.",
-      "python_test": "test_linux_smb_phantom_locktmp_is_replaced"
-    },
-    {
       "id": "smb-repeated-try-locks-read-once",
       "category": "linux_smb",
       "spec_ids": ["XF-INS-01"],
@@ -832,15 +787,6 @@
       "python_test": "test_commit_rename_transient_enoent_revalidates_and_retries"
     },
     {
-      "id": "acquire-recovers-from-stale-cached-locktmp",
-      "category": "nfs_cache",
-      "spec_ids": ["XF-LAY-02", "XF-PUB-01"],
-      "syscall_boundary": "mkdir/lstat/rename on stale cached .locktmp",
-      "injected_fault": "Network client caches stale metadata for .locktmp during acquire until directory cache is refreshed.",
-      "expected_outcome": "Acquire drops/revalidates stale directory cache and acquires lock cleanly.",
-      "python_test": "test_acquire_recovers_from_stale_cached_locktmp"
-    },
-    {
       "id": "release-recovers-from-stale-cached-locktmp",
       "category": "nfs_cache",
       "spec_ids": ["XF-LAY-02", "XF-RET-01"],
@@ -868,19 +814,10 @@
       "python_test": "test_release_is_not_lost_if_the_retire_rename_ran_but_reported_an_error"
     },
     {
-      "id": "full-disk-release-survives-one-wrong-enoent",
-      "category": "release_retire",
-      "spec_ids": ["XF-RET-02", "XF-RET-01"],
-      "syscall_boundary": "mkdir(.locktmp) -> ENOSPC; unlink(owner) -> spurious ENOENT",
-      "injected_fault": "Full-disk direct-unlink fallback receives one wrong ENOENT on unlink while owner file still exists.",
-      "expected_outcome": "Release re-checks lock, retries unlink, removes lock, and returns True.",
-      "python_test": "test_release_on_a_full_disk_survives_one_wrong_missing_file_answer"
-    },
-    {
       "id": "release-survives-two-wrong-enoent-answers",
       "category": "release_retire",
-      "spec_ids": ["XF-RET-01", "XF-RET-02"],
-      "syscall_boundary": "lstat(lock_path) -> two spurious ENOENTs (normal & full-disk)",
+      "spec_ids": ["XF-RET-01"],
+      "syscall_boundary": "lstat(lock_path) -> two spurious ENOENTs",
       "injected_fault": "Network client returns two consecutive wrong ENOENT lstat answers for still-held lock_path.",
       "expected_outcome": "Release revalidates and retries rather than falsely returning False, then unlocks cleanly.",
       "python_test": "test_release_survives_two_wrong_missing_file_answers"
@@ -972,7 +909,7 @@
       "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
       "syscall_boundary": "rename(stage, lock) -> EEXIST / ENOTEMPTY / EACCES / EPERM / EBUSY; listdir(lock) -> EIO",
       "injected_fault": "Publish rename takes effect and then reports EEXIST, ENOTEMPTY, EACCES, EPERM or EBUSY; the next listing of <lock> fails once with EIO; timeout=0.",
-      "expected_outcome": "LockTimeoutError without a note; the failure path finds its stage gone and retires its own token, so <lock> and .locktmp are absent afterwards.",
+      "expected_outcome": "LockTimeoutError without a note; the failure path finds its stage gone and retires its own token, so <lock> is absent and .locktmp is empty afterwards.",
       "python_test": "test_applied_publish_that_reported_a_refusal_is_rolled_back_at_timeout"
     },
     {
@@ -999,7 +936,7 @@
       "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
       "syscall_boundary": "rename(stage, lock) -> ENOTEMPTY / EACCES; listdir(lock) -> EIO; interrupt in the poll sleep",
       "injected_fault": "Publish rename takes effect and then reports ENOTEMPTY or EACCES; the next listing of <lock> fails once with EIO; the acquirer is interrupted in the poll sleep that follows (timeout > 0).",
-      "expected_outcome": "The interruption reaches the caller unchanged and without a note; <lock> and .locktmp are absent afterwards.",
+      "expected_outcome": "The interruption reaches the caller unchanged and without a note; <lock> is absent and .locktmp is empty afterwards.",
       "python_test": "test_applied_publish_that_reported_a_refusal_is_rolled_back_on_interrupt"
     },
     {
@@ -1008,7 +945,7 @@
       "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
       "syscall_boundary": "rename(stage, lock) -> EIO / ENOTDIR on Linux SMB; listdir(lock) -> EIO",
       "injected_fault": "On Linux SMB the publish rename takes effect and then reports EIO or ENOTDIR; the next listing of <lock> fails once with EIO; the call ends by timeout=0, and separately by an interruption in the poll sleep.",
-      "expected_outcome": "LockTimeoutError, or the interruption, without a note; <lock> and .locktmp are absent afterwards.",
+      "expected_outcome": "LockTimeoutError, or the interruption, without a note; <lock> is absent and .locktmp is empty afterwards.",
       "python_test": "test_linux_smb_applied_publish_that_reported_eio_is_rolled_back"
     },
     {

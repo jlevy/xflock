@@ -14,7 +14,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from conformance import interop, parity_classes  # noqa: E402
-from conformance.run_conformance import DriverSpec  # noqa: E402
+from conformance.run_conformance import DriverSpec, leftovers  # noqa: E402
 
 
 @pytest.fixture
@@ -41,7 +41,7 @@ def test_a_surface_without_process_times_must_not_judge_a_holder(
 
     monkeypatch.undo()
     interop.expect_dead_holder("python->python", python_driver, lock, str(event["token"]))
-    assert list(tmp_path.iterdir()) == []
+    assert leftovers(tmp_path) == []
 
 
 _REFUSED = {"error_kind": "timeout", "holder_state": "unknown", "holder_token": "T"}

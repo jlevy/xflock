@@ -91,8 +91,6 @@ interface OsConstants {
   readonly O_NOFOLLOW: number;
   readonly O_NONBLOCK: number;
   readonly O_DIRECTORY: number;
-  readonly W_OK: number;
-  readonly X_OK: number;
 }
 
 /**
@@ -122,7 +120,6 @@ export interface FsOps {
   close(fd: number): void;
   lutimes(targetPath: string, atimeS: number, mtimeS: number): void;
   utimes(targetPath: string, atimeS: number, mtimeS: number): void;
-  access(targetPath: string, mode: number): void;
   readFileBytes(targetPath: string): Uint8Array;
   statfsMagic(targetPath: string): number | null;
   getCwd(): string;
@@ -346,8 +343,6 @@ export function createDefaultFsOps(): FsOps {
     O_NOFOLLOW: fs.constants.O_NOFOLLOW || 0,
     O_NONBLOCK: fs.constants.O_NONBLOCK || 0,
     O_DIRECTORY: fs.constants.O_DIRECTORY || 0,
-    W_OK: fs.constants.W_OK,
-    X_OK: fs.constants.X_OK,
   };
 
   const fsOps: FsOps = {
@@ -433,9 +428,6 @@ export function createDefaultFsOps(): FsOps {
     },
     utimes(targetPath: string, atimeS: number, mtimeS: number): void {
       fs.utimesSync(targetPath, atimeS, mtimeS);
-    },
-    access(targetPath: string, mode: number): void {
-      fs.accessSync(targetPath, mode);
     },
     readFileBytes(targetPath: string): Uint8Array {
       return fs.readFileSync(targetPath);

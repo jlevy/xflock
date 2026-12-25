@@ -297,7 +297,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
       expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 1000 }, ops)).toThrow(
         /belongs to uid 2000/,
       );
-      expect(fs.existsSync(locktmpDir(lockPath))).toBe(false);
+      expect(fs.readdirSync(locktmpDir(lockPath))).toEqual([]);
     } finally {
       rt.cleanup();
     }
@@ -330,7 +330,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
       expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 100 }, opsDeny)).toThrow(
         /could not release it while this process waits/,
       );
-      expect(fs.existsSync(lt)).toBe(false);
+      expect(fs.readdirSync(lt)).toEqual([]);
 
       // With permission for the holder's group, or for all -> waiter times out instead.
       for (const access of [{ gid: 2000, mode: 0o040770 }, { mode: 0o041777 }]) {

@@ -16,7 +16,12 @@ import {
   releaseXflockSyncWithOps,
 } from "../src/locking.js";
 import { locktmpDir, ownerFilename } from "../src/protocol.js";
-import { type FaultRuntime, createFaultRuntime, writeOwnerFile } from "./fault_helpers.js";
+import {
+  type FaultRuntime,
+  createFaultRuntime,
+  writeOwnerFile,
+  entriesOf,
+} from "./fault_helpers.js";
 
 const NOW = { timeoutMs: 0, fsync: false };
 const WINDOWS = { platform: "win32", pidns: null, timens: null } as const;
@@ -53,7 +58,7 @@ function checkRefusals(dir: string, ops: RuntimeOps): void {
       fs.symlinkSync(to, path.join(dir, name), "file");
     }
   }
-  const before = fs.readdirSync(dir).sort();
+  const before = entriesOf(dir);
   for (const lockPath of [file, ...links]) {
     expect(() => acquireXflockSyncWithOps(lockPath, NOW, ops), lockPath).toThrow(
       expect.objectContaining({ code: "ENOTDIR" }),
@@ -64,7 +69,7 @@ function checkRefusals(dir: string, ops: RuntimeOps): void {
     expect(fs.lstatSync(link).isSymbolicLink(), link).toBe(true);
   }
   expect(fs.readdirSync(target)).toEqual([]);
-  expect(fs.readdirSync(dir).sort()).toEqual(before);
+  expect(entriesOf(dir)).toEqual(before);
 }
 
 /** Check that an empty directory in the place of a lock is taken, but not a held lock. */

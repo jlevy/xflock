@@ -42,6 +42,8 @@ across Python, Rust, and TypeScript.
 
 ### Known Limits
 
+- **Hidden directory**: One empty directory, `.<name>.locktmp/`, stays next to each lock.
+  You may delete it when no process uses the lock.
 - **Lock names**: The last component of a lock path is up to 128 ASCII letters, digits, `_`,
   `-`, and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device
   name such as `NUL`.

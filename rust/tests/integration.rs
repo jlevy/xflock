@@ -312,6 +312,7 @@ fn test_parent_directory_name_that_is_not_utf8() {
         })
     ));
     assert!(held.release().unwrap());
+    fs::remove_dir(parent.join(".x.lock.locktmp")).unwrap();
     assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
@@ -711,5 +712,6 @@ fn test_windows_long_path_without_a_prefix() {
         })
     ));
     assert!(lease.release().unwrap());
+    fs::remove_dir(parent.join(".plain_long.lock.locktmp")).unwrap();
     assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
 }

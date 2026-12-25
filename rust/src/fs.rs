@@ -148,7 +148,6 @@ pub(crate) trait FsOps: Send + Sync {
     fn fsync_dir_if_supported(&self, path: &Path) -> io::Result<bool>;
     fn read_regular_file(&self, path: &Path, max_bytes: usize) -> io::Result<ReadRegularResult>;
     fn utime_now(&self, path: &Path, follow_symlinks: bool) -> io::Result<()>;
-    fn access_wx(&self, path: &Path) -> bool;
     fn list_xattr_names(&self, path: &Path) -> Vec<String>;
     fn is_verified_local_filesystem(&self, path: &Path) -> bool;
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool;
@@ -260,10 +259,6 @@ impl FsOps for EintrRetry<'_> {
 
     fn utime_now(&self, path: &Path, follow_symlinks: bool) -> io::Result<()> {
         retry_eintr(|| self.0.utime_now(path, follow_symlinks))
-    }
-
-    fn access_wx(&self, path: &Path) -> bool {
-        self.0.access_wx(path)
     }
 
     fn list_xattr_names(&self, path: &Path) -> Vec<String> {
@@ -523,24 +518,8 @@ pub(crate) fn is_space_exhausted_errno(err: &io::Error) -> bool {
     }
 }
 
-pub(crate) fn is_locktmp_fallback_errno(err: &io::Error) -> bool {
-    is_space_exhausted_errno(err) || is_permission_error(err)
-}
-
-pub(crate) fn is_locktmp_race_error(err: &io::Error) -> bool {
-    let base =
-        matches!(err.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) || is_estale_error(err);
-    #[cfg(unix)]
-    {
-        base || matches!(
-            err.raw_os_error(),
-            Some(libc::ENOENT | libc::EINVAL | libc::ESTALE)
-        )
-    }
-    #[cfg(not(unix))]
-    {
-        base
-    }
+pub(crate) fn is_missing_error(err: &io::Error) -> bool {
+    err.kind() == ErrorKind::NotFound || is_estale_error(err)
 }
 
 #[allow(
@@ -1703,28 +1682,6 @@ impl FsOps for RealFs {
         {
             let _ = (path, follow_symlinks);
             Ok(())
-        }
-    }
-
-    fn access_wx(&self, path: &Path) -> bool {
-        #[cfg(unix)]
-        {
-            let Ok(c_path) = path_to_cstring(path) else {
-                return false;
-            };
-            #[expect(
-                unsafe_code,
-                reason = "Checking W_OK|X_OK directory permissions via libc::access"
-            )]
-            // SAFETY: `c_path` is a valid NUL-terminated C string.
-            let result =
-                raw_call(|| unsafe { libc::access(c_path.as_ptr(), libc::W_OK | libc::X_OK) });
-            result.is_ok()
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = path;
-            true
         }
     }
 

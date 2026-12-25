@@ -14,7 +14,7 @@ import {
   withXflockWithOps,
 } from "../src/locking.js";
 import { ownerFilename, reprString } from "../src/protocol.js";
-import { type FaultRuntime, createFaultRuntime } from "./fault_helpers.js";
+import { type FaultRuntime, createFaultRuntime, entriesOf } from "./fault_helpers.js";
 
 const OPTIONS = { timeoutMs: 0, fsync: false };
 
@@ -85,7 +85,7 @@ describe("the end of a lock scope (one release attempt, never silent)", () => {
         expect(held!.released).toBe(false);
         failing = false;
         expect(await releaseXflockWithOps(lockPath, { token: held!.token }, ops)).toBe(true);
-        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {
         rt.cleanup();
       }

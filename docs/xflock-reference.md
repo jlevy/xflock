@@ -41,9 +41,8 @@ should not get lost in the protocol details:
 
 It intentionally chooses a **fail-closed** point in the design space (blocking rather
 than guessing a holder is dead): automatic crash and reboot recovery for proven-dead
-local holders with zero unlocked clutter, while a crashed holder on another host stays
-fail-closed until an operator explicitly releases its token via
-`release_xflock(path, token=...)`.
+local holders, while a crashed holder on another host stays fail-closed until an operator
+explicitly releases its token via `release_xflock(path, token=...)`.
 
 Relative to the closest prior art (`filelock.SoftFileLock` 4.7.0, `flufl.lock` 10.0,
 `proper-lockfile` 4.1, Mercurial 7.2, and Git `lockfile.c`), `xflock/v1.0` provides
@@ -324,7 +323,7 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml`—see
   locking (CLIs, developer tools, coding-agent apps) whose paths may span local
   POSIX/Windows disks (also in VMs and containers), SMB, FAT/exFAT, and default-option
   NFSv3/v4—giving you ABA-safe shared-mount reclaim, a record complete at birth, tighter
-  same-machine scoping, `LockLostError`, zero dependencies, and zero unlocked clutter.
+  same-machine scoping, `LockLostError`, and zero dependencies.
 - **SQLite WAL (or a server transactional database)**: First choice for hot local
   concurrency (thousands of operations per second) and structured state, or for
   multi-host failover requiring monotonic fencing tokens.
@@ -376,16 +375,14 @@ file out of `<lock>`, removes `<lock>` if empty, and deletes the receipt:
 
 ```text
 1. rename(<lock>/owner-<token>.json, .<name>.locktmp/retire-<attempt_id>.json)
-   # Fallback if .<name>.locktmp cannot be created or entered (ENOSPC/EDQUOT/EACCES/EPERM):
-   # unlink(<lock>/owner-<token>.json)
+   # On a full disk (ENOSPC/EDQUOT): unlink(<lock>/owner-<token>.json)
 2. rmdir(<lock>)                                 # ignores ENOTEMPTY / EEXIST / ENOENT
 3. unlink(.<name>.locktmp/retire-<attempt_id>.json)
-4. rmdir(.<name>.locktmp)                        # optional cleanup; ignores ENOTEMPTY / ENOENT
 ```
 
 Every concurrent race resolves safely in one server-atomic step:
 
-- **Delayed actor versus successor `B`:** Actor 1’s rename (or fallback `unlink`) names
+- **Delayed actor versus successor `B`:** Actor 1’s rename (or full-disk `unlink`) names
   `owner-A.json` explicitly.
   Even under arbitrarily stale NFS dentry caches or Windows path aliases, `<lock>` now
   holds `owner-B.json`, so the server returns `ENOENT` or `ESTALE` and leaves `B`
@@ -419,12 +416,12 @@ reasons:
    with matching `token`. Exactly one caller—the winner—returns `true`; concurrent
    operators or reclaimers with other `attempt_id` values return `false`.
 
-When `.<name>.locktmp/` cannot be created or entered (`ENOSPC`, `EDQUOT`, `EACCES`,
-`EPERM`), falling back to direct token-named `unlink(<lock>/owner-<token>.json)`
-followed by `rmdir(<lock>)` remains equally ABA-safe and compatible with all `v1.0`
-peers.
-It trades away only those two properties on the degraded path so holders can still
-release locks when a disk fills up or quota is exhausted.
+A full XFS or btrfs file system can refuse that rename with `ENOSPC`, because the new
+directory entry may need a block.
+It does not refuse an `unlink`, so xflock then unlinks `<lock>/owner-<token>.json` in
+place. That is equally ABA-safe and works with all `v1.0` peers.
+It gives up only those two properties, so that a holder can still release its lock on a
+full disk. ext4 allowed the rename on a full disk in the same test.
 
 ### Sidecar Directory `.<name>.locktmp/` and Empty-Directory Tradeoff
 
@@ -432,9 +429,15 @@ Keeping transient sidecars inside `<parent>/.<name>.locktmp/` keeps `<parent>` c
 limits sidecar scans to `O(1)` entries rather than scanning `<parent>`, converges
 automatically to one inode on case-insensitive APFS/NTFS volumes, adds only 9 bytes of
 filename overhead, and sorts chronologically via UTC-timestamped tokens.
-Conforming implementations tolerate `.<name>.locktmp/` vanishing concurrently and may
-remove it via `rmdir` whenever empty (giving zero unlocked steady-state clutter) or
-leave it empty across cycles.
+
+**This one hidden directory remains next to the lock.** xflock never removes it, and it is
+empty when no process uses the lock.
+You may delete it by hand when no process uses the lock; the next acquire makes a new one.
+A directory that comes and goes while others use it would cost much more than it saves:
+each mount can go on seeing the old one, and each step in it can then fail in a way that
+differs between NFS, SMB, macOS, and Windows.
+If someone deletes it while a process waits or releases, the process makes it again once
+or fails with an error that names the path. A failed release leaves the lock held.
 
 Because retirement empties `<lock>` before `rmdir(<lock>)`, an **empty** directory at
 `<lock>` is an explicit unlocked or in-transition state.
@@ -508,9 +511,9 @@ runs).
   (or an equivalent POSIX/NFSv4 ACL). Sticky directories (such as `/tmp`, `/run/lock`,
   `/dev/shm`, where only an entry’s owner can remove or rename it) cannot host
   cross-user locks because non-owners cannot rename onto or `rmdir` another user’s
-  directory. Outside this precondition the protocol fails closed; when `.<name>.locktmp/`
-  is blocked by permissions or disk-full errors, a holder can still retire its own
-  `owner-<token>.json` via the direct-`unlink` fallback.
+  directory. Outside this precondition the protocol fails closed.
+- **Full disk:** An acquire fails with the error of the file system (`ENOSPC` or
+  `EDQUOT`), and a release still works.
 - **Foreign entries inside `<lock>/`:** If an external actor—such as Finder
   (`.DS_Store`), macOS AppleDouble metadata (`._*`), Windows Explorer (`Thumbs.db`), an
   indexer, or an NFS silly-rename (`.nfs*`)—places a foreign non-owner entry inside a
@@ -632,7 +635,7 @@ until an operator releases them by token.
    may be ordinary data, a held lock with a foreign file inside, or a lock whose record a
    newer version of xflock wrote (upgrade instead of removing it).
    Only for a real leftover, stop every caller using `lock_path`, then remove
-   `<lock_path>/` and `.<name>.locktmp/`.
+   `<lock_path>/`.
    A release that raises `ForeignEntriesLeftoverError` has released the lock and lists the
    entries to remove.
 3. **Failed acquisition rollback or release failure on context-manager exit:** If

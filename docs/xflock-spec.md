@@ -21,9 +21,13 @@ For a lock at `<parent>/<name>`:
   regular owner file `<parent>/<name>/owner-<token>.json`. An **empty**
   `<parent>/<name>/` directory is an explicit unlocked or in-transition state.
 - **`<parent>/.<name>.locktmp/` (the sidecar directory) [`XF-LAY-02`]:** Administration
-  directory on the same filesystem as `<parent>/<name>/`. **Implementations MUST
-  tolerate `.<name>.locktmp` vanishing concurrently and MAY remove it when empty.** When
-  present, `.<name>.locktmp/` contains only three protocol-owned entry types:
+  directory on the same filesystem as `<parent>/<name>/`. A writer creates it when it is
+  missing, and **implementations MUST NOT remove it**: this one hidden directory remains
+  next to the lock.
+  It MAY be deleted by hand when no process uses the lock.
+  If it disappears while a process acquires or releases, that process MAY create it once
+  more, or fail with a clear error.
+  `.<name>.locktmp/` contains only three protocol-owned entry types:
   - **`stage-<token>/owner-<token>.json`:** Pre-populated staging directory published
     into `<parent>/<name>/` by one atomic directory rename.
   - **`retire-<attempt_id>.json`:** Per-attempt retirement receipt moved atomically out
@@ -195,8 +199,7 @@ verify regular-file type without blocking before reading `owner-<token>.json` or
 
 ### 3.1 Publish (Acquire)
 
-1. **Stage [`XF-PUB-01`]:** Create `<parent>/.<name>.locktmp/stage-<token>/` (retrying
-   transient errors if `.<name>.locktmp/` vanished concurrently) and write
+1. **Stage [`XF-PUB-01`]:** Create `<parent>/.<name>.locktmp/stage-<token>/` and write
    `owner-<token>.json` containing the complete JSON record.
    Writers SHOULD flush `owner-<token>.json` (and `stage-<token>/` on POSIX) to durable
    storage before committing whenever post-power-loss reboot recovery is required
@@ -281,7 +284,7 @@ and dead-owner reclaim:
      the target `<token>`. If `<lock>/` is absent, empty, or holds a different token,
      return `false`. Foreign non-owner siblings alongside `owner-<token>.json` MUST NOT
      block retiring `owner-<token>.json`.
-  3. Ensure `.<name>.locktmp/` exists (tolerating concurrent removal).
+  3. Ensure `.<name>.locktmp/` exists.
   4. Best-effort refresh `owner-<token>.json`’s modification timestamp so long-held
      locks produce a fresh receipt timestamp.
   5. Atomically execute
@@ -292,26 +295,25 @@ and dead-owner reclaim:
      reporting the error, refresh any cached view of `.<name>.locktmp/` and then:
      - If `.<name>.locktmp/retire-<attempt_id>.json` exists as a regular file with
        matching `token`, this caller won: proceed to step 7 and return `true`.
-     - Otherwise, after `ENOENT`, `ESTALE`, or macOS `EINVAL`: if
-       `<lock>/owner-<token>.json` is still present, `.<name>.locktmp/` vanished
-       concurrently: recreate it and retry boundedly from step 3; if it is absent, another
-       actor already retired `<token>`: return `false`.
+     - Otherwise, after `ENOENT` or `ESTALE`: if `<lock>/owner-<token>.json` is still
+       present, retry boundedly from step 3; if it is absent, another actor already
+       retired `<token>`: return `false`.
      - Otherwise: retry boundedly from step 3 if the platform policy
        ([`conformance/fs-policy-matrix.md`](../conformance/fs-policy-matrix.md)) treats
-       the error as transient, use the [`XF-RET-02`] fallback where that rule allows it,
-       or report the error.
+       the error as transient, unlink in place if the disk is full [`XF-RET-02`], or
+       report the error.
      Every retry reuses the same `<attempt_id>` and repeats this check.
   7. Attempt `rmdir(<lock>)` (suppressing `ENOENT`, and suppressing `ENOTEMPTY`/`EEXIST`
      when a successor already holds `<lock>`).
-  8. Unlink `.<name>.locktmp/retire-<attempt_id>.json` (suppressing `ENOENT`), MAY
-     attempt `rmdir(.<name>.locktmp)` when empty, and return `true`.
-- **Degraded direct-`unlink` fallback [`XF-RET-02`]:** When `.<name>.locktmp/` cannot be
-  created or entered due to space, quota, or permission errors (`ENOSPC`, `EDQUOT`,
-  `EACCES`, `EPERM`), callers MAY fall back to direct token-named
-  `unlink(<lock>/owner-<token>.json)` followed by `rmdir(<lock>)`. This fallback is
-  equally token-safe and works with every implementation.
-  Callers SHOULD NOT use it for a refused rename (`EIO`) on Linux SMB mounts, where the
-  delete can stay pending and block `<lock>`.
+  8. Unlink `.<name>.locktmp/retire-<attempt_id>.json` (suppressing `ENOENT`) and return
+     `true`.
+- **Full disk [`XF-RET-02`]:** When step 3 or step 5 fails with `ENOSPC` or `EDQUOT`,
+  callers SHOULD `unlink(<lock>/owner-<token>.json)` in place instead and go on with
+  step 7. A full XFS or btrfs can refuse the rename, which may need a new block, but not
+  the unlink. The unlink names the token too, so it is as safe as the rename, and it works
+  with every implementation.
+  Callers SHOULD NOT unlink in place after a refused rename (`EIO`) on Linux SMB mounts,
+  where the delete can stay pending and block `<lock>`.
 - **Foreign siblings left behind [`XF-RET-04`]:** After retiring `owner-<token>.json`,
   if `rmdir(<lock>)` fails because foreign non-owner entries remain (and no
   `owner-<token>.json` for a successor is present), implementations MUST NOT blindly

@@ -151,9 +151,9 @@
     "test_readme_read_modify_write_example_preserves_state_on_read_io_error": {
       "excluded": "Runs a code example of the Python README. Each port tests its own README."
     },
-    "test_locktmp_ephemeral_lifecycle_symlink_refusal_and_timestamped_base36_tokens": {
+    "test_locktmp_stays_and_must_be_a_directory": {
       "covered_by": [
-        "scenario:locktmp-ephemeral-and-symlink-refusal"
+        "scenario:locktmp-stays-and-symlink-refusal"
       ]
     },
     "test_forked_child_never_releases_parents_lock": {
@@ -596,11 +596,6 @@
     "test_q5_release_handles_appledouble_sibling_entry": {
       "covered_by": [
         "scenario:release-handles-appledouble-sibling"
-      ]
-    },
-    "test_q6_preexisting_unwritable_locktmp_falls_back_to_direct_unlink": {
-      "covered_by": [
-        "scenario:release-unwritable-locktmp-direct-unlink-fallback"
       ]
     },
     "test_q10_xflock_public_surface_is_minimal": {

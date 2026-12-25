@@ -82,10 +82,8 @@ import {
 
 // ---- Protocol Timing & Retry Constants ----
 
-const LOCKTMP_RACE_RETRIES = 64;
 /** The errors that mean "there is no such path". Any other one leaves open what is there. */
 const PATH_ABSENT_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "EBADF", "ELOOP"]);
-const LOCKTMP_RACE_CODES: ReadonlySet<string> = new Set(["ENOENT", "EINVAL", "ESTALE"]);
 const MAX_PRUNE_CANDIDATES_PER_ACQUIRE = 64;
 const MAX_PRUNE_EXPIRED_ATTEMPT_MULTIPLIER = 4;
 const MAX_PRUNE_SCAN_MULTIPLIER = 16;
@@ -99,7 +97,6 @@ const SMB_DENIED_GRACE_MS = 2000.0;
 const SMB_READ_DELAY_MS = 2000.0;
 const MACOS_PROBE_INTERVAL_MS = 1000.0;
 const SMB_MAX_REMEMBERED_RECORDS = 256;
-const SMB_PHANTOM_AFTER_RETRIES = 4;
 const SMB_LEAKED_HANDLE_WAIT_MS = 60_000.0;
 const WIN_DELETE_PENDING_RETRIES = 5;
 const INSPECT_TRANSITION_RETRIES = 4;
@@ -107,12 +104,6 @@ const RECONCILE_ATTEMPTS = 3;
 const RECONCILE_POLL_MS = 10.0;
 
 const SPACE_EXHAUSTED_CODES: ReadonlySet<string> = new Set(["ENOSPC", "EDQUOT"]);
-const LOCKTMP_FALLBACK_CODES: ReadonlySet<string> = new Set([
-  "ENOSPC",
-  "EDQUOT",
-  "EACCES",
-  "EPERM",
-]);
 const EMPTY_NAMES: ReadonlySet<string> = new Set();
 
 // ---- Public Option Types ----
@@ -402,12 +393,10 @@ function isTransientDenial(err: unknown): boolean {
   return code === "EACCES" || code === "EPERM" || code === "EBUSY";
 }
 
-function isLocktmpRaceError(err: unknown): boolean {
-  const code = getErrnoCode(err);
-  return code !== undefined && LOCKTMP_RACE_CODES.has(code);
+function isMissingError(err: unknown): boolean {
+  return isNotFoundError(err) || getErrnoCode(err) === "ESTALE";
 }
 
-/** Whether the parent of `lockPath` is a directory. Throws if that cannot be found out. */
 function isParentDir(ops: RuntimeOps, lockPath: string): boolean {
   try {
     return ops.fs.stat(parentDirPath(lockPath)).isDirectory;
@@ -494,160 +483,29 @@ function* requireRealDirGen(ops: RuntimeOps, targetPath: string, message: string
   }
 }
 
-function* locktmpRetryBackoffGen(attempt: number): StepGen<void> {
-  if (attempt < 4) {
-    return;
-  }
-  if (attempt < 16) {
-    yield { sleepMs: 1 };
-  } else if (attempt < 32) {
-    yield { sleepMs: 10 };
-  } else {
-    yield { sleepMs: 100 };
-  }
-}
+// ---- `.<name>.locktmp/` and Directory Helpers ----
 
-function mayRetryLocktmp(ops: RuntimeOps, attempt: number, deadlineMonoMs: number | null): boolean {
-  if (attempt + 1 >= LOCKTMP_RACE_RETRIES) {
-    return false;
-  }
-  return attempt < 4 || deadlineMonoMs === null || ops.clock.monotonicMs() < deadlineMonoMs;
-}
-
-// ---- Ephemeral `.<name>.locktmp/` and Directory Helpers ----
-
-function* ensureLocktmpDirGen(
-  ops: RuntimeOps,
-  lockPath: string,
-  deadlineMonoMs: number | null = null,
-): StepGen<string> {
+/**
+ * Create `<parent>/.<name>.locktmp` if it is missing (refusing symlinks/non-dirs).
+ *
+ * Nothing in xflock removes it again. A directory that disappears while others use it would make
+ * every step in it fail in ways that differ between file systems.
+ */
+function* ensureLocktmpDirGen(ops: RuntimeOps, lockPath: string): StepGen<void> {
   const locktmp = locktmpDir(lockPath);
-  for (let attempt = 0; attempt < LOCKTMP_RACE_RETRIES; attempt += 1) {
-    try {
-      yield* retryWinPermissionGen(ops, () => {
-        ops.fs.mkdir(locktmp, LOCK_DIR_MODE);
-      });
-      return locktmp;
-    } catch (err) {
-      if (isExistsError(err)) {
-        let st: StatInfo;
-        try {
-          st = yield* retryWinPermissionGen(ops, () => {
-            // Note: inline single attempt; if ENOTDIR on SMB we run lstatDirOrRecheckSmbGen below.
-            return ops.fs.lstat(locktmp);
-          });
-        } catch (lstatErr) {
-          if (isNotDirError(lstatErr) && isLinuxSmbFilesystem(ops, locktmp)) {
-            try {
-              st = yield* lstatDirOrRecheckSmbGen(ops, locktmp);
-            } catch (recheckErr) {
-              if (
-                (isLocktmpRaceError(recheckErr) ||
-                  isLinuxSmbTransientError(ops, recheckErr, lockPath)) &&
-                mayRetryLocktmp(ops, attempt, deadlineMonoMs) &&
-                isParentDir(ops, lockPath)
-              ) {
-                revalidateParentDir(ops, parentDirPath(lockPath));
-                yield* locktmpRetryBackoffGen(attempt);
-                continue;
-              }
-              throw recheckErr;
-            }
-          } else if (
-            (isLocktmpRaceError(lstatErr) || isLinuxSmbTransientError(ops, lstatErr, lockPath)) &&
-            mayRetryLocktmp(ops, attempt, deadlineMonoMs) &&
-            isParentDir(ops, lockPath)
-          ) {
-            if (getErrnoCode(lstatErr) === "ESTALE") {
-              try {
-                ops.fs.rmdir(locktmp);
-              } catch {
-                // Force wire revalidation of a stuck stale NFSv4 positive dentry.
-              }
-            }
-            revalidateParentDir(ops, parentDirPath(lockPath));
-            yield* locktmpRetryBackoffGen(attempt);
-            continue;
-          } else {
-            throw lstatErr;
-          }
-        }
-        if (!isSymlinkOrReparsePoint(st) && !st.isDirectory && isLinuxSmbFilesystem(ops, locktmp)) {
-          st = yield* lstatDirOrRecheckSmbGen(ops, locktmp);
-        }
-        if (isSymlinkOrReparsePoint(st) || !st.isDirectory) {
-          throw makeErrnoError(
-            "ENOTDIR",
-            `lock administration path is not a directory: ${locktmp}`,
-            locktmp,
-          );
-        }
-        return locktmp;
-      }
-      if (
-        isLinuxSmbTransientError(ops, err, lockPath) &&
-        mayRetryLocktmp(ops, attempt, deadlineMonoMs) &&
-        isParentDir(ops, lockPath)
-      ) {
-        revalidateParentDir(ops, parentDirPath(lockPath));
-        yield* locktmpRetryBackoffGen(attempt);
-        continue;
-      }
+  try {
+    yield* retryWinPermissionGen(ops, () => {
+      ops.fs.mkdir(locktmp, LOCK_DIR_MODE);
+    });
+  } catch (err) {
+    if (!isExistsError(err)) {
       throw err;
     }
-  }
-  throw new Error("unreachable");
-}
-
-function replacePhantomLocktmp(ops: RuntimeOps, lockPath: string): boolean {
-  if (!isLinuxSmbFilesystem(ops, lockPath)) {
-    return false;
-  }
-  const locktmp = locktmpDir(lockPath);
-  try {
-    const st = ops.fs.lstat(locktmp);
-    if (!st.isDirectory || isSymlinkOrReparsePoint(st)) {
-      return false;
-    }
-    const nowS = ops.clock.nowMs() / 1000.0;
-    ops.fs.lutimes(locktmp, nowS, nowS);
-    return false;
-  } catch (err) {
-    if (!isNotFoundError(err)) {
-      return false;
-    }
-  }
-  const fresh = joinChildPath(parentDirPath(locktmp), `.locktmp-${newLockToken()}`);
-  try {
-    ops.fs.mkdir(fresh, LOCK_DIR_MODE);
-    try {
-      ops.fs.rename(fresh, locktmp);
-      return true;
-    } catch {
-      ops.fs.rmdir(fresh);
-    }
-  } catch {
-    // Best-effort phantom replacement.
-  }
-  return false;
-}
-
-function tryRemoveEmptyLocktmp(ops: RuntimeOps, lockPath: string): void {
-  const locktmp = locktmpDir(lockPath);
-  let st: StatInfo;
-  try {
-    st = ops.fs.lstat(locktmp);
-  } catch (err) {
-    rethrowIfNonFsError(err);
-    return;
-  }
-  if (isSymlinkOrReparsePoint(st) || !st.isDirectory) {
-    return;
-  }
-  try {
-    ops.fs.rmdir(locktmp);
-  } catch (err) {
-    rethrowIfNonFsError(err);
+    yield* requireRealDirGen(
+      ops,
+      locktmp,
+      `lock administration path is not a directory: ${locktmp}`,
+    );
   }
 }
 
@@ -670,50 +528,26 @@ function tryRmdirEmptyLock(ops: RuntimeOps, targetPath: string): boolean {
 }
 
 function* probeFsNowGen(ops: RuntimeOps, lockPath: string): StepGen<number> {
-  let probe: string | null = null;
-  const candidate = joinChildPath(locktmpDir(lockPath), `retire-${newLockToken()}.json`);
+  const probe = joinChildPath(locktmpDir(lockPath), `retire-${newLockToken()}.json`);
   const flags =
     ops.fs.osConstants.O_WRONLY |
     ops.fs.osConstants.O_CREAT |
     ops.fs.osConstants.O_EXCL |
     ops.fs.osConstants.O_NOFOLLOW;
   try {
-    for (let attempt = 0; attempt < LOCKTMP_RACE_RETRIES; attempt += 1) {
-      try {
-        yield* ensureLocktmpDirGen(ops, lockPath);
-        yield* retryWinPermissionGen(ops, () => {
-          const fd = ops.fs.open(candidate, flags, OWNER_FILE_MODE);
-          ops.fs.close(fd);
-        });
-        probe = candidate;
-        return ops.fs.lstat(candidate).mtimeMs / 1000.0;
-      } catch (err) {
-        rethrowIfNonFsError(err);
-        if (
-          isLocktmpRaceError(err) &&
-          attempt + 1 < LOCKTMP_RACE_RETRIES &&
-          isParentDir(ops, lockPath)
-        ) {
-          dropStaleDirCache(ops, parentDirPath(lockPath), locktmpDir(lockPath));
-          yield* locktmpRetryBackoffGen(attempt);
-          continue;
-        }
-        return ops.clock.nowMs() / 1000.0;
-      }
-    }
-    return ops.clock.nowMs() / 1000.0;
+    yield* retryWinPermissionGen(ops, () => {
+      ops.fs.close(ops.fs.open(probe, flags, OWNER_FILE_MODE));
+    });
+    return ops.fs.lstat(probe).mtimeMs / 1000.0;
   } catch (err) {
     rethrowIfNonFsError(err);
     return ops.clock.nowMs() / 1000.0;
   } finally {
-    if (probe !== null) {
-      try {
-        ops.fs.unlink(probe);
-      } catch {
-        // Ignore best-effort probe unlink error.
-      }
+    try {
+      ops.fs.unlink(probe);
+    } catch {
+      // Best-effort removal of the probe.
     }
-    tryRemoveEmptyLocktmp(ops, lockPath);
   }
 }
 
@@ -1127,7 +961,6 @@ function* pruneExpiredSidecarsGen(
     return prunedAny;
   }
 
-  tryRemoveEmptyLocktmp(ops, lockPath);
   return prunedAny;
 }
 
@@ -1187,33 +1020,24 @@ function* prepareStageDirGen(
   lockPath: string,
   token: string,
   fsync: boolean,
-  deadlineMonoMs: number | null,
 ): StepGen<{ readonly stageDir: string; readonly stageStat: StatInfo }> {
   const encoded = serializeOwnerRecord({ token, owner: buildOwnerIdentity(ops) });
   const ownerName = ownerFilename(token);
   const candidate = joinChildPath(locktmpDir(lockPath), `stage-${token}`);
   let stageDir: string | null = null;
   let fd = -1;
-  let replacedPhantom = false;
 
   try {
-    for (let attempt = 0; attempt < LOCKTMP_RACE_RETRIES; attempt += 1) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        yield* ensureLocktmpDirGen(ops, lockPath, deadlineMonoMs);
-      } catch (err) {
-        if (isLocktmpRaceError(err) && isParentDir(ops, lockPath)) {
-          throw new StageVanishedError(err);
-        }
-        throw err;
-      }
-      try {
+        yield* ensureLocktmpDirGen(ops, lockPath);
         yield* retryWinPermissionGen(ops, () => {
           ops.fs.mkdir(candidate, LOCK_DIR_MODE);
         });
-        stageDir = candidate;
         break;
       } catch (err) {
         if (isExistsError(err)) {
+          // Retransmitted NFS MKDIR whose first reply was lost; clean empty dir & restage.
           try {
             ops.fs.rmdir(candidate);
           } catch {
@@ -1221,37 +1045,17 @@ function* prepareStageDirGen(
           }
           throw new StageVanishedError(err);
         }
-        if (
-          (isLocktmpRaceError(err) || isLinuxSmbTransientError(ops, err, lockPath)) &&
-          mayRetryLocktmp(ops, attempt, deadlineMonoMs) &&
-          isParentDir(ops, lockPath)
-        ) {
-          dropStaleDirCache(ops, parentDirPath(lockPath), locktmpDir(lockPath));
-          if (attempt >= SMB_PHANTOM_AFTER_RETRIES) {
-            replacePhantomLocktmp(ops, lockPath);
-          }
-          yield* locktmpRetryBackoffGen(attempt);
-          continue;
+        if (!isMissingError(err) && !isLinuxSmbTransientError(ops, err, lockPath)) {
+          throw err;
         }
-        if (isNotFoundError(err) || getErrnoCode(err) === "ESTALE") {
-          if (
-            !replacedPhantom &&
-            attempt + 1 < LOCKTMP_RACE_RETRIES &&
-            replacePhantomLocktmp(ops, lockPath)
-          ) {
-            replacedPhantom = true;
-            continue;
-          }
+        // Someone deleted `.<name>.locktmp`, or this client has an old view of it.
+        dropStaleDirCache(ops, parentDirPath(lockPath), locktmpDir(lockPath));
+        if (attempt > 0) {
           throw new StageVanishedError(err);
         }
-        throw err;
       }
     }
-    if (stageDir === null) {
-      throw new StageVanishedError(
-        makeErrnoError("ENOENT", `could not create ${candidate}`, candidate),
-      );
-    }
+    stageDir = candidate;
     const flags =
       ops.fs.osConstants.O_WRONLY |
       ops.fs.osConstants.O_CREAT |
@@ -1311,7 +1115,6 @@ function* prepareStageDirGen(
         rethrowIfNonFsError(cleanupErr);
       }
     }
-    tryRemoveEmptyLocktmp(ops, lockPath);
     throw err;
   }
 }
@@ -2038,89 +1841,6 @@ function* finalizeLockDirAfterRetireGen(
   }
 }
 
-function* retireViaDirectUnlinkGen(
-  ops: RuntimeOps,
-  lockPath: string,
-  ownerName: string,
-  effectiveDeadlineMs: number,
-  hasReceiptGen: () => StepGen<boolean>,
-): StepGen<boolean> {
-  const target = joinChildPath(lockPath, ownerName);
-  let smbUnlinkEioAttempted = false;
-  let absenceRechecks = 0;
-  for (;;) {
-    let unlinkStarted = false;
-    try {
-      yield* requireRealDirGen(
-        ops,
-        lockPath,
-        `refusing to release lock path ${lockPath}: not a directory`,
-      );
-      unlinkStarted = true;
-      yield* retryWinPermissionGen(
-        ops,
-        () => {
-          ops.fs.unlink(target);
-        },
-        effectiveDeadlineMs,
-      );
-      break;
-    } catch (err) {
-      if (isNotFoundError(err)) {
-        if (smbUnlinkEioAttempted) {
-          break;
-        }
-        if (yield* hasReceiptGen()) {
-          break;
-        }
-        if (absenceRechecks < LOSS_RECHECKS) {
-          absenceRechecks += 1;
-          dropStaleDirCache(ops, parentDirPath(lockPath), lockPath);
-          continue;
-        }
-        return false;
-      }
-      const isSmbEio = isLinuxSmbTransientError(ops, err, lockPath);
-      const isSmbEnotdir =
-        unlinkStarted && isNotDirError(err) && isLinuxSmbFilesystem(ops, lockPath);
-      if (isSmbEio || isSmbEnotdir) {
-        if (unlinkStarted && isSmbEio) {
-          smbUnlinkEioAttempted = true;
-        }
-        const remaining = effectiveDeadlineMs - ops.clock.monotonicMs();
-        if (remaining > 0) {
-          revalidateParentDir(ops, parentDirPath(lockPath));
-          yield { sleepMs: Math.min(WIN_RETRY_POLL_MS, remaining) };
-          continue;
-        }
-        if (smbUnlinkEioAttempted) {
-          revalidateParentDir(ops, lockPath);
-          try {
-            ops.fs.lstat(target);
-          } catch (lstatErr) {
-            if (isNotFoundError(lstatErr)) {
-              break;
-            }
-          }
-        }
-      }
-      throw err;
-    }
-  }
-  yield* finalizeLockDirAfterRetireGen(ops, lockPath, ownerName, effectiveDeadlineMs);
-  tryRemoveEmptyLocktmp(ops, lockPath);
-  return true;
-}
-
-function canAccessLocktmpWX(ops: RuntimeOps, locktmp: string): boolean {
-  try {
-    ops.fs.access(locktmp, ops.fs.osConstants.W_OK | ops.fs.osConstants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function* retireLockGen(
   ops: RuntimeOps,
   lockPath: string,
@@ -2133,10 +1853,11 @@ function* retireLockGen(
   const ownerName = ownerFilename(token);
   const attemptId = newLockToken();
   const retireName = `retire-${attemptId}.json`;
-  let locktmp = locktmpDir(lockPath);
-  let vanishRetries = 0;
+  const locktmp = locktmpDir(lockPath);
+  let missingRetries = 0;
   let smbRenameEioRetries = 0;
-  let renameTried = false;
+  let renameTried = false; // It may have run on the server even if it reported an error.
+  let inPlace = false;
   let touched = false;
   let lossRechecks = 0;
   const rState = getRuntimeState(ops);
@@ -2150,6 +1871,7 @@ function* retireLockGen(
     return false;
   };
 
+  /** Whether a retire rename of this release ran although it reported an error. */
   function* hasReceiptGen(): StepGen<boolean> {
     if (!renameTried) {
       return false;
@@ -2158,55 +1880,61 @@ function* retireLockGen(
     return yield* verifyRetireReceiptGen(ops, locktmp, retireName, token);
   }
 
-  function* releaseInPlaceGen(): StepGen<boolean> {
-    const released = yield* retireViaDirectUnlinkGen(
-      ops,
-      lockPath,
-      ownerName,
-      effectiveDeadline,
-      hasReceiptGen,
-    );
-    if (released && renameTried) {
-      yield* unlinkRetireReceiptGen(ops, locktmp, retireName);
-    }
-    return released;
-  }
-
-  try {
-    for (;;) {
-      let insp: LockInspection;
-      try {
-        // Inspect with Windows sharing retry around the inspection step.
-        insp = yield* inspectLockPathGen(ops, lockPath, {
-          raiseOnError: true,
-          targetToken: token,
-        });
-      } catch (err) {
-        if (
-          ops.fs.platform === "win32" &&
-          isWindowsSharingError(err) &&
-          ops.clock.monotonicMs() < effectiveDeadline
-        ) {
-          yield {
-            sleepMs: Math.min(
-              WIN_RETRY_POLL_MS,
-              Math.max(0, effectiveDeadline - ops.clock.monotonicMs()),
-            ),
-          };
+  for (;;) {
+    let insp: LockInspection;
+    try {
+      // Inspect with Windows sharing retry around the inspection step.
+      insp = yield* inspectLockPathGen(ops, lockPath, {
+        raiseOnError: true,
+        targetToken: token,
+      });
+    } catch (err) {
+      if (
+        ops.fs.platform === "win32" &&
+        isWindowsSharingError(err) &&
+        ops.clock.monotonicMs() < effectiveDeadline
+      ) {
+        yield {
+          sleepMs: Math.min(
+            WIN_RETRY_POLL_MS,
+            Math.max(0, effectiveDeadline - ops.clock.monotonicMs()),
+          ),
+        };
+        continue;
+      }
+      if (isLinuxSmbTransientError(ops, err, lockPath)) {
+        const remaining = effectiveDeadline - ops.clock.monotonicMs();
+        if (remaining > 0) {
+          revalidateParentDir(ops, parentDirPath(lockPath));
+          yield { sleepMs: Math.min(WIN_RETRY_POLL_MS, remaining) };
           continue;
         }
-        if (isLinuxSmbTransientError(ops, err, lockPath)) {
-          const remaining = effectiveDeadline - ops.clock.monotonicMs();
-          if (remaining > 0) {
-            revalidateParentDir(ops, parentDirPath(lockPath));
-            yield { sleepMs: Math.min(WIN_RETRY_POLL_MS, remaining) };
-            continue;
-          }
-        }
-        throw err;
       }
+      throw err;
+    }
 
-      if (!checkReleaseInspection(lockPath, insp, token)) {
+    if (!checkReleaseInspection(lockPath, insp, token)) {
+      if (yield* hasReceiptGen()) {
+        break;
+      }
+      if (!confirmLoss()) {
+        continue;
+      }
+      return false;
+    }
+
+    if (!touched) {
+      touchOwnerFileBestEffort(ops, lockPath, ownerName);
+      touched = true;
+    }
+    try {
+      yield* requireRealDirGen(
+        ops,
+        lockPath,
+        `refusing to release lock path ${lockPath}: not a directory`,
+      );
+    } catch (err) {
+      if (isNotFoundError(err)) {
         if (yield* hasReceiptGen()) {
           break;
         }
@@ -2215,80 +1943,41 @@ function* retireLockGen(
         }
         return false;
       }
-
-      if (!touched) {
-        touchOwnerFileBestEffort(ops, lockPath, ownerName);
-        touched = true;
+      if (
+        ops.fs.platform === "win32" &&
+        isWindowsSharingError(err) &&
+        ops.clock.monotonicMs() < effectiveDeadline
+      ) {
+        yield {
+          sleepMs: Math.min(
+            WIN_RETRY_POLL_MS,
+            Math.max(0, effectiveDeadline - ops.clock.monotonicMs()),
+          ),
+        };
+        continue;
       }
-      try {
-        yield* requireRealDirGen(
+      if (isLinuxSmbTransientError(ops, err, lockPath)) {
+        const remaining = effectiveDeadline - ops.clock.monotonicMs();
+        if (remaining > 0) {
+          revalidateParentDir(ops, parentDirPath(lockPath));
+          yield { sleepMs: Math.min(WIN_RETRY_POLL_MS, remaining) };
+          continue;
+        }
+      }
+      throw err;
+    }
+
+    try {
+      if (inPlace) {
+        yield* retryWinPermissionGen(
           ops,
-          lockPath,
-          `refusing to release lock path ${lockPath}: not a directory`,
+          () => {
+            ops.fs.unlink(joinChildPath(lockPath, ownerName));
+          },
+          effectiveDeadline,
         );
-      } catch (err) {
-        if (isNotFoundError(err)) {
-          if (yield* hasReceiptGen()) {
-            break;
-          }
-          if (!confirmLoss()) {
-            continue;
-          }
-          return false;
-        }
-        if (
-          ops.fs.platform === "win32" &&
-          isWindowsSharingError(err) &&
-          ops.clock.monotonicMs() < effectiveDeadline
-        ) {
-          yield {
-            sleepMs: Math.min(
-              WIN_RETRY_POLL_MS,
-              Math.max(0, effectiveDeadline - ops.clock.monotonicMs()),
-            ),
-          };
-          continue;
-        }
-        if (isLinuxSmbTransientError(ops, err, lockPath)) {
-          const remaining = effectiveDeadline - ops.clock.monotonicMs();
-          if (remaining > 0) {
-            revalidateParentDir(ops, parentDirPath(lockPath));
-            yield { sleepMs: Math.min(WIN_RETRY_POLL_MS, remaining) };
-            continue;
-          }
-        }
-        throw err;
-      }
-
-      try {
-        locktmp = yield* ensureLocktmpDirGen(ops, lockPath);
-      } catch (err) {
-        const code = getErrnoCode(err);
-        if ((code !== undefined && SPACE_EXHAUSTED_CODES.has(code)) || code === "ESTALE") {
-          return yield* releaseInPlaceGen();
-        }
-        const isSmbEio = isLinuxSmbTransientError(ops, err, lockPath);
-        if ((isTransientDenial(err) || isSmbEio) && ops.clock.monotonicMs() < effectiveDeadline) {
-          if (isSmbEio) {
-            revalidateParentDir(ops, parentDirPath(lockPath));
-          } else {
-            tryRemoveEmptyLocktmp(ops, lockPath);
-          }
-          yield {
-            sleepMs: Math.min(
-              WIN_RETRY_POLL_MS,
-              Math.max(0, effectiveDeadline - ops.clock.monotonicMs()),
-            ),
-          };
-          continue;
-        }
-        if (code !== undefined && LOCKTMP_FALLBACK_CODES.has(code)) {
-          return yield* releaseInPlaceGen();
-        }
-        throw err;
-      }
-
-      try {
+      } else {
+        yield* ensureLocktmpDirGen(ops, lockPath);
         renameTried = true;
         renameNoReplace(
           ops,
@@ -2296,118 +1985,95 @@ function* retireLockGen(
           joinChildPath(locktmp, retireName),
           "EEXIST",
         );
-      } catch (err) {
-        // No errno proves that the rename did not run, but this attempt's receipt proves that it
-        // did, so look for that before anything else. A failed rename also makes an NFS client
-        // cache our owner file as missing, so refresh `<lock>` as well as `.locktmp` first.
-        dropStaleDirCache(ops, parentDirPath(lockPath), locktmp, lockPath);
-        if (yield* verifyRetireReceiptGen(ops, locktmp, retireName, token)) {
-          break;
+      }
+    } catch (err) {
+      // No errno proves that the rename did not run, but this attempt's receipt proves that it
+      // did, so look for that before anything else. A failed rename also makes an NFS client
+      // cache our owner file as missing, so refresh `<lock>` as well as `.locktmp` first.
+      dropStaleDirCache(ops, parentDirPath(lockPath), locktmp, lockPath);
+      if (renameTried && (yield* verifyRetireReceiptGen(ops, locktmp, retireName, token))) {
+        break;
+      }
+      if (SPACE_EXHAUSTED_CODES.has(getErrnoCode(err) ?? "") && !inPlace) {
+        inPlace = true;
+        continue;
+      }
+      const isSmbEio = isLinuxSmbTransientError(ops, err, lockPath);
+      const isSmbEnotdir = isNotDirError(err) && isLinuxSmbFilesystem(ops, lockPath);
+      if (isTransientDenial(err) || isSmbEio || isSmbEnotdir) {
+        if (isSmbEio || isSmbEnotdir) {
+          revalidateParentDir(ops, locktmp);
+          if (yield* verifyRetireReceiptGen(ops, locktmp, retireName, token)) {
+            break;
+          }
         }
-        const code = getErrnoCode(err);
-        if (code !== undefined && SPACE_EXHAUSTED_CODES.has(code)) {
-          return yield* releaseInPlaceGen();
-        }
-        const isSmbEio = isLinuxSmbTransientError(ops, err, lockPath);
-        const isSmbEnotdir = isNotDirError(err) && isLinuxSmbFilesystem(ops, lockPath);
-        if (isTransientDenial(err) || isSmbEio || isSmbEnotdir) {
-          if (isSmbEio || isSmbEnotdir) {
-            revalidateParentDir(ops, locktmp);
-            if (yield* verifyRetireReceiptGen(ops, locktmp, retireName, token)) {
-              break;
+        if (isSmbEio) {
+          // Do not unlink the record in place here. If a handle to it leaked, the delete stays
+          // pending inside `<lock>` and nobody can remove that directory. The rename works once
+          // the server gives up on the handle, so keep trying.
+          if (smbRenameEioRetries === 0) {
+            effectiveDeadline = nowMono + SMB_LEAKED_HANDLE_WAIT_MS;
+            if (retryDeadlineMs !== null) {
+              effectiveDeadline = Math.min(effectiveDeadline, retryDeadlineMs);
             }
           }
-          if (isSmbEio) {
-            if (smbRenameEioRetries === 0) {
-              effectiveDeadline = nowMono + SMB_LEAKED_HANDLE_WAIT_MS;
-              if (retryDeadlineMs !== null) {
-                effectiveDeadline = Math.min(effectiveDeadline, retryDeadlineMs);
-              }
-            }
-            smbRenameEioRetries += 1;
-            revalidateParentDir(ops, parentDirPath(lockPath));
-          } else if (isSmbEnotdir) {
-            revalidateParentDir(ops, parentDirPath(lockPath));
-          } else {
-            tryRemoveEmptyLocktmp(ops, lockPath);
-          }
-          if (
-            ops.fs.platform !== "win32" &&
-            code !== undefined &&
-            LOCKTMP_FALLBACK_CODES.has(code) &&
-            isPathExisting(ops, locktmp) &&
-            !canAccessLocktmpWX(ops, locktmp)
-          ) {
-            return yield* releaseInPlaceGen();
-          }
-          const remaining = effectiveDeadline - ops.clock.monotonicMs();
-          if (remaining <= 0) {
+          smbRenameEioRetries += 1;
+          revalidateParentDir(ops, parentDirPath(lockPath));
+        } else if (isSmbEnotdir) {
+          revalidateParentDir(ops, parentDirPath(lockPath));
+        }
+        const remaining = effectiveDeadline - ops.clock.monotonicMs();
+        if (remaining <= 0) {
+          throw err;
+        }
+        const pause = WIN_RETRY_POLL_MS * Math.min(Math.max(smbRenameEioRetries, 1), 25);
+        yield { sleepMs: Math.min(pause, remaining) };
+        continue;
+      }
+      if (isMissingError(err) || (ops.fs.platform === "win32" && isExistsError(err))) {
+        // Without a receipt, look at `<lock>` again.
+        if (missingRetries === 0) {
+          // The listing may be stale. Open the record once to make sure.
+          rState.smbRecords.delete(smbRecordKey(lockPath, token));
+        }
+        const fresh = yield* inspectLockPathGen(ops, lockPath, {
+          raiseOnError: true,
+          targetToken: token,
+        });
+        if (checkReleaseInspection(lockPath, fresh, token)) {
+          missingRetries += 1;
+          if (missingRetries > LOSS_RECHECKS && ops.clock.monotonicMs() >= effectiveDeadline) {
             throw err;
           }
-          const pause = WIN_RETRY_POLL_MS * Math.min(Math.max(smbRenameEioRetries, 1), 25);
-          yield { sleepMs: Math.min(pause, remaining) };
+          yield { sleepMs: WIN_RETRY_POLL_MS };
           continue;
         }
-        if (isLocktmpRaceError(err) || (ops.fs.platform === "win32" && isExistsError(err))) {
-          // Without a receipt, re-inspect `<lock>`.
-          if (vanishRetries === 0) {
-            rState.smbRecords.delete(smbRecordKey(lockPath, token));
-          }
-          const fresh = yield* inspectLockPathGen(ops, lockPath, {
-            raiseOnError: true,
-            targetToken: token,
-          });
-          if (checkReleaseInspection(lockPath, fresh, token)) {
-            vanishRetries += 1;
-            revalidateParentDir(ops, parentDirPath(lockPath));
-            if (
-              vanishRetries >= LOCKTMP_RACE_RETRIES &&
-              ops.clock.monotonicMs() >= effectiveDeadline
-            ) {
-              throw makeErrnoError(
-                "ENOENT",
-                `lock administration directory ${locktmp} vanished during release; ` +
-                  `lock ${lockPath} is still held (retry the release)`,
-                locktmp,
-                err,
-              );
-            }
-            if (vanishRetries > SMB_PHANTOM_AFTER_RETRIES) {
-              replacePhantomLocktmp(ops, lockPath);
-            }
-            yield* locktmpRetryBackoffGen(vanishRetries - 1);
-            continue;
-          }
-          if (!confirmLoss()) {
-            continue;
-          }
-          return false;
+        if (!confirmLoss()) {
+          continue;
         }
-        throw err;
+        return false;
       }
-      break;
+      throw err;
     }
-
-    let leftoverError: ForeignEntriesLeftoverError | null = null;
-    try {
-      yield* finalizeLockDirAfterRetireGen(ops, lockPath, ownerName, effectiveDeadline);
-    } catch (err) {
-      if (err instanceof ForeignEntriesLeftoverError) {
-        leftoverError = err;
-      } else {
-        throw err;
-      }
-    }
-
-    yield* unlinkRetireReceiptGen(ops, locktmp, retireName);
-    tryRemoveEmptyLocktmp(ops, lockPath);
-    if (leftoverError !== null) {
-      throw leftoverError;
-    }
-    return true;
-  } finally {
-    tryRemoveEmptyLocktmp(ops, lockPath);
+    break;
   }
+
+  let leftoverError: ForeignEntriesLeftoverError | null = null;
+  try {
+    yield* finalizeLockDirAfterRetireGen(ops, lockPath, ownerName, effectiveDeadline);
+  } catch (err) {
+    if (err instanceof ForeignEntriesLeftoverError) {
+      leftoverError = err;
+    } else {
+      throw err;
+    }
+  }
+
+  yield* unlinkRetireReceiptGen(ops, locktmp, retireName);
+  if (leftoverError !== null) {
+    throw leftoverError;
+  }
+  return true;
 }
 
 function* releaseCheckedGen(
@@ -2552,7 +2218,6 @@ function* stageForAcquireGen(
       state.path,
       stageToken,
       state.fsync,
-      state.deadlineMonoMs,
     );
     state.stageError = null;
     return { token: stageToken, stageDir, stageStat };
@@ -2632,7 +2297,6 @@ function* finishAcquisitionGen(ops: RuntimeOps, state: AcquireState): StepGen<Xf
   const lease = createXfLock(state.path, state.token, ops);
   touchDirNofollow(ops, state.path);
   yield* maybePruneExpiredSidecarsGen(ops, state);
-  tryRemoveEmptyLocktmp(ops, state.path);
   return lease;
 }
 
@@ -3212,11 +2876,6 @@ function* acquireXflockGen(
       } catch (cleanupErr) {
         // The error that ended the acquisition matters more than one of this cleanup.
         rethrowIfNonFsError(cleanupErr);
-      }
-      try {
-        tryRemoveEmptyLocktmp(ops, state.path);
-      } catch {
-        // Best-effort locktmp cleanup during unwind.
       }
     }
   }

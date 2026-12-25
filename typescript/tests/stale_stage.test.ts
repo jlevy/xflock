@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -6,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { type StatInfo, makeErrnoError } from "../src/fs.js";
 import { acquireXflockSyncWithOps } from "../src/locking.js";
 import { LockTimeoutError } from "../src/protocol.js";
-import { createFaultRuntime } from "./fault_helpers.js";
+import { createFaultRuntime, entriesOf } from "./fault_helpers.js";
 
 /**
  * After a publish rename that ran and reported an error, a network client can still see the stage
@@ -72,7 +71,7 @@ describe("a stage directory that only the cache of the client still has", () => 
         }
         expect((err as Error).message).not.toContain("may still hold this process's record");
         expect(failedListings).toBe(1);
-        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {
         rt.cleanup();
       }

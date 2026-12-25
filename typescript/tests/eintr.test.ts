@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type FsOps, createDefaultFsOps, makeErrnoError, withEintrRetry } from "../src/fs.js";
 import { acquireXflockSync } from "../src/index.js";
-import { createFaultRuntime } from "./fault_helpers.js";
+import { createFaultRuntime, entriesOf } from "./fault_helpers.js";
 
 type AnyCall = (...args: unknown[]) => unknown;
 
@@ -126,7 +126,7 @@ describe("interrupted system calls (EINTR)", () => {
       expect(seen.ownerRead).toBeGreaterThan(1);
       expect(seen.close).toBeGreaterThan(0);
       expect(lockFds.size).toBe(0);
-      expect(fs.readdirSync(tmpDir)).toEqual([]);
+      expect(entriesOf(tmpDir)).toEqual([]);
     } finally {
       vi.restoreAllMocks();
       fs.rmSync(tmpDir, { recursive: true, force: true });
