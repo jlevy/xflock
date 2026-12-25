@@ -12,16 +12,17 @@ xflock/
 ├── CHANGELOG.md             # Release notes extracted for GitHub Releases
 ├── conformance/             # Language-neutral Tiers 1-3 conformance and interop suite
 │   ├── vectors/             # Declarative Layer 0 JSON vectors (generated from Python)
+│   ├── vector-goldens.json  # Expected answers worked out by hand from the specification
 │   ├── scenarios/           # Black-box protocol scenario definitions
 │   ├── faults/catalog.json  # Normative commit-boundary fault catalog
-│   ├── test-mapping/        # Auto-discovered cross-language residual test map
+│   ├── test-mapping/        # Which scenarios or port tests cover each Python test
 │   ├── fs-policy-matrix.md  # Layer 1 and Layer 2 OS syscall policy matrix
 │   ├── run_conformance.py   # Tier 2 packaged-artifact scenario and parity runner
 │   ├── run_packaged_suite.py # Build packaged drivers once for parity, interop, and broken-lock
 │   ├── parity_classes.py    # Mechanical cross-language deviation classifier
-│   ├── interop.py           # Live 6-pair and 3-way cross-language interop oracle
+│   ├── interop.py           # Live pairwise and 3-way cross-language interop oracle
 │   ├── diff_fuzz.py         # Seeded 3-way Layer 0 differential fuzzer
-│   └── tests/               # Zero-orphan and polluted-fixture parity meta-tests
+│   └── tests/               # Tests of the harness itself
 ├── python/                  # Python package (simple-modern-uv: uv, ruff, basedpyright, pytest)
 │   ├── pyproject.toml
 │   ├── uv.toml              # Single source of truth for uv required-version and 14-day cool-off
@@ -65,6 +66,7 @@ xflock/
 │   └── project/specs/active/
 ├── devtools/                # Shared lint, coverage/mapping checks, package/release/netfs verifiers
 │   ├── lint.py
+│   ├── set_version.py
 │   ├── generate_vectors.py
 │   ├── check_spec_coverage.py
 │   ├── check_test_mapping.py
@@ -96,7 +98,7 @@ dependencies in Python and TypeScript and OS-binding-only dependencies (`libc`,
   language-neutral specification. Python and Rust verify full `xflock/v1.0` conformance
   across Linux, macOS, Windows, NFS, and SMB; pure-Node TypeScript verifies full
   `xflock/v1.0` conformance and 3-way interop on Linux, macOS, NFS, and SMB and
-  documents explicit non-full-v1 limits on Windows (see
+  documents its limits on Windows (see
   [conformance/fs-policy-matrix.md](../conformance/fs-policy-matrix.md) and
   [typescript/README.md](../typescript/README.md#platform-and-implementation-notes)).
 - **One unified local gate:** Root `Makefile` exposes `make check`, `make lint`,
@@ -211,8 +213,7 @@ unchanged:
    make diff-fuzz
    ```
 
-4. Confirm `make check-test-mapping` reports `Missing: 0` and `make verify-package`
-   passes cleanly.
+4. Confirm that `make verify-package` passes.
 
 ### Mode B: Cross-Language Spec or Behavioral Update
 
@@ -231,8 +232,10 @@ implementations:
 4. Apply the required fixes in `rust/` and `typescript/`, updating
    [conformance/fs-policy-matrix.md](../conformance/fs-policy-matrix.md) and
    [docs/xflock-notes.md](xflock-notes.md) if any OS boundary changes.
-5. Refresh `conformance/test-mapping/` (`devtools/check_test_mapping.py --write` if new
-   tests were added) so `make check-test-mapping` reports `Missing: 0`.
+5. Give each new Python lock test either a fault in `conformance/faults/catalog.json` that
+   names it, or a row in `conformance/test-mapping/test-mapping.json` that says what covers
+   it in Rust and TypeScript. `make check-test-mapping` fails until it has one of the two.
+   It derives everything else from the sources, so there is nothing to refresh.
 6. Run the full verification gate (`make check`, `make conformance`, `make diff-fuzz`,
    and `make verify-package`) and the network-filesystem checks in
    [network-fs-qa.md](network-fs-qa.md).
