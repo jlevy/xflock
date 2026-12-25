@@ -906,6 +906,96 @@
       }
     },
     {
+      "id": "s1-earlier-boot-rejected-generic-localhost-localdomain",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-JSN-07"
+      ],
+      "owner": {
+        "host": "localhost.localdomain",
+        "pid": 1234,
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
+        "pidns": "pid:[4026531836]",
+        "timens": "time:[4026531834]",
+        "create_time": 1700000000.0,
+        "start_ticks_str": "5000"
+      },
+      "local": {
+        "platform": "linux",
+        "host": "localhost.localdomain",
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "pidns": "pid:[4026531836]",
+        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
+        "timens": "time:[4026531834]"
+      },
+      "token_utc": 1699990000.0,
+      "expected": {
+        "action": "unknown",
+        "need_create_time": false
+      }
+    },
+    {
+      "id": "s1-earlier-boot-rejected-generic-localhost6",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-JSN-07"
+      ],
+      "owner": {
+        "host": "localhost6",
+        "pid": 1234,
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
+        "pidns": "pid:[4026531836]",
+        "timens": "time:[4026531834]",
+        "create_time": 1700000000.0,
+        "start_ticks_str": "5000"
+      },
+      "local": {
+        "platform": "linux",
+        "host": "localhost6",
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "pidns": "pid:[4026531836]",
+        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
+        "timens": "time:[4026531834]"
+      },
+      "token_utc": 1699990000.0,
+      "expected": {
+        "action": "unknown",
+        "need_create_time": false
+      }
+    },
+    {
+      "id": "s1-earlier-boot-rejected-generic-localhost6-localdomain6",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-JSN-07"
+      ],
+      "owner": {
+        "host": "localhost6.localdomain6",
+        "pid": 1234,
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
+        "pidns": "pid:[4026531836]",
+        "timens": "time:[4026531834]",
+        "create_time": 1700000000.0,
+        "start_ticks_str": "5000"
+      },
+      "local": {
+        "platform": "linux",
+        "host": "localhost6.localdomain6",
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "pidns": "pid:[4026531836]",
+        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
+        "timens": "time:[4026531834]"
+      },
+      "token_utc": 1699990000.0,
+      "expected": {
+        "action": "unknown",
+        "need_create_time": false
+      }
+    },
+    {
       "id": "s1-earlier-boot-rejected-generic-none-fallback",
       "spec_ids": [
         "XF-LIV-02",

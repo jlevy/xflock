@@ -15,6 +15,7 @@ worked out by hand from the specification.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -42,10 +43,19 @@ _UUID_A_UPPER = "550E8400-E29B-41D4-A716-446655440000"
 _UUID_B = "661f9511-f3ac-52e5-b827-557766551111"
 _MACHINE_A = "37c7ebc6409b69a8a2a7a1d716905d57"
 _MACHINE_B = "187a414fec730e88463cc477533e4a54"
-_INIT_PIDNS = proto._INITIAL_PIDNS
+_INIT_PIDNS = "pid:[4026531836]"
 _OTHER_PIDNS = "pid:[4026532200]"
 _TIMENS_A = "time:[4026531834]"
 _TIMENS_B = "time:[4026532201]"
+
+
+# Limits and flags are written out here and never read from `proto`. An input computed from the
+# reference would follow a wrong value there, and its expectation would still look right.
+_MAX_OWNER_BYTES = 65_536
+_MAX_POSIX_PID = 2_147_483_647
+_MNT_LOCAL = 0x1000
+_DRIVE_FIXED = 3
+_NO_TIMENS_SUPPORT = ""
 
 
 def _envelope(domain: str, description: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -606,7 +616,7 @@ def _build_owner_records_vectors() -> dict[str, Any]:
     # Note: start_ticks in expected output is serialized as `start_ticks_str` (decimal string or null)
     # so JavaScript JSON.parse loading this vector file never corrupts u64 integers > 2^53 - 1.
     size_base_json = _make_record_json()
-    exact_max_pad = proto._MAX_OWNER_BYTES - len(size_base_json.encode("utf-8"))
+    exact_max_pad = _MAX_OWNER_BYTES - len(size_base_json.encode("utf-8"))
 
     raw_specs: list[tuple[str, list[str], str | None, str | None, str | None, int]] = [
         # Valid v1.0 / v1.x records.
@@ -1327,7 +1337,7 @@ def _build_owner_records_vectors() -> dict[str, Any]:
         "owner_records",
         "Strict RFC 8259 UTF-8 JSON owner record parsing, 64 KiB cap, v1.x/v2.x versioning, exact integer bounds (>2^53-1 and u64), and schema validation.",
         {
-            "max_owner_bytes": proto._MAX_OWNER_BYTES,
+            "max_owner_bytes": _MAX_OWNER_BYTES,
             "cases": cases,
         },
     )
@@ -1826,18 +1836,18 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
     ]
 
     macos_local_specs: list[tuple[str, list[str], int, str]] = [
-        ("macos-fs-apfs-local", ["XF-LIV-02"], proto._MACOS_MNT_LOCAL, "apfs"),
-        ("macos-fs-hfs-local", ["XF-LIV-02"], proto._MACOS_MNT_LOCAL, "hfs"),
+        ("macos-fs-apfs-local", ["XF-LIV-02"], _MNT_LOCAL, "apfs"),
+        ("macos-fs-hfs-local", ["XF-LIV-02"], _MNT_LOCAL, "hfs"),
         (
             "macos-fs-apfs-upper-nul-padded",
             ["XF-LIV-02"],
-            proto._MACOS_MNT_LOCAL | 0x2000,
+            _MNT_LOCAL | 0x2000,
             "APFS\x00junk",
         ),
-        ("macos-fs-tmpfs-local", ["XF-LIV-02"], proto._MACOS_MNT_LOCAL, "tmpfs"),
-        ("macos-fs-smbfs-rejected", ["XF-LIV-02"], proto._MACOS_MNT_LOCAL, "smbfs"),
-        ("macos-fs-nfs-rejected", ["XF-LIV-02"], proto._MACOS_MNT_LOCAL, "nfs"),
-        ("macos-fs-virtiofs-rejected", ["XF-LIV-02"], proto._MACOS_MNT_LOCAL, "virtiofs"),
+        ("macos-fs-tmpfs-local", ["XF-LIV-02"], _MNT_LOCAL, "tmpfs"),
+        ("macos-fs-smbfs-rejected", ["XF-LIV-02"], _MNT_LOCAL, "smbfs"),
+        ("macos-fs-nfs-rejected", ["XF-LIV-02"], _MNT_LOCAL, "nfs"),
+        ("macos-fs-virtiofs-rejected", ["XF-LIV-02"], _MNT_LOCAL, "virtiofs"),
         ("macos-fs-apfs-without-mnt-local-flag", ["XF-LIV-02"], 0, "apfs"),
     ]
     macos_local_fs_cases = [
@@ -1852,10 +1862,10 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
     ]
 
     win_local_specs: list[tuple[str, list[str], str | None, int | None]] = [
-        ("win-fs-fixed-local", ["XF-LIV-02"], "C:\\", proto._WIN_DRIVE_FIXED),
+        ("win-fs-fixed-local", ["XF-LIV-02"], "C:\\", _DRIVE_FIXED),
         ("win-fs-remote-rejected", ["XF-LIV-02"], "Z:\\", 4),
         ("win-fs-removable-rejected", ["XF-LIV-02"], "E:\\", 2),
-        ("win-fs-none-root-rejected", ["XF-LIV-02"], None, proto._WIN_DRIVE_FIXED),
+        ("win-fs-none-root-rejected", ["XF-LIV-02"], None, _DRIVE_FIXED),
         ("win-fs-none-type-rejected", ["XF-LIV-02"], "C:\\", None),
     ]
     windows_local_fs_cases = [
@@ -2079,7 +2089,7 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
             ["XF-LIV-01", "XF-JSN-09"],
             _owner_dict(timens=None),
             proto._LocalLivenessScope(
-                "linux", "worker-01", _MACHINE_A, _INIT_PIDNS, _UUID_A, proto._TIMENS_UNSUPPORTED
+                "linux", "worker-01", _MACHINE_A, _INIT_PIDNS, _UUID_A, _NO_TIMENS_SUPPORT
             ),
             1700000000.0,
         ),
@@ -2088,7 +2098,7 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
             ["XF-LIV-01", "XF-JSN-09"],
             _owner_dict(timens=_TIMENS_A),
             proto._LocalLivenessScope(
-                "linux", "worker-01", _MACHINE_A, _INIT_PIDNS, _UUID_A, proto._TIMENS_UNSUPPORTED
+                "linux", "worker-01", _MACHINE_A, _INIT_PIDNS, _UUID_A, _NO_TIMENS_SUPPORT
             ),
             1700000000.0,
         ),
@@ -2145,7 +2155,7 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         (
             "s1-posix-pid-out-of-range-unknown",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(pid=proto._MAX_POSIX_PID + 1),
+            _owner_dict(pid=_MAX_POSIX_PID + 1),
             linux_local,
             1700000000.0,
         ),
@@ -2198,6 +2208,18 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
             ),
             1699990000.0,
         ),
+        *[
+            (
+                f"s1-earlier-boot-rejected-generic-{host.replace('.', '-')}",
+                ["XF-LIV-02", "XF-JSN-07"],
+                _owner_dict(host=host, boot_id=_UUID_B),
+                proto._LocalLivenessScope(
+                    "linux", host, _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
+                ),
+                1699990000.0,
+            )
+            for host in ("localhost.localdomain", "localhost6", "localhost6.localdomain6")
+        ],
         (
             "s1-earlier-boot-rejected-generic-none-fallback",
             ["XF-LIV-02", "XF-JSN-07"],
@@ -2685,10 +2707,21 @@ def _serialize(payload: dict[str, Any]) -> str:
     return json.dumps(payload, indent=2, ensure_ascii=True) + "\n"
 
 
+def input_sha256(case: dict[str, Any]) -> str:
+    """Digest of everything in a case but its expectation and the requirements it cites."""
+    given = {
+        key: val
+        for key, val in case.items()
+        if key not in ("expected", "expected_verdict", "spec_ids")
+    }
+    return hashlib.sha256(json.dumps(given, sort_keys=True).encode("ascii")).hexdigest()
+
+
 def check_goldens(vectors: dict[str, dict[str, Any]], goldens: list[dict[str, Any]]) -> list[str]:
     """
     Compare generated vectors with the hand-worked goldens. Every golden case must exist with
-    exactly its expectation, and every spec ID that a vector cites needs at least one golden.
+    exactly its input and expectation, and every spec ID that a vector cites needs at least one
+    golden.
     """
     cases: dict[tuple[str, str], dict[str, Any]] = {}
     for filename, payload in vectors.items():
@@ -2706,6 +2739,11 @@ def check_goldens(vectors: dict[str, dict[str, Any]], goldens: list[dict[str, An
             errors.append(f"GOLDEN: {key[0]} has no case {key[1]!r}")
             continue
         golden_spec_ids.update(case["spec_ids"])
+        if (digest := input_sha256(case)) != golden["input_sha256"]:
+            errors.append(
+                f"GOLDEN: {key[1]}: the input is not the one that the expectation was worked out "
+                f"for (input_sha256 is now {digest})"
+            )
         generated = case["expected"] if "expected" in case else case["expected_verdict"]
         # Compare as JSON text: in Python, `True == 1 == 1.0`.
         want, got = (json.dumps(val, sort_keys=True) for val in (golden["expected"], generated))

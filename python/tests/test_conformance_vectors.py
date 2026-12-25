@@ -190,7 +190,7 @@ def test_vectors_names_and_paths() -> None:
 
 def test_vectors_owner_records() -> None:
     doc = _load_vector_file("owner_records.json")
-    assert doc["max_owner_bytes"] == proto._MAX_OWNER_BYTES
+    assert doc["max_owner_bytes"] == proto._MAX_OWNER_BYTES == 65_536
 
     for case in doc["cases"]:
         cid = case["id"]

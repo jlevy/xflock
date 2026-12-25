@@ -400,7 +400,8 @@ hand-inferred from reading source code.
 So that a Python defect does not become the expected answer, the generator must also
 reproduce `conformance/vector-goldens.json`: a small set of expectations worked out by
 hand from `docs/xflock-spec.md`, with at least one case per `XF-*` ID that a vector
-cites:
+cites. Each one pins the digest of its input as well, and the generator writes limits such
+as 65,536 bytes as literals instead of reading them from the reference:
 
 - `conformance/vectors/tokens.json`: valid/invalid token regexes, 48-byte limit,
   uppercase rejection, UTC calendar extraction including impossible dates (`month=13`,
