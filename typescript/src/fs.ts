@@ -159,10 +159,21 @@ export interface XflockErrnoError extends NodeJS.ErrnoException {
   winerror?: number;
 }
 
+/** The `code` that Node gives to an errno that libuv does not know, such as `ESTALE`. */
+const UNNAMED_ERRNO_RE = /^Unknown system error -?(\d+)$/;
+const ERRNO_NAMES: ReadonlyMap<number, string> = new Map(
+  Object.entries(os.constants.errno).map(([name, errno]) => [errno, name]),
+);
+
+/** Return the `code` of an error, with the name of the errno where Node has only its number. */
 export function getErrnoCode(err: unknown): string | undefined {
   if (typeof err === "object" && err !== null && "code" in err) {
     const code = (err as { code?: unknown }).code;
-    return typeof code === "string" ? code : undefined;
+    if (typeof code !== "string") {
+      return undefined;
+    }
+    const unnamed = UNNAMED_ERRNO_RE.exec(code);
+    return unnamed !== null ? (ERRNO_NAMES.get(Number(unnamed[1])) ?? code) : code;
   }
   return undefined;
 }
