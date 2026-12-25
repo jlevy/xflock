@@ -5,7 +5,7 @@ title: "xflock in Python, TypeScript and Rust: PR stack #8 to #15 (START HERE fo
 kind: epic
 status: open
 priority: 1
-version: 26
+version: 28
 labels: []
 dependencies: []
 child_order_hints:
@@ -29,12 +29,12 @@ child_order_hints:
   - is-01maphksv3kezm4majwhfax965
   - is-01maphkt4bhbg3p8sn2cqqhca8
 created_at: 2026-12-24T10:39:51.767Z
-updated_at: 2026-12-25T12:32:31.785Z
+updated_at: 2026-12-25T13:32:51.790Z
 ---
 
 ## Notes
 
-START HERE. State on 2026-12-25, 12:32 UTC. The PR descriptions carry the same status.
+START HERE. State on 2026-12-25, 13:32 UTC. The PR descriptions carry the same status.
 
 The work: GitHub stack 10, merged in this order: #8 specification and Python, #9 conformance suite, #11 TypeScript, #12 Rust, #13 fuzzer, release workflow and docs. #15 (draft) sits on top of #13 and answers Review D. #14 is separate and small: install lines in python/README.md on main.
 
