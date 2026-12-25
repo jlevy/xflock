@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { bootIdsMatch, parseOwnerRecord, parseOwnerRecordWithDetail } from "../src/protocol.js";
+import {
+  bootIdsMatch,
+  normalizeWindowsMachineId,
+  parseOwnerRecord,
+  parseOwnerRecordWithDetail,
+} from "../src/protocol.js";
 
 const TOKEN = "20261223T193000Z-123456-abc123def456";
 const FORMAT = '"format":"xflock/v1.0"';
@@ -91,5 +96,13 @@ describe("boot and machine identifiers (XF-LIV-01)", () => {
     expect(bootIdsMatch(`boot:${max15 + 1}`, `boot:${max15 + 2}`)).toBe(false);
     // Identical strings match, whatever they contain.
     expect(bootIdsMatch("boot:+100", "boot:+100")).toBe(true);
+  });
+
+  it("treats a MachineGuid that is not valid Unicode as unavailable", () => {
+    expect(normalizeWindowsMachineId(" 1a2b-3c\0")).toEqual(utf8("1a2b-3c"));
+    expect(normalizeWindowsMachineId("1a2b\u{1f600}")).toEqual(utf8("1a2b\u{1f600}"));
+    for (const unavailable of ["", "\0", "1a2b\ud800", "\udc00", "\udc00\ud800"]) {
+      expect(normalizeWindowsMachineId(unavailable), JSON.stringify(unavailable)).toBeNull();
+    }
   });
 });

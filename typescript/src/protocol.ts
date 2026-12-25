@@ -1205,6 +1205,10 @@ export function formatMacosMachineId(uuidBytes: Uint8Array): Uint8Array | null {
   return Buffer.from(formatted, "ascii");
 }
 
+/**
+ * Strip trailing NULs and surrounding ASCII whitespace from the Windows `MachineGuid`. Return
+ * `null` if nothing is left or if it is not valid Unicode (an unpaired surrogate).
+ */
 export function normalizeWindowsMachineId(raw: string): Uint8Array | null {
   let end = raw.length;
   while (end > 0 && raw.charCodeAt(end - 1) === 0) {
@@ -1217,10 +1221,12 @@ export function normalizeWindowsMachineId(raw: string): Uint8Array | null {
   while (end > start && isAsciiWhitespaceByte(raw.charCodeAt(end - 1))) {
     end -= 1;
   }
-  if (start >= end) {
+  const stripped = raw.slice(start, end);
+  // With the `u` flag, a surrogate pair is one code point and only an unpaired one matches.
+  if (stripped.length === 0 || /\p{Surrogate}/u.test(stripped)) {
     return null;
   }
-  return Buffer.from(raw.slice(start, end), "utf-8");
+  return Buffer.from(stripped, "utf-8");
 }
 
 export function isExactBootIdForOs(value: string, platform: PlatformOs): boolean {
