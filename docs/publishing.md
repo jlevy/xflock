@@ -64,8 +64,8 @@ UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
 ## Workflow Modes (`.github/workflows/release.yml`)
 
 The workflow runs with top-level read-only permissions and `cache-mode: none`, gating
-every publish job on verified artifacts, 3-way Linux/macOS conformance and interop, and
-the live network-filesystem suite
+every publish job on verified artifacts, 3-way conformance and interop on Linux, and the
+live network-filesystem suite
 ([`.github/workflows/verify-network-fs.yml`](../.github/workflows/verify-network-fs.yml):
 simultaneous 3-language `XFLOCK_IMPL=mixed` loopback NFSv4.2/4.1/3, SMB 3.0, and local
 disk-format runs, plus Python-specific stale-cache, SMB client anomaly, and
@@ -164,7 +164,8 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
    The rehearsal includes the network-filesystem checks. When it is not required,
    running those checks alone, as in
    [network-fs-qa.md](network-fs-qa.md#before-a-release), is enough.
-4. Confirm CI is green on `main`:
+4. Confirm CI is green on `main`. It runs the tests on macOS and Windows, which
+   `release.yml` does not:
 
    ```shell
    gh run list --branch main --limit 3
