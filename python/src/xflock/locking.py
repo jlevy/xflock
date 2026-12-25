@@ -2739,6 +2739,11 @@ def xflock(
     except BaseException as body_exc:
         try:
             released = lease._release_for_context_exit()  # pyright: ignore[reportPrivateUsage]
+        except ForeignEntriesLeftoverError as exc:
+            # The lock is released, so do not say that the release failed.
+            left = f"{exc.strerror}; nobody can acquire the lock until those entries are removed"
+            log.warning("%s", left)
+            body_exc.add_note(left)
         except OSError as exc:
             log.warning(
                 "Failed to release directory lock %s after body exception: %s",

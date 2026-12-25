@@ -9082,7 +9082,7 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
     [".DS_Store", "Thumbs.db", ".nfs000000000001", "foreign.tmp"],
 )
 def test_q5_release_retires_owner_despite_foreign_sibling_entries(
-    tmp_path: Path, foreign_name: str
+    tmp_path: Path, foreign_name: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """
     Review Q5: Foreign entries inside `<lock>/` must never prevent retiring `owner-<token>.json`.
@@ -9141,6 +9141,24 @@ def test_q5_release_retires_owner_despite_foreign_sibling_entries(
     assert not _owner_file(lock_c, seen_lease[0].token).exists()
     (lock_c / foreign_name).unlink()
     lock_c.rmdir()
+
+    # 4. If the block raised, its exception carries a note that says the lock is released and
+    #    what is left, without telling the caller to release it.
+    lock_d = tmp_path / f"body_{foreign_name.lstrip('.')}.lock"
+    with (
+        caplog.at_level(logging.WARNING, logger="xflock.locking"),
+        pytest.raises(ValueError, match="boom") as body_exc,
+        xflock(lock_d, timeout=0.5) as body_lease,
+    ):
+        (lock_d / foreign_name).write_bytes(b"junk")
+        raise ValueError("boom")
+    assert body_lease.released is True
+    (note,) = getattr(body_exc.value, "__notes__", [])
+    assert note.startswith(f"released lock {lock_d} ") and repr(foreign_name) in note
+    assert "failed to release" not in note and "release_xflock(" not in note
+    assert [record.getMessage() for record in caplog.records] == [note]
+    (lock_d / foreign_name).unlink()
+    lock_d.rmdir()
     assert list(tmp_path.iterdir()) == []
 
 
