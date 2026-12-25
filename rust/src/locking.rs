@@ -2263,10 +2263,15 @@ pub(crate) fn retire_lock(
             match fs.rename_file_for_retire(&path.join(&owner_name), &locktmp.join(&retire_name)) {
                 Ok(()) => break,
                 Err(err) => {
+                    // No errno proves that the rename did not run, but this attempt's receipt
+                    // proves that it did, so look for that before anything else. A failed rename
+                    // also makes an NFS client cache our owner file as missing, so refresh <lock>
+                    // as well as `.locktmp` before looking.
+                    drop_stale_dir_cache(fs, parent, &[&locktmp, path]);
+                    if verify_retire_receipt(&locktmp, &retire_name, token, fs, clock) {
+                        break;
+                    }
                     if is_space_exhausted_errno(&err) {
-                        if verify_retire_receipt(&locktmp, &retire_name, token, fs, clock) {
-                            break;
-                        }
                         let lt_ref = locktmp.clone();
                         let released = retire_via_direct_unlink(
                             path,
@@ -2341,10 +2346,6 @@ pub(crate) fn retire_lock(
                     if is_locktmp_race_error(&err)
                         || (platform == PlatformOs::Win32 && err.kind() == ErrorKind::AlreadyExists)
                     {
-                        drop_stale_dir_cache(fs, parent, &[&locktmp, path]);
-                        if verify_retire_receipt(&locktmp, &retire_name, token, fs, clock) {
-                            break;
-                        }
                         if vanish_retries == 0 {
                             forget_smb_record(path, token);
                         }

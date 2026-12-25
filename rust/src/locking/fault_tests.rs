@@ -603,6 +603,26 @@ fn err_erofs() -> io::Error {
     }
 }
 
+fn err_etimedout() -> io::Error {
+    #[cfg(unix)]
+    {
+        io::Error::from_raw_os_error(libc::ETIMEDOUT)
+    }
+    #[cfg(not(unix))]
+    {
+        io::Error::new(ErrorKind::TimedOut, "ETIMEDOUT")
+    }
+}
+
+fn count_events(fs: &FaultFs, prefix: &str) -> usize {
+    fs.events().iter().filter(|e| e.starts_with(prefix)).count()
+}
+
+fn assert_dir_empty(dir: &Path) {
+    let left: Vec<_> = std::fs::read_dir(dir).unwrap().collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+}
+
 fn plant_lock(lock_path: &Path, owner: &OwnerIdentity) -> String {
     let tok = format!(
         "20261219T143012Z-000001-{}",
@@ -2955,27 +2975,47 @@ fn execute_fault(id: &str) {
         }
 
         "release-receipt-proves-release-after-error" => {
-            let fs = FaultFs::linux_smb();
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let tok = plant_lock(&lock, &live.build_owner_identity());
-            let once_ren = AtomicBool::new(false);
-            let once_read = AtomicBool::new(false);
-            let lt = protocol::locktmp_dir(&lock);
-            fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
-                if !once_ren.swap(true, Ordering::AcqRel) {
+            type MakeError = fn() -> io::Error;
+            let local: fn() -> FaultFs = || FaultFs::new(PlatformOs::Linux);
+            // The error that the applied rename reports, and one for the first receipt read.
+            let cases: [(fn() -> FaultFs, MakeError, Option<MakeError>); 10] = [
+                (local, err_eacces, None),
+                (local, err_ebusy, None),
+                (local, err_enoent, Some(err_enoent)),
+                (local, err_eio, None),
+                (local, err_etimedout, None),
+                (local, err_erofs, None),
+                (local, err_enotdir, None),
+                (local, err_eexist, None),
+                (local, err_enotempty, None),
+                (FaultFs::linux_smb, err_eio, Some(err_eio)),
+            ];
+            for (make_fs, reported, first_read) in cases {
+                let fs = make_fs();
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                let tok = plant_lock(&lock, &live.build_owner_identity());
+                let lt = protocol::locktmp_dir(&lock);
+                let mut first_read = first_read;
+                fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
                     real.rename(src, dst).unwrap();
-                    return Some(Err(err_eio()));
-                }
-                None
-            }));
-            fs.hooks.lock().unwrap().read_regular = Some(Box::new(move |p, _, _| {
-                if p.starts_with(&lt) && !once_read.swap(true, Ordering::AcqRel) {
-                    return Some(Err(err_eio()));
-                }
-                None
-            }));
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+                    Some(Err(reported()))
+                }));
+                fs.hooks.lock().unwrap().read_regular = Some(Box::new(move |p, _, _| {
+                    if p.starts_with(&lt) {
+                        return first_read.take().map(|make| Err(make()));
+                    }
+                    None
+                }));
+                let released = retire_lock(&lock, &tok, None, &fs, &clock);
+                assert!(
+                    matches!(released, Ok(true)),
+                    "{:?}: {released:?}",
+                    reported()
+                );
+                assert_eq!(count_events(&fs, "rename:"), 1, "{:?}", reported());
+                assert_dir_empty(dir.path());
+            }
         }
 
         "full-disk-release-survives-one-wrong-enoent" => {
@@ -3752,4 +3792,27 @@ fn native_rollback_unsettled_token_preserves_notes() {
         "expected unsettled token recovery note preserved in error: {err2}"
     );
     let _ = std::fs::remove_dir_all(&lock);
+}
+
+#[test]
+fn native_retire_rename_failed_leaves_handle_retryable() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+    let renames_before = count_events(&fs, "rename:");
+    fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eio()))));
+    let err = held.try_release_with_ops(&fs, &live, &clock).unwrap_err();
+    assert!(
+        matches!(&err, LockError::Io { source, .. } if crate::fs::is_eio_error(source)),
+        "{err:?}"
+    );
+    assert_eq!(count_events(&fs, "rename:"), renames_before + 1);
+    assert!(!held.is_released());
+    assert!(lock.join(protocol::owner_filename(held.token())).is_file());
+    fs.hooks.lock().unwrap().rename = None;
+    assert!(held.try_release_with_ops(&fs, &live, &clock).unwrap());
+    assert_dir_empty(dir.path());
 }
