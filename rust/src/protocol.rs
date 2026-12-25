@@ -38,13 +38,10 @@ pub(crate) const REFERENCE_URL: &str =
     "https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md";
 
 pub(crate) const MAX_POSIX_PID: u32 = 0x7FFF_FFFF;
-pub(crate) const MAX_WIN_PID: u32 = 0xFFFF_FFFF;
 
-pub(crate) const CREATE_TIME_TOLERANCE_S: f64 = 1.0;
-pub(crate) const BOOT_FALLBACK_TOLERANCE_S: i64 = 5;
+/// How far two readings of a start time on macOS or Windows may differ.
+const START_TOLERANCE_MS: u64 = 1000;
 pub(crate) const EARLIER_BOOT_MARGIN_S: f64 = 60.0;
-pub(crate) const BOOT_PREFIX: &str = "boot:";
-const BOOT_SECONDS_MAX_DIGITS: usize = 15;
 pub(crate) const INITIAL_PIDNS: &str = "pid:[4026531836]";
 pub(crate) const TIMENS_UNSUPPORTED: &str = "";
 
@@ -90,7 +87,6 @@ const GENERIC_HOST_NAMES: &[&str] = &[
     "localhost.localdomain",
     "localhost6",
     "localhost6.localdomain6",
-    "(none)",
 ];
 
 const BASE36_CHARS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
@@ -482,20 +478,20 @@ impl<E: Error + 'static> Error for WithLockError<E> {
 
 // ---- Wire Protocol Structures ----
 
-/// Normalized `xflock/v1.x` `"owner"` object.
+/// The members of an owner record that describe the process which holds the lock.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OwnerIdentity {
-    pub host: String,
+    pub host: Option<String>,
     pub pid: u32,
     pub machine_id: Option<String>,
     pub boot_id: Option<String>,
     pub pidns: Option<String>,
     pub timens: Option<String>,
-    pub start_ticks: Option<u64>,
-    pub create_time: Option<f64>,
+    /// Clock ticks since boot on Linux, milliseconds since 1970 elsewhere.
+    pub start: Option<u64>,
 }
 
-/// Validated `xflock/v1.x` owner JSON record.
+/// An owner record that a reader accepted.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OwnerRecord {
     pub token: String,
@@ -618,50 +614,12 @@ pub(crate) enum LivenessAction {
     NeedPidProbe,
 }
 
-/// Stage 1 Rule 6 decision instructing Layer 2 which OS probe (if any) to execute.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct LivenessScopeDecision {
-    pub action: LivenessAction,
-    pub need_create_time: bool,
-}
-
-impl LivenessScopeDecision {
-    pub(crate) const fn unknown() -> Self {
-        Self {
-            action: LivenessAction::Unknown,
-            need_create_time: false,
-        }
-    }
-
-    pub(crate) const fn need_earlier_boot() -> Self {
-        Self {
-            action: LivenessAction::NeedEarlierBootCheck,
-            need_create_time: false,
-        }
-    }
-
-    pub(crate) const fn need_pid_probe(need_create_time: bool) -> Self {
-        Self {
-            action: LivenessAction::NeedPidProbe,
-            need_create_time,
-        }
-    }
-}
-
-/// Raw OS PID probe state passed to Stage 2b [`evaluate_pid_probe`].
+/// What the OS says about a PID, passed to Stage 2b [`evaluate_pid_probe`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PidProbeState {
     Alive,
     Dead,
     Unknown,
-}
-
-/// Pure OS PID probe outcome passed to Stage 2b [`evaluate_pid_probe`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PidProbeOutcome {
-    pub state: PidProbeState,
-    pub actual_create_time: Option<f64>,
-    pub actual_start_ticks: Option<u64>,
 }
 
 /// Stage 2b PID-identity verdict.
@@ -1180,71 +1138,63 @@ fn record_text_ok(key: &str, value: &str) -> bool {
     match key {
         "host" => is_host(value),
         "machine_id" => value.len() == MACHINE_ID_HEX_CHARS && all_hex_lower(value),
-        "boot_id" => is_exact_boot_id_uuid(value) && value.bytes().all(|b| !b.is_ascii_uppercase()),
+        "boot_id" => is_lower_uuid(value),
         "pidns" => is_ns_field(value, "pid"),
         "timens" => is_ns_field(value, "time"),
         _ => false,
     }
 }
 
-pub(crate) fn is_valid_create_time(value: f64) -> bool {
-    value.is_finite() && value > 0.0
-}
-
 /// Read an owner record. Anything that is not a record of this version or an older one is
-/// unreadable, so the lock counts as held. `start` is the holder's start time in the unit of
-/// this system: clock ticks since boot on Linux, milliseconds since 1970 elsewhere.
+/// unreadable, so the lock counts as held.
 pub(crate) fn parse_owner_record_with_detail(
     raw: &[u8],
     filename: &str,
     filename_token: Option<&str>,
 ) -> Result<OwnerRecord, String> {
-    let invalid = || format!("invalid {filename}");
-    let bad_owner = || format!("invalid owner in {filename}");
-    let rec = parse_flat_object(raw).ok_or_else(invalid)?;
+    let rec = parse_flat_object(raw).unwrap_or_default();
     match rec.get("xflock") {
-        Some(&FlatValue::Int(1..=RECORD_VERSION)) => {}
-        Some(&FlatValue::Int(version)) if version > RECORD_VERSION => {
-            return Err(format!(
-                "{UNSUPPORTED_FORMAT_DETAIL}: record version {version}"
-            ));
-        }
-        _ => return Err(invalid()),
+        Some(&FlatValue::Int(version)) if version > RECORD_VERSION => Err(format!(
+            "{UNSUPPORTED_FORMAT_DETAIL}: record version {version}"
+        )),
+        _ => record_from(&rec)
+            .filter(|record| filename_token.is_none_or(|expected| record.token == expected))
+            .ok_or_else(|| format!("unreadable {filename}")),
     }
-    let token = match rec.get("token") {
-        Some(FlatValue::Str(token)) if is_valid_token(token) => token.clone(),
-        _ => return Err(format!("invalid token in {filename}")),
+}
+
+fn record_from(rec: &BTreeMap<String, FlatValue>) -> Option<OwnerRecord> {
+    let int = |key: &str| match rec.get(key) {
+        Some(&FlatValue::Int(value)) => Some(value),
+        _ => None,
     };
-    if filename_token.is_some_and(|expected| token != expected) {
-        return Err(format!("token mismatch in {filename}"));
+    let text = |key: &str| match rec.get(key)? {
+        FlatValue::Null => Some(None),
+        FlatValue::Str(value) if record_text_ok(key, value) => Some(Some(value.clone())),
+        _ => None,
+    };
+    let Some(FlatValue::Str(token)) = rec.get("token") else {
+        return None;
+    };
+    let pid = u32::try_from(int("pid")?).ok()?;
+    if int("xflock")? == 0 || !is_valid_token(token) || pid == 0 {
+        return None;
     }
-    let text = |key: &str| match rec.get(key) {
-        Some(FlatValue::Null) => Ok(None),
-        Some(FlatValue::Str(value)) if record_text_ok(key, value) => Ok(Some(value.clone())),
-        _ => Err(bad_owner()),
-    };
-    let pid = match rec.get("pid") {
-        Some(&FlatValue::Int(pid)) if pid >= 1 => u32::try_from(pid).map_err(|_| bad_owner())?,
-        _ => return Err(bad_owner()),
-    };
-    let start = match rec.get("start") {
-        Some(FlatValue::Null) => None,
-        Some(&FlatValue::Int(start)) => Some(start),
-        _ => return Err(bad_owner()),
-    };
-    let linux = cfg!(target_os = "linux");
-    #[expect(clippy::cast_precision_loss, reason = "below 2^53")]
-    let owner = OwnerIdentity {
-        host: text("host")?.unwrap_or_default(),
-        pid,
-        machine_id: text("machine_id")?,
-        boot_id: text("boot_id")?,
-        pidns: text("pidns")?,
-        timens: text("timens")?,
-        start_ticks: start.filter(|_| linux),
-        create_time: start.filter(|_| !linux).map(|ms| ms as f64 / 1000.0),
-    };
-    Ok(OwnerRecord { token, owner })
+    Some(OwnerRecord {
+        token: token.clone(),
+        owner: OwnerIdentity {
+            host: text("host")?,
+            pid,
+            machine_id: text("machine_id")?,
+            boot_id: text("boot_id")?,
+            pidns: text("pidns")?,
+            timens: text("timens")?,
+            start: match rec.get("start")? {
+                FlatValue::Null => None,
+                _ => Some(int("start")?),
+            },
+        },
+    })
 }
 
 pub(crate) fn parse_owner_record(raw: &[u8], filename_token: Option<&str>) -> Option<OwnerRecord> {
@@ -1253,34 +1203,23 @@ pub(crate) fn parse_owner_record(raw: &[u8], filename_token: Option<&str>) -> Op
 
 /// Write an owner record. A value that does not fit its field is written as `null`.
 pub(crate) fn serialize_owner_record(token: &str, owner: &OwnerIdentity) -> Vec<u8> {
-    let text = |key: &str, value: Option<&str>| match value {
+    let text = |key: &str, value: &Option<String>| match value {
         Some(value) if record_text_ok(key, value) => format!("\"{value}\""),
         _ => String::from("null"),
     };
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "positive, and checked against 2^53 below"
-    )]
-    let start = if cfg!(target_os = "linux") {
-        owner.start_ticks
-    } else {
-        let seconds = owner.create_time.filter(|&ct| is_valid_create_time(ct));
-        seconds.map(|ct| (ct * 1000.0).round() as u64)
-    };
-    let start = start
+    let start = owner
+        .start
         .filter(|&start| start <= MAX_RECORD_INT)
         .map_or_else(|| String::from("null"), |start| start.to_string());
-    let boot_id = owner.boot_id.as_deref().map(str::to_ascii_lowercase);
     format!(
         "{{\"xflock\":{RECORD_VERSION},\"token\":\"{token}\",\"host\":{},\"pid\":{},\
          \"machine_id\":{},\"boot_id\":{},\"pidns\":{},\"timens\":{},\"start\":{start}}}\n",
-        text("host", Some(&owner.host)),
+        text("host", &owner.host),
         owner.pid,
-        text("machine_id", owner.machine_id.as_deref()),
-        text("boot_id", boot_id.as_deref()),
-        text("pidns", owner.pidns.as_deref()),
-        text("timens", owner.timens.as_deref()),
+        text("machine_id", &owner.machine_id),
+        text("boot_id", &owner.boot_id),
+        text("pidns", &owner.pidns),
+        text("timens", &owner.timens),
     )
     .into_bytes()
 }
@@ -1551,68 +1490,30 @@ pub(crate) fn normalize_windows_machine_id(raw: &str) -> Option<Vec<u8>> {
 
 // ---- Boot IDs, `/proc`, Mountinfo, and Local-FS Classification ----
 
-pub(crate) fn is_exact_boot_id_uuid(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    if bytes[8] != b'-' || bytes[13] != b'-' || bytes[18] != b'-' || bytes[23] != b'-' {
-        return false;
-    }
-    bytes.iter().enumerate().all(|(i, b)| {
-        if matches!(i, 8 | 13 | 18 | 23) {
-            *b == b'-'
-        } else {
-            b.is_ascii_hexdigit()
-        }
-    })
+/// Whether `value` is a lowercase UUID with hyphens, the form of a recorded boot ID.
+fn is_lower_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => matches!(b, b'0'..=b'9' | b'a'..=b'f'),
+        })
 }
 
-pub(crate) fn is_exact_boot_id_for_os(value: &str, platform: PlatformOs) -> bool {
-    matches!(platform, PlatformOs::Linux | PlatformOs::Darwin) && is_exact_boot_id_uuid(value)
+/// Return a boot UUID in the form of a record, or `None` for anything else.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn normalize_boot_id(raw: &str) -> Option<String> {
+    let value = raw.trim().to_ascii_lowercase();
+    is_lower_uuid(&value).then_some(value)
 }
 
-/// Return the number that `text` spells as `0|[1-9][0-9]*`, else `None`.
+/// Return the number up to 2^53 - 1 that `text` spells as `0|[1-9][0-9]*`, else `None`.
 ///
 /// `parse()` alone would also take a sign and leading zeros.
-fn parse_decimal(text: &str) -> Option<u64> {
+fn proc_number(text: &str) -> Option<u64> {
     if text != "0" && text.starts_with(['0', '+']) {
         return None;
     }
-    text.parse().ok()
-}
-
-/// Return the `<seconds>` that `digits` spells as `0|[1-9][0-9]{0,14}`, else `None`.
-///
-/// The length limit keeps the value exact in the native number of every implementation.
-fn parse_boot_seconds(digits: &str) -> Option<i64> {
-    if digits.len() > BOOT_SECONDS_MAX_DIGITS {
-        return None;
-    }
-    parse_decimal(digits)?.try_into().ok()
-}
-
-/// Return `<seconds>` of a grammatical `boot:<seconds>` value, else `None`.
-fn boot_fallback_seconds(boot_id: &str) -> Option<i64> {
-    parse_boot_seconds(boot_id.strip_prefix(BOOT_PREFIX)?)
-}
-
-/// Compare two boot IDs: identical strings, exact UUIDs ignoring case, or two `boot:<seconds>`
-/// values within the tolerance.
-pub(crate) fn boot_ids_match(recorded: Option<&str>, current: Option<&str>) -> bool {
-    let (Some(rec), Some(cur)) = (recorded, current) else {
-        return false;
-    };
-    if rec == cur {
-        return true;
-    }
-    if is_exact_boot_id_uuid(rec) && is_exact_boot_id_uuid(cur) {
-        return rec.eq_ignore_ascii_case(cur);
-    }
-    match (boot_fallback_seconds(rec), boot_fallback_seconds(cur)) {
-        (Some(rec_s), Some(cur_s)) => (rec_s - cur_s).abs() <= BOOT_FALLBACK_TOLERANCE_S,
-        _ => false,
-    }
+    text.parse().ok().filter(|&value| value <= MAX_RECORD_INT)
 }
 
 /// Split `/proc` text at spaces, tabs and LF only (`split_whitespace` has other separators too).
@@ -1634,48 +1535,30 @@ pub(crate) fn nstgid_names_only(status: &str, pid: u32) -> Option<bool> {
 
 /// Extract `btime` Unix seconds from `/proc/stat` text (strict LF-only split).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn parse_linux_btime(proc_stat: &str) -> Option<i64> {
+pub(crate) fn parse_linux_btime(proc_stat: &str) -> Option<u64> {
     let line = proc_stat.split('\n').find(|l| l.starts_with("btime "))?;
-    parse_boot_seconds(proc_fields(line).nth(1)?)
+    proc_number(proc_fields(line).nth(1)?)
 }
 
-/// Parse `/proc/<pid>/stat` into `(alive, create_time_s, start_ticks)`.
+/// Parse `/proc/<pid>/stat` into `(alive, start in clock ticks since boot)`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn parse_linux_proc_stat(
-    raw: &str,
-    clk_tck: i64,
-    boot_time_s: Option<i64>,
-) -> Option<(bool, Option<f64>, Option<u64>)> {
+pub(crate) fn parse_linux_proc_stat(raw: &str) -> Option<(bool, Option<u64>)> {
     let rparen = raw.rfind(')')?;
     let fields: Vec<&str> = proc_fields(&raw[rparen + 1..]).collect();
     if fields.len() < 20 {
         return None;
     }
-    let state = fields[0];
-    if state == "X" || state == "x" {
-        return Some((false, None, None));
-    }
-    if state == "Z" {
-        // State `Z` describes the thread-group leader only; `num_threads > 1` is still alive.
-        if parse_decimal(fields[17])? <= 1 {
-            return Some((false, None, None));
-        }
-    }
-    let Some(ticks) = parse_decimal(fields[19]) else {
-        return Some((true, None, None));
+    // State `Z` describes the thread-group leader only; `num_threads > 1` is still alive.
+    let dead = match fields[0] {
+        "X" | "x" => true,
+        "Z" => proc_number(fields[17])? <= 1,
+        _ => false,
     };
-    let ct = match (boot_time_s, clk_tck) {
-        (Some(btime), clk) if clk > 0 => {
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "Linux btime + start_ticks / CLK_TCK is represented as f64 Unix seconds"
-            )]
-            let ct_val = (btime as f64) + (ticks as f64) / (clk as f64);
-            Some(ct_val)
-        }
-        _ => None,
-    };
-    Some((true, ct, Some(ticks)))
+    Some(if dead {
+        (false, None)
+    } else {
+        (true, proc_number(fields[19]))
+    })
 }
 
 /// Decode octal escapes (e.g. `\040`) used in `/proc/self/mountinfo` mount points.
@@ -1793,127 +1676,55 @@ pub(crate) fn is_macos_local_fs(f_flags: u32, raw_fstype: &[u8]) -> bool {
 
 // ---- Two-Stage Lazy Pure Rule 6 Liveness Evaluator ----
 
-pub(crate) fn is_valid_pid_for_os(pid: u32, platform: PlatformOs) -> bool {
-    let max_pid = if platform == PlatformOs::Win32 {
-        MAX_WIN_PID
-    } else {
-        MAX_POSIX_PID
-    };
-    pid >= 1 && pid <= max_pid
-}
-
-pub(crate) fn need_create_time_for_probe(
-    platform: PlatformOs,
-    expected_start_ticks: Option<u64>,
-    expected_create_time: Option<f64>,
-) -> bool {
-    platform != PlatformOs::Linux
-        || (expected_start_ticks.is_none() && expected_create_time.is_some())
-}
-
-pub(crate) fn earlier_boot_preconditions_met(
-    platform: PlatformOs,
-    host: &str,
-    machine_id: Option<&str>,
-    pidns: Option<&str>,
-    recorded_boot_id: &str,
-    current_boot_id: &str,
-    token_utc: Option<f64>,
-) -> bool {
-    if !is_host(host)
-        || machine_id.is_none()
-        || GENERIC_HOST_NAMES
-            .iter()
-            .any(|g| g.eq_ignore_ascii_case(host))
-    {
-        return false;
-    }
-    if platform == PlatformOs::Linux && pidns != Some(INITIAL_PIDNS) {
-        return false;
-    }
-    if !(is_exact_boot_id_for_os(recorded_boot_id, platform)
-        && is_exact_boot_id_for_os(current_boot_id, platform))
-    {
-        return false;
-    }
-    if recorded_boot_id.eq_ignore_ascii_case(current_boot_id) {
-        return false;
-    }
-    token_utc.is_some_and(f64::is_finite)
-}
-
-/// Stage 1 pure Rule 6 scope evaluator (zero OS syscalls).
+/// Stage 1 pure Rule 6 scope evaluator (zero OS syscalls) for a record that a reader accepted.
 pub(crate) fn evaluate_liveness_scope(
     owner: &OwnerIdentity,
     local: &LocalLivenessScope<'_>,
     token_utc: Option<f64>,
-) -> LivenessScopeDecision {
-    if !is_host(local.host) {
-        return LivenessScopeDecision::unknown();
-    }
-    if owner.host != local.host || owner.machine_id.as_deref() != local.machine_id {
-        return LivenessScopeDecision::unknown();
-    }
+) -> LivenessAction {
     let linux = local.platform == PlatformOs::Linux;
-    if linux {
-        let (Some(rec_pidns), Some(cur_pidns)) = (owner.pidns.as_deref(), local.pidns) else {
-            return LivenessScopeDecision::unknown();
-        };
-        if rec_pidns != cur_pidns {
-            return LivenessScopeDecision::unknown();
-        }
-    } else if owner.pidns.as_deref() != local.pidns {
-        return LivenessScopeDecision::unknown();
+    let windows = local.platform == PlatformOs::Win32;
+    if owner.host.as_deref() != Some(local.host)
+        || owner.machine_id.as_deref() != local.machine_id
+        || owner.pidns.as_deref() != local.pidns
+        || (linux && local.pidns.is_none())
+        || (windows && local.machine_id.is_none())
+    {
+        return LivenessAction::Unknown;
     }
-
-    if local.platform == PlatformOs::Win32 {
-        if local.machine_id.is_none() || !is_valid_pid_for_os(owner.pid, local.platform) {
-            return LivenessScopeDecision::unknown();
-        }
-        return LivenessScopeDecision::need_pid_probe(true);
+    if windows {
+        return LivenessAction::NeedPidProbe;
     }
-
-    let (Some(rec_boot), Some(cur_boot)) = (owner.boot_id.as_deref(), local.boot_id) else {
-        return LivenessScopeDecision::unknown();
+    let (Some(recorded_boot), Some(local_boot)) = (owner.boot_id.as_deref(), local.boot_id) else {
+        return LivenessAction::Unknown;
     };
-    if !boot_ids_match(Some(rec_boot), Some(cur_boot)) {
-        if earlier_boot_preconditions_met(
-            local.platform,
-            &owner.host,
-            local.machine_id,
-            local.pidns,
-            rec_boot,
-            cur_boot,
-            token_utc,
-        ) {
-            return LivenessScopeDecision::need_earlier_boot();
-        }
-        return LivenessScopeDecision::unknown();
+    if recorded_boot != local_boot {
+        let generic_host = GENERIC_HOST_NAMES
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(local.host));
+        let proof_is_possible = local.machine_id.is_some()
+            && !generic_host
+            && (!linux || local.pidns == Some(INITIAL_PIDNS))
+            && token_utc.is_some();
+        return if proof_is_possible {
+            LivenessAction::NeedEarlierBootCheck
+        } else {
+            LivenessAction::Unknown
+        };
     }
-
     if linux {
         let Some(local_timens) = local.timens else {
-            return LivenessScopeDecision::unknown();
+            return LivenessAction::Unknown;
         };
-        let expected_timens = if local_timens == TIMENS_UNSUPPORTED {
-            None
-        } else {
-            Some(local_timens)
-        };
-        if owner.timens.as_deref() != expected_timens {
-            return LivenessScopeDecision::unknown();
+        if owner.timens.as_deref() != Some(local_timens).filter(|&ns| ns != TIMENS_UNSUPPORTED) {
+            return LivenessAction::Unknown;
         }
     }
-
-    if !is_valid_pid_for_os(owner.pid, local.platform) {
-        return LivenessScopeDecision::unknown();
+    if owner.pid <= MAX_POSIX_PID {
+        LivenessAction::NeedPidProbe
+    } else {
+        LivenessAction::Unknown
     }
-
-    LivenessScopeDecision::need_pid_probe(need_create_time_for_probe(
-        local.platform,
-        owner.start_ticks,
-        owner.create_time,
-    ))
 }
 
 /// Stage 2a pure Rule 6.2 decision after checking verified local FS and current boot time.
@@ -1922,61 +1733,43 @@ pub(crate) fn evaluate_earlier_boot(
     boot_time_utc: Option<f64>,
     token_utc: Option<f64>,
 ) -> EarlierBootVerdict {
-    let (Some(bt), Some(tu)) = (boot_time_utc, token_utc) else {
-        return EarlierBootVerdict::Unknown;
-    };
-    if !is_verified_local_fs || !bt.is_finite() || !tu.is_finite() {
-        return EarlierBootVerdict::Unknown;
-    }
-    if tu < (bt - EARLIER_BOOT_MARGIN_S) {
-        EarlierBootVerdict::Dead
-    } else {
-        EarlierBootVerdict::Unknown
+    match (boot_time_utc, token_utc) {
+        (Some(boot), Some(token))
+            if is_verified_local_fs && token < boot - EARLIER_BOOT_MARGIN_S =>
+        {
+            EarlierBootVerdict::Dead
+        }
+        _ => EarlierBootVerdict::Unknown,
     }
 }
 
 /// Stage 2b pure Rule 6.3 / 6.4 PID-identity classifier.
 pub(crate) fn evaluate_pid_probe(
     platform: PlatformOs,
-    outcome: PidProbeOutcome,
-    expected_create_time: Option<f64>,
-    expected_start_ticks: Option<u64>,
+    state: PidProbeState,
+    actual_start: Option<u64>,
+    expected_start: Option<u64>,
 ) -> PidIdentityVerdict {
-    match outcome.state {
+    match state {
         PidProbeState::Unknown => return PidIdentityVerdict::Unknown,
         PidProbeState::Dead => return PidIdentityVerdict::Dead,
         PidProbeState::Alive => {}
     }
-
-    if let (Some(exp_ticks), Some(act_ticks)) = (expected_start_ticks, outcome.actual_start_ticks) {
-        if exp_ticks == act_ticks {
-            return PidIdentityVerdict::Verified;
-        }
-        return if exp_ticks < act_ticks {
-            PidIdentityVerdict::Dead
-        } else {
-            PidIdentityVerdict::Unknown
-        };
+    let (Some(expected), Some(actual)) = (expected_start, actual_start) else {
+        return PidIdentityVerdict::Unverified;
+    };
+    let tolerance = if platform == PlatformOs::Linux {
+        0
+    } else {
+        START_TOLERANCE_MS
+    };
+    if expected.abs_diff(actual) <= tolerance {
+        PidIdentityVerdict::Verified
+    } else if expected < actual {
+        PidIdentityVerdict::Dead
+    } else {
+        PidIdentityVerdict::Unknown
     }
-
-    if let (Some(exp_ct), Some(act_ct)) = (expected_create_time, outcome.actual_create_time) {
-        if !(exp_ct.is_finite() && act_ct.is_finite()) {
-            return PidIdentityVerdict::Unknown;
-        }
-        if (exp_ct - act_ct).abs() <= CREATE_TIME_TOLERANCE_S {
-            return PidIdentityVerdict::Verified;
-        }
-        if platform == PlatformOs::Linux {
-            // Linux derives create_time from /proc/stat btime, which shifts on forward NTP steps.
-            return PidIdentityVerdict::Unknown;
-        }
-        if exp_ct < act_ct - CREATE_TIME_TOLERANCE_S {
-            return PidIdentityVerdict::Dead;
-        }
-        return PidIdentityVerdict::Unknown;
-    }
-
-    PidIdentityVerdict::Unverified
 }
 
 #[cfg(test)]
@@ -2027,14 +1820,55 @@ mod tests {
             .collect()
     }
 
-    fn parse_opt_u64_str(val: &Value) -> Option<u64> {
-        val.as_str().map(|s| s.parse::<u64>().unwrap())
+    /// The owner members of a record or a vector as JSON.
+    fn owner_fields(raw: &Value) -> OwnerIdentity {
+        let text = |key: &str| raw[key].as_str().map(str::to_owned);
+        OwnerIdentity {
+            host: text("host"),
+            pid: u32::try_from(raw["pid"].as_u64().unwrap()).unwrap(),
+            machine_id: text("machine_id"),
+            boot_id: text("boot_id"),
+            pidns: text("pidns"),
+            timens: text("timens"),
+            start: raw["start"].as_u64(),
+        }
     }
 
-    fn parse_opt_f64(val: &Value) -> Option<f64> {
-        // NaN and the infinities have no JSON number, so they come as text.
-        val.as_str()
-            .map_or_else(|| val.as_f64(), |s| Some(s.parse().unwrap()))
+    fn local_scope(raw: &Value) -> LocalLivenessScope<'_> {
+        LocalLivenessScope {
+            platform: parse_platform(raw["platform"].as_str().unwrap()),
+            host: raw["host"].as_str().unwrap_or(""),
+            machine_id: raw["machine_id"].as_str(),
+            pidns: raw["pidns"].as_str(),
+            boot_id: raw["boot_id"].as_str(),
+            timens: raw["timens"].as_str(),
+        }
+    }
+
+    fn action_name(action: LivenessAction) -> &'static str {
+        match action {
+            LivenessAction::Unknown => "unknown",
+            LivenessAction::NeedEarlierBootCheck => "need_earlier_boot_check",
+            LivenessAction::NeedPidProbe => "need_pid_probe",
+        }
+    }
+
+    fn parse_probe_state(s: &str) -> PidProbeState {
+        match s {
+            "alive" => PidProbeState::Alive,
+            "dead" => PidProbeState::Dead,
+            "unknown" => PidProbeState::Unknown,
+            other => panic!("unknown probe state {other:?}"),
+        }
+    }
+
+    fn verdict_name(verdict: PidIdentityVerdict) -> Option<&'static str> {
+        match verdict {
+            PidIdentityVerdict::Verified => Some("verified"),
+            PidIdentityVerdict::Unverified => Some("unverified"),
+            PidIdentityVerdict::Dead => Some("dead"),
+            PidIdentityVerdict::Unknown => None,
+        }
     }
 
     fn parse_platform(s: &str) -> PlatformOs {
@@ -2206,34 +2040,7 @@ mod tests {
             }
             let rec = res.unwrap_or_else(|e| panic!("{cid}: {e}"));
             let owner = &rec.owner;
-            // An unknown host is the empty string here, and `null` in the record.
-            assert_eq!(owner.host, exp["host"].as_str().unwrap_or(""), "{cid}");
-            assert_eq!(Some(u64::from(owner.pid)), exp["pid"].as_u64(), "{cid}");
-            assert_eq!(
-                owner.machine_id.as_deref(),
-                exp["machine_id"].as_str(),
-                "{cid}"
-            );
-            assert_eq!(owner.boot_id.as_deref(), exp["boot_id"].as_str(), "{cid}");
-            assert_eq!(owner.pidns.as_deref(), exp["pidns"].as_str(), "{cid}");
-            assert_eq!(owner.timens.as_deref(), exp["timens"].as_str(), "{cid}");
-            // `start` is in the unit of the system that reads it.
-            let start = exp["start"].as_u64();
-            if cfg!(target_os = "linux") {
-                assert_eq!(
-                    (owner.start_ticks, owner.create_time),
-                    (start, None),
-                    "{cid}"
-                );
-            } else {
-                #[expect(clippy::cast_precision_loss, reason = "below 2^53")]
-                let seconds = start.map(|ms| ms as f64 / 1000.0);
-                assert_eq!(
-                    (owner.start_ticks, owner.create_time),
-                    (None, seconds),
-                    "{cid}"
-                );
-            }
+            assert_eq!(*owner, owner_fields(exp), "{cid}");
             // What a writer writes, every reader reads as the same record.
             let written = serialize_owner_record(&rec.token, owner);
             assert_eq!(
@@ -2338,31 +2145,24 @@ mod tests {
         }
     }
 
-    /// A start time that no `start_ticks` can hold says nothing about a recycled PID.
+    /// A start time that no record can hold says nothing about a recycled PID.
     #[test]
     fn proc_stat_start_time_out_of_range_is_unknown_and_never_judged() {
-        let parse = |start: &str| {
+        let judge = |start: &str| {
             let raw = format!("42 (x) S{} {start} 0 0", " 0".repeat(18));
-            parse_linux_proc_stat(&raw, 100, Some(1_000)).unwrap()
+            let (alive, actual) = parse_linux_proc_stat(&raw).unwrap();
+            assert!(alive);
+            evaluate_pid_probe(
+                PlatformOs::Linux,
+                PidProbeState::Alive,
+                actual,
+                Some(MAX_RECORD_INT),
+            )
         };
-        for huge in ["18446744073709551616", &"9".repeat(401)] {
-            assert_eq!(parse(huge), (true, None, None), "{huge}");
-            for (create_time, start_ticks) in [(None, Some(777)), (Some(1_007.77), None)] {
-                let outcome = PidProbeOutcome {
-                    state: PidProbeState::Alive,
-                    actual_create_time: parse(huge).1,
-                    actual_start_ticks: parse(huge).2,
-                };
-                assert_eq!(
-                    evaluate_pid_probe(PlatformOs::Linux, outcome, create_time, start_ticks),
-                    PidIdentityVerdict::Unverified
-                );
-            }
+        for huge in ["9007199254740992", &"9".repeat(401)] {
+            assert_eq!(judge(huge), PidIdentityVerdict::Unverified, "{huge}");
         }
-        // Every value that a record can hold is kept exactly.
-        let (alive, create_time, start_ticks) = parse("18446744073709551615");
-        assert!(alive && create_time.is_some_and(f64::is_finite));
-        assert_eq!(start_ticks, Some(u64::MAX));
+        assert_eq!(judge("9007199254740991"), PidIdentityVerdict::Verified);
     }
 
     #[test]
@@ -2386,36 +2186,21 @@ mod tests {
             let cid = case["id"].as_str().unwrap();
             assert_eq!(
                 parse_linux_btime(case["proc_stat"].as_str().unwrap()),
-                case["expected"].as_i64(),
+                case["expected"].as_u64(),
                 "{cid}"
             );
         }
 
         for case in doc["proc_stat_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
-            let actual = parse_linux_proc_stat(
-                case["raw"].as_str().unwrap(),
-                case["clk_tck"].as_i64().unwrap(),
-                case["boot_time_s"].as_i64(),
+            let exp = &case["expected"];
+            assert_eq!(
+                parse_linux_proc_stat(case["raw"].as_str().unwrap()),
+                exp["alive"]
+                    .as_bool()
+                    .map(|alive| (alive, exp["start"].as_u64())),
+                "{cid}"
             );
-            if case["expected"].is_null() {
-                assert_eq!(actual, None, "{cid}");
-            } else {
-                let (alive, ct, ticks) = actual.unwrap_or_else(|| panic!("{cid}: expected Some"));
-                let exp = &case["expected"];
-                assert_eq!(alive, exp["alive"].as_bool().unwrap(), "{cid}");
-                match exp["create_time"].as_f64() {
-                    None => assert_eq!(ct, None, "{cid}"),
-                    Some(exp_ct) => {
-                        let got_ct = ct.unwrap_or_else(|| panic!("{cid}: expected create_time"));
-                        assert!(
-                            (got_ct - exp_ct).abs() <= 1e-9,
-                            "{cid}: {got_ct} vs {exp_ct}"
-                        );
-                    }
-                }
-                assert_eq!(ticks, parse_opt_u64_str(&exp["start_ticks_str"]), "{cid}");
-            }
         }
 
         for case in doc["mountinfo_unescape_cases"].as_array().unwrap() {
@@ -2488,60 +2273,25 @@ mod tests {
             return;
         };
 
-        for case in doc["boot_id_cases"].as_array().unwrap() {
+        for case in doc["local_boot_id_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
             assert_eq!(
-                boot_ids_match(case["recorded"].as_str(), case["current"].as_str()),
-                case["expected"].as_bool().unwrap(),
-                "{cid}"
-            );
-        }
-
-        for case in doc["exact_boot_id_cases"].as_array().unwrap() {
-            let cid = case["id"].as_str().unwrap();
-            let plat = parse_platform(case["platform"].as_str().unwrap());
-            assert_eq!(
-                is_exact_boot_id_for_os(case["value"].as_str().unwrap(), plat),
-                case["expected"].as_bool().unwrap(),
+                normalize_boot_id(case["raw"].as_str().unwrap()).as_deref(),
+                case["expected"].as_str(),
                 "{cid}"
             );
         }
 
         for case in doc["stage1_scope_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
-            let raw_owner = &case["owner"];
-            let pid_raw = raw_owner["pid"].as_i64().unwrap_or(0);
-            let pid_u32 = u32::try_from(pid_raw).unwrap_or(0);
-            let owner = OwnerIdentity {
-                host: raw_owner["host"].as_str().unwrap().to_owned(),
-                pid: pid_u32,
-                machine_id: raw_owner["machine_id"].as_str().map(str::to_owned),
-                boot_id: raw_owner["boot_id"].as_str().map(str::to_owned),
-                pidns: raw_owner["pidns"].as_str().map(str::to_owned),
-                timens: raw_owner["timens"].as_str().map(str::to_owned),
-                start_ticks: parse_opt_u64_str(&raw_owner["start_ticks_str"]),
-                create_time: raw_owner["create_time"].as_f64(),
-            };
-            let loc = &case["local"];
-            let local = LocalLivenessScope {
-                platform: parse_platform(loc["platform"].as_str().unwrap()),
-                host: loc["host"].as_str().unwrap(),
-                machine_id: loc["machine_id"].as_str(),
-                pidns: loc["pidns"].as_str(),
-                boot_id: loc["boot_id"].as_str(),
-                timens: loc["timens"].as_str(),
-            };
-            let decision = evaluate_liveness_scope(&owner, &local, case["token_utc"].as_f64());
-            let expected_action = match case["expected"]["action"].as_str().unwrap() {
-                "unknown" => LivenessAction::Unknown,
-                "need_earlier_boot_check" => LivenessAction::NeedEarlierBootCheck,
-                "need_pid_probe" => LivenessAction::NeedPidProbe,
-                other => panic!("{cid}: unknown expected action {other:?}"),
-            };
-            assert_eq!(decision.action, expected_action, "{cid}");
+            let action = evaluate_liveness_scope(
+                &owner_fields(&case["owner"]),
+                &local_scope(&case["local"]),
+                case["token_utc"].as_f64(),
+            );
             assert_eq!(
-                decision.need_create_time,
-                case["expected"]["need_create_time"].as_bool().unwrap(),
+                Some(action_name(action)),
+                case["expected"].as_str(),
                 "{cid}"
             );
         }
@@ -2563,32 +2313,17 @@ mod tests {
 
         for case in doc["stage2b_pid_probe_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
-            let out = &case["outcome"];
-            let state = match out["state"].as_str().unwrap() {
-                "alive" => PidProbeState::Alive,
-                "dead" => PidProbeState::Dead,
-                "unknown" => PidProbeState::Unknown,
-                other => panic!("{cid}: unknown state {other:?}"),
-            };
-            let outcome = PidProbeOutcome {
-                state,
-                actual_create_time: out["actual_create_time"].as_f64(),
-                actual_start_ticks: parse_opt_u64_str(&out["actual_start_ticks_str"]),
-            };
             let verdict = evaluate_pid_probe(
                 parse_platform(case["platform"].as_str().unwrap()),
-                outcome,
-                case["expected_create_time"].as_f64(),
-                parse_opt_u64_str(&case["expected_start_ticks_str"]),
+                parse_probe_state(case["state"].as_str().unwrap()),
+                case["actual_start"].as_u64(),
+                case["expected_start"].as_u64(),
             );
-            let exp = match case["expected_verdict"].as_str() {
-                Some("verified") => PidIdentityVerdict::Verified,
-                Some("unverified") => PidIdentityVerdict::Unverified,
-                Some("dead") => PidIdentityVerdict::Dead,
-                None => PidIdentityVerdict::Unknown,
-                Some(other) => panic!("{cid}: unknown verdict {other:?}"),
-            };
-            assert_eq!(verdict, exp, "{cid}");
+            assert_eq!(
+                verdict_name(verdict),
+                case["expected_verdict"].as_str(),
+                "{cid}"
+            );
         }
     }
 
@@ -2651,24 +2386,6 @@ mod tests {
         }
 
         #[test]
-        fn prop_linux_rule6_create_time_only_never_dead(
-            expected_ct in 10.0f64..4_000_000_000.0f64,
-            actual_ct in 10.0f64..4_000_000_000.0f64,
-        ) {
-            let verdict = evaluate_pid_probe(
-                PlatformOs::Linux,
-                PidProbeOutcome {
-                    state: PidProbeState::Alive,
-                    actual_create_time: Some(actual_ct),
-                    actual_start_ticks: None,
-                },
-                Some(expected_ct),
-                None,
-            );
-            prop_assert_ne!(verdict, PidIdentityVerdict::Dead);
-        }
-
-        #[test]
         fn prop_earlier_boot_respects_local_fs_and_margin(
             boot_time in 1_000_000.0f64..3_000_000_000.0f64,
             delta in -3600.0f64..3600.0f64,
@@ -2682,42 +2399,6 @@ mod tests {
                 prop_assert_eq!(verdict, EarlierBootVerdict::Dead);
             }
         }
-    }
-
-    #[test]
-    fn boot_seconds_grammar_is_exact_ascii_digits() {
-        let matches = |a: &str, b: &str| {
-            let forward = boot_ids_match(Some(a), Some(b));
-            assert_eq!(forward, boot_ids_match(Some(b), Some(a)), "{a:?} {b:?}");
-            forward
-        };
-        for near in ["boot:95", "boot:100", "boot:105"] {
-            assert!(matches(near, "boot:100"), "{near:?}");
-        }
-        assert!(matches("boot:999999999999994", "boot:999999999999999"));
-        assert!(matches("boot:0", "boot:5"));
-        for no_match in [
-            "boot:94",
-            "boot:106",
-            "boot:+100",
-            "boot:-100",
-            "boot: 100",
-            "boot:100 ",
-            "boot:100\n",
-            "boot:1_00",
-            "boot:0100",
-            "boot:\u{0661}\u{0660}\u{0660}",
-            "boot:100.0",
-            "boot:",
-            "100",
-        ] {
-            assert!(!matches(no_match, "boot:100"), "{no_match:?}");
-        }
-        // 16 digits exceed the grammar, also for the smallest difference.
-        assert!(!matches("boot:1000000000000000", "boot:999999999999999"));
-        assert!(!matches("boot:1000000000000000", "boot:1000000000000001"));
-        // Identical strings match, whatever they contain.
-        assert!(matches("boot:+100", "boot:+100"));
     }
 
     #[cfg(unix)]
@@ -2887,19 +2568,6 @@ mod tests {
         out
     }
 
-    fn owner_fields(raw: &Value) -> OwnerIdentity {
-        OwnerIdentity {
-            host: raw["host"].as_str().expect("owner.host").to_owned(),
-            pid: u32::try_from(raw["pid"].as_u64().expect("owner.pid")).expect("pid fits in u32"),
-            machine_id: raw["machine_id"].as_str().map(str::to_owned),
-            boot_id: raw["boot_id"].as_str().map(str::to_owned),
-            pidns: raw["pidns"].as_str().map(str::to_owned),
-            timens: raw["timens"].as_str().map(str::to_owned),
-            start_ticks: parse_opt_u64_str(&raw["start_ticks_str"]),
-            create_time: parse_opt_f64(&raw["create_time"]),
-        }
-    }
-
     fn eval_diff_fuzz_case(case: &Value) -> Value {
         let family = case["family"].as_str().expect("missing family");
         let inp = &case["input"];
@@ -2917,7 +2585,6 @@ mod tests {
                 let raw = inp["raw"].as_str().expect("name.raw");
                 serde_json::json!({
                     "valid_lock_name": is_valid_lock_name(raw),
-                    "host": is_host(raw),
                 })
             }
             "file_name" => {
@@ -2943,16 +2610,16 @@ mod tests {
                     Ok(rec) => serde_json::json!({
                         "valid": true,
                         "unsupported_format": false,
-                        "token": rec.token,
-                        "owner": {
-                            "host": Some(&rec.owner.host).filter(|host| !host.is_empty()),
+                        "record": {
+                            "xflock": RECORD_VERSION,
+                            "token": rec.token,
+                            "host": rec.owner.host,
                             "pid": rec.owner.pid,
                             "machine_id": rec.owner.machine_id,
                             "boot_id": rec.owner.boot_id,
                             "pidns": rec.owner.pidns,
                             "timens": rec.owner.timens,
-                            "start_ticks_str": rec.owner.start_ticks.map(|v| v.to_string()),
-                            "create_time": rec.owner.create_time,
+                            "start": rec.owner.start,
                         },
                     }),
                     Err(detail) => serde_json::json!({
@@ -3012,15 +2679,9 @@ mod tests {
             "proc_mount" => match inp["op"].as_str().expect("proc_mount.op") {
                 "proc_stat" => {
                     let raw = inp["raw"].as_str().expect("proc_stat.raw");
-                    let clk_tck = inp["clk_tck"].as_i64().expect("proc_stat.clk_tck");
-                    let boot_time_s = inp["boot_time_s"].as_i64();
-                    match parse_linux_proc_stat(raw, clk_tck, boot_time_s) {
-                        Some((alive, ct, ticks)) => serde_json::json!({
-                            "parsed": {
-                                "alive": alive,
-                                "create_time": ct,
-                                "start_ticks_str": ticks.map(|v| v.to_string()),
-                            },
+                    match parse_linux_proc_stat(raw) {
+                        Some((alive, start)) => serde_json::json!({
+                            "parsed": { "alive": alive, "start": start },
                         }),
                         None => serde_json::json!({ "parsed": Value::Null }),
                     }
@@ -3079,35 +2740,20 @@ mod tests {
             },
             "rule6" => match inp["op"].as_str().expect("rule6.op") {
                 "scope" => {
-                    let owner = owner_fields(&inp["owner"]);
-                    let loc = &inp["local"];
-                    let local = LocalLivenessScope {
-                        platform: parse_platform(loc["platform"].as_str().expect("local.platform")),
-                        host: loc["host"].as_str().expect("local.host"),
-                        machine_id: loc["machine_id"].as_str(),
-                        pidns: loc["pidns"].as_str(),
-                        boot_id: loc["boot_id"].as_str(),
-                        timens: loc["timens"].as_str(),
-                    };
-                    let dec =
-                        evaluate_liveness_scope(&owner, &local, parse_opt_f64(&inp["token_utc"]));
-                    let action = match dec.action {
-                        LivenessAction::Unknown => "unknown",
-                        LivenessAction::NeedEarlierBootCheck => "need_earlier_boot_check",
-                        LivenessAction::NeedPidProbe => "need_pid_probe",
-                    };
-                    serde_json::json!({
-                        "action": action,
-                        "need_create_time": dec.need_create_time,
-                    })
+                    let action = evaluate_liveness_scope(
+                        &owner_fields(&inp["owner"]),
+                        &local_scope(&inp["local"]),
+                        inp["token_utc"].as_f64(),
+                    );
+                    serde_json::json!({ "action": action_name(action) })
                 }
                 "earlier_boot" => {
                     let verdict = evaluate_earlier_boot(
                         inp["is_verified_local_fs"]
                             .as_bool()
                             .expect("is_verified_local_fs"),
-                        parse_opt_f64(&inp["boot_time_utc"]),
-                        parse_opt_f64(&inp["token_utc"]),
+                        inp["boot_time_utc"].as_f64(),
+                        inp["token_utc"].as_f64(),
                     );
                     let label = match verdict {
                         EarlierBootVerdict::Dead => "dead",
@@ -3116,42 +2762,17 @@ mod tests {
                     serde_json::json!({ "verdict": label })
                 }
                 "pid_probe" => {
-                    let out = &inp["outcome"];
-                    let state = match out["state"].as_str().expect("outcome.state") {
-                        "alive" => PidProbeState::Alive,
-                        "dead" => PidProbeState::Dead,
-                        "unknown" => PidProbeState::Unknown,
-                        other => panic!("unknown probe state {other:?}"),
-                    };
-                    let outcome = PidProbeOutcome {
-                        state,
-                        actual_create_time: parse_opt_f64(&out["actual_create_time"]),
-                        actual_start_ticks: parse_opt_u64_str(&out["actual_start_ticks_str"]),
-                    };
                     let verdict = evaluate_pid_probe(
                         parse_platform(inp["platform"].as_str().expect("pid_probe.platform")),
-                        outcome,
-                        parse_opt_f64(&inp["expected_create_time"]),
-                        parse_opt_u64_str(&inp["expected_start_ticks_str"]),
+                        parse_probe_state(inp["state"].as_str().expect("pid_probe.state")),
+                        inp["actual_start"].as_u64(),
+                        inp["expected_start"].as_u64(),
                     );
-                    let label: Value = match verdict {
-                        PidIdentityVerdict::Verified => Value::String(String::from("verified")),
-                        PidIdentityVerdict::Unverified => Value::String(String::from("unverified")),
-                        PidIdentityVerdict::Dead => Value::String(String::from("dead")),
-                        PidIdentityVerdict::Unknown => Value::Null,
-                    };
-                    serde_json::json!({ "verdict": label })
+                    serde_json::json!({ "verdict": verdict_name(verdict) })
                 }
-                "boot_match" => {
-                    let plat = parse_platform(inp["platform"].as_str().expect("boot_match.plat"));
-                    let recorded = inp["recorded"].as_str();
-                    let current = inp["current"].as_str();
-                    serde_json::json!({
-                        "matched": boot_ids_match(recorded, current),
-                        "recorded_exact": recorded.is_some_and(|v| is_exact_boot_id_for_os(v, plat)),
-                        "current_exact": current.is_some_and(|v| is_exact_boot_id_for_os(v, plat)),
-                    })
-                }
+                "boot_id" => serde_json::json!({
+                    "boot_id": normalize_boot_id(inp["raw"].as_str().expect("boot_id.raw")),
+                }),
                 other => panic!("unknown rule6 op {other:?}"),
             },
             // Only paths that are absolute on this host: Rust has no working directory to pass in.
@@ -3208,11 +2829,6 @@ mod tests {
                     "{{\"start\":null, \"timens\":null,\"pidns\":\"pid:[4026531836]\",\"boot_id\":null,\"machine_id\":null,\"pid\":42,\"host\":null,\"token\":\"{tok}\",\"xflock\":1}}"
                 );
                 let v2_rec = String::from("{\"xflock\":2}");
-                let start = if cfg!(target_os = "linux") {
-                    "987654"
-                } else {
-                    "null"
-                };
                 let smoke_cases: Vec<(Value, Value)> = vec![
                     // 1-3: token
                     (
@@ -3230,19 +2846,19 @@ mod tests {
                     // 4-7: name
                     (
                         serde_json::json!({"id":"s04","family":"name","input":{"raw":"app.lock"}}),
-                        serde_json::json!({"valid_lock_name":true,"host":true}),
+                        serde_json::json!({"valid_lock_name":true}),
                     ),
                     (
                         serde_json::json!({"id":"s05","family":"name","input":{"raw":"con.lock"}}),
-                        serde_json::json!({"valid_lock_name":false,"host":true}),
+                        serde_json::json!({"valid_lock_name":false}),
                     ),
                     (
                         serde_json::json!({"id":"s06","family":"name","input":{"raw":"my index.lock"}}),
-                        serde_json::json!({"valid_lock_name":false,"host":false}),
+                        serde_json::json!({"valid_lock_name":false}),
                     ),
                     (
                         serde_json::json!({"id":"s07","family":"name","input":{"raw":""}}),
-                        serde_json::json!({"valid_lock_name":false,"host":false}),
+                        serde_json::json!({"valid_lock_name":false}),
                     ),
                     // 8-9: owner_json
                     (
@@ -3250,16 +2866,16 @@ mod tests {
                         serde_json::json!({
                             "valid":true,
                             "unsupported_format":false,
-                            "token":tok,
-                            "owner":{
+                            "record":{
+                                "xflock":1,
+                                "token":tok,
                                 "host":Value::Null,
                                 "pid":42,
                                 "machine_id":Value::Null,
                                 "boot_id":Value::Null,
                                 "pidns":"pid:[4026531836]",
                                 "timens":Value::Null,
-                                "start_ticks_str":Value::Null,
-                                "create_time":Value::Null
+                                "start":Value::Null
                             }
                         }),
                     ),
@@ -3282,8 +2898,8 @@ mod tests {
                     ),
                     // 13-16: proc_mount
                     (
-                        serde_json::json!({"id":"s13","family":"proc_mount","input":{"op":"proc_stat","raw":"42 (app (1)) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 2 0 500 0 0\n","clk_tck":100,"boot_time_s":1_700_000_000}}),
-                        serde_json::json!({"parsed":{"alive":true,"create_time":1_700_000_005.0,"start_ticks_str":"500"}}),
+                        serde_json::json!({"id":"s13","family":"proc_mount","input":{"op":"proc_stat","raw":"42 (app (1)) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 2 0 500 0 0\n"}}),
+                        serde_json::json!({"parsed":{"alive":true,"start":500}}),
                     ),
                     (
                         serde_json::json!({"id":"s14","family":"proc_mount","input":{"op":"nstgid","status":"Name:\tapp\nNStgid:\t42\n","pid":42}}),
@@ -3307,22 +2923,22 @@ mod tests {
                             "id":"s18","family":"rule6",
                             "input":{
                                 "op":"scope",
-                                "owner":{"host":"worker-01","pid":42,"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":INITIAL_PIDNS,"timens":Value::Null,"start_ticks_str":"500","create_time":Value::Null},
+                                "owner":{"host":"worker-01","pid":42,"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":INITIAL_PIDNS,"timens":Value::Null,"start":500},
                                 "local":{"platform":"linux","host":"worker-01","machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","pidns":INITIAL_PIDNS,"boot_id":"550e8400-e29b-41d4-a716-446655440000","timens":""},
                                 "token_utc":1_700_000_000.0
                             }
                         }),
-                        serde_json::json!({"action":"need_pid_probe","need_create_time":false}),
+                        serde_json::json!({"action":"need_pid_probe"}),
                     ),
                     (
                         serde_json::json!({"id":"s19","family":"rule6","input":{"op":"earlier_boot","is_verified_local_fs":true,"boot_time_utc":1_700_000_100.0,"token_utc":1_700_000_039.5}}),
                         serde_json::json!({"verdict":"dead"}),
                     ),
                     (
-                        serde_json::json!({"id":"s20","family":"rule6","input":{"op":"pid_probe","platform":"linux","outcome":{"state":"alive","actual_create_time":2000.0,"actual_start_ticks_str":Value::Null},"expected_create_time":1000.0,"expected_start_ticks_str":Value::Null}}),
-                        serde_json::json!({"verdict":Value::Null}),
+                        serde_json::json!({"id":"s20","family":"rule6","input":{"op":"pid_probe","platform":"darwin","state":"alive","actual_start":2001,"expected_start":1000}}),
+                        serde_json::json!({"verdict":"dead"}),
                     ),
-                    // 21-28: file names, record text, mounts, local file systems, no finite number
+                    // 21-27: file names, record text, mounts, local file systems, boot ID
                     (
                         serde_json::json!({"id":"s21","family":"file_name","input":{"raw":format!("retire-{tok}.json")}}),
                         serde_json::json!({"owner":Value::Null,"stage":Value::Null,"retire":tok,"clean":Value::Null}),
@@ -3332,11 +2948,11 @@ mod tests {
                             "id":"s22","family":"serialize",
                             "input":{
                                 "token":tok,
-                                "owner":{"host":"worker-01","pid":42,"machine_id":"not one","boot_id":"550E8400-E29B-41D4-A716-446655440000","pidns":Value::Null,"timens":Value::Null,"start_ticks_str":"987654","create_time":Value::Null}
+                                "owner":{"host":"worker-01","pid":42,"machine_id":"not one","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":Value::Null,"timens":Value::Null,"start":987_654}
                             }
                         }),
                         serde_json::json!({"written":format!(
-                            "{{\"xflock\":1,\"token\":\"{tok}\",\"host\":\"worker-01\",\"pid\":42,\"machine_id\":null,\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":null,\"timens\":null,\"start\":{start}}}\n"
+                            "{{\"xflock\":1,\"token\":\"{tok}\",\"host\":\"worker-01\",\"pid\":42,\"machine_id\":null,\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":null,\"timens\":null,\"start\":987654}}\n"
                         )}),
                     ),
                     (
@@ -3356,8 +2972,8 @@ mod tests {
                         serde_json::json!({"local":true}),
                     ),
                     (
-                        serde_json::json!({"id":"s27","family":"rule6","input":{"op":"earlier_boot","is_verified_local_fs":true,"boot_time_utc":"Infinity","token_utc":1_700_000_039.5}}),
-                        serde_json::json!({"verdict":"unknown"}),
+                        serde_json::json!({"id":"s27","family":"rule6","input":{"op":"boot_id","raw":" 550E8400-E29B-41D4-A716-446655440000\n"}}),
+                        serde_json::json!({"boot_id":"550e8400-e29b-41d4-a716-446655440000"}),
                     ),
                 ];
                 assert_eq!(smoke_cases.len(), 27);

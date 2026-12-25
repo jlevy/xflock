@@ -24,8 +24,8 @@ use crate::fs::{ClockOps, FsOps, ReadRegularResult, RealFs, StatInfo};
 use crate::liveness::LivenessOps;
 use crate::protocol::{
     self, EarlierBootVerdict, InspectionKind, LivenessAction, LocalLivenessScope, LockError,
-    LockHolderState, LockOptions, OwnerIdentity, PidIdentityVerdict, PidProbeOutcome,
-    PidProbeState, PlatformOs, WithLockError,
+    LockHolderState, LockOptions, OwnerIdentity, PidIdentityVerdict, PidProbeState, PlatformOs,
+    WithLockError,
 };
 
 // ---- Deterministic Fake Clock, Fake Liveness, and FaultFs ----
@@ -125,8 +125,7 @@ impl FakeLiveness {
     fn make_dead_owner(&self) -> OwnerIdentity {
         let mut o = self.build_owner_identity();
         o.pid = 99999;
-        o.start_ticks = Some(1);
-        o.create_time = Some(10.0);
+        o.start = Some(1);
         o
     }
 }
@@ -142,14 +141,13 @@ impl LivenessOps for FakeLiveness {
 
     fn build_owner_identity(&self) -> OwnerIdentity {
         OwnerIdentity {
-            host: self.host.lock().unwrap().clone(),
+            host: Some(self.host.lock().unwrap().clone()),
             pid: self.current_pid(),
             machine_id: self.machine_id.lock().unwrap().clone(),
             boot_id: self.boot_id.lock().unwrap().clone(),
             pidns: self.pidns.lock().unwrap().clone(),
             timens: self.timens.lock().unwrap().clone(),
-            start_ticks: Some(500),
-            create_time: Some(1_700_000_000.0),
+            start: Some(500),
         }
     }
 
@@ -164,7 +162,7 @@ impl LivenessOps for FakeLiveness {
         }
         if owner.pid == 99999 {
             Some(false)
-        } else if owner.host == *self.host.lock().unwrap() {
+        } else if owner.host.as_ref() == Some(&*self.host.lock().unwrap()) {
             Some(true)
         } else {
             None
@@ -177,7 +175,9 @@ impl LivenessOps for FakeLiveness {
         }
         if owner.pid == 99999 {
             PidIdentityVerdict::Dead
-        } else if owner.pid == self.current_pid() || owner.host == *self.host.lock().unwrap() {
+        } else if owner.pid == self.current_pid()
+            || owner.host.as_ref() == Some(&*self.host.lock().unwrap())
+        {
             PidIdentityVerdict::Verified
         } else {
             PidIdentityVerdict::Unknown
@@ -3286,31 +3286,19 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             fs.hooks.lock().unwrap().rename = None;
             assert!(retire_lock(&lock, &succ_tok, None, &fs, &clock).unwrap());
         }),
-        ("linux-hidepid2-and-ntp-btime-immune", |_| {
-            // hidepid=2: /proc/<pid>/stat unavailable -> kill(pid, 0) Alive without start_ticks -> Unverified (never Dead).
-            let v1 = protocol::evaluate_pid_probe(
-                PlatformOs::Linux,
-                PidProbeOutcome {
-                    state: PidProbeState::Alive,
-                    actual_create_time: None,
-                    actual_start_ticks: None,
-                },
-                Some(1_700_000_000.0),
-                Some(500),
-            );
-            assert_eq!(v1, PidIdentityVerdict::Unverified);
-            // NTP btime jump forward: start_ticks still matches -> Verified!
-            let v2 = protocol::evaluate_pid_probe(
-                PlatformOs::Linux,
-                PidProbeOutcome {
-                    state: PidProbeState::Alive,
-                    actual_create_time: Some(1_700_003_600.0),
-                    actual_start_ticks: Some(500),
-                },
-                Some(1_700_000_000.0),
-                Some(500),
-            );
-            assert_eq!(v2, PidIdentityVerdict::Verified);
+        ("linux-hidepid2-is-alive", |_| {
+            // With hidepid=2 only `kill` answers for the PID: alive, its start time unknown.
+            let judge = |actual_start| {
+                protocol::evaluate_pid_probe(
+                    PlatformOs::Linux,
+                    PidProbeState::Alive,
+                    actual_start,
+                    Some(500),
+                )
+            };
+            assert_eq!(judge(None), PidIdentityVerdict::Unverified);
+            assert_eq!(judge(Some(500)), PidIdentityVerdict::Verified);
+            assert_eq!(judge(Some(501)), PidIdentityVerdict::Dead);
         }),
         ("reclaim-denial-distinguishes-own-vs-other-uid", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
@@ -3415,7 +3403,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 &owner,
                 &LocalLivenessScope {
                     platform: PlatformOs::Linux,
-                    host: &owner.host,
+                    host: owner.host.as_deref().unwrap(),
                     machine_id: owner.machine_id.as_deref(),
                     pidns: owner.pidns.as_deref(),
                     boot_id: owner.boot_id.as_deref(),
@@ -3423,13 +3411,13 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 },
                 None,
             );
-            assert_eq!(d_ok.action, LivenessAction::NeedPidProbe);
+            assert_eq!(d_ok, LivenessAction::NeedPidProbe);
             // EACCES -> timens == None -> fails closed to Unknown!
             let d_err = protocol::evaluate_liveness_scope(
                 &owner,
                 &LocalLivenessScope {
                     platform: PlatformOs::Linux,
-                    host: &owner.host,
+                    host: owner.host.as_deref().unwrap(),
                     machine_id: owner.machine_id.as_deref(),
                     pidns: owner.pidns.as_deref(),
                     boot_id: owner.boot_id.as_deref(),
@@ -3437,33 +3425,23 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 },
                 None,
             );
-            assert_eq!(d_err.action, LivenessAction::Unknown);
+            assert_eq!(d_err, LivenessAction::Unknown);
         }),
         ("win-wait-for-single-object-still-active-259", |_| {
-            // WAIT_OBJECT_0 proves exit -> Dead even when exit code would be STILL_ACTIVE (259).
-            let dead = protocol::evaluate_pid_probe(
-                PlatformOs::Win32,
-                PidProbeOutcome {
-                    state: PidProbeState::Dead,
-                    actual_create_time: None,
-                    actual_start_ticks: None,
-                },
-                Some(1_700_000_000.0),
-                None,
-            );
-            assert_eq!(dead, PidIdentityVerdict::Dead);
-            // SYNCHRONIZE denied fallback -> Alive with no create_time -> Unverified (never Dead).
-            let unv = protocol::evaluate_pid_probe(
-                PlatformOs::Win32,
-                PidProbeOutcome {
-                    state: PidProbeState::Alive,
-                    actual_create_time: None,
-                    actual_start_ticks: None,
-                },
-                Some(1_700_000_000.0),
-                None,
-            );
-            assert_eq!(unv, PidIdentityVerdict::Unverified);
+            // WAIT_OBJECT_0 proves exit, also with the exit code STILL_ACTIVE (259). Without
+            // SYNCHRONIZE the process counts as alive, its start time unknown.
+            for (state, expected) in [
+                (PidProbeState::Dead, PidIdentityVerdict::Dead),
+                (PidProbeState::Alive, PidIdentityVerdict::Unverified),
+            ] {
+                let verdict = protocol::evaluate_pid_probe(
+                    PlatformOs::Win32,
+                    state,
+                    None,
+                    Some(1_700_000_000_000),
+                );
+                assert_eq!(verdict, expected);
+            }
         }),
         ("sticky-parent-overflowuid", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
@@ -4355,7 +4333,7 @@ fn native_foreign_procfs_makes_local_liveness_unknown() {
         &owner,
         &LocalLivenessScope {
             platform: PlatformOs::Linux,
-            host: &owner.host,
+            host: owner.host.as_deref().unwrap(),
             machine_id: owner.machine_id.as_deref(),
             pidns: None,
             boot_id: owner.boot_id.as_deref(),
@@ -4363,7 +4341,7 @@ fn native_foreign_procfs_makes_local_liveness_unknown() {
         },
         Some(1_600_000_000.0),
     );
-    assert_eq!(decision.action, LivenessAction::Unknown);
+    assert_eq!(decision, LivenessAction::Unknown);
 }
 
 #[test]
@@ -4376,7 +4354,7 @@ fn native_container_never_proves_earlier_boot_from_pidns() {
         &owner,
         &LocalLivenessScope {
             platform: PlatformOs::Linux,
-            host: &owner.host,
+            host: owner.host.as_deref().unwrap(),
             machine_id: owner.machine_id.as_deref(),
             pidns: Some("pid:[4026539999]"),
             boot_id: Some("550e8400-e29b-41d4-a716-446655440000"),
@@ -4384,7 +4362,7 @@ fn native_container_never_proves_earlier_boot_from_pidns() {
         },
         Some(1_600_000_000.0),
     );
-    assert_eq!(decision.action, LivenessAction::Unknown);
+    assert_eq!(decision, LivenessAction::Unknown);
 }
 
 #[test]
@@ -4397,7 +4375,7 @@ fn native_initial_pid_namespace_reclaims_earlier_boot_owner() {
         &owner,
         &LocalLivenessScope {
             platform: PlatformOs::Linux,
-            host: &owner.host,
+            host: owner.host.as_deref().unwrap(),
             machine_id: owner.machine_id.as_deref(),
             pidns: Some(protocol::INITIAL_PIDNS),
             boot_id: Some("550e8400-e29b-41d4-a716-446655440000"),
@@ -4405,7 +4383,7 @@ fn native_initial_pid_namespace_reclaims_earlier_boot_owner() {
         },
         Some(1_600_000_000.0),
     );
-    assert_eq!(decision.action, LivenessAction::NeedEarlierBootCheck);
+    assert_eq!(decision, LivenessAction::NeedEarlierBootCheck);
     assert_eq!(
         protocol::evaluate_earlier_boot(true, Some(1_700_000_000.0), Some(1_600_000_000.0)),
         EarlierBootVerdict::Dead
@@ -4714,26 +4692,6 @@ fn native_prune_throttled_skipped_on_zero_avoids_hol_starvation() {
 }
 
 #[test]
-fn native_process_identity_cached_and_ticks_skip_btime() {
-    // On Linux, comparing start_ticks never needs create_time (skips /proc/stat btime read).
-    assert!(!protocol::need_create_time_for_probe(
-        PlatformOs::Linux,
-        Some(12345),
-        Some(1_700_000_000.0),
-    ));
-    assert!(protocol::need_create_time_for_probe(
-        PlatformOs::Linux,
-        None,
-        Some(1_700_000_000.0),
-    ));
-    assert!(protocol::need_create_time_for_probe(
-        PlatformOs::Darwin,
-        None,
-        Some(1_700_000_000.0),
-    ));
-}
-
-#[test]
 fn native_refresh_does_not_list_or_touch_local_parent() {
     let fs = FaultFs::new(PlatformOs::Linux);
     fs.verified_local.store(true, Ordering::Release);
@@ -4760,7 +4718,7 @@ fn native_live_host_and_machine_id_reflect_snapshot_rotation() {
         Some(lease1.token()),
     )
     .unwrap();
-    assert_eq!(rec1.owner.host, "worker-01.test");
+    assert_eq!(rec1.owner.host.as_deref(), Some("worker-01.test"));
     assert!(retire_lock(&lock, lease1.token(), None, &fs, &clock).unwrap());
     std::mem::forget(lease1);
 
@@ -4774,7 +4732,7 @@ fn native_live_host_and_machine_id_reflect_snapshot_rotation() {
         Some(lease2.token()),
     )
     .unwrap();
-    assert_eq!(rec2.owner.host, "clone-02.test");
+    assert_eq!(rec2.owner.host.as_deref(), Some("clone-02.test"));
     assert_eq!(
         rec2.owner.machine_id.as_deref(),
         Some("187a414fec730e88463cc477533e4a54")
@@ -4906,27 +4864,31 @@ fn dead_record(member: &str, value: &str) -> String {
 /// release, or prune it, and the timeout says what is wrong.
 #[test]
 fn malformed_owner_records_are_kept_and_reported() {
-    let bad_owner = "invalid owner in owner-";
-    let bad_json = "invalid owner-";
-    let cases = [
-        (dead_record("xflock", "2"), "unsupported lock format"),
-        (dead_record("xflock", "0"), bad_json),
-        (dead_record("xflock", "\"1\""), bad_json),
-        (
-            dead_record("token", "\"abc_DEF-123\""),
-            "invalid token in owner-",
-        ),
-        (dead_record("host", "\"\""), bad_owner),
-        (dead_record("host", "123"), bad_owner),
-        (dead_record("pid", "0"), bad_owner),
-        (dead_record("pid", "null"), bad_owner),
-        (dead_record("start", "9007199254740992"), bad_json),
-        (dead_record("start", "\"1\""), bad_owner),
-        (dead_record("machine_id", "123"), bad_owner),
-        (dead_record("boot_id", "\"boot:1700000000\""), bad_owner),
-        (dead_record("pid", "99999")[..40].to_owned(), bad_json),
-        (format!("[{}]", dead_record("pid", "99999")), bad_json),
+    let bad_values = [
+        ("xflock", "0"),
+        ("xflock", "\"1\""),
+        ("token", "\"abc_DEF-123\""),
+        ("host", "\"\""),
+        ("host", "123"),
+        ("pid", "0"),
+        ("pid", "null"),
+        ("start", "9007199254740992"),
+        ("start", "\"1\""),
+        ("machine_id", "123"),
+        ("boot_id", "\"boot:1700000000\""),
     ];
+    let mut cases = vec![
+        (dead_record("xflock", "2"), "unsupported lock format"),
+        (
+            dead_record("pid", "99999")[..40].to_owned(),
+            "unreadable owner-",
+        ),
+        (
+            format!("[{}]", dead_record("pid", "99999")),
+            "unreadable owner-",
+        ),
+    ];
+    cases.extend(bad_values.map(|(key, value)| (dead_record(key, value), "unreadable owner-")));
     for (raw, detail) in cases {
         let shown = &raw[..raw.len().min(120)];
         let fs = FaultFs::new(PlatformOs::Linux);
@@ -5069,30 +5031,26 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
     assert_dir_empty(dir.path());
 }
 
-/// Windows has only an estimate of the boot time, which a clock step changes too.
+/// Windows records no boot ID, so the machine ID scopes the PID.
 #[cfg(windows)]
 #[test]
-fn windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate() {
+fn windows_reclaims_a_dead_owner_without_a_boot_id() {
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("x.lock");
     let own = RealLiveness.build_owner_identity();
     assert!(own.machine_id.is_some());
+    assert_eq!(own.boot_id, None);
     let dead = OwnerIdentity {
-        boot_id: Some(String::from("boot:1")),
         pid: 2_147_483_647,
-        create_time: Some(100.0),
+        start: Some(100_000),
         ..own.clone()
     };
     plant_lock(&lock, &dead);
     let held = acquire_xflock(&lock, &opts_fast(0)).unwrap();
     assert!(held.release().unwrap());
 
-    // A live PID without a recorded creation time is never reclaimed.
-    let alive = OwnerIdentity {
-        boot_id: Some(String::from("boot:1")),
-        create_time: None,
-        ..own
-    };
+    // A live PID without a recorded start time is never reclaimed.
+    let alive = OwnerIdentity { start: None, ..own };
     let token = plant_lock(&lock, &alive);
     let err = acquire_xflock(&lock, &opts_fast(0)).unwrap_err();
     assert!(matches!(err, LockError::Timeout { .. }), "{err:?}");

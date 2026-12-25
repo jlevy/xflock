@@ -1746,7 +1746,7 @@ fn format_timeout_message(
             let (pid_str, host_str, is_self_pid) = match insp.owner() {
                 Some(o) => (
                     o.pid.to_string(),
-                    protocol::escape_diagnostic_str(&o.host, 255),
+                    protocol::escape_diagnostic_str(o.host.as_deref().unwrap_or("?"), 255),
                     o.pid == liveness.current_pid(),
                 ),
                 None => (String::from("?"), String::from("'?'"), false),

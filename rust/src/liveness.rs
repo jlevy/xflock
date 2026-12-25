@@ -17,7 +17,7 @@ use std::thread::{self, ThreadId};
 use crate::fs::{FsOps, RealFs};
 use crate::protocol::{
     self, EarlierBootVerdict, LivenessAction, LocalLivenessScope, OwnerIdentity,
-    PidIdentityVerdict, PidProbeOutcome, PidProbeState, PlatformOs,
+    PidIdentityVerdict, PidProbeState, PlatformOs,
 };
 
 // ---- Async-Signal-Safe Fork Generation Tracking ----
@@ -509,7 +509,7 @@ fn macos_boottime() -> Option<(i64, i32)> {
     }
 }
 
-/// Return the current OS boot-session identifier, or `None` if unavailable/inauthentic.
+/// Return the UUID of the current boot, or `None` if unavailable/inauthentic. Windows has none.
 pub(crate) fn local_boot_id() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
@@ -518,9 +518,7 @@ pub(crate) fn local_boot_id() -> Option<String> {
         if !linux_boot_id_is_authentic(boot_path, mi_path) {
             return None;
         }
-        let raw = std::fs::read_to_string(boot_path).ok()?;
-        let trimmed = raw.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        protocol::normalize_boot_id(&std::fs::read_to_string(boot_path).ok()?)
     }
     #[cfg(target_os = "macos")]
     {
@@ -555,53 +553,23 @@ pub(crate) fn local_boot_id() -> Option<String> {
             if rc2 == 0 {
                 let slice = &buf[..sz.min(buf.len())];
                 let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-                let val = String::from_utf8_lossy(&slice[..end]).trim().to_owned();
-                if !val.is_empty() {
-                    return Some(val);
-                }
+                return protocol::normalize_boot_id(&String::from_utf8_lossy(&slice[..end]));
             }
         }
-        macos_boottime().map(|(sec, _)| format!("{}{sec}", protocol::BOOT_PREFIX))
+        None
     }
-    #[cfg(windows)]
-    {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_secs_f64();
-        #[expect(
-            unsafe_code,
-            reason = "Querying system uptime via Win32 GetTickCount64"
-        )]
-        // SAFETY: `GetTickCount64` has no preconditions.
-        let ticks_ms = unsafe { GetTickCount64() };
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "System uptime ms represented as f64 seconds"
-        )]
-        let uptime_s = (ticks_ms as f64) / 1000.0;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "Boot Unix seconds fit cleanly in i64"
-        )]
-        let boot_sec = (now - uptime_s).floor() as i64;
-        Some(format!("{}{boot_sec}", protocol::BOOT_PREFIX))
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         None
     }
 }
 
-/// Return this host's current boot time as UTC Unix seconds (read live), or `None`.
+/// Return this host's current boot time as UTC Unix seconds (read live), or `None`. Windows has
+/// no boot UUID, so nothing asks for its boot time.
 pub(crate) fn get_current_boot_time_utc() -> Option<f64> {
     #[cfg(target_os = "linux")]
     {
-        let raw = std::fs::read_to_string("/proc/stat").ok()?;
-        let btime = protocol::parse_linux_btime(&raw)?;
+        let btime = protocol::parse_linux_btime(&std::fs::read_to_string("/proc/stat").ok()?)?;
         #[expect(
             clippy::cast_precision_loss,
             reason = "btime Unix seconds fit cleanly in f64"
@@ -621,28 +589,7 @@ pub(crate) fn get_current_boot_time_utc() -> Option<f64> {
             None
         }
     }
-    #[cfg(windows)]
-    {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_secs_f64();
-        #[expect(
-            unsafe_code,
-            reason = "Querying system uptime via Win32 GetTickCount64"
-        )]
-        // SAFETY: `GetTickCount64` has no preconditions.
-        let ticks_ms = unsafe { GetTickCount64() };
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "System uptime ms represented as f64 seconds"
-        )]
-        Some(now - (ticks_ms as f64) / 1000.0)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         None
     }
@@ -713,58 +660,24 @@ fn local_timens_at(proc_root: &Path) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_boot_time_s() -> Option<i64> {
-    let raw = std::fs::read_to_string("/proc/stat").ok()?;
-    protocol::parse_linux_btime(&raw)
-}
-
-#[cfg(target_os = "linux")]
-fn linux_clk_tck() -> i64 {
-    #[expect(unsafe_code, reason = "Reading POSIX _SC_CLK_TCK via libc::sysconf")]
-    // SAFETY: `libc::sysconf(_SC_CLK_TCK)` has no preconditions.
-    let val = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    #[allow(
-        clippy::cast_lossless,
-        clippy::unnecessary_cast,
-        reason = "libc::c_long is i64 on 64-bit Linux and i32 on 32-bit Linux"
-    )]
-    if val > 0 { val as i64 } else { 0 }
-}
-
-#[cfg(target_os = "linux")]
-fn platform_pid_info_at(
-    proc_root: &Path,
-    pid: u32,
-    procfs_known_own: bool,
-    need_create_time: bool,
-) -> Option<(bool, Option<f64>, Option<u64>)> {
-    if !procfs_known_own && !get_local_process_identity().procfs_own {
-        return None;
-    }
+fn platform_pid_info_at(proc_root: &Path, pid: u32) -> Option<(bool, Option<u64>)> {
     // An unreadable entry proves nothing: `hidepid` hides live processes of other users.
     let raw = std::fs::read(proc_root.join(format!("{pid}/stat"))).ok()?;
     // The process may have chosen a `comm` that is not UTF-8.
-    let raw = String::from_utf8_lossy(&raw);
-    if !need_create_time {
-        return protocol::parse_linux_proc_stat(&raw, 0, None);
-    }
-    protocol::parse_linux_proc_stat(&raw, linux_clk_tck(), linux_boot_time_s())
+    protocol::parse_linux_proc_stat(&String::from_utf8_lossy(&raw))
 }
 
-/// Query platform process state as `(alive, create_time_s, start_ticks)`, or `None` to fall back.
-pub(crate) fn platform_pid_info(
-    pid: u32,
-    procfs_known_own: bool,
-    need_create_time: bool,
-) -> Option<(bool, Option<f64>, Option<u64>)> {
+/// Query platform process state as `(alive, start)`, or `None` to fall back. The unit of `start`
+/// is that of an owner record: clock ticks since boot on Linux, milliseconds since 1970 elsewhere.
+/// On Linux, call this only if `/proc` is ours.
+pub(crate) fn platform_pid_info(pid: u32) -> Option<(bool, Option<u64>)> {
     #[cfg(target_os = "linux")]
     {
-        platform_pid_info_at(Path::new("/proc"), pid, procfs_known_own, need_create_time)
+        platform_pid_info_at(Path::new("/proc"), pid)
     }
     #[cfg(target_os = "macos")]
     {
         const MACOS_SZOMB: u32 = 5;
-        let _ = (procfs_known_own, need_create_time);
 
         let pid_i32 = libc::c_int::try_from(pid).ok()?;
         let mut info: libc::proc_bsdinfo = {
@@ -799,28 +712,21 @@ pub(crate) fn platform_pid_info(
         };
         if ret >= expected_sz {
             if info.pbi_status == MACOS_SZOMB {
-                return Some((false, None, None));
+                return Some((false, None));
             }
-            let ct = if info.pbi_start_tvsec > 0 && info.pbi_start_tvusec < 1_000_000 {
-                #[expect(clippy::cast_precision_loss, reason = "Unix timestamps fit in f64")]
-                {
-                    Some(
-                        (info.pbi_start_tvsec as f64)
-                            + (info.pbi_start_tvusec as f64) / 1_000_000.0,
-                    )
-                }
-            } else {
-                None
-            };
-            return Some((true, ct, None));
+            let start = (info.pbi_start_tvsec > 0 && info.pbi_start_tvusec < 1_000_000)
+                .then(|| info.pbi_start_tvsec.checked_mul(1000))
+                .flatten()
+                .map(|ms| ms + info.pbi_start_tvusec / 1000);
+            return Some((true, start));
         }
         if ret <= 0 {
             let err = std::io::Error::last_os_error();
             if err.raw_os_error() == Some(libc::ESRCH) {
-                return Some((false, None, None));
+                return Some((false, None));
             }
             if err.raw_os_error() == Some(libc::EPERM) {
-                return Some((true, None, None));
+                return Some((true, None));
             }
         }
         None
@@ -835,9 +741,8 @@ pub(crate) fn platform_pid_info(
             PROCESS_SYNCHRONIZE, WaitForSingleObject,
         };
 
-        const WIN_FILETIME_TICKS_PER_S: f64 = 10_000_000.0;
-        const WIN_EPOCH_OFFSET_S: f64 = 11_644_473_600.0;
-        let _ = (procfs_known_own, need_create_time);
+        const WIN_FILETIME_TICKS_PER_MS: u64 = 10_000;
+        const WIN_EPOCH_OFFSET_MS: u64 = 11_644_473_600_000;
 
         let mut has_sync = true;
         #[expect(
@@ -875,15 +780,15 @@ pub(crate) fn platform_pid_info(
                     #[expect(clippy::cast_possible_wrap, reason = "Win32 error codes fit in i32")]
                     let retry_err = retry_raw as i32;
                     if retry_err == crate::fs::WIN_ERROR_ACCESS_DENIED {
-                        return Some((true, None, None));
+                        return Some((true, None));
                     }
                     if retry_err == crate::fs::WIN_ERROR_INVALID_PARAMETER {
-                        return Some((false, None, None));
+                        return Some((false, None));
                     }
                     return None;
                 }
             } else if err_i32 == crate::fs::WIN_ERROR_INVALID_PARAMETER {
-                return Some((false, None, None));
+                return Some((false, None));
             } else {
                 return None;
             }
@@ -899,7 +804,7 @@ pub(crate) fn platform_pid_info(
             )]
             // SAFETY: `guard.0` was opened with PROCESS_SYNCHRONIZE.
             if unsafe { WaitForSingleObject(guard.0, 0) } == WAIT_OBJECT_0 {
-                return Some((false, None, None));
+                return Some((false, None));
             }
         }
 
@@ -907,7 +812,7 @@ pub(crate) fn platform_pid_info(
         #[expect(unsafe_code, reason = "Checking Win32 GetExitCodeProcess")]
         // SAFETY: `guard.0` was opened with PROCESS_QUERY_LIMITED_INFORMATION.
         if unsafe { GetExitCodeProcess(guard.0, &raw mut code) } == 0 {
-            return Some((true, None, None));
+            return Some((true, None));
         }
         #[allow(
             clippy::cast_sign_loss,
@@ -915,7 +820,7 @@ pub(crate) fn platform_pid_info(
             reason = "STILL_ACTIVE is 259"
         )]
         if code != (STILL_ACTIVE as u32) {
-            return Some((false, None, None));
+            return Some((false, None));
         }
 
         let zero_ft = FILETIME {
@@ -939,18 +844,14 @@ pub(crate) fn platform_pid_info(
         } != 0
         {
             let ticks = (u64::from(c_ft.dwHighDateTime) << 32) | u64::from(c_ft.dwLowDateTime);
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "FILETIME ticks represented as f64 Unix seconds"
-            )]
-            let ct = (ticks as f64) / WIN_FILETIME_TICKS_PER_S - WIN_EPOCH_OFFSET_S;
-            return Some((true, Some(ct), None));
+            let start = (ticks / WIN_FILETIME_TICKS_PER_MS).checked_sub(WIN_EPOCH_OFFSET_MS);
+            return Some((true, start));
         }
-        Some((true, None, None))
+        Some((true, None))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
-        let _ = (pid, procfs_known_own, need_create_time);
+        let _ = pid;
         None
     }
 }
@@ -975,59 +876,30 @@ fn posix_kill_probe(pid: u32) -> PidProbeState {
     classify_kill(rc, std::io::Error::last_os_error().raw_os_error())
 }
 
-pub(crate) fn pid_identity_live(
-    pid: u32,
-    expected_create_time: Option<f64>,
-    expected_start_ticks: Option<u64>,
-) -> PidIdentityVerdict {
+pub(crate) fn pid_identity_live(pid: u32, expected_start: Option<u64>) -> PidIdentityVerdict {
     let plat = PlatformOs::current();
-    if !protocol::is_valid_pid_for_os(pid, plat) {
-        return PidIdentityVerdict::Unknown;
-    }
-    let need_ct =
-        protocol::need_create_time_for_probe(plat, expected_start_ticks, expected_create_time);
-    let info = platform_pid_info(pid, false, need_ct);
-    pid_identity_from(
-        plat,
-        expected_create_time,
-        expected_start_ticks,
-        info,
-        || {
-            #[cfg(unix)]
-            if matches!(plat, PlatformOs::Linux | PlatformOs::Darwin) {
-                return posix_kill_probe(pid);
-            }
-            PidProbeState::Unknown
-        },
-    )
+    pid_identity_from(plat, expected_start, platform_pid_info(pid), || {
+        #[cfg(unix)]
+        if matches!(plat, PlatformOs::Linux | PlatformOs::Darwin) {
+            return posix_kill_probe(pid);
+        }
+        PidProbeState::Unknown
+    })
 }
 
 /// Judge a process from its platform `info`. Without it, `kill` says whether the PID exists.
 fn pid_identity_from(
     plat: PlatformOs,
-    expected_create_time: Option<f64>,
-    expected_start_ticks: Option<u64>,
-    info: Option<(bool, Option<f64>, Option<u64>)>,
+    expected_start: Option<u64>,
+    info: Option<(bool, Option<u64>)>,
     kill: impl FnOnce() -> PidProbeState,
 ) -> PidIdentityVerdict {
-    let outcome = match info {
-        Some((true, ct, ticks)) => PidProbeOutcome {
-            state: PidProbeState::Alive,
-            actual_create_time: ct,
-            actual_start_ticks: ticks,
-        },
-        Some((false, _, _)) => PidProbeOutcome {
-            state: PidProbeState::Dead,
-            actual_create_time: None,
-            actual_start_ticks: None,
-        },
-        None => PidProbeOutcome {
-            state: kill(),
-            actual_create_time: None,
-            actual_start_ticks: None,
-        },
+    let (state, actual_start) = match info {
+        Some((true, start)) => (PidProbeState::Alive, start),
+        Some((false, _)) => (PidProbeState::Dead, None),
+        None => (kill(), None),
     };
-    protocol::evaluate_pid_probe(plat, outcome, expected_create_time, expected_start_ticks)
+    protocol::evaluate_pid_probe(plat, state, actual_start, expected_start)
 }
 
 // ---- Immutable Per-Fork Process Identity Cache ----
@@ -1040,56 +912,26 @@ fn pid_identity_from(
 pub(crate) struct LocalProcessIdentity {
     pub pid: u32,
     pub boot_id: Option<String>,
-    pub boot_id_field: Option<String>,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub procfs_own: bool,
     pub pidns: Option<String>,
-    pub pidns_field: Option<String>,
     pub timens: Option<String>,
-    pub timens_field: Option<String>,
-    pub start_ticks: Option<u64>,
-    pub create_time: Option<f64>,
+    pub start: Option<u64>,
 }
 
 static SELF_IDENTITY_CACHE: ForkSafe<Mutex<Option<LocalProcessIdentity>>> = ForkSafe::new();
 
 fn compute_local_process_identity(pid: u32) -> LocalProcessIdentity {
-    let linux = PlatformOs::current() == PlatformOs::Linux;
-    let procfs_own = if linux { procfs_is_own_pidns() } else { true };
-    let (create_time, start_ticks, pidns) = if linux && !procfs_own {
-        (None, None, None)
-    } else {
-        let info = platform_pid_info(pid, true, true);
-        let (ct, ticks) = match info {
-            Some((true, ct, ticks)) => (ct, ticks),
-            _ => (None, None),
-        };
-        (ct, ticks, local_pidns())
-    };
-    let boot_id = local_boot_id();
-    let timens = local_timens();
+    // `/proc` of another PID namespace shows other processes under our PIDs.
+    let own_procfs = procfs_is_own_pidns();
     LocalProcessIdentity {
         pid,
-        boot_id_field: boot_id.clone(),
-        boot_id,
-        procfs_own,
-        pidns_field: pidns.clone(),
-        pidns,
-        timens_field: timens.clone(),
-        timens,
-        start_ticks,
-        create_time: recorded_create_time(linux, create_time, start_ticks),
+        boot_id: local_boot_id(),
+        pidns: own_procfs.then(local_pidns).flatten(),
+        timens: local_timens(),
+        start: own_procfs
+            .then(|| platform_pid_info(pid))
+            .flatten()
+            .and_then(|(_, start)| start),
     }
-}
-
-/// XF-JSN-04: On Linux, never record `create_time` without `start_ticks`.
-fn recorded_create_time(
-    linux: bool,
-    create_time: Option<f64>,
-    start_ticks: Option<u64>,
-) -> Option<f64> {
-    create_time
-        .filter(|&ct| protocol::is_valid_create_time(ct) && (!linux || start_ticks.is_some()))
 }
 
 pub(crate) fn get_local_process_identity() -> LocalProcessIdentity {
@@ -1114,7 +956,7 @@ fn probe_owner_liveness_with(
     boot_time_utc: impl FnOnce() -> Option<f64>,
     pid_identity: impl FnOnce() -> PidIdentityVerdict,
 ) -> Option<bool> {
-    match protocol::evaluate_liveness_scope(owner, scope, token_utc).action {
+    match protocol::evaluate_liveness_scope(owner, scope, token_utc) {
         LivenessAction::Unknown => None,
         LivenessAction::NeedEarlierBootCheck => {
             match protocol::evaluate_earlier_boot(is_local_fs(), boot_time_utc(), token_utc) {
@@ -1141,17 +983,14 @@ impl LivenessOps for RealLiveness {
 
     fn build_owner_identity(&self) -> OwnerIdentity {
         let ident = get_local_process_identity();
-        let host = local_host();
-        let machine_id = local_machine_id();
         OwnerIdentity {
-            host,
+            host: Some(local_host()),
             pid: ident.pid,
-            machine_id,
-            boot_id: ident.boot_id_field,
-            pidns: ident.pidns_field,
-            timens: ident.timens_field,
-            start_ticks: ident.start_ticks,
-            create_time: ident.create_time,
+            machine_id: local_machine_id(),
+            boot_id: ident.boot_id,
+            pidns: ident.pidns,
+            timens: ident.timens,
+            start: ident.start,
         }
     }
 
@@ -1182,7 +1021,7 @@ impl LivenessOps for RealLiveness {
     }
 
     fn pid_identity(&self, owner: &OwnerIdentity) -> PidIdentityVerdict {
-        pid_identity_live(owner.pid, owner.create_time, owner.start_ticks)
+        pid_identity_live(owner.pid, owner.start)
     }
 }
 
@@ -1196,19 +1035,17 @@ mod tests {
     fn live_owner_identity_passes_wire_validation_and_canonical_boot_id() {
         let liveness = RealLiveness;
         let owner = liveness.build_owner_identity();
-        assert!(protocol::is_host(&owner.host));
         assert_eq!(owner.pid, std::process::id());
-        // On Linux and macOS, local boot_id must be in the canonical exact UUID form Rule 6.2 accepts.
-        let plat = PlatformOs::current();
-        if matches!(plat, PlatformOs::Linux | PlatformOs::Darwin) {
-            if let Some(ref bid) = owner.boot_id {
-                assert!(
-                    protocol::is_exact_boot_id_for_os(bid, plat)
-                        || bid.starts_with(protocol::BOOT_PREFIX),
-                    "unexpected boot_id format: {bid:?}"
-                );
-            }
-        }
+        // A record holds everything that is known about this process.
+        let token = "20260101T000000Z-000000-a";
+        let written = protocol::serialize_owner_record(token, &owner);
+        let read = protocol::parse_owner_record(&written, Some(token)).unwrap();
+        let recorded = OwnerIdentity {
+            timens: owner.timens.clone().filter(|timens| !timens.is_empty()),
+            ..owner.clone()
+        };
+        assert_eq!(read.owner, recorded);
+        assert!(owner.start.is_some());
         // Self liveness probe must classify current process as alive & verified.
         assert_eq!(
             liveness.probe_owner_liveness(&owner, None, None),
@@ -1239,13 +1076,13 @@ mod tests {
     #[test]
     fn unreadable_proc_stat_is_no_evidence_of_death() {
         let root = tempfile::tempdir().unwrap();
-        let info = || platform_pid_info_at(root.path(), 42, true, false);
+        let info = || platform_pid_info_at(root.path(), 42);
         assert_eq!(info(), None);
         std::fs::create_dir(root.path().join("42")).unwrap();
         assert_eq!(info(), None);
         let fields = "S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777 0 0";
         std::fs::write(root.path().join("42/stat"), format!("42 (x) {fields}")).unwrap();
-        assert_eq!(info(), Some((true, None, Some(777))));
+        assert_eq!(info(), Some((true, Some(777))));
     }
 
     /// A process chooses its own `comm`, in any bytes.
@@ -1257,8 +1094,8 @@ mod tests {
         let stat = b"42 (caf\xe9) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777 0 0";
         std::fs::write(root.path().join("42/stat"), stat).unwrap();
         assert_eq!(
-            platform_pid_info_at(root.path(), 42, true, false),
-            Some((true, None, Some(777)))
+            platform_pid_info_at(root.path(), 42),
+            Some((true, Some(777)))
         );
     }
 
@@ -1266,7 +1103,7 @@ mod tests {
     fn pid_identity_asks_kill_only_without_platform_info() {
         let judge = |info, kill| {
             let calls = std::cell::Cell::new(0);
-            let verdict = pid_identity_from(PlatformOs::Linux, None, Some(777), info, || {
+            let verdict = pid_identity_from(PlatformOs::Linux, Some(777), info, || {
                 calls.set(calls.get() + 1);
                 kill
             });
@@ -1285,17 +1122,12 @@ mod tests {
             (PidIdentityVerdict::Dead, 1)
         );
         assert_eq!(
-            judge(Some((true, None, Some(777))), PidProbeState::Dead),
+            judge(Some((true, Some(777))), PidProbeState::Dead),
             (PidIdentityVerdict::Verified, 0)
         );
         assert_eq!(
-            judge(Some((false, None, None)), PidProbeState::Alive),
+            judge(Some((false, None)), PidProbeState::Alive),
             (PidIdentityVerdict::Dead, 0)
-        );
-        // `kill(0, 0)` would ask about the caller's own process group.
-        assert_eq!(
-            pid_identity_live(0, None, None),
-            PidIdentityVerdict::Unknown
         );
     }
 
@@ -1324,14 +1156,13 @@ mod tests {
     fn owner_is_dead_only_on_a_local_file_system_or_by_its_pid() {
         const BOOT: f64 = 1_000_000.0;
         let same_boot = OwnerIdentity {
-            host: String::from("h"),
+            host: Some(String::from("h")),
             pid: 42,
             machine_id: Some("a".repeat(32)),
             boot_id: Some(String::from("11111111-2222-3333-4444-555555555555")),
             pidns: Some(String::from(protocol::INITIAL_PIDNS)),
             timens: Some(String::from("time:[4026531834]")),
-            start_ticks: Some(777),
-            create_time: None,
+            start: Some(777),
         };
         let earlier_boot = OwnerIdentity {
             boot_id: Some(String::from("99999999-2222-3333-4444-555555555555")),
@@ -1339,7 +1170,7 @@ mod tests {
         };
         let scope = LocalLivenessScope {
             platform: PlatformOs::Linux,
-            host: &same_boot.host,
+            host: "h",
             machine_id: same_boot.machine_id.as_deref(),
             pidns: same_boot.pidns.as_deref(),
             boot_id: same_boot.boot_id.as_deref(),
@@ -1385,14 +1216,13 @@ mod tests {
     fn owner_here(platform: PlatformOs) -> OwnerIdentity {
         let linux = platform == PlatformOs::Linux;
         OwnerIdentity {
-            host: String::from("worker-01.example"),
+            host: Some(String::from("worker-01.example")),
             pid: 4242,
             machine_id: Some("a".repeat(32)),
             boot_id: Some(String::from(THIS_BOOT)),
             pidns: linux.then(|| String::from(protocol::INITIAL_PIDNS)),
             timens: None,
-            start_ticks: None,
-            create_time: None,
+            start: None,
         }
     }
 
@@ -1407,7 +1237,7 @@ mod tests {
         const BOOT_TIME: f64 = 1_700_000_000.0;
         let scope = LocalLivenessScope {
             platform,
-            host: &here.host,
+            host: here.host.as_deref().unwrap_or_default(),
             machine_id: here.machine_id.as_deref(),
             pidns: here.pidns.as_deref(),
             boot_id: here.boot_id.as_deref(),
@@ -1464,76 +1294,15 @@ mod tests {
     }
 
     #[test]
-    fn earlier_boot_takes_only_rfc4122_boot_uuids() {
-        let dead = (Some(false), false);
-        let unknown = (None, false);
-        let looked_at = (Some(true), true);
-        for platform in [PlatformOs::Linux, PlatformOs::Darwin] {
-            for (local, recorded, expected) in [
-                (THIS_BOOT, EARLIER_BOOT, dead),
-                (THIS_BOOT, &EARLIER_BOOT.to_uppercase(), dead),
-                (&THIS_BOOT.to_uppercase(), EARLIER_BOOT, dead),
-                (THIS_BOOT, &THIS_BOOT.to_uppercase(), looked_at),
-                (&THIS_BOOT.to_uppercase(), THIS_BOOT, looked_at),
-                (THIS_BOOT, &THIS_BOOT.replace('-', ""), unknown),
-                (THIS_BOOT, &format!("{{{THIS_BOOT}}}"), unknown),
-                (THIS_BOOT, "btime:1766150796", unknown),
-                (THIS_BOOT, "boot:1766150796", unknown),
-            ] {
-                let here = OwnerIdentity {
-                    boot_id: Some(String::from(local)),
-                    ..owner_here(platform)
-                };
-                let owner = OwnerIdentity {
-                    boot_id: Some(String::from(recorded)),
-                    ..here.clone()
-                };
-                assert_eq!(
-                    judge(platform, &here, &owner, PidIdentityVerdict::Verified),
-                    expected,
-                    "{platform:?} {local:?} {recorded:?}"
-                );
-            }
-        }
-    }
-
-    /// The PID is this process's own, so "dead" would let another waiter in beside it.
-    #[cfg(unix)]
-    #[test]
-    fn this_boot_written_another_way_never_proves_a_live_owner_dead() {
-        let platform = PlatformOs::current();
-        let here = OwnerIdentity {
-            pid: std::process::id(),
-            ..owner_here(platform)
-        };
-        let judge_boot = |boot_id: &str| {
-            let owner = OwnerIdentity {
-                boot_id: Some(String::from(boot_id)),
-                ..here.clone()
-            };
-            judge(platform, &here, &owner, RealLiveness.pid_identity(&owner)).0
-        };
-        assert_eq!(judge_boot(THIS_BOOT), Some(true));
-        assert_eq!(judge_boot(&THIS_BOOT.to_uppercase()), Some(true));
-        assert_eq!(judge_boot(&THIS_BOOT.replace('-', "")), None);
-        assert_eq!(judge_boot(&format!("{{{THIS_BOOT}}}")), None);
-        assert_eq!(judge_boot("btime:1766150796"), None);
-        assert_eq!(judge_boot(EARLIER_BOOT), Some(false));
-    }
-
-    #[test]
     fn earlier_boot_needs_a_specific_host_name() {
         for (host, expected) in [
             ("worker-01.example", Some(false)),
-            ("", None),
             ("localhost", None),
             ("LOCALHOST.localdomain", None),
             ("localhost6.localdomain6", None),
-            ("(none)", None),
-            ("(NONE)", None),
         ] {
             let here = OwnerIdentity {
-                host: String::from(host),
+                host: Some(String::from(host)),
                 ..owner_here(PlatformOs::Linux)
             };
             let owner = OwnerIdentity {
@@ -1579,25 +1348,23 @@ mod tests {
 
     #[test]
     fn windows_scopes_pids_by_machine_id_and_not_by_boot() {
-        let machine = |machine_id: Option<&str>, boot_id: &str| OwnerIdentity {
+        let machine = |machine_id: Option<&str>| OwnerIdentity {
             machine_id: machine_id.map(str::to_owned),
-            boot_id: Some(String::from(boot_id)),
+            boot_id: None,
             ..owner_here(PlatformOs::Win32)
         };
-        let judge_dead =
-            |here, owner| judge(PlatformOs::Win32, &here, &owner, PidIdentityVerdict::Dead);
-        let here = || machine(Some("a"), "boot:2000000000");
-        // An earlier boot, or this one before a clock step.
-        let same_machine = judge_dead(here(), machine(Some("a"), "boot:1000"));
-        assert_eq!(same_machine, (Some(false), true));
-        let other_machine = judge_dead(here(), machine(Some("b"), "boot:1000"));
-        assert_eq!(other_machine, (None, false));
-        assert_eq!(
-            judge_dead(here(), machine(None, "boot:1000")),
-            (None, false)
-        );
-        let unknown = judge_dead(machine(None, "boot:1000"), machine(None, "boot:1000"));
-        assert_eq!(unknown, (None, false));
+        let judge_dead = |here: Option<&str>, owner: Option<&str>| {
+            judge(
+                PlatformOs::Win32,
+                &machine(here),
+                &machine(owner),
+                PidIdentityVerdict::Dead,
+            )
+        };
+        assert_eq!(judge_dead(Some("a"), Some("a")), (Some(false), true));
+        for (here, owner) in [(Some("a"), Some("b")), (Some("a"), None), (None, None)] {
+            assert_eq!(judge_dead(here, owner), (None, false));
+        }
     }
 
     #[test]
@@ -1607,7 +1374,7 @@ mod tests {
             ..RealLiveness.build_owner_identity()
         };
         let other_host = OwnerIdentity {
-            host: format!("{}-other", own.host),
+            host: Some(String::from("another-host")),
             ..own.clone()
         };
         let other_machine = OwnerIdentity {
@@ -1619,30 +1386,6 @@ mod tests {
         }
     }
 
-    /// `btime` moves when the clock is stepped, and with it every `create_time`.
-    #[test]
-    fn linux_create_time_alone_never_proves_a_live_owner_dead() {
-        let stat = format!("4242 (worker) S{} 500 0 0", " 0".repeat(18));
-        let judge_at = |btime| {
-            let info = protocol::parse_linux_proc_stat(&stat, 100, Some(btime));
-            let no_kill = || unreachable!("procfs has answered");
-            pid_identity_from(PlatformOs::Linux, Some(1_005.0), None, info, no_kill)
-        };
-        assert_eq!(judge_at(1_000), PidIdentityVerdict::Verified);
-        assert_eq!(judge_at(1_002), PidIdentityVerdict::Unknown);
-
-        // So the Linux writer never records it alone.
-        assert_eq!(recorded_create_time(true, Some(1_005.0), None), None);
-        assert_eq!(
-            recorded_create_time(true, Some(1_005.0), Some(500)),
-            Some(1_005.0)
-        );
-        assert_eq!(
-            recorded_create_time(false, Some(1_005.0), None),
-            Some(1_005.0)
-        );
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn zombie_leader_with_live_threads_is_alive() {
@@ -1651,12 +1394,12 @@ mod tests {
         let info = |state: &str, threads: u32| {
             let stat = format!("42 (x) {state}{} {threads} 0 777 0 0", " 0".repeat(16));
             std::fs::write(root.path().join("42/stat"), stat).unwrap();
-            platform_pid_info_at(root.path(), 42, true, false)
+            platform_pid_info_at(root.path(), 42)
         };
-        assert_eq!(info("Z", 2), Some((true, None, Some(777))));
-        assert_eq!(info("Z", 1), Some((false, None, None)));
-        assert_eq!(info("Z", 0), Some((false, None, None)));
-        assert_eq!(info("X", 3), Some((false, None, None)));
+        assert_eq!(info("Z", 2), Some((true, Some(777))));
+        assert_eq!(info("Z", 1), Some((false, None)));
+        assert_eq!(info("Z", 0), Some((false, None)));
+        assert_eq!(info("X", 3), Some((false, None)));
     }
 
     #[cfg(target_os = "linux")]
@@ -1735,33 +1478,23 @@ mod tests {
 
     #[test]
     fn unusual_node_name_falls_back_to_unknown_host() {
-        let invalid_hosts = ["", "bad\nhost", "bad\u{202E}bidi", &"x".repeat(256)];
-        for bad in invalid_hosts {
-            assert!(!protocol::is_host(bad));
+        let token = "20260101T000000Z-000000-a";
+        for bad in [
+            "",
+            "(none)",
+            "bad\nhost",
+            "bad\u{202E}bidi",
+            &"x".repeat(256),
+        ] {
             let owner = OwnerIdentity {
-                host: String::from(bad),
-                pid: std::process::id(),
-                machine_id: local_machine_id(),
-                boot_id: local_boot_id(),
-                pidns: local_pidns(),
-                timens: local_timens(),
-                start_ticks: None,
-                create_time: None,
+                host: Some(String::from(bad)),
+                ..owner_here(PlatformOs::Linux)
             };
-            // Reader with invalid own node name never matches local scope.
-            let decision = protocol::evaluate_liveness_scope(
-                &owner,
-                &LocalLivenessScope {
-                    platform: PlatformOs::current(),
-                    host: bad,
-                    machine_id: owner.machine_id.as_deref(),
-                    pidns: owner.pidns.as_deref(),
-                    boot_id: owner.boot_id.as_deref(),
-                    timens: owner.timens.as_deref(),
-                },
-                None,
-            );
-            assert_eq!(decision.action, LivenessAction::Unknown);
+            let written = protocol::serialize_owner_record(token, &owner);
+            let read = protocol::parse_owner_record(&written, None).unwrap().owner;
+            assert_eq!(read.host, None);
+            let verdict = judge(PlatformOs::Linux, &owner, &read, PidIdentityVerdict::Dead);
+            assert_eq!(verdict, (None, false), "{bad:?}");
         }
     }
 
