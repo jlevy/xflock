@@ -1509,36 +1509,59 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
   },
 
   "release-receipt-proves-release-after-error": () => {
-    let renameInjected = false;
-    let firstReceiptReadFail = true;
-    const rt = createFaultRuntime({ verifiedLocal: false, linuxSmb: true });
-    try {
-      const lockPath = path.join(rt.rootDir, "rcpt_err.lock");
-      const tok = writeOwnerFile(lockPath);
-      const ops = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          rename(src: string, dst: string) {
-            rt.baseFs.rename(src, dst);
-            if (!renameInjected && src.includes("owner-")) {
-              renameInjected = true;
-              throw makeErrnoError("EIO", "SMB error after commit", dst);
-            }
+    const cases = [
+      { reported: "EIO", linuxSmb: true, firstReceiptReadFails: true },
+      { reported: "ENOENT", linuxSmb: false, firstReceiptReadFails: true },
+      ...[
+        "EACCES",
+        "EBUSY",
+        "EIO",
+        "ETIMEDOUT",
+        "EROFS",
+        "ENOTDIR",
+        "EEXIST",
+        "ENOTEMPTY",
+        "ENOSPC",
+      ].map((reported) => ({ reported, linuxSmb: false, firstReceiptReadFails: false })),
+    ];
+    for (const { reported, linuxSmb, firstReceiptReadFails } of cases) {
+      const label = `${reported}, linuxSmb=${String(linuxSmb)}`;
+      const rt = createFaultRuntime({ linuxSmb });
+      try {
+        const lockPath = path.join(rt.rootDir, "rcpt_err.lock");
+        const tok = writeOwnerFile(lockPath);
+        let retireRenames = 0;
+        let receiptOpens = 0;
+        const ops = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            rename(src: string, dst: string) {
+              rt.baseFs.rename(src, dst);
+              if (src.includes("owner-")) {
+                retireRenames += 1;
+                throw makeErrnoError(reported, "error after commit", dst);
+              }
+            },
+            open(p: string, flags: number, mode?: number) {
+              if (p.includes("retire-")) {
+                receiptOpens += 1;
+                if (firstReceiptReadFails && receiptOpens === 1) {
+                  throw makeErrnoError("EIO", "transient receipt read EIO", p);
+                }
+              }
+              return rt.ops.fs.open(p, flags, mode);
+            },
           },
-          open(p: string, flags: number, mode?: number) {
-            if (p.includes("retire-") && firstReceiptReadFail) {
-              firstReceiptReadFail = false;
-              throw makeErrnoError("EIO", "transient receipt read EIO", p);
-            }
-            return rt.ops.fs.open(p, flags, mode);
-          },
-        },
-      };
-      expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toBe(true);
-      expect(fs.existsSync(lockPath)).toBe(false);
-    } finally {
-      rt.cleanup();
+        };
+        expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops), label).toBe(true);
+        expect(retireRenames, label).toBe(1);
+        expect(receiptOpens, label).toBe(firstReceiptReadFails ? 2 : 1);
+        // Neither the lock nor the receipt nor `.locktmp` is left.
+        expect(fs.readdirSync(rt.rootDir), label).toEqual([]);
+      } finally {
+        rt.cleanup();
+      }
     }
   },
 

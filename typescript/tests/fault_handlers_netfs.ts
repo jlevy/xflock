@@ -1034,12 +1034,15 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     try {
       const lockPath = path.join(rt.rootDir, "smb_single_budget.lock");
       const startMono = rt.clock.monotonicMs();
+      let interrupted = false;
       const ops = {
         ...rt.ops,
         fs: {
           ...rt.ops.fs,
           lutimes(p: string, a: number, m: number) {
-            if (p === lockPath) {
+            // One interrupt, right after the commit. The rollback touches `<lock>` again.
+            if (p === lockPath && !interrupted) {
+              interrupted = true;
               throw new Error("PostCommitInterrupt");
             }
             rt.baseFs.lutimes(p, a, m);

@@ -2274,11 +2274,15 @@ function* retireLockGen(
         renameTried = true;
         ops.fs.rename(joinChildPath(lockPath, ownerName), joinChildPath(locktmp, retireName));
       } catch (err) {
+        // No errno proves that the rename did not run, but this attempt's receipt proves that it
+        // did, so look for that before anything else. A failed rename also makes an NFS client
+        // cache our owner file as missing, so refresh `<lock>` as well as `.locktmp` first.
+        dropStaleDirCache(ops, parentDirPath(lockPath), locktmp, lockPath);
+        if (yield* verifyRetireReceiptGen(ops, locktmp, retireName, token)) {
+          break;
+        }
         const code = getErrnoCode(err);
         if (code !== undefined && SPACE_EXHAUSTED_CODES.has(code)) {
-          if (yield* verifyRetireReceiptGen(ops, locktmp, retireName, token)) {
-            break;
-          }
           return yield* releaseInPlaceGen();
         }
         const isSmbEio = isLinuxSmbTransientError(ops, err, lockPath);
@@ -2322,10 +2326,7 @@ function* retireLockGen(
           continue;
         }
         if (isLocktmpRaceError(err) || (ops.fs.platform === "win32" && isExistsError(err))) {
-          dropStaleDirCache(ops, parentDirPath(lockPath), locktmp, lockPath);
-          if (yield* verifyRetireReceiptGen(ops, locktmp, retireName, token)) {
-            break;
-          }
+          // Without a receipt, re-inspect `<lock>`.
           if (vanishRetries === 0) {
             rState.smbRecords.delete(smbRecordKey(lockPath, token));
           }
