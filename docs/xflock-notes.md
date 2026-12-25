@@ -398,20 +398,31 @@ diverge silently from `xflock/v1.0` requirements and are bypassed in `rust/src/f
   (handling signed/unsigned `f_type` across Linux ABIs), opens with `O_PATH |
   O_CLOEXEC`, reads `mnt_id` from `/proc/self/fdinfo/<fd>`, and matches against
   `/proc/self/mountinfo` splitting strictly on `b'\n'`.
-- **`ForkSafe<T>` and `pthread_atfork`:** `rust/src/liveness.rs` registers one
-  `pthread_atfork` child handler via `std::sync::Once` that performs *only* an
-  async-signal-safe `FORK_GEN.fetch_add(1, Ordering::Release)`—never locking a `Mutex`
-  or allocating in the child handler. Process-local caches and release-lock tables live
+- **`ForkSafe<T>` and `pthread_atfork`:** `rust/src/liveness.rs` registers a
+  `pthread_atfork` child handler that performs *only* an async-signal-safe
+  `FORK_GEN.fetch_add(1, Ordering::Release)`—never locking a `Mutex` or allocating in the
+  child handler. An `AtomicBool`, set after the registration, records that it is done.
+  A `std::sync::Once` would not do, because a child that is forked while another thread
+  runs it would wait for it forever; `rust/clippy.toml` disallows `Once` and `OnceLock`.
+  Process-local caches and release-lock tables live
   inside `ForkSafe<T>`, an `AtomicPtr<ForkSlot<T>>` container keyed by
   `(fork_gen, std::process::id())` that lazily allocates a fresh unlocked `T::default()`
   whenever either changes, preventing forked children (including native C `fork()`
   calls) from deadlocking on mutexes held by parent threads. Same-thread reentrant
   release locking uses `ReentrantLock`.
-- **Drop and unwinding safety:** `XfLock` exposes consuming
-  `release(self) -> Result<bool, LockError>`, non-consuming `try_release(&self)`,
-  `with_xflock(path, &opts, |lock| ...)` (returning `Result<T, WithLockError<E>>` to
-  preserve body errors and surface normal-exit `LockLostError`), and a panic-safe
-  best-effort `Drop`.
+- **Release, `with_xflock`, and `Drop`:** `XfLock::release(&self) -> Result<bool,
+  LockError>` borrows the handle, so a failed release can be tried again.
+  `with_xflock(path, &opts, |lock| ...)` returns `Result<T, WithLockError<E>>`:
+  - `Acquire(LockError)`: the lock was not acquired and the closure did not run.
+  - `Body { error, release }`: the closure returned an error.
+    `release` tells why the release after it failed, if it did.
+  - `Release(LockError)`: the closure returned `Ok` and the release failed, with
+    `LockError::Lost` if this acquisition no longer held the lock.
+
+  `Drop` releases on a best-effort basis and never panics.
+- **`lock_name` with an unpaired surrogate:** JSON can escape one (`"\ud800"`), but a Rust
+  `String` cannot hold it, so the Rust parser reads such a `lock_name` as missing.
+  The field is informational: all three implementations judge the record valid.
 - **Async runtimes:** When integrating with `tokio` or another async runtime, do not
   sleep inside `spawn_blocking` across the retry loop (which risks blocking-pool
   starvation under contention); run short single-attempt steps and sleep on the async
@@ -424,14 +435,17 @@ See [`rust/README.md`](../rust/README.md) for the Rust public API and usage exam
 ## Implementing `xflock/v1.0` in TypeScript
 
 The TypeScript package ([`typescript/`](../typescript/), ESM with `.d.mts`
-declarations, `engines.node >= 20`, zero runtime dependencies under tentative decision
-`xf-zdkt`) implements [`xflock-spec.md`](xflock-spec.md) using Node.js built-ins only.
+declarations, `engines.node >= 20`, zero runtime dependencies) implements
+[`xflock-spec.md`](xflock-spec.md) using Node.js built-ins only.
 
 ### Four-Layer Architecture and Strict `bigint` JSON Parser
 
 `typescript/src/` mirrors the same four-layer acyclic layout (`protocol.ts` → `fs.ts` →
 `liveness.ts` → `locking.ts`, re-exported from `index.ts`) over an internal
-`RuntimeOps` (`FsOps` and `ClockOps`) injection seam:
+`RuntimeOps` (`FsOps` and `ClockOps`) injection seam.
+The seam supplies raw facts: system calls, the output of a system utility, and clocks.
+Everything that decides, such as the parsers and the liveness rules, is above it and runs
+in the tests as it runs in production.
 
 - **Strict RFC 8259 `bigint` JSON parser (`protocol.ts`):** Because JavaScript’s
   `JSON.parse()` decodes every number as IEEE-754 float64—corrupting 64-bit
@@ -442,25 +456,28 @@ declarations, `engines.node >= 20`, zero runtime dependencies under tentative de
   literals (`1.0`, `1e2`), and `NaN`/`Infinity` anywhere (including unknown `v1.x`
   keys), and enforces the 64 KiB byte cap and 128-level nesting cap.
 
-### Shared Generator Step Machine, `GeneratorAbort`, and Non-Blocking Timers
+### Shared Generator Step Machine, Aborts, and What Blocks the Thread
 
 - **Single step machine for sync and async APIs (`locking.ts`):** Both synchronous
   (`withXflockSync`, `acquireXflockSync`, `releaseXflockSync`) and asynchronous
   (`withXflock`, `acquireXflock`, `releaseXflock`) entry points execute one shared
   generator (`StepGen<T>`) yielding `{ sleepMs }` effects, eliminating drift between
   sync and async protocol state machines.
-- **`GeneratorAbort` sentinel for `AbortSignal`:** When an `AbortSignal` fires during an
-  async wait or retry, `abortGenAsync` throws a private `GeneratorAbort` sentinel into
-  the generator (`gen.throw(new GeneratorAbort(err))`) rather than a raw abort error.
-  Protocol `catch`/`finally` paths check `err instanceof GeneratorAbort` so cancellation
-  is never misclassified as a filesystem `ErrnoException` and bounded rollback cleanup
-  finishes (without passing the aborted signal) before rethrowing the abort reason—never
-  stranding staged files or releasing another holder’s lock.
-- **Non-blocking timer loop (`UV_THREADPOOL_SIZE=4` safe):** Async waits run short
-  synchronous filesystem steps separated by non-blocking `setTimeout` sleeps wired to
-  `AbortSignal` (`sleepAsync`, chunked to the 32-bit `setTimeout` limit), avoiding
-  libuv thread-pool starvation under high contention. Synchronous waits use
-  `Atomics.wait` on a private 4-byte `SharedArrayBuffer`.
+- **Aborts:** When an `AbortSignal` fires, `runSync` or `runAsync` throws a private
+  `GeneratorAbort` into the steps, at most once and only at a sleep that may be
+  interrupted.
+  It is not an `Error`, so no step takes it for a file-system error.
+  The sleeps of a rollback or cleanup are not interruptible, so an abort never strands
+  staged files or a published owner record.
+  An abort that loses the race against a successful acquire returns the lock, and the
+  caller then releases it as usual.
+- **What blocks the thread:** The synchronous API blocks the thread until it returns, and
+  waits with `Atomics.wait` on a private 4-byte `SharedArrayBuffer`. The asynchronous API
+  yields to the event loop between polls, in `setTimeout` sleeps (`sleepAsync`, chunked to
+  the 32-bit `setTimeout` limit). Each file-system call runs synchronously there too, and
+  so does each system utility that reads an identity on macOS and Windows, which takes up
+  to 5 s if the utility stalls.
+  No call uses the libuv thread pool, so many waiters cannot starve it.
 - **In-process release serialization and disposal:** Concurrent async releases on the
   same canonical lock path serialize through a per-path `Promise` queue
   (`releaseQueues`). `XfLock` implements `Symbol.dispose` and `Symbol.asyncDispose` for
@@ -476,6 +493,8 @@ Full per-operation parity and boundaries are tracked in
   `code: "Unknown system error -<N>"`. `getErrnoCode()` looks the number up in
   `os.constants.errno`, so NFS `ESTALE` recovery, the `EDQUOT` fallback of Rule 4, and
   `fsync` classification work under Node.js.
+- **All systems:** Node.js replaces bytes that are not UTF-8 in `process.cwd()`, so a
+  relative lock path is refused if the working directory cannot be named as text.
 - **Linux:** Uses pure `node:fs` (`statfsSync`, `/proc/self/fdinfo`,
   `/proc/self/mountinfo`, `/proc/<pid>/stat`, `O_NOFOLLOW | O_NONBLOCK`, `O_DIRECTORY`,
   `/etc/machine-id`) and cached `getconf CLK_TCK` when `needCreateTime` is required.
@@ -484,18 +503,33 @@ Full per-operation parity and boundaries are tracked in
 - **macOS:** Uses live `/usr/sbin/ioreg` (`IOPlatformUUID`), `/usr/sbin/sysctl`
   (`kern.bootsessionuuid`, `kern.boottime`), `/bin/df -P -l --` cross-checked with
   `/sbin/mount` for verified local-FS checks, and `/bin/ps` for zombie detection and
-  process start time. libuv routes `fs.fsyncSync` through `fcntl(F_FULLFSYNC)`
+  process start time. Each utility starts a process, so a waiting acquire probes the same
+  holder at most once per second. libuv routes `fs.fsyncSync` through `fcntl(F_FULLFSYNC)`
   (~10–40 ms per call) and `fs.lutimesSync` passes explicit client timestamps rather
   than `UTIME_NOW`.
-- **Windows (limited, non-full-v1):** Reads cached `MachineGuid` via
-  `%SystemRoot%\System32\reg.exe` (`/reg:64`), `os.hostname()`, and
-  `Date.now()/1000 - os.uptime()` boot time, with explicit fail-closed boundaries where
-  pure Node cannot call Win32 handle APIs: liveness probes return `"unknown"` (never
-  calling `process.kill(pid, 0)` per `XF-LIV-06`), `isVerifiedLocalFilesystem` returns
-  `false`, `fs.Stats` omits non-symlink reparse tags, and `fs.renameSync` delegates to
-  libuv `MoveFileExW`. Full Windows `xflock/v1.0` conformance is explicitly gated on a
-  native Win32 Layer 1 adapter (`xf-zdkt`) plus synchronized NTFS evidence; Windows CI
-  runs 2-way Python+Rust parity/interop and TypeScript packaging smoke tests.
+- **Windows (limited, non-full-v1):** Each acquire reads `MachineGuid` once with
+  `%SystemRoot%\System32\reg.exe` (`/reg:64`), and takes the boot time from
+  `Date.now()/1000 - os.uptime()`. Pure Node cannot call the Win32 handle APIs, so:
+  - Every holder is `"unknown"`, and a dead one is never reclaimed.
+    Probes return at once, without a subprocess and without `process.kill(pid, 0)`
+    (`XF-LIV-06`).
+  - Owner records have no `create_time`. Python and Rust reclaim the lock of a dead
+    TypeScript holder by its PID.
+  - `isVerifiedLocalFilesystem` returns `false`, and `fs.Stats` does not show reparse
+    points that Node.js does not report as symbolic links.
+  - `fs.renameSync` calls `MoveFileExW`, so two concurrent releases of one token can both
+    return `true`.
+
+  These are limits of this pure-Node package.
+  If Windows users come to need reclaim or single-winner release, that will be a separate
+  native package.
+  The Tier 2 run on Windows includes TypeScript.
+  `DECLINED_SCENARIOS` in
+  [`conformance/parity_classes.py`](../conformance/parity_classes.py) lists the scenarios
+  that need what is missing, with reasons, and the run fails if one of them passes.
+- **Lock paths on Windows:** See
+  [`fs-policy-matrix.md`](../conformance/fs-policy-matrix.md#lock-paths-on-windows) for
+  two paths that not all implementations accept.
 
 See [`typescript/README.md`](../typescript/README.md) for the TypeScript public API and
 usage examples.
