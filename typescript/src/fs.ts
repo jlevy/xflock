@@ -329,6 +329,11 @@ function statsToStatInfo(st: fs.Stats): StatInfo {
   };
 }
 
+/** On 32-bit Linux the type is a signed number, and libuv extends it to 64 bits with its sign. */
+export function statfsTypeToMagic(type: bigint): number {
+  return Number(BigInt.asUintN(32, type));
+}
+
 export function createDefaultFsOps(): FsOps {
   const platform = detectPlatformOs();
 
@@ -439,8 +444,7 @@ export function createDefaultFsOps(): FsOps {
         return null;
       }
       try {
-        const sf = fs.statfsSync(targetPath);
-        return sf.type >>> 0;
+        return statfsTypeToMagic(fs.statfsSync(targetPath, { bigint: true }).type);
       } catch {
         return null;
       }
