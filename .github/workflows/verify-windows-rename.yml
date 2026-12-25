@@ -1,0 +1,55 @@
+# Optional check of what a rename does on Windows while a second handle is open.
+#
+# All logic lives in devtools/netfs/win_rename_by_handle.py, which can be run by hand on any
+# Windows machine. It shows that a rename acts on the directory that was opened, so that a
+# pruner can move a published lock away, and that an open without FILE_SHARE_DELETE prevents
+# this. Runs when the script or this file changes, and on demand.
+#
+# The script needs only the standard library, so the job uses the Python of the runner image
+# and installs nothing.
+
+name: Verify Windows rename by handle
+
+on:
+  pull_request:
+    paths:
+      - "devtools/netfs/win_rename_by_handle.py"
+      - ".github/workflows/verify-windows-rename.yml"
+  workflow_dispatch:
+
+# Deny all default permissions; the job declares only `contents: read`.
+permissions: {}
+
+concurrency:
+  group: verify-windows-rename-yml-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rename-by-handle:
+    name: Rename by handle on a local disk and on a share to localhost
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    # The script takes about a minute for each directory.
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show the hole and the fix
+        shell: pwsh
+        run: |
+          $local = Join-Path $env:RUNNER_TEMP "xf-rename-local"
+          $shared = Join-Path $env:RUNNER_TEMP "xf-rename-shared"
+          New-Item -ItemType Directory -Force $local, $shared | Out-Null
+          $dirs = @($local)
+          # The share is optional: without it the run still covers the local disk.
+          try {
+              New-SmbShare -Name xfrename -Path $shared -FullAccess "$env:USERDOMAIN\$env:USERNAME" -ErrorAction Stop | Out-Null
+              $dirs += "\\localhost\xfrename"
+          } catch {
+              Write-Output "::warning::no share to localhost, local disk only: $_"
+          }
+          python devtools/netfs/win_rename_by_handle.py @dirs
