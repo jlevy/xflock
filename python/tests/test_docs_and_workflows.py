@@ -53,6 +53,15 @@ _PACKAGE_AND_COMPARE = """
           sha256sum "rust/target/package/$crate"
           cmp "rust/target/package/$crate" "$RELEASE_DIST/rust/$crate"
 """
+_RUN_ALL_TEST_SUITES = """
+          XFLOCK_REQUIRE_NAMESPACE_TESTS: "1"
+          XFLOCK_CONFORMANCE_DIR: ${{ github.workspace }}/conformance
+        run: |
+          set -euo pipefail
+          uv run --project python --locked pytest python/tests
+          cargo test --manifest-path rust/Cargo.toml --locked
+          pnpm --dir typescript run test:coverage
+"""
 _PUBLISH_COMMANDS = [
     "run: uv publish --trusted-publishing always release-dist/python/*",
     'npm publish --provenance --access public "${extra_args[@]}" release-dist/typescript/*.tgz',
@@ -344,6 +353,8 @@ def _check_release_workflow(workflow_text: str) -> None:
     assert "devtools/generate_vectors.py --check" in build_job
     assert "devtools/check_spec_coverage.py" in build_job
     assert "devtools/check_test_mapping.py\n" in build_job
+    assert _RUN_ALL_TEST_SUITES in build_job
+    assert "          uv run --project python --locked pytest conformance/tests\n" in build_job
     assert "conformance/diff_fuzz.py" in build_job
     assert "devtools/verify_package.py --dist-dir release-dist/python" in build_job
     assert "devtools/verify_rust_package.py --out-dir release-dist/rust" in build_job
@@ -504,6 +515,14 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
             "- name: Run unit and integration test suites across all 3 languages\n"
             "        continue-on-error: true\n",
         ),
+        (
+            "      - name: Run unit and integration test suites across all 3 languages\n"
+            f"        env:{_RUN_ALL_TEST_SUITES}",
+            "",
+        ),
+        ("          cargo test --manifest-path", "          echo cargo test --manifest-path"),
+        ('          XFLOCK_REQUIRE_NAMESPACE_TESTS: "1"\n', ""),
+        ("          uv run --project python --locked pytest conformance/tests\n", ""),
     ],
 )
 def test_release_workflow_check_detects_a_disabled_protection(old: str, new: str):
