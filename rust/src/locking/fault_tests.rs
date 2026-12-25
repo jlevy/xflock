@@ -748,6 +748,37 @@ fn fail_calls(
     calls
 }
 
+/// `before` runs ahead of each call and gets its name and its path, or what a rename moves. The call
+/// fails if `before` returns an error. A hook for `mkdir` that is there already stays.
+fn before_each_call(
+    fs: &FaultFs,
+    before: impl Fn(&'static str, &Path) -> Option<io::Error> + Send + Sync + 'static,
+) {
+    let before = Arc::new(before);
+    let mut hooks = fs.hooks.lock().unwrap();
+    let fails = Arc::clone(&before);
+    hooks.lstat = Some(Box::new(move |at, _| fails("lstat", at).map(Err)));
+    let fails = Arc::clone(&before);
+    hooks.listdir = Some(Box::new(move |at, _| fails("listdir", at).map(Err)));
+    let fails = Arc::clone(&before);
+    hooks.read_regular = Some(Box::new(move |at, _, _| fails("read_regular", at).map(Err)));
+    let fails = Arc::clone(&before);
+    hooks.rename = Some(Box::new(move |at, _, _| fails("rename", at).map(Err)));
+    let fails = Arc::clone(&before);
+    hooks.unlink = Some(Box::new(move |at, _| fails("unlink", at).map(Err)));
+    let fails = Arc::clone(&before);
+    hooks.rmdir = Some(Box::new(move |at, _| fails("rmdir", at).map(Err)));
+    let fails = Arc::clone(&before);
+    hooks.write_exclusive = Some(Box::new(move |at, _, _, _, _| {
+        fails("write_exclusive", at).map(Err)
+    }));
+    let fails = Arc::clone(&before);
+    hooks.fsync_dir = Some(Box::new(move |at, _| fails("fsync_dir", at).map(Err)));
+    if hooks.mkdir.is_none() {
+        hooks.mkdir = Some(Box::new(move |at, _, _| before("mkdir", at).map(Err)));
+    }
+}
+
 /// The first rename onto `lock` runs and then reports `err`. After it, `failures` listings of
 /// `lock` fail. Returns how many of them are left.
 fn publish_applies_then_reports(
@@ -1034,48 +1065,21 @@ fn release_leaves_what_replaces_its_lock(
     let fs = FaultFs::new(PlatformOs::Linux);
     route(&fs, lock);
     let calls = Arc::new(AtomicUsize::new(0));
+    let replaced_before = Arc::new(Mutex::new(""));
     let replace = {
         let (calls, lock) = (Arc::clone(&calls), lock.to_path_buf());
         let (theirs, moved) = (theirs.clone(), moved.clone());
-        Arc::new(move || {
+        let replaced_before = Arc::clone(&replaced_before);
+        move |call, _: &Path| {
             if calls.fetch_add(1, Ordering::AcqRel) == nth {
                 let _ = std::fs::rename(&lock, &moved);
                 std::fs::rename(&theirs, &lock).unwrap();
+                *replaced_before.lock().unwrap() = call;
             }
-        })
+            None
+        }
     };
-    let mut hooks = fs.hooks.lock().unwrap();
-    let replace_first = Arc::clone(&replace);
-    hooks.lstat = Some(Box::new(move |_, _| {
-        replace_first();
-        None
-    }));
-    let replace_first = Arc::clone(&replace);
-    hooks.listdir = Some(Box::new(move |_, _| {
-        replace_first();
-        None
-    }));
-    let replace_first = Arc::clone(&replace);
-    hooks.read_regular = Some(Box::new(move |_, _, _| {
-        replace_first();
-        None
-    }));
-    let replace_first = Arc::clone(&replace);
-    hooks.rename = Some(Box::new(move |_, _, _| {
-        replace_first();
-        None
-    }));
-    let replace_first = Arc::clone(&replace);
-    hooks.unlink = Some(Box::new(move |_, _| {
-        replace_first();
-        None
-    }));
-    let replace_first = Arc::clone(&replace);
-    hooks.rmdir = Some(Box::new(move |_, _| {
-        replace_first();
-        None
-    }));
-    drop(hooks);
+    before_each_call(&fs, replace);
 
     let result = retire_lock(lock, &token, None, &fs, &clock);
     let replaced = calls.load(Ordering::Acquire) > nth;
@@ -1086,25 +1090,11 @@ fn release_leaves_what_replaces_its_lock(
             Ok(released) => assert_eq!(released, !still_there, "call {nth}"),
             Err(error) => {
                 assert!(by_file && still_there, "call {nth}: {error}");
-                let events = fs.events();
-                let mut calls = events.iter().filter(|event| {
-                    [
-                        "lstat:",
-                        "listdir:",
-                        "read_regular:",
-                        "rename:",
-                        "unlink:",
-                        "rmdir:",
-                    ]
-                    .iter()
-                    .any(|call| event.starts_with(call))
-                });
-                // Only the call that would move or remove the record can fail by itself.
-                let call = calls.nth(nth).unwrap();
+                // After the last look at the lock, moving or removing the record fails by itself.
+                let call = *replaced_before.lock().unwrap();
                 assert!(
                     matches!(error, LockError::NotADirectory { .. })
-                        || call.starts_with("rename:")
-                        || call.starts_with("unlink:"),
+                        || ["mkdir", "rename", "unlink"].contains(&call),
                     "{call}: {error:?}"
                 );
             }
@@ -1454,6 +1444,37 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 acquire_xflock_with_ops(&lock, &opts_fast(200), &fs, &live, &clock).unwrap();
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
+
+            // The same for a release, and it waits a moment for a file that the server still has.
+            for (gone_after, removals) in [(3, 4), (usize::MAX, 6)] {
+                let fs = FaultFs::linux_smb();
+                let token = plant_lock(&lock, &live.build_owner_identity());
+                let silly = lock.join(".__smb0001");
+                std::fs::write(&silly, b"ephemeral").unwrap();
+                let locktmp = protocol::locktmp_dir(&lock);
+                fail_calls(&fs, Call::Rename, &locktmp, |nth| nth == 0, err_enotdir);
+                let (seen, path) = (Arc::new(AtomicUsize::new(0)), lock.clone());
+                let tried = Arc::clone(&seen);
+                fs.hooks.lock().unwrap().rmdir = Some(Box::new(move |at, _| {
+                    if at == path && seen.fetch_add(1, Ordering::AcqRel) == gone_after {
+                        std::fs::remove_file(&silly).unwrap();
+                    }
+                    None
+                }));
+                assert!(retire_lock(&lock, &token, None, &fs, &clock).unwrap());
+                assert_eq!(tried.load(Ordering::Acquire), removals);
+                assert!(!lock.join(protocol::owner_filename(&token)).exists());
+                assert_eq!(lock.exists(), gone_after == usize::MAX);
+                let _ = std::fs::remove_dir_all(&lock);
+                assert_dir_empty(lock.parent().unwrap());
+            }
+
+            // No time is left to wait.
+            let token = plant_lock(&lock, &live.build_owner_identity());
+            std::fs::write(lock.join(".__smb0001"), b"ephemeral").unwrap();
+            let (fs, clock) = (FaultFs::linux_smb(), FakeClock::new());
+            assert!(retire_lock(&lock, &token, Some(clock.monotonic_s()), &fs, &clock).unwrap());
+            assert!(clock.sleeps().is_empty(), "{:?}", clock.sleeps());
         }),
         ("smb-transient-non-dir-lstat-rechecked", |lock| {
             let fs = FaultFs::linux_smb();
@@ -5313,7 +5334,8 @@ fn foreign_entries_leftover_marks_handle_released() {
     let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &RealLiveness, &clock).unwrap();
     let owner_file = lock.join(protocol::owner_filename(held.token()));
     let record = std::fs::read(&owner_file).unwrap();
-    for name in ["b", "a"] {
+    let foreign = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
+    for name in foreign.iter().rev() {
         std::fs::write(lock.join(name), b"").unwrap();
     }
     let err = held
@@ -5326,7 +5348,8 @@ fn foreign_entries_leftover_marks_handle_released() {
         panic!("{err:?}");
     };
     assert_eq!(*lock_path, lock);
-    assert_eq!(*entries, ["a", "b"]);
+    assert_eq!(*entries, foreign);
+    assert!(err.to_string().ends_with(r#""i", "j" (+2 more)"#), "{err}");
     assert!(held.is_released());
     assert!(!held.release_with_ops(&fs, &RealLiveness, &clock).unwrap());
     // Put the record back: a release by `Drop` would retire it again.
