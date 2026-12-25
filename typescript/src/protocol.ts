@@ -734,6 +734,10 @@ class StrictRfc8259Parser {
         throw new JsonParseError(`expected string key at position ${this.pos}`);
       }
       const key = this.parseString();
+      // Resolving a repeated name by position would let two readers see different values.
+      if (entries.has(key)) {
+        throw new JsonParseError("duplicate JSON member name");
+      }
       this.skipWs();
       if (this.pos >= this.src.length || this.src.charCodeAt(this.pos) !== 0x3a) {
         throw new JsonParseError(`expected ':' at position ${this.pos}`);
