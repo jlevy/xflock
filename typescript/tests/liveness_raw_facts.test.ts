@@ -107,7 +107,9 @@ describe("parsers of command output", () => {
       `+-o Root  <class IORegistryEntry, id 0x100000100, retain 11>\n` +
       `  +-o J314sAP  <class IOPlatformExpertDevice, id 0x10000020f, registered, matched>\n` +
       `      {\n        "IOPlatformUUID" = "${uuid}"\n      }\n`;
-    expect(parseMacosPlatformUuid(out("0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"))).toBe(TEST_MAC_UUID);
+    expect(parseMacosPlatformUuid(out("0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"))).toEqual(
+      Buffer.from(TEST_MAC_UUID, "ascii"),
+    );
     expect(parseMacosPlatformUuid(out("00000000-0000-0000-0000-000000000000"))).toBeNull();
     expect(parseMacosPlatformUuid(out("0A1B2C3D"))).toBeNull();
     expect(parseMacosPlatformUuid("+-o Root\n")).toBeNull();

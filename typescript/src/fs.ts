@@ -15,10 +15,11 @@ import os from "node:os";
 import {
   LINUX_LOCAL_FS_MAGICS,
   LINUX_SMB_FS_MAGICS,
-  MACOS_LOCAL_FS_TYPES,
+  MACOS_MNT_LOCAL,
   MAX_OWNER_BYTES,
   type PlatformOs,
   isLinuxLocalFs,
+  isMacosLocalFs,
   joinChildPath,
   parentDirPath,
   parseLinuxFdinfoMntId,
@@ -720,7 +721,7 @@ export function macosMountIsLocal(mountOut: string, device: string, mountPoint: 
       continue;
     }
     const flags = (m[4] ?? "").split(",").map((flag) => flag.trim().toLowerCase());
-    return flags.includes("local") && MACOS_LOCAL_FS_TYPES.has(m[3]!.trim().toLowerCase());
+    return isMacosLocalFs(flags.includes("local") ? MACOS_MNT_LOCAL : 0, Buffer.from(m[3]!.trim()));
   }
   return false;
 }

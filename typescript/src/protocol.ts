@@ -108,7 +108,7 @@ export const LINUX_SMB_FS_MAGICS: ReadonlySet<number> = new Set([
 ]);
 
 export const MACOS_MNT_LOCAL = 0x0000_1000;
-export const MACOS_LOCAL_FS_TYPES: ReadonlySet<string> = new Set([
+const MACOS_LOCAL_FS_TYPES: ReadonlySet<string> = new Set([
   "apfs",
   "hfs",
   "ufs",
@@ -1464,6 +1464,10 @@ export function isMacosLocalFs(fFlags: number, rawFstype: Uint8Array): boolean {
   return MACOS_LOCAL_FS_TYPES.has(fstype);
 }
 
+/**
+ * The rule for Windows, for the shared vectors only. Pure Node cannot ask for the drive type, so
+ * `isVerifiedLocalFilesystem` is always `false` there.
+ */
 export function isWindowsLocalFs(driveRoot: string | null, driveType: number | null): boolean {
   return driveRoot !== null && driveType === WIN_DRIVE_FIXED;
 }

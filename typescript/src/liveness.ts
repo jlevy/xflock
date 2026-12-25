@@ -31,6 +31,7 @@ import {
   evaluateEarlierBoot,
   evaluateLivenessScope,
   evaluatePidProbe,
+  formatMacosMachineId,
   hashMachineId,
   isExactBootIdForOs,
   isTextField,
@@ -133,13 +134,11 @@ export function localHost(ops: RuntimeOps): string {
   return host.includes("\ufffd") ? "" : host;
 }
 
-/** Return `IOPlatformUUID` from the output of `ioreg`. */
-export function parseMacosPlatformUuid(ioregOut: string): string | null {
-  const uuid = MACOS_IOPLATFORM_UUID_RE.exec(ioregOut)?.[1]?.trim().toUpperCase();
-  return uuid !== undefined &&
-    EXACT_BOOT_ID_RE.test(uuid) &&
-    uuid !== "00000000-0000-0000-0000-000000000000"
-    ? uuid
+/** Return the platform ID that `IOPlatformUUID` gives, from the output of `ioreg`. */
+export function parseMacosPlatformUuid(ioregOut: string): Uint8Array | null {
+  const uuid = MACOS_IOPLATFORM_UUID_RE.exec(ioregOut)?.[1];
+  return uuid !== undefined && EXACT_BOOT_ID_RE.test(uuid)
+    ? formatMacosMachineId(Buffer.from(uuid.replaceAll("-", ""), "hex"))
     : null;
 }
 
@@ -170,8 +169,7 @@ function platformMachineId(ops: RuntimeOps): Uint8Array | null {
       "-k",
       "IOPlatformUUID",
     ]);
-    const uuid = out !== null ? parseMacosPlatformUuid(out) : null;
-    return uuid !== null ? Buffer.from(uuid, "ascii") : null;
+    return out !== null ? parseMacosPlatformUuid(out) : null;
   }
   if (ops.fs.platform === "win32") {
     const rawSysRoot = process.env.SystemRoot;
