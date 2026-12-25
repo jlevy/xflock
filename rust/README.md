@@ -98,8 +98,8 @@ Use `release()` or `with_xflock` when the result matters.
 - **FUSE mounts are not supported in `v0.1`:** That includes `gcsfuse`, `s3fs`, `sshfs`,
   `virtiofs` host-folder shares (Docker Desktop, OrbStack, Podman Desktop, Lima, Colima,
   QEMU), and rootless container `fuse-overlayfs`. On Linux, acquire refuses any
-  `FUSE_SUPER_MAGIC` (`0x65735546`) mount with `LockError::Io` (`ErrorKind::Unsupported`,
-  `ENOTSUP`); macOS FUSE mounts remain unsupported without automatic runtime refusal.
+  `FUSE_SUPER_MAGIC` (`0x65735546`) mount with `LockError::Io` (`ErrorKind::Unsupported`);
+  macOS FUSE mounts remain unsupported without automatic runtime refusal.
   Local block-device disks inside a VM or container are supported; `virtiofs` validation
   is planned after `v0.1`.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name

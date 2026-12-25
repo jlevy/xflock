@@ -38,9 +38,9 @@ language-neutral `xflock v1` wire specification, see
 
 | Language | Directory | Status | LOC | Runtime Dependencies |
 | --- | --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock v1`) | ~4.2k (~14.1k tests) | 0 (stdlib only) |
-| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock v1`) | ~7.2k (~8.9k tests) | OS bindings only (`libc`, `windows-sys`) |
-| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock v1` on Linux and macOS; limited on Windows) | ~5.1k (~12.8k tests) | 0 (Node.js built-ins only) |
+| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock v1`) | ~4.3k (~14.2k tests) | 0 (stdlib only) |
+| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock v1`) | ~7.2k (~9.0k tests) | OS bindings only (`libc`, `windows-sys`) |
+| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock v1` on Linux and macOS; limited on Windows) | ~5.2k (~12.9k tests) | 0 (Node.js built-ins only) |
 | Conformance Suite | [conformance/](conformance/) | Active (Tiers 1–3) | ~4.8k harness (~2.4k tests, ~10.5k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification

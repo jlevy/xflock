@@ -225,7 +225,7 @@ and record every user-facing scope cut or spec tightening as a decision for owne
 sign-off rather than dropping it silently; under `decisions: tentative`, implementation
 may proceed provisionally while sign-off is pending.
 After v0.1.0, refusing an input, option, or mode that a release accepted is a breaking
-SemVer change: it requires an explicit owner decision and a major version bump.
+SemVer change: it requires an explicit owner decision and a breaking version bump.
 
 **Support only common and reliable file systems:** xflock supports a file system only if
 both are true: many people really use it for shared work, and it is reliable under heavy
@@ -252,11 +252,19 @@ Slow test runs confirm such a model. They do not replace it.
 An older `v(n)` peer does not have to understand what a newer `v(n+1)` peer writes: it
 treats a `v(n+1)` record as an unreadable, unsupported lock (`holder_state="invalid"`, with
 no `holder_token`) and reports that it needs an upgrade.
-On multi-host deployments sharing locks (NFS and SMB), older `v(n)` peers cannot inspect
-or auto-reclaim a crashed `v(n+1)` holder (and cannot acquire the lock until the `v(n+1)`
-lock is released or removed), so they time out instead.
-Because of that, bumping the record version on a shared mount requires a **two-phase
-rolling upgrade**:
+Live mutual exclusion still holds while a `v(n+1)` holder releases normally, but mixed
+versions degrade crash handling and diagnosis:
+
+- **Same-host mixed versions** (local disks, NFS, or non-Linux SMB): a `v(n)` peer cannot
+  inspect or auto-reclaim a crashed same-host `v(n+1)` holder.
+- **Multi-host NFS and non-Linux SMB** (where cross-host auto-reclaim is already disabled
+  by `XF-LIV-01`, and Linux SMB skips inspection altogether under `XF-INS-05`): on timeout
+  against a held or crashed `v(n+1)` lock, a `v(n)` peer cannot inspect the owner record
+  and fails with `holder_state="invalid"` and no `holder_token` instead of naming the
+  holder for operator recovery.
+
+Because of that, bumping the record version across shared hosts or processes requires a
+**two-phase rolling upgrade**:
 
 1. **Phase 1 (deploy readers):** Deploy the new release across all hosts on the share
    while keeping writers emitting `v(n)`, so every host can read `v(n+1)` before any host

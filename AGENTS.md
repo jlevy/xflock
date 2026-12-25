@@ -91,7 +91,7 @@ Until v0.1.0 is released, fix the specification and refuse the unneeded input, o
 mode, recording any user-facing scope cut or spec tightening as a decision for owner
 sign-off rather than dropping it silently. After v0.1.0, refusing an input, option, or
 mode that a release accepted is a breaking SemVer change requiring an explicit owner
-decision and a major version bump.
+decision and a breaking version bump.
 Support only file systems that are commonly used and reliable under heavy concurrent use;
 say explicitly that all others are not supported.
 When a failure is not obvious, read the source code of what failed first (server, kernel,

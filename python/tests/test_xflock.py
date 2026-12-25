@@ -3311,7 +3311,6 @@ def test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition(tmp_path: Pa
     assert not dot_lock.exists()
     assert dot_sidecar.is_dir() and list(dot_sidecar.iterdir()) == []
     assert _entries(tmp_path) == []
-    assert _entries(tmp_path) == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission semantics")
