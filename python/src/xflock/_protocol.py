@@ -24,7 +24,6 @@ from typing import Any, Literal, cast
 __all__ = (
     "DEFAULT_LOCK_POLL_INTERVAL_S",
     "DEFAULT_LOCK_TIMEOUT_S",
-    "LOCK_FORMAT_VERSION",
     "LOCK_OWNER_FILE_PREFIX",
     "LockHolderState",
     "LockLostError",
@@ -98,9 +97,6 @@ DEFAULT_LOCK_POLL_INTERVAL_S: float = 0.05
 
 LOCK_OWNER_FILE_PREFIX: str = "owner-"
 """Filename prefix of the token-named owner record `<lock>/owner-<token>.json`."""
-
-LOCK_FORMAT_VERSION: str = "xflock/v1.0"
-"""Self-identifying wire format version for `owner-<token>.json` records (Spec v1.0)."""
 
 _SIDECAR_RETENTION_S = 300.0
 """Minimum seconds to retain abandoned sidecars inside `.<name>.locktmp/` before pruning."""
@@ -324,7 +320,7 @@ def _parse_token_timestamp_utc(token: str) -> float | None:
 
 
 #
-# ---- Strict Record Validation (`xflock/v1.x`) ----
+# ---- Record Validation ----
 
 
 def _is_valid_token(raw: object) -> bool:

@@ -27,9 +27,9 @@ use crate::fs::{
 };
 use crate::liveness::{ForkSafe, LivenessOps, RealLiveness, ReentrantLock, ReentrantLockGuard};
 use crate::protocol::{
-    self, CROSS_USER_HINT, InspectionKind, LOCK_FORMAT_VERSION, LockError, LockHolderState,
-    LockInspection, LockOptions, MAX_OWNER_BYTES, OwnerRecord, PidIdentityVerdict, PlatformOs,
-    REFERENCE_URL, SIDECAR_RETENTION_S, UNSUPPORTED_FORMAT_DETAIL, WithLockError,
+    self, CROSS_USER_HINT, InspectionKind, LockError, LockHolderState, LockInspection, LockOptions,
+    MAX_OWNER_BYTES, OwnerRecord, PidIdentityVerdict, PlatformOs, REFERENCE_URL,
+    SIDECAR_RETENTION_S, UNSUPPORTED_FORMAT_DETAIL, WithLockError,
 };
 
 const LOCKTMP_RACE_RETRIES: usize = 64;
@@ -1712,7 +1712,7 @@ fn format_timeout_message(
                 )
             } else {
                 format!(
-                    "this is not a valid {LOCK_FORMAT_VERSION} lock: check that this is the path \
+                    "this is not a valid xflock lock: check that this is the path \
                      you meant to lock, and look at what it contains before you change anything, \
                      because it may be other data or a lock in use \
                      (see Operator Recovery in {REFERENCE_URL})"

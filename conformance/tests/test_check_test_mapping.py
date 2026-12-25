@@ -239,7 +239,7 @@ BAD_REPOS: list[tuple[str, Callable[[Path], None], str]] = [
     ),
     (
         "vector-only-module-alias",
-        _pure("def test_pure(): ml.LOCK_FORMAT_VERSION\n"),
+        _pure("def test_pure(): ml.LOCK_OWNER_FILE_PREFIX\n"),
         "test_pure: the test uses Layer 1 to 3",
     ),
     (

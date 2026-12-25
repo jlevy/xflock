@@ -113,8 +113,7 @@ Top-level `xflock` exports:
   The last one means that the lock is released, but that nobody can acquire it until you
   remove the listed entries, which `xflock` did not create.
 - **Types and constants:** `LockOptions`, `ReleaseOptions`, `LockHolderState`,
-  `DEFAULT_LOCK_TIMEOUT_MS`, `DEFAULT_LOCK_POLL_INTERVAL_MS`, `LOCK_FORMAT_VERSION`,
-  `LOCK_OWNER_FILE_PREFIX`
+  `DEFAULT_LOCK_TIMEOUT_MS`, `DEFAULT_LOCK_POLL_INTERVAL_MS`, `LOCK_OWNER_FILE_PREFIX`
 
 ### Options
 

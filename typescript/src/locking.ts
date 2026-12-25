@@ -50,7 +50,6 @@ import {
   CROSS_USER_HINT,
   DEFAULT_LOCK_POLL_INTERVAL_MS,
   DEFAULT_LOCK_TIMEOUT_MS,
-  LOCK_FORMAT_VERSION,
   type LockHolderState,
   type LockInspection,
   LockLostError,
@@ -1794,7 +1793,7 @@ function formatTimeoutMessage(params: {
         "xflock in this program";
     } else {
       action =
-        `this is not a valid ${LOCK_FORMAT_VERSION} lock: check that this is the path ` +
+        `this is not a valid xflock lock: check that this is the path ` +
         `you meant to lock, and look at what it contains before you change anything, ` +
         `because it may be other data or a lock in use ` +
         `(see Operator Recovery in ${REFERENCE_URL})`;

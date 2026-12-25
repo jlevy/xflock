@@ -13,7 +13,6 @@ import { createHmac, randomBytes } from "node:crypto";
 export const DEFAULT_LOCK_TIMEOUT_MS = 30_000;
 export const DEFAULT_LOCK_POLL_INTERVAL_MS = 50;
 export const LOCK_OWNER_FILE_PREFIX = "owner-";
-export const LOCK_FORMAT_VERSION = "xflock/v1.0";
 export const SIDECAR_RETENTION_S = 300.0;
 export const MAX_OWNER_BYTES = 4096;
 

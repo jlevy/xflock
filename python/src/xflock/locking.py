@@ -77,7 +77,6 @@ import xflock._protocol as _protocol
 from xflock._protocol import (
     DEFAULT_LOCK_POLL_INTERVAL_S,
     DEFAULT_LOCK_TIMEOUT_S,
-    LOCK_FORMAT_VERSION,
     LOCK_OWNER_FILE_PREFIX,
     LockHolderState,
     LockLostError,
@@ -88,7 +87,6 @@ __all__ = (
     "DEFAULT_LOCK_TIMEOUT_S",
     "DEFAULT_LOCK_POLL_INTERVAL_S",
     "LOCK_OWNER_FILE_PREFIX",
-    "LOCK_FORMAT_VERSION",
     "ForeignEntriesLeftoverError",
     "LockHolderState",
     "LockLostError",
@@ -1375,7 +1373,7 @@ def _format_timeout_message(
             )
         else:
             action = (
-                f"this is not a valid {LOCK_FORMAT_VERSION} lock: check that this is the path "
+                f"this is not a valid xflock lock: check that this is the path "
                 f"you meant to lock, and look at what it contains before you change anything, "
                 f"because it may be other data or a lock in use "
                 f"(see Operator Recovery in {_protocol._REFERENCE_URL})"

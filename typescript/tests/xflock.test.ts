@@ -20,7 +20,6 @@ import {
 import {
   DEFAULT_LOCK_POLL_INTERVAL_MS,
   DEFAULT_LOCK_TIMEOUT_MS,
-  LOCK_FORMAT_VERSION,
   LOCK_OWNER_FILE_PREFIX,
   LockLostError,
   LockTimeoutError,
@@ -1158,7 +1157,6 @@ describe("public API ergonomics, disposables, and validation", () => {
   });
 
   it("validates public options, tokens, paths, constants, and zero runtime deps", async () => {
-    expect(LOCK_FORMAT_VERSION).toBe("xflock/v1.0");
     expect(DEFAULT_LOCK_TIMEOUT_MS).toBe(30_000);
     expect(DEFAULT_LOCK_POLL_INTERVAL_MS).toBe(50);
     expect(LOCK_OWNER_FILE_PREFIX).toBe("owner-");

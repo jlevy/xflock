@@ -46,7 +46,6 @@ from xflock._protocol import _LockInspection
 from xflock.locking import (
     DEFAULT_LOCK_POLL_INTERVAL_S,
     DEFAULT_LOCK_TIMEOUT_S,
-    LOCK_FORMAT_VERSION,
     LOCK_OWNER_FILE_PREFIX,
 )
 
@@ -261,7 +260,6 @@ def test_locking_is_zero_dependency_stdlib_only() -> None:
         "DEFAULT_LOCK_TIMEOUT_S",
         "DEFAULT_LOCK_POLL_INTERVAL_S",
         "LOCK_OWNER_FILE_PREFIX",
-        "LOCK_FORMAT_VERSION",
     )
     assert set(ml.__all__) == set(top_level_locking_exports) | set(submodule_constants)
     for name in top_level_locking_exports:
@@ -285,7 +283,6 @@ def test_locking_is_zero_dependency_stdlib_only() -> None:
     assert locking_module is ml
     assert callable(xflock_pkg.xflock)
     assert xflock_pkg.xflock is ml.xflock
-    assert LOCK_FORMAT_VERSION == "xflock/v1.0"
     assert LOCK_OWNER_FILE_PREFIX == "owner-"
     assert LockHolderState is ml.LockHolderState
 
@@ -5673,7 +5670,6 @@ def test_public_function_signatures_and_trimmed_exports() -> None:
         "LOCK_INFO_FILE_NAME",
         "LOCK_INSTANCE_ID_ENV",
         "LOCK_OWNER_FILE_PREFIX",
-        "LOCK_FORMAT_VERSION",
         "DEFAULT_LOCK_TIMEOUT_S",
         "DEFAULT_LOCK_POLL_INTERVAL_S",
     ):
@@ -5681,7 +5677,6 @@ def test_public_function_signatures_and_trimmed_exports() -> None:
     assert not hasattr(ml, "LOCK_INFO_FILE_NAME")
     assert not hasattr(ml, "LOCK_INSTANCE_ID_ENV")
     assert ml.LOCK_OWNER_FILE_PREFIX == "owner-"
-    assert ml.LOCK_FORMAT_VERSION == "xflock/v1.0"
 
 
 #

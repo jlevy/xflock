@@ -265,7 +265,6 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
 
 ```python
 LOCK_OWNER_FILE_PREFIX: str = "owner-"
-LOCK_FORMAT_VERSION: str = "xflock/v1.0"
 DEFAULT_LOCK_TIMEOUT_S: float = 30.0
 DEFAULT_LOCK_POLL_INTERVAL_S: float = 0.05
 ```
