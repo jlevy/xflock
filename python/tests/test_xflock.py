@@ -9119,8 +9119,9 @@ def test_prune_reads_a_bounded_number_of_names(
         assert path == locktmp
         return contextlib.nullcontext(ignored_entries())
 
-    monkeypatch.setattr(os, "scandir", scandir)
-    assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=time.time()) is False
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", scandir)
+        assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=time.time()) is False
     assert names_read == [limit]
 
 
