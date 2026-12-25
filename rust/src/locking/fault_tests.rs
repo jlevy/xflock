@@ -736,6 +736,40 @@ fn publish_applies_then_reports(
     left
 }
 
+/// After an applied publish, the client still shows the stage from its cache. NFS serves it by its
+/// file handle until `.locktmp` changes. SMB serves its attributes, but sends a change by path.
+fn show_stage_from_client_cache(fs: &FaultFs, lock: &Path, smb: bool) {
+    fn is_stage(path: &Path) -> bool {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("stage-"))
+    }
+    let cached = Arc::new(Mutex::new(None));
+    let stage = Arc::clone(&cached);
+    let mut hooks = fs.hooks.lock().unwrap();
+    hooks.lstat = Some(Box::new(move |path, real| {
+        if !is_stage(path) {
+            return None;
+        }
+        let mut stage = stage.lock().unwrap();
+        if let Ok(st) = real.lstat(path) {
+            *stage = Some(st);
+        }
+        stage.map(Ok)
+    }));
+    if smb {
+        return;
+    }
+    let locktmp = protocol::locktmp_dir(lock);
+    hooks.utime = Some(Box::new(move |path, _, _| {
+        let mut stage = cached.lock().unwrap();
+        if path == locktmp {
+            *stage = None;
+        }
+        (is_stage(path) && stage.is_some()).then_some(Ok(()))
+    }));
+}
+
 /// The call ends at its timeout and leaves neither a lock nor a note.
 fn assert_applied_publish_is_rolled_back_at_timeout(
     fs: &FaultFs,
@@ -2303,6 +2337,10 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     let fs = FaultFs::new(platform);
                     assert_applied_publish_is_rolled_back_at_timeout(&fs, &lock, err);
                 }
+            }
+            for (fs, smb) in [(FaultFs::nfs(), false), (FaultFs::linux_smb(), true)] {
+                show_stage_from_client_cache(&fs, &lock, smb);
+                assert_applied_publish_is_rolled_back_at_timeout(&fs, &lock, err_enotempty);
             }
         }),
         ("applied-publish-refused-unreadable-names-token", |lock| {
