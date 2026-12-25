@@ -373,8 +373,10 @@ Evaluate in order:
      `/proc`), and `owner.timens` equals local `timens` (distinguishing absent `ENOENT`
      on kernels `< 5.6`, which matches `null`, from unreadable errors such as `EACCES`,
      which MUST fail closed to `unknown`). On non-Linux, `owner.pidns` MUST be `null`.
-   - On non-Windows, both `boot_id` values are non-null and match (exact kernel UUIDs
-     compared lowercase, or `boot:<seconds>` within `±5` s; on Linux,
+   - On non-Windows, both `boot_id` values are non-null and match (identical strings;
+     exact kernel UUIDs compared lowercase; or two `boot:<seconds>` values within `±5` s,
+     where each `<seconds>` MUST match `0|[1-9][0-9]{0,14}`: ASCII digits only, with no
+     sign, space, underscore, or leading zero; on Linux,
      `/proc/sys/kernel/random/boot_id` MUST be rejected as `null` if its `st_dev`
      differs from `/proc` or it appears as a mount point in `/proc/self/mountinfo`
      [`XF-LIV-03`]).

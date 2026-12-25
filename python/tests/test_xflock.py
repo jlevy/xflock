@@ -4666,6 +4666,17 @@ def test_foreign_procfs_makes_local_liveness_unknown(
     assert _operator_release(lock_path) is True
 
 
+def test_unrepresentable_linux_start_time_is_alive_without_a_start_time() -> None:
+    """A `starttime` too large for a float counts as unparsable instead of raising."""
+
+    def stat_line(starttime: int) -> str:
+        return f"42 (sleep) {' '.join(['S', *['0'] * 18, str(starttime)])}"
+
+    parse = _protocol._parse_linux_proc_stat
+    assert parse(stat_line(500), clk_tck=100, boot_time_s=1000) == (True, 1005.0, 500)
+    assert parse(stat_line(10**400), clk_tck=100, boot_time_s=1000) == (True, None, None)
+
+
 def test_zombie_thread_group_leader_with_live_threads_is_alive() -> None:
     """State `Z` proves death only when `num_threads` (field 20) is at most 1."""
 
@@ -5419,6 +5430,39 @@ def test_this_boot_written_another_way_never_proves_a_live_owner_dead(
         )
         is False
     )
+
+
+def test_boot_seconds_grammar_is_exact_ascii_digits() -> None:
+    """Two `boot:<seconds>` values match within 5 s only if both satisfy the grammar (XF-LIV-01)."""
+    match = _protocol._boot_ids_match
+    max_15 = 999_999_999_999_999
+    for near in ("boot:95", "boot:100", "boot:105"):
+        assert match(near, "boot:100") is True, near
+        assert match("boot:100", near) is True, near
+    assert match(f"boot:{max_15 - 5}", f"boot:{max_15}") is True
+    assert match("boot:0", "boot:5") is True
+    for no_match in (
+        "boot:94",
+        "boot:106",
+        "boot:+100",
+        "boot:-100",
+        "boot: 100",
+        "boot:100 ",
+        "boot:100\n",
+        "boot:1_00",
+        "boot:0100",
+        "boot:\u0661\u0660\u0660",
+        "boot:100.0",
+        "boot:",
+        "100",
+    ):
+        assert match(no_match, "boot:100") is False, repr(no_match)
+        assert match("boot:100", no_match) is False, repr(no_match)
+    # 16 digits exceed the grammar, also for the smallest difference.
+    assert match(f"boot:{max_15 + 1}", f"boot:{max_15}") is False
+    assert match(f"boot:{max_15 + 1}", f"boot:{max_15 + 2}") is False
+    # Identical strings match, whatever they contain.
+    assert match("boot:+100", "boot:+100") is True
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no exact boot id")

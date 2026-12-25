@@ -171,6 +171,8 @@ _CREATE_TIME_TOLERANCE_S = 1.0
 _BOOT_FALLBACK_TOLERANCE_S = 5
 _EARLIER_BOOT_MARGIN_S = 60.0
 _BOOT_PREFIX = "boot:"
+# At most 15 digits, so that every implementation can hold the value exactly in its native number.
+_BOOT_SECONDS_RE = re.compile(r"0|[1-9][0-9]{0,14}")
 # Case-insensitive hyphenated RFC 4122 UUID for exact kernel boot IDs (Linux / macOS).
 _EXACT_BOOT_ID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -688,19 +690,29 @@ def _is_exact_boot_id_for_os(value: str, platform: _PlatformOS) -> bool:
     return False
 
 
+def _boot_fallback_seconds(boot_id: str) -> int | None:
+    """Return `<seconds>` of a grammatical `boot:<seconds>` value, else `None`."""
+    if not boot_id.startswith(_BOOT_PREFIX):
+        return None
+    digits = boot_id[len(_BOOT_PREFIX) :]
+    return int(digits) if _BOOT_SECONDS_RE.fullmatch(digits) else None
+
+
 def _boot_ids_match(recorded: str | None, current: str | None) -> bool:
-    """Compare two boot IDs: case-insensitive exact UUIDs, or `boot:<int>` within ±5s."""
+    """
+    Compare two boot IDs: identical strings, exact UUIDs ignoring case, or two
+    `boot:<seconds>` values within ±5 s.
+    """
     if recorded is None or current is None:
         return False
     if recorded == current:
         return True
     if _EXACT_BOOT_ID_RE.fullmatch(recorded) and _EXACT_BOOT_ID_RE.fullmatch(current):
         return recorded.lower() == current.lower()
-    if recorded.startswith(_BOOT_PREFIX) and current.startswith(_BOOT_PREFIX):
-        with contextlib.suppress(ValueError):
-            delta = abs(int(recorded[len(_BOOT_PREFIX) :]) - int(current[len(_BOOT_PREFIX) :]))
-            return delta <= _BOOT_FALLBACK_TOLERANCE_S
-    return False
+    recorded_s, current_s = _boot_fallback_seconds(recorded), _boot_fallback_seconds(current)
+    if recorded_s is None or current_s is None:
+        return False
+    return abs(recorded_s - current_s) <= _BOOT_FALLBACK_TOLERANCE_S
 
 
 def _nstgid_names_only(status: str, pid: int) -> bool | None:
@@ -741,9 +753,9 @@ def _parse_linux_proc_stat(
             return None
     try:
         ticks = int(fields[19])
-    except ValueError:
+        ct = (boot_time_s + ticks / clk_tck) if (boot_time_s is not None and clk_tck > 0) else None
+    except (ValueError, OverflowError):
         return True, None, None
-    ct = (boot_time_s + ticks / clk_tck) if (boot_time_s is not None and clk_tck > 0) else None
     return True, ct, ticks
 
 
