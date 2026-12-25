@@ -296,7 +296,7 @@ jobs:
             --driver "python=$py_driver" \
             --driver "rust=$rs_driver" \
             --driver "typescript=$ts_driver" \
-            --require-capabilities backslash_in_names,fifo,linux_hidepid_two_uid,non_root,pathconf_name_max,posix_boot_id,posix_mode,symlink,verified_local_fs
+            --require-capabilities backslash_in_names,fifo,linux_hidepid_two_uid,non_root,posix_boot_id,posix_mode,symlink,verified_local_fs
 
       - name: Verify release plan, freeze artifact manifest, and extract release notes
         id: release-plan

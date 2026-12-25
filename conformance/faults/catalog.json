@@ -411,11 +411,11 @@
     {
       "id": "win-path-alias-retirement-excludes-successor",
       "category": "windows_compat",
-      "spec_ids": ["XF-NAM-02", "XF-RET-01"],
-      "syscall_boundary": "validate_lock_path / rename(owner, retire)",
+      "spec_ids": ["XF-RET-01"],
+      "syscall_boundary": "rename(owner, retire)",
       "injected_fault": "Simulated filesystem alias maps path q -> p while retiring old token T against successor S.",
-      "expected_outcome": "Unsafe trailing-dot/space/DOS aliases are rejected upfront; token-named retirement never displaces S.",
-      "python_test": "test_astra_windows_path_aliases_rejected_and_token_retirement_excludes_successor"
+      "expected_outcome": "Token-named retirement never displaces S.",
+      "python_test": "test_astra_token_retirement_through_an_alias_excludes_successor"
     },
     {
       "id": "handoff-flush-dir-open-and-post-commit-interrupt-matrix",

@@ -42,9 +42,9 @@ across Python, Rust, and TypeScript.
 
 ### Known Limits
 
-- **Lock names**: The final component of a lock path cannot contain `:`, `<`, `>`, `"`,
-  `|`, `?`, or `*` on any system, because Windows or an SMB client can take such a name for
-  another entry. Its parent directories can.
+- **Lock names**: The last component of a lock path is up to 128 ASCII letters, digits, `_`,
+  `-`, and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device
+  name such as `NUL`.
 - **TypeScript on Windows**: Never reclaims the lock of a dead holder, and two concurrent
   releases of one lock can both report success. A file or link that another program creates
   at the lock path during an acquire can be replaced by the lock.

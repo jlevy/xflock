@@ -55,6 +55,10 @@ pinned-directory-fd and path-based layers:
 - **Minimal public handle:** `XfLock` exposes only `lock_path`, `token`, `released`,
   and `release()` publicly; it does not expose or bind `(st_dev, st_ino)` or `pid`.
 
+The small alphabet of lock names (`XF-NAM-02`) avoids names that a system reads as another
+entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the directory
+`x.lock`, and Samba 4.23.6 stored the `:` in a name made through a Linux mount as U+F022.
+
 ### Runtime Behavior, Performance, and Ownership
 
 - **I/O error classification:** Inspection distinguishes filesystem I/O failures (such

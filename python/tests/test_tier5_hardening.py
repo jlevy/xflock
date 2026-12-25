@@ -225,7 +225,7 @@ def test_non_utf8_posix_parent_directory_and_basename_rejection(tmp_path: Path) 
     """
     Valid UTF-8 lock basenames inside a POSIX non-UTF-8 parent directory acquire, contend,
     and release cleanly on filesystems accepting raw byte names (Linux); invalid non-UTF-8
-    lock basenames are always rejected up front with `ValueError` per `XF-NAM-01`.
+    lock basenames are always rejected up front with `ValueError` per `XF-NAM-02`.
     """
     # Non-UTF-8 lock basename is rejected before any filesystem syscall on all POSIX platforms.
     bad_lock_path = tmp_path / os.fsdecode(b"bad_\xff_name.lock")

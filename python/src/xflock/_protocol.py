@@ -131,21 +131,13 @@ _MAX_TEXT_FIELD_CHARS = 255
 _FORBIDDEN_TEXT_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
 )
-_WINDOWS_RESERVED_CHAR_RE = re.compile(r'[:<>"|?*]')
-_WINDOWS_RESERVED_NAME_RE = re.compile(
-    r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)",
-    re.IGNORECASE,
-)
+_LOCK_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?<!\.)")
+_WINDOWS_DEVICE_RE = re.compile(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)")
 _REQUIRED_OWNER_KEYS = frozenset({"host", "pid"})
 _OPTIONAL_OWNER_TEXT_KEYS = ("machine_id", "boot_id", "pidns", "timens")
 _UNKNOWN_HOST_FALLBACK = "(none)"
 
 _LOCKTMP_SUFFIX = ".locktmp"
-# Case-insensitive volumes treat `.x.LOCKTMP` as `.x.locktmp`, so the reserved suffix is
-# matched after folding case: ASCII letters plus U+212A KELVIN SIGN.
-_LOCKTMP_CASE_FOLD = str.maketrans(
-    {**{chr(cp): chr(cp + 32) for cp in range(ord("A"), ord("Z") + 1)}, "\u212a": "k"}
-)
 _UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format"
 _MAX_OWNER_BYTES = 65_536
 _MAX_JSON_DEPTH = 128
@@ -492,27 +484,9 @@ def _validate_owner(raw_owner: object) -> dict[str, object] | None:
     return owner
 
 
-def _is_valid_lock_name(raw: object) -> bool:
-    """
-    Normative lock basename grammar shared across POSIX, macOS, and Windows:
-    non-empty text (`<= 255` code points), not `.` or `..`, no `/` or `\\`, no trailing
-    `.` or `' '` (ASCII space), none of `:<>"|?*` (reserved in Windows file names), no
-    Windows DOS reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`,
-    `LPT1`–`LPT9`, bare or followed by optional ASCII spaces before the first `.`), and not
-    shaped like `.<name>.locktmp` under ASCII case folding plus U+212A.
-    """
-    if not _is_text_field(raw, allow_empty=False):
-        return False
-    assert isinstance(raw, str)
-    if raw in {".", ".."} or "/" in raw or "\\" in raw:
-        return False
-    if raw.endswith((".", " ")):
-        return False
-    if _WINDOWS_RESERVED_CHAR_RE.search(raw) is not None:
-        return False
-    if _WINDOWS_RESERVED_NAME_RE.match(raw) is not None:
-        return False
-    return not (raw.startswith(".") and raw.translate(_LOCKTMP_CASE_FOLD).endswith(_LOCKTMP_SUFFIX))
+def _is_valid_lock_name(raw: str) -> bool:
+    """A small alphabet that means the same name on every system and server (`XF-NAM-02`)."""
+    return _LOCK_NAME_RE.fullmatch(raw) is not None and _WINDOWS_DEVICE_RE.match(raw) is None
 
 
 def _win_split_root(path: str) -> tuple[str, str, str]:
@@ -534,11 +508,9 @@ def _win_split_root(path: str) -> tuple[str, str, str]:
 
 def _invalid_lock_name(raw: str) -> ValueError:
     return ValueError(
-        f"invalid lock path name: {raw!r} (the final component must be at most "
-        f"{_MAX_TEXT_FIELD_CHARS} characters with no control, line or paragraph "
-        f'separator, or bidirectional formatting characters, none of / \\ : < > " | ? *, no '
-        f"trailing '.' or ' ', no Windows reserved device name, and must not match the reserved "
-        f"'.<name>{_LOCKTMP_SUFFIX}' administration-directory pattern in any letter case)"
+        f"invalid lock path name: {raw!r} (the final component must be 1 to 128 ASCII letters, "
+        f"digits, '_', '-' or '.', not start with '-' or '.', not end with '.', and not be a "
+        f"Windows device name such as NUL)"
     )
 
 

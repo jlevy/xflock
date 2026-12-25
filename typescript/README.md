@@ -89,6 +89,10 @@ of the release error, and you get that one instead.
 The same holds for the error or the abort reason of an acquisition that could not remove
 its own record from the lock.
 
+The last component of a lock path is its name: up to 128 ASCII letters, digits, `_`, `-`,
+and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device name
+such as `NUL`.
+
 ## Public API
 
 Top-level `xflock` exports:

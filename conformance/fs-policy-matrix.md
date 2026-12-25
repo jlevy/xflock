@@ -43,10 +43,10 @@ releases, that will be a separate native package.
 | 18 | Linux `/proc` own-PID-namespace, `pidns`, and `timens` (`_procfs_is_own_pidns`, `_local_pidns`, `_local_timens`) | `/proc/self/status` `NStgid:` (strict `\n` split, fallback `readlink("/proc/self")`); `readlink("/proc/self/ns/pid")`; `readlink("/proc/thread-self/ns/time")` falling back to `/proc/self/ns/time` **only on `ENOENT`** (both `ENOENT` → `_TIMENS_UNSUPPORTED`, `EACCES` → `None`) | `None` | `ENOENT` vs `EACCES` distinction on `timens` is normative (`XF-LIV-01`) | Linux: `libc::open`, `read`, and `fs::read_link` checking `ErrorKind::NotFound` | Linux: `fs.openSync`/`readSync` and `fs.readlinkSync` checking `err.code === "ENOENT"` (full parity in pure Node) |
 | 19 | Lazy PID probe (`_platform_pid_info`, `_pid_identity`) | **Linux:** own `/proc` → `/proc/<pid>/stat` (skip `SC_CLK_TCK` and `btime` when `need_create_time=False`); `ENOENT` falls through to `kill(pid, 0)` (`hidepid=2` safe). **macOS:** `proc_pidinfo(pid, PROC_PIDTBSDINFO)` (`SZOMB` → dead, else `pbi_start_tvsec/tvusec`; fallback `kill(pid, 0)`). Calls Layer 0 `_evaluate_pid_probe` | **Never `kill(pid, 0)`:** `OpenProcess(QUERY_LIMITED_INFO \| SYNCHRONIZE)` (retry `QUERY_LIMITED_INFO` on `ACCESS_DENIED`), `WaitForSingleObject(h, 0) == WAIT_OBJECT_0` (`STILL_ACTIVE=259` safe), `GetExitCodeProcess != 259`, `GetProcessTimes`, `CloseHandle` | `ERROR_INVALID_PARAMETER (87)` → `dead`; `EPERM` or `ERROR_ACCESS_DENIED` → `alive`/`unverified`; ambiguous errors → `None` (`unknown`) | Linux: `/proc/<pid>/stat`, `libc::sysconf(_SC_CLK_TCK)`, `libc::kill`. macOS: `libc::proc_pidinfo` (`libc::proc_bsdinfo`), `libc::kill`. Windows: Win32 process handle APIs | **Linux:** `/proc/<pid>/stat` (cached `getconf CLK_TCK` and `/proc/stat` `btime` only when `needCreateTime` is true) falling back to `process.kill(pid, 0)`. **macOS:** `/bin/ps -p <pid> -o state=,lstart=` (`TZ=UTC`, `LC_ALL=C`; `Z*` → dead, parses start time), falling back to `process.kill(pid, 0)`; a waiting acquire probes the same holder at most once per second. **Windows fail-closed boundary:** pure Node lacks `OpenProcess`/`WaitForSingleObject`/`GetProcessTimes` and respects `XF-LIV-06` (never calls `process.kill(pid, 0)` on Windows), so every holder is `unknown` and records have no `create_time` |
 
-## Lock Paths That Are Not Unicode Text
+## Parent Directories That Are Not Unicode Text
 
-The final name of a lock path must be Unicode text (`XF-NAM-01`). The names of its parent
-directories need not be:
+A lock name is ASCII text (`XF-NAM-02`). The names of its parent directories can be
+anything that the system and the language can express:
 
 - **Linux:** Python and Rust accept parent directories whose names are not valid UTF-8.
   Node.js has only text for paths, so TypeScript cannot name a lock there, and it refuses a
@@ -70,10 +70,8 @@ exceptions:
 
 All refuse a path or a working directory on a drive that is not a letter from A to Z,
 such as `1:\name`, and a bare `\\server`, which names no share.
-A `:` after a leading separator belongs to a name, not to a drive: `\:\name` is a rooted
-path.
-The final name cannot contain `:` on any system (`XF-NAM-02`), so all refuse
-`C:\dir\x.lock::$INDEX_ALLOCATION` and `C:\dir\NUL:`.
+A `:` after a leading separator belongs to a directory name, not to a drive: `\:\name` is a
+rooted path.
 
 ## Text from `/proc`
 

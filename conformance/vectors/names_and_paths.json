@@ -466,8 +466,7 @@
       "codepoint": 55296,
       "expected": {
         "valid_non_empty": false,
-        "valid_allow_empty": false,
-        "valid_lock_name": false
+        "valid_allow_empty": false
       }
     },
     {
@@ -478,8 +477,7 @@
       "codepoint": 56319,
       "expected": {
         "valid_non_empty": false,
-        "valid_allow_empty": false,
-        "valid_lock_name": false
+        "valid_allow_empty": false
       }
     },
     {
@@ -490,8 +488,7 @@
       "codepoint": 56320,
       "expected": {
         "valid_non_empty": false,
-        "valid_allow_empty": false,
-        "valid_lock_name": false
+        "valid_allow_empty": false
       }
     },
     {
@@ -502,8 +499,7 @@
       "codepoint": 57343,
       "expected": {
         "valid_non_empty": false,
-        "valid_allow_empty": false,
-        "valid_lock_name": false
+        "valid_allow_empty": false
       }
     }
   ],
@@ -511,7 +507,7 @@
     {
       "id": "name-valid-typical",
       "spec_ids": [
-        "XF-NAM-01"
+        "XF-NAM-02"
       ],
       "input": "index.lock",
       "expected": {
@@ -519,101 +515,31 @@
       }
     },
     {
-      "id": "name-valid-leading-dot",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": ".hidden.lock",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
-      "id": "name-valid-locktmp-without-leading-dot",
-      "spec_ids": [
-        "XF-NAM-03"
-      ],
-      "input": "foo.locktmp",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
-      "id": "name-valid-kelvin-without-leading-dot",
-      "spec_ids": [
-        "XF-NAM-03"
-      ],
-      "input": "foo.loc\u212atmp",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
-      "id": "name-valid-locktmp-prefix-extra-suffix",
-      "spec_ids": [
-        "XF-NAM-03"
-      ],
-      "input": ".foo.locktmp.bak",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
-      "id": "name-valid-double-dot-prefix",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "..lock",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
-      "id": "name-valid-internal-dots",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a..b",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
-      "id": "name-valid-leading-space",
+      "id": "name-valid-each-class",
       "spec_ids": [
         "XF-NAM-02"
       ],
-      "input": " leading.lock",
+      "input": "My-app_2..lock",
       "expected": {
         "valid": true
       }
     },
     {
-      "id": "name-valid-internal-space",
+      "id": "name-valid-leading-underscore",
       "spec_ids": [
         "XF-NAM-02"
       ],
-      "input": "my index.lock",
+      "input": "_",
       "expected": {
         "valid": true
       }
     },
     {
-      "id": "name-valid-255-ascii",
+      "id": "name-valid-128",
       "spec_ids": [
-        "XF-NAM-01"
+        "XF-NAM-02"
       ],
-      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
-      "id": "name-valid-255-emoji",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12",
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
       "expected": {
         "valid": true
       }
@@ -629,36 +555,6 @@
       }
     },
     {
-      "id": "name-valid-lpt0-not-reserved",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "LPT0.lock",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
-      "id": "name-valid-com10-not-reserved",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "COM10.lock",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
-      "id": "name-valid-lpt10-not-reserved",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "LPT10.lock",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
       "id": "name-valid-console-not-reserved",
       "spec_ids": [
         "XF-NAM-02"
@@ -669,29 +565,9 @@
       }
     },
     {
-      "id": "name-valid-nullable-not-reserved",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "nullable.lock",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
-      "id": "name-valid-con-hyphen-not-reserved",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "con-1.lock",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
       "id": "name-invalid-empty",
       "spec_ids": [
-        "XF-NAM-01"
+        "XF-NAM-02"
       ],
       "input": "",
       "expected": {
@@ -699,21 +575,51 @@
       }
     },
     {
-      "id": "name-invalid-dot",
+      "id": "name-invalid-129",
       "spec_ids": [
-        "XF-NAM-01"
+        "XF-NAM-02"
       ],
-      "input": ".",
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
       "expected": {
         "valid": false
       }
     },
     {
-      "id": "name-invalid-dotdot",
+      "id": "name-invalid-space",
       "spec_ids": [
-        "XF-NAM-01"
+        "XF-NAM-02"
       ],
-      "input": "..",
+      "input": "my index.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-colon",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "host:port.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-non-ascii",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "\u00e9.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-final-lf",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "index.lock\n",
       "expected": {
         "valid": false
       }
@@ -721,7 +627,7 @@
     {
       "id": "name-invalid-slash",
       "spec_ids": [
-        "XF-NAM-01"
+        "XF-NAM-02"
       ],
       "input": "a/b",
       "expected": {
@@ -731,7 +637,7 @@
     {
       "id": "name-invalid-backslash",
       "spec_ids": [
-        "XF-NAM-01"
+        "XF-NAM-02"
       ],
       "input": "a\\b",
       "expected": {
@@ -739,61 +645,21 @@
       }
     },
     {
-      "id": "name-invalid-256-ascii",
+      "id": "name-invalid-leading-dot",
       "spec_ids": [
-        "XF-NAM-01"
+        "XF-NAM-02"
       ],
-      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "input": ".hidden.lock",
       "expected": {
         "valid": false
       }
     },
     {
-      "id": "name-invalid-256-emoji",
+      "id": "name-invalid-leading-hyphen",
       "spec_ids": [
-        "XF-NAM-01"
+        "XF-NAM-02"
       ],
-      "input": "\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-nul",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "foo\u0000.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-lf",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "foo\n.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-rlo-bidi",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "foo\u202e.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-ls-2028",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "foo\u2028.lock",
+      "input": "-x.lock",
       "expected": {
         "valid": false
       }
@@ -809,238 +675,7 @@
       }
     },
     {
-      "id": "name-invalid-trailing-double-dot",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "index..",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-trailing-space",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "index ",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-trailing-dot-space",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "index. ",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-trailing-space-dot",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "index .",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-valid-fullwidth-colon",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "a\uff1ab.lock",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
-      "id": "name-invalid-colon",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "host:port.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-colon-first",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": ":x.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-colon-last",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "x.lock:",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-drive-like",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "c:app.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-less-than",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "a<b.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-greater-than",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "a>b.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-quote",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "a\"b.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-pipe",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "a|b.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-question-mark",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "a?b.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-asterisk",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "a*b.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-stream",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "x.lock:s",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-stream-data",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "x.lock::$DATA",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-stream-directory",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "x.lock::$INDEX_ALLOCATION",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-stream-i30",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "x.lock:$I30:$INDEX_ALLOCATION",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-stream-of-locktmp",
-      "spec_ids": [
-        "XF-NAM-02",
-        "XF-NAM-03"
-      ],
-      "input": ".x.lock.locktmp::$INDEX_ALLOCATION",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-nul-colon",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "NUL:",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-con-stream",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "CON:s",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-com1-colon",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "COM1:x.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-CON",
+      "id": "name-invalid-device",
       "spec_ids": [
         "XF-NAM-02"
       ],
@@ -1050,401 +685,21 @@
       }
     },
     {
-      "id": "name-invalid-dos-PRN",
+      "id": "name-invalid-device-ext",
       "spec_ids": [
         "XF-NAM-02"
       ],
-      "input": "PRN",
+      "input": "NUL.tar.gz",
       "expected": {
         "valid": false
       }
     },
     {
-      "id": "name-invalid-dos-AUX",
+      "id": "name-invalid-device-lower",
       "spec_ids": [
         "XF-NAM-02"
       ],
-      "input": "AUX",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-NUL",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "NUL",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-COM1",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "COM1",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-COM2",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "COM2",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-COM3",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "COM3",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-COM4",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "COM4",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-COM5",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "COM5",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-COM6",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "COM6",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-COM7",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "COM7",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-COM8",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "COM8",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-COM9",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "COM9",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-LPT1",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "LPT1",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-LPT2",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "LPT2",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-LPT3",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "LPT3",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-LPT4",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "LPT4",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-LPT5",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "LPT5",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-LPT6",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "LPT6",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-LPT7",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "LPT7",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-LPT8",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "LPT8",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-LPT9",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "LPT9",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-lower-nul",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "nul",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-mixed-CoN",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "CoN",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-nul-ext",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "nul.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-con-ext",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "CON.txt",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-com5-ext",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "com5.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-lpt3-multi-ext",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "lpt3.tar.gz",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-con-space-ext",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "CON .lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-nul-multi-space-ext",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "nul   .lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-aux-space-ext",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "AUX  .lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-dos-com9-space-ext",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "com9 .lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-lower",
-      "spec_ids": [
-        "XF-NAM-03"
-      ],
-      "input": ".foo.locktmp",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-upper",
-      "spec_ids": [
-        "XF-NAM-03"
-      ],
-      "input": ".foo.LOCKTMP",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-mixed",
-      "spec_ids": [
-        "XF-NAM-03"
-      ],
-      "input": ".foo.LockTmp",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-bare",
-      "spec_ids": [
-        "XF-NAM-03"
-      ],
-      "input": ".locktmp",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-bare-upper",
-      "spec_ids": [
-        "XF-NAM-03"
-      ],
-      "input": ".LOCKTMP",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-kelvin-lower",
-      "spec_ids": [
-        "XF-NAM-03"
-      ],
-      "input": ".foo.loc\u212atmp",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-kelvin-upper",
-      "spec_ids": [
-        "XF-NAM-03"
-      ],
-      "input": ".foo.LOC\u212aTMP",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-bare-kelvin",
-      "spec_ids": [
-        "XF-NAM-03"
-      ],
-      "input": ".loc\u212atmp",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-kelvin-name-and-suffix",
-      "spec_ids": [
-        "XF-NAM-03"
-      ],
-      "input": ".\u212a.loc\u212atmp",
+      "input": "com1.lock",
       "expected": {
         "valid": false
       }
@@ -1593,58 +848,13 @@
       }
     },
     {
-      "id": "path-invalid-colon-tail",
+      "id": "path-valid-odd-parents",
       "spec_ids": [
-        "XF-NAM-02",
         "XF-NAM-04"
       ],
-      "input": "/srv/host:port.lock",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "path-valid-colon-in-parent",
-      "spec_ids": [
-        "XF-NAM-02",
-        "XF-NAM-04"
-      ],
-      "input": "/srv/host:port/app.lock",
+      "input": "/srv/host:port/.\u00e9 /app.lock",
       "expected": {
         "valid": true
-      }
-    },
-    {
-      "id": "path-invalid-locktmp-tail",
-      "spec_ids": [
-        "XF-NAM-03",
-        "XF-NAM-04"
-      ],
-      "input": "/tmp/.x.locktmp",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "path-invalid-trailing-dot-name",
-      "spec_ids": [
-        "XF-NAM-02",
-        "XF-NAM-04"
-      ],
-      "input": "/tmp/foo.",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "path-invalid-trailing-space-name",
-      "spec_ids": [
-        "XF-NAM-02",
-        "XF-NAM-04"
-      ],
-      "input": "/tmp/foo ",
-      "expected": {
-        "valid": false
       }
     }
   ],
@@ -2339,65 +1549,8 @@
       }
     },
     {
-      "id": "win-path-invalid-dos-tail",
-      "spec_ids": [
-        "XF-NAM-02",
-        "XF-NAM-04"
-      ],
-      "input": "C:\\dir\\CON.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": true,
-      "expected": {
-        "valid": false,
-        "reason": "no_lock_name"
-      }
-    },
-    {
-      "id": "win-path-invalid-rooted-colon-name",
-      "spec_ids": [
-        "XF-NAM-02",
-        "XF-NAM-04"
-      ],
-      "input": "\\:app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": true,
-      "expected": {
-        "valid": false,
-        "reason": "no_lock_name"
-      }
-    },
-    {
-      "id": "win-path-invalid-rooted-slash-colon-name",
-      "spec_ids": [
-        "XF-NAM-02",
-        "XF-NAM-04"
-      ],
-      "input": "/:app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": true,
-      "expected": {
-        "valid": false,
-        "reason": "no_lock_name"
-      }
-    },
-    {
-      "id": "win-path-invalid-rooted-drive-like-name",
-      "spec_ids": [
-        "XF-NAM-02",
-        "XF-NAM-04"
-      ],
-      "input": "\\d:app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": true,
-      "expected": {
-        "valid": false,
-        "reason": "no_lock_name"
-      }
-    },
-    {
       "id": "win-path-invalid-relative-drive-like-name",
       "spec_ids": [
-        "XF-NAM-02",
         "XF-NAM-04"
       ],
       "input": "dir\\c:app.lock",
@@ -2409,54 +1562,11 @@
       }
     },
     {
-      "id": "win-path-invalid-relative-other-drive-like-name",
+      "id": "win-path-invalid-dos-tail",
       "spec_ids": [
-        "XF-NAM-02",
         "XF-NAM-04"
       ],
-      "input": ".\\d:app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": true,
-      "expected": {
-        "valid": false,
-        "reason": "no_lock_name"
-      }
-    },
-    {
-      "id": "win-path-invalid-drive-relative-drive-like-name",
-      "spec_ids": [
-        "XF-NAM-02",
-        "XF-NAM-04"
-      ],
-      "input": "C:c:app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": true,
-      "expected": {
-        "valid": false,
-        "reason": "no_lock_name"
-      }
-    },
-    {
-      "id": "win-path-invalid-stream-name",
-      "spec_ids": [
-        "XF-NAM-02",
-        "XF-NAM-04"
-      ],
-      "input": "C:\\dir\\x.lock::$INDEX_ALLOCATION",
-      "cwd": "C:\\work",
-      "cwd_independent": true,
-      "expected": {
-        "valid": false,
-        "reason": "no_lock_name"
-      }
-    },
-    {
-      "id": "win-path-invalid-device-name",
-      "spec_ids": [
-        "XF-NAM-02",
-        "XF-NAM-04"
-      ],
-      "input": "C:\\dir\\NUL:",
+      "input": "C:\\dir\\CON.lock",
       "cwd": "C:\\work",
       "cwd_independent": true,
       "expected": {
@@ -2467,7 +1577,6 @@
     {
       "id": "win-path-invalid-drive-relative-dos-tail",
       "spec_ids": [
-        "XF-NAM-02",
         "XF-NAM-04"
       ],
       "input": "C:nul.lock",

@@ -54,7 +54,7 @@ EXPECTED_SCENARIO_IDS = {
     "pruner-preserves-foreign-and-live-locks",
     "fifo-owner-and-retire-nonblocking",
     "mixed-case-volume-alias-interop",
-    "locktmp-name-max-boundary",
+    "lock-name-rule",
     "pruner-foreign-json-and-optional-lock-name",
     "v1x-minor-forward-compat-and-v2-fail-closed",
     "locktmp-ephemeral-and-symlink-refusal",

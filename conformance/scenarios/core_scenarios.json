@@ -792,12 +792,12 @@
         {
           "op": "hold_start",
           "handle": "sibling_live",
-          "lock": ".data.lock.rel-orders",
+          "lock": "data.lock.rel-orders",
           "timeout": 0.5
         },
         {
           "op": "utime",
-          "path": ".data.lock.rel-orders",
+          "path": "data.lock.rel-orders",
           "age_seconds": 3600
         },
         {
@@ -817,7 +817,7 @@
             ".data.lock.locktmp/stage-20260101T000000Z-000000-extrapay001/payload.txt",
             ".data.lock.locktmp/.nfs0000000000abcdef00000001",
             ".data.lock.locktmp/stale-20260101T000000Z-000000-unknown0001",
-            ".data.lock.rel-orders"
+            "data.lock.rel-orders"
           ],
           "absent": [
             ".data.lock.locktmp/stage-20260101T000000Z-000000-emptystg001",
@@ -951,24 +951,13 @@
       ]
     },
     {
-      "id": "locktmp-name-max-boundary",
-      "description": "Lock basenames up to NAME_MAX - 9 work end-to-end; NAME_MAX - 8 fails with io_error (ENAMETOOLONG) and leaves parent clean; reserved DOS/alias names fail with invalid_input.",
-      "spec_ids": ["XF-NAM-02", "XF-NAM-03"],
-      "requires_capabilities": ["pathconf_name_max"],
-      "setup": [
-        {
-          "op": "mkdir",
-          "path": "len_ok"
-        },
-        {
-          "op": "mkdir",
-          "path": "too_long"
-        }
-      ],
+      "id": "lock-name-rule",
+      "description": "The longest lock name works end-to-end. One more character, or a Windows device name, fails with invalid_input and creates nothing.",
+      "spec_ids": ["XF-NAM-02"],
       "steps": [
         {
           "op": "acquire",
-          "lock": "len_ok/{{NAME_MAX_MINUS_9}}",
+          "lock": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "timeout": 0.5,
           "release_after": true,
           "expect": {
@@ -977,36 +966,8 @@
           }
         },
         {
-          "op": "with_lock",
-          "lock": "len_ok/{{NAME_MAX_MINUS_10}}",
-          "timeout": 0.5,
-          "body": "ok",
-          "expect": {
-            "ok": true,
-            "lock_lost": false
-          }
-        },
-        {
-          "op": "assert_exists",
-          "empty_dir": "len_ok"
-        },
-        {
           "op": "acquire",
-          "lock": "too_long/{{NAME_MAX_MINUS_8}}",
-          "timeout": 0.5,
-          "retry_on_failure": true,
-          "expect": {
-            "ok": false,
-            "error_kind": "io_error"
-          }
-        },
-        {
-          "op": "assert_exists",
-          "empty_dir": "too_long"
-        },
-        {
-          "op": "acquire",
-          "lock": "CON",
+          "lock": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "timeout": 0.0,
           "expect": {
             "ok": false,
@@ -1015,12 +976,16 @@
         },
         {
           "op": "acquire",
-          "lock": "trailing.",
+          "lock": "con.lock",
           "timeout": 0.0,
           "expect": {
             "ok": false,
             "error_kind": "invalid_input"
           }
+        },
+        {
+          "op": "assert_exists",
+          "empty_dir": "."
         }
       ]
     },

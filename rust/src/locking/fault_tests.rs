@@ -4158,9 +4158,6 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             std::mem::forget(lease);
         }),
         ("win-path-alias-retirement-excludes-successor", |lock| {
-            assert!(protocol::validate_lock_path(Path::new("/tmp/foo.")).is_err());
-            assert!(protocol::validate_lock_path(Path::new("/tmp/foo ")).is_err());
-            assert!(protocol::validate_lock_path(Path::new("/tmp/NUL.lock")).is_err());
             let fs = FaultFs::windows();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -5104,27 +5101,18 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
     let live = FakeLiveness::new();
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
-    let too_long = "x".repeat(256);
-    let names: [std::ffi::OsString; 19] = [
-        ".a.lock.locktmp",
-        ".locktmp",
-        ".x.LOCKTMP",
-        ".a.lock.LockTmp",
-        ".x.loc\u{212a}tmp",
-        "tab\t.lock",
+    let too_long = "x".repeat(129);
+    let names: [std::ffi::OsString; 10] = [
         &too_long,
+        "my index.lock",
+        "host:port.lock",
+        "\u{e9}.lock",
+        "index.lock\n",
+        ".a.lock.locktmp",
+        "-x.lock",
         "trailing.",
-        "trailing ",
-        "CON",
+        "NUL",
         "con.lock",
-        "CON .lock",
-        "PRN",
-        "AUX",
-        "nul  .lock",
-        "COM1",
-        "com9.lock",
-        "LPT1",
-        "lpt9.lock",
     ]
     .map(Into::into);
     #[cfg(unix)]
@@ -5143,12 +5131,12 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
             assert!(matches!(err, LockError::InvalidInput { .. }), "{err:?}");
             let shown = err.to_string();
             assert!(shown.contains("invalid lock path name"), "{shown}");
-            assert!(shown.contains("at most 255 characters"), "{shown}");
+            assert!(shown.contains("1 to 128 ASCII letters"), "{shown}");
         }
     }
     assert_eq!(fs.events(), Vec::<String>::new());
 
-    for name in [".hidden.lock", "CON1.lock", "COM0.lock", "LPT0.lock"] {
+    for name in [&"x".repeat(128), "_My-app_2..lock", "COM0.lock"] {
         let held = acquire_xflock(dir.path().join(name), &opts_fast(0)).unwrap();
         assert!(held.release().unwrap(), "{name}");
     }

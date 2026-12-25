@@ -46,8 +46,8 @@ const MAX_JSON_DEPTH = 128;
 const MAX_TIMEOUT_MS = 86_400_000 * 365 * 100; // 100 years in ms
 
 const LOCK_FORMAT_RE = /^xflock\/v([1-9][0-9]{0,8})\.([0-9]{1,9})$/;
-const WINDOWS_RESERVED_CHAR_RE = /[:<>"|?*]/;
-const WINDOWS_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i;
+const LOCK_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$(?<!\.)/;
+const WINDOWS_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 const GENERATED_TOKEN_PAT = "[0-9]{8}T[0-9]{6}Z-[0-9]{6}-[0-9a-z]{1,24}";
 const GENERATED_TOKEN_RE = new RegExp(`^${GENERATED_TOKEN_PAT}$`);
 export const OWNER_FILE_RE = new RegExp(`^owner-(${GENERATED_TOKEN_PAT})\\.json$`);
@@ -501,38 +501,9 @@ export function optionalTextOrNone(raw: string | null | undefined): string | nul
   return raw !== null && raw !== undefined && isTextField(raw, false) ? raw : null;
 }
 
-function foldLocktmpCase(value: string): string {
-  let out = "";
-  for (const ch of value) {
-    const cp = ch.codePointAt(0)!;
-    if (cp >= 0x41 && cp <= 0x5a) {
-      out += String.fromCharCode(cp + 32);
-    } else if (cp === 0x212a) {
-      out += "k";
-    } else {
-      out += ch;
-    }
-  }
-  return out;
-}
-
-export function isValidLockName(raw: unknown): raw is string {
-  if (!isTextField(raw, false)) {
-    return false;
-  }
-  if (raw === "." || raw === ".." || raw.includes("/") || raw.includes("\\")) {
-    return false;
-  }
-  if (raw.endsWith(".") || raw.endsWith(" ")) {
-    return false;
-  }
-  if (WINDOWS_RESERVED_CHAR_RE.test(raw)) {
-    return false;
-  }
-  if (WINDOWS_RESERVED_NAME_RE.test(raw)) {
-    return false;
-  }
-  return !(raw.startsWith(".") && foldLocktmpCase(raw).endsWith(LOCKTMP_SUFFIX));
+/** A small alphabet that means the same name on every system and server (`XF-NAM-02`). */
+export function isValidLockName(raw: string): boolean {
+  return LOCK_NAME_RE.test(raw) && !WINDOWS_DEVICE_RE.test(raw);
 }
 
 /**
@@ -583,16 +554,11 @@ export function validateLockPath(
     ? winSplitRoot(trimmed)
     : ["", trimmed.startsWith("/") ? "/" : "", trimmed];
   const baseName = splitTail(rest, sep)[1];
-  if (baseName.length === 0 || baseName === "." || baseName === "..") {
-    throw new RangeError(`invalid lock path name: ${reprString(lockPath)}`);
-  }
   if (!isValidLockName(baseName)) {
     throw new RangeError(
-      `invalid lock path name: ${reprString(lockPath)} (the final component must be at most ` +
-        `${MAX_TEXT_FIELD_CHARS} characters with no control, line or paragraph separator, or ` +
-        `bidirectional formatting characters, none of / \\ : < > " | ? *, no trailing '.' or ' ', ` +
-        `no Windows reserved device name, and must not match the reserved ` +
-        `'.<name>${LOCKTMP_SUFFIX}' administration-directory pattern in any letter case)`,
+      `invalid lock path name: ${reprString(lockPath)} (the final component must be 1 to 128 ` +
+        `ASCII letters, digits, '_', '-' or '.', not start with '-' or '.', not end with '.', ` +
+        `and not be a Windows device name such as NUL)`,
     );
   }
   if (isUnopenableDrive(drive)) {

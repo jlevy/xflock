@@ -2198,22 +2198,9 @@ def test_pruner_preserves_unrelated_dirs_and_independent_live_locks(
     nfs_silly.write_bytes(b"in-use-by-reader")
     os.utime(nfs_silly, (old_mtime, old_mtime))
 
-    # 4. Aged independent sibling live locks -> ALL survive and release cleanly.
-    live_rel = acquire_xflock(tmp_path / ".data.lock.rel-orders", timeout=0.5)
-    live_stage_hex = acquire_xflock(
-        tmp_path / ".data.lock.stage-abcdef0123456789abcdef01", timeout=0.5
-    )
-    live_stale = acquire_xflock(tmp_path / ".data.lock.stale-orders", timeout=0.5)
-    live_cleanup_hex = acquire_xflock(
-        tmp_path / ".data.lock.clean-fedcba9876543210fedcba98", timeout=0.5
-    )
-    for lp in (
-        live_rel.lock_path,
-        live_stage_hex.lock_path,
-        live_stale.lock_path,
-        live_cleanup_hex.lock_path,
-    ):
-        os.utime(lp, (old_mtime, old_mtime))
+    # 4. An aged live lock beside this one, whose name begins with the name of this one -> survives.
+    live = acquire_xflock(tmp_path / "data.lock.stage-orders", timeout=0.5)
+    os.utime(live.lock_path, (old_mtime, old_mtime))
 
     # 5. Empty stage-<id> and clean-<id> inside locktmp are rmdir'd; unknown dir is skipped.
     unknown_dir = locktmp / f"stale-{_protocol._new_lock_token()}"
@@ -2238,15 +2225,9 @@ def test_pruner_preserves_unrelated_dirs_and_independent_live_locks(
         assert not empty_stage.exists()
         assert not empty_cleanup.exists()
 
-        assert live_rel.lock_path.is_dir()
-        assert live_stage_hex.lock_path.is_dir()
-        assert live_stale.lock_path.is_dir()
-        assert live_cleanup_hex.lock_path.is_dir()
+        assert live.lock_path.is_dir()
     finally:
-        assert live_rel.release() is True
-        assert live_stage_hex.release() is True
-        assert live_stale.release() is True
-        assert live_cleanup_hex.release() is True
+        assert live.release() is True
 
 
 def test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir(
@@ -2915,75 +2896,6 @@ def test_mixed_case_volume_lock_name_alias_interoperates(tmp_path: Path) -> None
     reclaimed = acquire_xflock(upper_lock, timeout=0.0)
     assert reclaimed.release() is True
     assert list(tmp_path.iterdir()) == []
-
-
-def test_locktmp_name_max_component_boundary(tmp_path: Path) -> None:
-    """.<name>.locktmp adds only 9 bytes; 245/246-byte names work end-to-end, 247 fails at acquire."""
-    sample_tok = _protocol._new_lock_token()
-    for entry_name in (
-        f"{LOCK_OWNER_FILE_PREFIX}{sample_tok}.json",
-        f"stage-{sample_tok}",
-        f"retire-{sample_tok}.json",
-        f"clean-{sample_tok}",
-    ):
-        assert len(entry_name.encode("utf-8")) <= 60
-
-    pathconf = getattr(os, "pathconf", None)
-    if pathconf is None:
-        pytest.skip("os.pathconf unavailable on this platform")
-    try:
-        name_max = int(pathconf(tmp_path, "PC_NAME_MAX"))
-    except (OSError, ValueError):
-        pytest.skip("PC_NAME_MAX unavailable for tmp_path")
-    if name_max < 64 or len(str(tmp_path)) + name_max + 96 > 3500:
-        pytest.skip(f"PC_NAME_MAX={name_max} unsuitable for component boundary probe")
-
-    overhead = len(".") + len(_protocol._LOCKTMP_SUFFIX)  # 9 bytes
-    assert overhead == 9
-    max_lock_bytes = name_max - overhead  # 246 on NAME_MAX=255
-
-    for length in (max_lock_bytes - 1, max_lock_bytes):
-        sub = tmp_path / f"len_{length}"
-        sub.mkdir()
-        name = "a" * length
-        lock_path = sub / name
-        assert len(_locktmp(lock_path).name.encode("utf-8")) <= name_max
-
-        # 1. Split acquire + self release.
-        lease = acquire_xflock(lock_path, timeout=0.5)
-        assert lock_path.is_dir()
-        assert lease.release() is True
-        assert list(sub.iterdir()) == []
-
-        # 2. Context manager acquire + release.
-        with xflock(lock_path, timeout=0.5):
-            assert lock_path.is_dir()
-        assert list(sub.iterdir()) == []
-
-        # 3. Cross-process / non-self release.
-        tok, _dev, _ino = _spawn_exited_lock_holder(lock_path)
-        assert release_xflock(lock_path, token=tok) is True
-        assert list(sub.iterdir()) == []
-
-        # 4. Dead-owner quarantine + re-acquire.
-        _spawn_exited_lock_holder(lock_path)
-        reclaimed = acquire_xflock(lock_path, timeout=0.5)
-        assert reclaimed.release() is True
-
-    # Exceeding NAME_MAX - 9 (247 bytes on NAME_MAX=255) fails immediately at acquire with ENAMETOOLONG.
-    too_long_sub = tmp_path / "too_long"
-    too_long_sub.mkdir()
-    too_long_lock = too_long_sub / ("b" * (max_lock_bytes + 1))
-    with pytest.raises(OSError) as exc_info:
-        acquire_xflock(too_long_lock, timeout=0.5)
-    assert exc_info.value.errno == errno.ENAMETOOLONG
-    assert list(too_long_sub.iterdir()) == []
-
-    with pytest.raises(OSError) as cm_exc:
-        with xflock(too_long_lock, timeout=0.5):
-            pass
-    assert cm_exc.value.errno == errno.ENAMETOOLONG
-    assert list(too_long_sub.iterdir()) == []
 
 
 @pytest.mark.parametrize("code", [errno.EIO, errno.ETIMEDOUT])
@@ -3995,8 +3907,6 @@ def test_malformed_retire_nul_and_unrepresentable_lock_name_do_not_crash(
 
     nul_name = "bad\x00name"
     surrogate_name = "bad\ud800name"
-    assert _protocol._is_valid_lock_name(nul_name) is False
-    assert _protocol._is_valid_lock_name(surrogate_name) is False
 
     nul_retire = locktmp / f"retire-{_protocol._new_lock_token()}.json"
     nul_retire.write_text(
@@ -4494,60 +4404,29 @@ def test_timeout_message_neutralizes_hostile_owner_host(tmp_path: Path) -> None:
 
 
 def test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition(tmp_path: Path) -> None:
-    """A lock may not be named like an admin directory or Windows alias, and every writable name is readable."""
-    # On a case-insensitive volume `.x.LOCKTMP` is lock `x`'s `.x.locktmp/`, so the
-    # reserved suffix is matched in any letter case. Trailing dots/spaces, DOS device names and
-    # the characters `:<>"|?*` alias across platforms and are rejected everywhere (Astra P3).
+    """Every form of the lock name rule, through both functions that take a path."""
     names = [
-        ".a.lock.locktmp",
-        ".locktmp",
-        ".x.LOCKTMP",
-        ".a.lock.LockTmp",
-        ".x.loc\u212atmp",
-        "tab\t.lock",
-        "bad\udcff.lock",
-        "x" * 256,
-        "trailing.",
-        "trailing ",
-        "CON",
-        "con.lock",
-        "CON .lock",
-        "PRN",
-        "AUX",
-        "NUL",
-        "nul.lock",
-        "nul  .lock",
-        "COM1",
-        "com9.lock",
-        "LPT1",
-        "lpt9.lock",
+        "x" * 129,
+        "my index.lock",
         "host:port.lock",
-        "x.lock::$INDEX_ALLOCATION",
-        "NUL:",
-        *(f"ab{ch}cd.lock" for ch in '<>"|?*'),
+        "\u00e9.lock",
+        "bad\udcff.lock",
+        "index.lock\n",
+        ".a.lock.locktmp",
+        "-x.lock",
+        "trailing.",
+        "NUL",
+        "con.lock",
     ]
     if sys.platform != "win32":  # On Windows a backslash separates path components.
         names.append("back\\slash.lock")
     for name in names:
-        with pytest.raises(ValueError, match="invalid lock path name") as exc_info:
+        with pytest.raises(ValueError, match="invalid lock path name.* 1 to 128 ASCII letters"):
             acquire_xflock(tmp_path / name, timeout=0.0)
-        assert "at most 255 characters" in str(exc_info.value)
-        assert "printable" not in str(exc_info.value)
         with pytest.raises(ValueError, match="invalid lock path name"):
             release_xflock(tmp_path / name, token=_protocol._new_lock_token())
-        assert not _protocol._is_valid_lock_name(name)
     assert list(tmp_path.iterdir()) == []
-    # The fixed fold table matches what full Unicode case folding does to the suffix.
-    folding_into_suffix = {
-        chr(cp)
-        for cp in range(0x110000)
-        if chr(cp).casefold() in set(_protocol._LOCKTMP_SUFFIX) and chr(cp).casefold() != chr(cp)
-    }
-    assert folding_into_suffix == {*"LOCKTMP", "\u212a"}
-    for ch in folding_into_suffix:
-        assert ch.translate(_protocol._LOCKTMP_CASE_FOLD) == ch.casefold()
-    # Ordinary dotted names and non-reserved names like CON1/COM0/LPT0 remain valid.
-    for valid_name in (".hidden.lock", "CON1.lock", "COM0.lock", "LPT0.lock"):
+    for valid_name in ("x" * 128, "_My-app_2..lock", "COM0.lock"):
         with xflock(tmp_path / valid_name):
             pass
     assert list(tmp_path.iterdir()) == []
@@ -6470,7 +6349,7 @@ def test_windows_machine_guid_that_is_not_unicode_text_is_unavailable() -> None:
 
 
 def test_text_grammar_is_a_fixed_list_of_code_points() -> None:
-    """The text and lock-name rule never depends on the interpreter's Unicode database."""
+    """The text rule never depends on the interpreter's Unicode database."""
     forbidden = {
         *range(0x00, 0x20),
         *range(0x7F, 0xA0),
@@ -6492,7 +6371,6 @@ def test_text_grammar_is_a_fixed_list_of_code_points() -> None:
         assert _protocol._is_text_field(f"a{chr(cp)}b", allow_empty=False)
     assert _protocol._is_text_field("x" * 255, allow_empty=False)
     assert not _protocol._is_text_field("x" * 256, allow_empty=False)
-    assert _protocol._is_valid_lock_name("\u00e9t\u00e9-\U0001fae9.lock")
 
 
 def test_record_is_durable_before_the_commit_rename(
@@ -7044,37 +6922,13 @@ def test_astra_stale_name_delayed_operator_never_displaces_successor(
     assert list(case_dir.iterdir()) == []
 
 
-def test_astra_windows_path_aliases_rejected_and_token_retirement_excludes_successor(
+def test_astra_token_retirement_through_an_alias_excludes_successor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    Astra P3 (`alias` probe):
-    1. Trailing `.`, trailing `' '`, and Windows DOS reserved names are rejected cross-platform.
-    2. Even under a simulated filesystem alias mapping `q -> p`, token-named owner-file
-       retirement never displaces successor `S`.
+    Astra P3 (`alias` probe): even under a simulated filesystem alias mapping `q -> p`,
+    token-named owner-file retirement never displaces successor `S`.
     """
-    for bad in (
-        "state.lock.",
-        "state.lock ",
-        "CON",
-        "con.lock",
-        "CON .lock",
-        "PRN",
-        "prn.txt",
-        "AUX",
-        "NUL",
-        "nul.lock",
-        "nul  .lock",
-        *(f"COM{i}" for i in range(1, 10)),
-        *(f"com{i}.lock" for i in range(1, 10)),
-        *(f"LPT{i}" for i in range(1, 10)),
-        *(f"lpt{i}.lock" for i in range(1, 10)),
-    ):
-        with pytest.raises(ValueError, match="invalid lock path name"):
-            acquire_xflock(tmp_path / bad, timeout=0.0)
-        with pytest.raises(ValueError, match="invalid lock path name"):
-            release_xflock(tmp_path / bad, token=_protocol._new_lock_token())
-
     # Simulate an OS alias mapping `q` (a valid distinct name) -> `p` on the fallback path.
     p = tmp_path / "state.lock"
     q = tmp_path / "STATE.LOCK"
@@ -11033,7 +10887,7 @@ def test_linux_smb_phantom_locktmp_is_replaced(
     The Linux SMB client can keep showing a `.locktmp` that is gone on the server. Only a
     rename onto it clears that.
     """
-    lock_path = tmp_path / f"{'phantom' * 32}.lock"
+    lock_path = tmp_path / "phantom.lock"
     locktmp = _locktmp(lock_path)
     a_dir = os.lstat(tmp_path)
     real_mkdir, real_lstat, real_rename = os.mkdir, os.lstat, os.rename

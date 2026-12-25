@@ -284,15 +284,8 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     ("invalid-dotdot-tail", r"C:\dir\..", r"C:\work", None),
     ("invalid-drive-relative-dot", "C:.", r"C:\work", None),
     ("invalid-drive-relative-dotdot", "C:..", r"C:\work", None),
-    ("invalid-dos-tail", r"C:\dir\CON.lock", r"C:\work", None),
-    ("invalid-rooted-colon-name", r"\:app.lock", r"C:\work", None),
-    ("invalid-rooted-slash-colon-name", "/:app.lock", r"C:\work", None),
-    ("invalid-rooted-drive-like-name", r"\d:app.lock", r"C:\work", None),
     ("invalid-relative-drive-like-name", r"dir\c:app.lock", r"C:\work", None),
-    ("invalid-relative-other-drive-like-name", r".\d:app.lock", r"C:\work", None),
-    ("invalid-drive-relative-drive-like-name", "C:c:app.lock", r"C:\work", None),
-    ("invalid-stream-name", r"C:\dir\x.lock::$INDEX_ALLOCATION", r"C:\work", None),
-    ("invalid-device-name", r"C:\dir\NUL:", r"C:\work", None),
+    ("invalid-dos-tail", r"C:\dir\CON.lock", r"C:\work", None),
     ("invalid-drive-relative-dos-tail", "C:nul.lock", r"C:\work", None),
 )
 
@@ -305,10 +298,6 @@ _WIN_UNUSABLE_DRIVE_SPECS: tuple[tuple[str, str, str], ...] = (
     ("relative-in-digit-drive", "app.lock", r"1:\work"),
     ("rooted-in-digit-drive", r"\app.lock", r"1:\work"),
 )
-
-
-# Ends of the case IDs in which XF-NAM-02 refuses the final name.
-_WIN_NAM_02_SUFFIXES = ("dos-tail", "colon-name", "like-name", "stream-name", "device-name")
 
 
 def _win_lock_path_cases() -> list[dict[str, Any]]:
@@ -329,9 +318,7 @@ def _win_lock_path_cases() -> list[dict[str, Any]]:
         cases.append(
             {
                 "id": f"win-path-{name}",
-                "spec_ids": ["XF-NAM-02", "XF-NAM-04"]
-                if name.endswith(_WIN_NAM_02_SUFFIXES)
-                else ["XF-NAM-04"],
+                "spec_ids": ["XF-NAM-04"],
                 "input": raw,
                 "cwd": cwd,
                 # Rust leaves anchoring to Windows itself, so it can check only these.
@@ -424,108 +411,39 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
                 "expected": {
                     "valid_non_empty": proto._is_text_field(s, allow_empty=False),
                     "valid_allow_empty": proto._is_text_field(s, allow_empty=True),
-                    "valid_lock_name": proto._is_valid_lock_name(s),
                 },
             }
         )
 
-    raw_lock_name_specs: list[tuple[str, list[str], str]] = [
-        # Valid names.
-        ("name-valid-typical", ["XF-NAM-01"], "index.lock"),
-        ("name-valid-leading-dot", ["XF-NAM-01"], ".hidden.lock"),
-        ("name-valid-locktmp-without-leading-dot", ["XF-NAM-03"], "foo.locktmp"),
-        ("name-valid-kelvin-without-leading-dot", ["XF-NAM-03"], "foo.loc\u212atmp"),
-        ("name-valid-locktmp-prefix-extra-suffix", ["XF-NAM-03"], ".foo.locktmp.bak"),
-        ("name-valid-double-dot-prefix", ["XF-NAM-01"], "..lock"),
-        ("name-valid-internal-dots", ["XF-NAM-01"], "a..b"),
-        ("name-valid-leading-space", ["XF-NAM-02"], " leading.lock"),
-        ("name-valid-internal-space", ["XF-NAM-02"], "my index.lock"),
-        ("name-valid-255-ascii", ["XF-NAM-01"], "x" * 255),
-        ("name-valid-255-emoji", ["XF-NAM-01"], "\U0001f512" * 255),
-        ("name-valid-com0-not-reserved", ["XF-NAM-02"], "COM0.lock"),
-        ("name-valid-lpt0-not-reserved", ["XF-NAM-02"], "LPT0.lock"),
-        ("name-valid-com10-not-reserved", ["XF-NAM-02"], "COM10.lock"),
-        ("name-valid-lpt10-not-reserved", ["XF-NAM-02"], "LPT10.lock"),
-        ("name-valid-console-not-reserved", ["XF-NAM-02"], "console.lock"),
-        ("name-valid-nullable-not-reserved", ["XF-NAM-02"], "nullable.lock"),
-        ("name-valid-con-hyphen-not-reserved", ["XF-NAM-02"], "con-1.lock"),
-        # Dot / separator / forbidden text rejections.
-        ("name-invalid-empty", ["XF-NAM-01"], ""),
-        ("name-invalid-dot", ["XF-NAM-01"], "."),
-        ("name-invalid-dotdot", ["XF-NAM-01"], ".."),
-        ("name-invalid-slash", ["XF-NAM-01"], "a/b"),
-        ("name-invalid-backslash", ["XF-NAM-01"], "a\\b"),
-        ("name-invalid-256-ascii", ["XF-NAM-01"], "x" * 256),
-        ("name-invalid-256-emoji", ["XF-NAM-01"], "\U0001f512" * 256),
-        ("name-invalid-nul", ["XF-NAM-01"], "foo\x00.lock"),
-        ("name-invalid-lf", ["XF-NAM-01"], "foo\n.lock"),
-        ("name-invalid-rlo-bidi", ["XF-NAM-01"], "foo\u202e.lock"),
-        ("name-invalid-ls-2028", ["XF-NAM-01"], "foo\u2028.lock"),
-        # Trailing dot and space rejections.
-        ("name-invalid-trailing-dot", ["XF-NAM-02"], "index."),
-        ("name-invalid-trailing-double-dot", ["XF-NAM-02"], "index.."),
-        ("name-invalid-trailing-space", ["XF-NAM-02"], "index "),
-        ("name-invalid-trailing-dot-space", ["XF-NAM-02"], "index. "),
-        ("name-invalid-trailing-space-dot", ["XF-NAM-02"], "index ."),
-        # Characters reserved in Windows file names, alone and in the spellings of NTFS streams.
-        ("name-valid-fullwidth-colon", ["XF-NAM-02"], "a\uff1ab.lock"),
-        ("name-invalid-colon", ["XF-NAM-02"], "host:port.lock"),
-        ("name-invalid-colon-first", ["XF-NAM-02"], ":x.lock"),
-        ("name-invalid-colon-last", ["XF-NAM-02"], "x.lock:"),
-        ("name-invalid-drive-like", ["XF-NAM-02"], "c:app.lock"),
-        ("name-invalid-less-than", ["XF-NAM-02"], "a<b.lock"),
-        ("name-invalid-greater-than", ["XF-NAM-02"], "a>b.lock"),
-        ("name-invalid-quote", ["XF-NAM-02"], 'a"b.lock'),
-        ("name-invalid-pipe", ["XF-NAM-02"], "a|b.lock"),
-        ("name-invalid-question-mark", ["XF-NAM-02"], "a?b.lock"),
-        ("name-invalid-asterisk", ["XF-NAM-02"], "a*b.lock"),
-        ("name-invalid-stream", ["XF-NAM-02"], "x.lock:s"),
-        ("name-invalid-stream-data", ["XF-NAM-02"], "x.lock::$DATA"),
-        ("name-invalid-stream-directory", ["XF-NAM-02"], "x.lock::$INDEX_ALLOCATION"),
-        ("name-invalid-stream-i30", ["XF-NAM-02"], "x.lock:$I30:$INDEX_ALLOCATION"),
-        (
-            "name-invalid-stream-of-locktmp",
-            ["XF-NAM-02", "XF-NAM-03"],
-            ".x.lock.locktmp::$INDEX_ALLOCATION",
-        ),
-        ("name-invalid-dos-nul-colon", ["XF-NAM-02"], "NUL:"),
-        ("name-invalid-dos-con-stream", ["XF-NAM-02"], "CON:s"),
-        ("name-invalid-dos-com1-colon", ["XF-NAM-02"], "COM1:x.lock"),
-        # Windows DOS reserved names (all 22 bare + case/extension/spaced variants).
-        ("name-invalid-dos-CON", ["XF-NAM-02"], "CON"),
-        ("name-invalid-dos-PRN", ["XF-NAM-02"], "PRN"),
-        ("name-invalid-dos-AUX", ["XF-NAM-02"], "AUX"),
-        ("name-invalid-dos-NUL", ["XF-NAM-02"], "NUL"),
-        *[(f"name-invalid-dos-COM{i}", ["XF-NAM-02"], f"COM{i}") for i in range(1, 10)],
-        *[(f"name-invalid-dos-LPT{i}", ["XF-NAM-02"], f"LPT{i}") for i in range(1, 10)],
-        ("name-invalid-dos-lower-nul", ["XF-NAM-02"], "nul"),
-        ("name-invalid-dos-mixed-CoN", ["XF-NAM-02"], "CoN"),
-        ("name-invalid-dos-nul-ext", ["XF-NAM-02"], "nul.lock"),
-        ("name-invalid-dos-con-ext", ["XF-NAM-02"], "CON.txt"),
-        ("name-invalid-dos-com5-ext", ["XF-NAM-02"], "com5.lock"),
-        ("name-invalid-dos-lpt3-multi-ext", ["XF-NAM-02"], "lpt3.tar.gz"),
-        ("name-invalid-dos-con-space-ext", ["XF-NAM-02"], "CON .lock"),
-        ("name-invalid-dos-nul-multi-space-ext", ["XF-NAM-02"], "nul   .lock"),
-        ("name-invalid-dos-aux-space-ext", ["XF-NAM-02"], "AUX  .lock"),
-        ("name-invalid-dos-com9-space-ext", ["XF-NAM-02"], "com9 .lock"),
-        # Reserved .<name>.locktmp pattern (ASCII case-fold + U+212A KELVIN SIGN).
-        ("name-invalid-locktmp-lower", ["XF-NAM-03"], ".foo.locktmp"),
-        ("name-invalid-locktmp-upper", ["XF-NAM-03"], ".foo.LOCKTMP"),
-        ("name-invalid-locktmp-mixed", ["XF-NAM-03"], ".foo.LockTmp"),
-        ("name-invalid-locktmp-bare", ["XF-NAM-03"], ".locktmp"),
-        ("name-invalid-locktmp-bare-upper", ["XF-NAM-03"], ".LOCKTMP"),
-        ("name-invalid-locktmp-kelvin-lower", ["XF-NAM-03"], ".foo.loc\u212atmp"),
-        ("name-invalid-locktmp-kelvin-upper", ["XF-NAM-03"], ".foo.LOC\u212aTMP"),
-        ("name-invalid-locktmp-bare-kelvin", ["XF-NAM-03"], ".loc\u212atmp"),
-        ("name-invalid-locktmp-kelvin-name-and-suffix", ["XF-NAM-03"], ".\u212a.loc\u212atmp"),
+    raw_lock_name_specs: list[tuple[str, str]] = [
+        ("name-valid-typical", "index.lock"),
+        ("name-valid-each-class", "My-app_2..lock"),
+        ("name-valid-leading-underscore", "_"),
+        ("name-valid-128", "x" * 128),
+        ("name-valid-com0-not-reserved", "COM0.lock"),
+        ("name-valid-console-not-reserved", "console.lock"),
+        ("name-invalid-empty", ""),
+        ("name-invalid-129", "x" * 129),
+        ("name-invalid-space", "my index.lock"),
+        ("name-invalid-colon", "host:port.lock"),
+        ("name-invalid-non-ascii", "\u00e9.lock"),
+        ("name-invalid-final-lf", "index.lock\n"),
+        ("name-invalid-slash", "a/b"),
+        ("name-invalid-backslash", "a\\b"),
+        ("name-invalid-leading-dot", ".hidden.lock"),
+        ("name-invalid-leading-hyphen", "-x.lock"),
+        ("name-invalid-trailing-dot", "index."),
+        ("name-invalid-device", "CON"),
+        ("name-invalid-device-ext", "NUL.tar.gz"),
+        ("name-invalid-device-lower", "com1.lock"),
     ]
 
     lock_name_cases: list[dict[str, Any]] = []
-    for case_id, spec_ids, name in raw_lock_name_specs:
+    for case_id, name in raw_lock_name_specs:
         lock_name_cases.append(
             {
                 "id": case_id,
-                "spec_ids": spec_ids,
+                "spec_ids": ["XF-NAM-02"],
                 "input": name,
                 "expected": {
                     "valid": proto._is_valid_lock_name(name),
@@ -548,11 +466,7 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("path-invalid-trailing-dot-slash", ["XF-NAM-04"], "/tmp/./"),
         ("path-invalid-trailing-dotdot-slash", ["XF-NAM-04"], "dir/../"),
         ("path-invalid-dos-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/CON.lock"),
-        ("path-invalid-colon-tail", ["XF-NAM-02", "XF-NAM-04"], "/srv/host:port.lock"),
-        ("path-valid-colon-in-parent", ["XF-NAM-02", "XF-NAM-04"], "/srv/host:port/app.lock"),
-        ("path-invalid-locktmp-tail", ["XF-NAM-03", "XF-NAM-04"], "/tmp/.x.locktmp"),
-        ("path-invalid-trailing-dot-name", ["XF-NAM-02", "XF-NAM-04"], "/tmp/foo."),
-        ("path-invalid-trailing-space-name", ["XF-NAM-02", "XF-NAM-04"], "/tmp/foo "),
+        ("path-valid-odd-parents", ["XF-NAM-04"], "/srv/host:port/.\u00e9 /app.lock"),
     ]
 
     lock_path_cases: list[dict[str, Any]] = []

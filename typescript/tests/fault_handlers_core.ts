@@ -35,7 +35,6 @@ import {
   locktmpDir,
   newLockToken,
   ownerFilename,
-  validateLockPath,
 } from "../src/protocol.js";
 import {
   TEST_BOOT_TIME_UTC,
@@ -1275,11 +1274,6 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
   },
 
   "win-path-alias-retirement-excludes-successor": () => {
-    // Trailing dot/space and DOS aliases rejected upfront.
-    expect(() => validateLockPath("/tmp/app.lock.")).toThrow(RangeError);
-    expect(() => validateLockPath("/tmp/app.lock ")).toThrow(RangeError);
-    expect(() => validateLockPath("/tmp/CON.lock")).toThrow(RangeError);
-
     // Token-named retirement against successor S returns false and leaves S untouched.
     const rt = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
     try {

@@ -931,70 +931,26 @@ pub(crate) fn optional_text_or_none(raw: Option<String>) -> Option<String> {
     raw.filter(|s| is_text_field(s, false))
 }
 
-fn is_windows_reserved_device_name(name: &str) -> bool {
-    // ^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$) (ASCII case-insensitive)
-    let bytes = name.as_bytes();
-    let stem_len = if bytes.len() >= 3
-        && (bytes[..3].eq_ignore_ascii_case(b"CON")
-            || bytes[..3].eq_ignore_ascii_case(b"PRN")
-            || bytes[..3].eq_ignore_ascii_case(b"AUX")
-            || bytes[..3].eq_ignore_ascii_case(b"NUL"))
-    {
-        3
-    } else if bytes.len() >= 4
-        && (bytes[..3].eq_ignore_ascii_case(b"COM") || bytes[..3].eq_ignore_ascii_case(b"LPT"))
-        && (b'1'..=b'9').contains(&bytes[3])
-    {
-        4
-    } else {
-        return false;
-    };
-
-    let mut idx = stem_len;
-    while idx < bytes.len() && bytes[idx] == b' ' {
-        idx += 1;
-    }
-    idx == bytes.len() || bytes[idx] == b'.'
-}
-
-fn fold_locktmp_suffix(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if ch.is_ascii_uppercase() {
-            out.push(ch.to_ascii_lowercase());
-        } else if ch == '\u{212A}' {
-            // U+212A KELVIN SIGN folds to 'k' on case-insensitive volumes.
-            out.push('k');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-/// Normative cross-platform lock basename validation (`XF-NAM-01`, `XF-NAM-02`, `XF-NAM-03`).
+/// Whether `raw` is a lock name (`XF-NAM-02`): a small alphabet that means the same name on every
+/// system and server.
 pub(crate) fn is_valid_lock_name(raw: &str) -> bool {
-    if !is_text_field(raw, false) {
-        return false;
-    }
-    if raw == "." || raw == ".." || raw.contains('/') || raw.contains('\\') {
-        return false;
-    }
-    if raw.ends_with('.') || raw.ends_with(' ') {
-        return false;
-    }
-    // Reserved in Windows file names.
-    if raw.contains([':', '<', '>', '"', '|', '?', '*']) {
-        return false;
-    }
-    if is_windows_reserved_device_name(raw) {
-        return false;
-    }
-    !(raw.starts_with('.') && fold_locktmp_suffix(raw).ends_with(LOCKTMP_SUFFIX))
+    let stem = raw.split('.').next().unwrap_or_default();
+    let is_windows_device = match stem.to_ascii_uppercase().as_bytes() {
+        b"CON" | b"PRN" | b"AUX" | b"NUL" => true,
+        [b'C', b'O', b'M', digit] | [b'L', b'P', b'T', digit] => matches!(digit, b'1'..=b'9'),
+        _ => false,
+    };
+    (1..=128).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && !raw.starts_with(['-', '.'])
+        && !raw.ends_with('.')
+        && !is_windows_device
 }
 
 /// Return `lock_path` without trailing separators and its final name, or `None` if it has a NUL
-/// or no final name that is text. The parent may have any other bytes (`XF-NAM-01`).
+/// or no final name that is text. The parent may have any other bytes.
 #[cfg(unix)]
 fn split_lock_path(lock_path: &Path) -> Option<(PathBuf, &str)> {
     use std::os::unix::ffi::OsStrExt;
@@ -1047,11 +1003,8 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
     let Some((path, _)) = split else {
         return Err(LockError::invalid_input(format!(
             "invalid lock path name: {} (the path must not contain a NUL character, and its final \
-             component must be Unicode text of at most {MAX_TEXT_FIELD_CHARS} characters with no \
-             control, line or paragraph separator, or bidirectional formatting characters, none \
-             of / \\ : < > \" | ? *, no trailing '.' or ' ', no Windows reserved device name, and \
-             must not match the reserved '.<name>{LOCKTMP_SUFFIX}' administration-directory \
-             pattern in any letter case)",
+             component must be 1 to 128 ASCII letters, digits, '_', '-' or '.', not start with \
+             '-' or '.', not end with '.', and not be a Windows device name such as NUL)",
             escape_diagnostic_str(&lock_path.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
         )));
     };
@@ -2565,7 +2518,6 @@ mod tests {
             assert!(is_forbidden_text_codepoint(cp), "{cid}");
             assert!(!exp["valid_non_empty"].as_bool().unwrap(), "{cid}");
             assert!(!exp["valid_allow_empty"].as_bool().unwrap(), "{cid}");
-            assert!(!exp["valid_lock_name"].as_bool().unwrap(), "{cid}");
         }
 
         for case in doc["lock_name_cases"].as_array().unwrap() {
@@ -3140,29 +3092,27 @@ mod tests {
         }
 
         #[test]
-        fn prop_forbidden_codepoints_rejected_in_text_and_names(
+        fn prop_forbidden_codepoints_rejected_in_text(
             prefix in "[A-Za-z0-9_-]{0,10}",
             bad in arb_forbidden_char(),
             suffix in "[A-Za-z0-9_-]{0,10}",
         ) {
             let value = format!("{prefix}{bad}{suffix}");
             prop_assert!(!is_text_field(&value, true));
-            prop_assert!(!is_valid_lock_name(&value));
         }
 
         #[test]
-        fn prop_windows_dos_reserved_names_rejected(
+        fn prop_windows_device_names_rejected(
             base in prop::sample::select(vec![
                 "CON", "PRN", "AUX", "NUL",
                 "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
                 "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
             ]),
-            spaces in " {0,3}",
             ext in prop::sample::select(vec!["", ".lock", ".txt", ".json"]),
             lower in any::<bool>(),
         ) {
             let stem = if lower { base.to_ascii_lowercase() } else { base.to_owned() };
-            let candidate = format!("{stem}{spaces}{ext}");
+            let candidate = format!("{stem}{ext}");
             prop_assert!(!is_valid_lock_name(&candidate));
         }
 
@@ -3870,11 +3820,11 @@ mod tests {
                         serde_json::json!({"valid_lock_name":true,"text_non_empty":true,"text_allow_empty":true}),
                     ),
                     (
-                        serde_json::json!({"id":"s05","family":"name","input":{"raw":"CON .lock"}}),
+                        serde_json::json!({"id":"s05","family":"name","input":{"raw":"con.lock"}}),
                         serde_json::json!({"valid_lock_name":false,"text_non_empty":true,"text_allow_empty":true}),
                     ),
                     (
-                        serde_json::json!({"id":"s06","family":"name","input":{"raw":".foo.loc\u{212a}tmp"}}),
+                        serde_json::json!({"id":"s06","family":"name","input":{"raw":"my index.lock"}}),
                         serde_json::json!({"valid_lock_name":false,"text_non_empty":true,"text_allow_empty":true}),
                     ),
                     (
@@ -3970,12 +3920,12 @@ mod tests {
                         serde_json::json!({
                             "id":"s22","family":"serialize",
                             "input":{
-                                "lock_name":"é \"q\"","token":tok,
-                                "owner":{"host":"h","pid":42,"machine_id":Value::Null,"boot_id":Value::Null,"pidns":Value::Null,"timens":Value::Null,"start_ticks_str":"18446744073709551615","create_time":"1700000000.25"}
+                                "lock_name":"x.lock","token":tok,
+                                "owner":{"host":"é \"q\"","pid":42,"machine_id":Value::Null,"boot_id":Value::Null,"pidns":Value::Null,"timens":Value::Null,"start_ticks_str":"18446744073709551615","create_time":"1700000000.25"}
                             }
                         }),
                         serde_json::json!({"written":format!(
-                            "{{\"format\":\"xflock/v1.0\",\"lock_name\":\"é \\\"q\\\"\",\"owner\":{{\"boot_id\":null,\"create_time\":1700000000.25,\"host\":\"h\",\"machine_id\":null,\"pid\":42,\"pidns\":null,\"start_ticks\":18446744073709551615,\"timens\":null}},\"token\":\"{tok}\"}}"
+                            "{{\"format\":\"xflock/v1.0\",\"lock_name\":\"x.lock\",\"owner\":{{\"boot_id\":null,\"create_time\":1700000000.25,\"host\":\"é \\\"q\\\"\",\"machine_id\":null,\"pid\":42,\"pidns\":null,\"start_ticks\":18446744073709551615,\"timens\":null}},\"token\":\"{tok}\"}}"
                         )}),
                     ),
                     (

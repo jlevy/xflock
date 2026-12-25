@@ -18,6 +18,7 @@ import math
 import os
 import random
 import re
+import string
 import subprocess
 import sys
 import tempfile
@@ -64,29 +65,12 @@ _OTHER_PIDNS = "pid:[4026532200]"
 _TIMENS_A = "time:[4026531834]"
 _TIMENS_B = "time:[4026532999]"
 _BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz"
-_DOS_BASES: tuple[str, ...] = (
+_WINDOWS_DEVICES = (
     "CON",
     "PRN",
     "AUX",
     "NUL",
-    "COM1",
-    "COM2",
-    "COM3",
-    "COM4",
-    "COM5",
-    "COM6",
-    "COM7",
-    "COM8",
-    "COM9",
-    "LPT1",
-    "LPT2",
-    "LPT3",
-    "LPT4",
-    "LPT5",
-    "LPT6",
-    "LPT7",
-    "LPT8",
-    "LPT9",
+    *(f"{port}{digit}" for port in ("COM", "LPT") for digit in range(1, 10)),
 )
 _FORBIDDEN_SCALAR_CHARS: tuple[str, ...] = (
     tuple(chr(c) for c in range(0x00, 0x20))
@@ -95,7 +79,6 @@ _FORBIDDEN_SCALAR_CHARS: tuple[str, ...] = (
     + tuple(chr(c) for c in range(0x202A, 0x202F))
     + tuple(chr(c) for c in range(0x2066, 0x206A))
 )
-_WINDOWS_RESERVED_CHARS = ':<>"|?*'
 
 
 @dataclass(frozen=True)
@@ -248,112 +231,46 @@ def _gen_token_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
 
 
 def _gen_name_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
+    """Strings for the lock name rule and for the wider rule of text fields."""
     curated: list[str] = [
         "",
         ".",
         "..",
         "app.lock",
-        " leading.lock",
-        "trailing-dot.",
-        "trailing-space ",
-        "a" * 255,
-        "a" * 256,
-        "😀" * 255,
-        "😀" * 256,
-        "é" * 255,
-        "é" * 256,
-        "CON",
-        "con.lock",
-        "CON   .lock",
-        "PRN.txt",
-        "AUX .lock",
-        "nul.lock",
-        "COM1",
-        "com9 .lock",
-        "LPT1.lock",
-        "COM0.lock",
-        "CONSOLE.lock",
-        ".foo.locktmp",
-        ".FOO.LOCKTMP",
-        ".foo.loc\u212atmp",
-        ".locktmp",
-        "foo.locktmp",
-        ".foo.locktmp.bak",
-        *(f"a{ch}b.lock" for ch in _WINDOWS_RESERVED_CHARS),
-        "x.lock::$INDEX_ALLOCATION",
-        "x.lock:$I30:$INDEX_ALLOCATION",
-        ".x.lock.locktmp::$INDEX_ALLOCATION",
-        "NUL:",
-        "a\uff1ab.lock",
+        "_My-app_2..lock",
+        "-x.lock",
+        ".x.lock.locktmp",
+        "x.lock.",
+        "x.lock\n",
+        "x y.lock",
         "a/b.lock",
         "a\\b.lock",
-        "bad\x00name",
-        "bad\x1fname",
-        "bad\x7fname",
-        "bad\x9fname",
-        "bad\u061cname",
-        "bad\u200ename",
-        "bad\u2028name",
-        "bad\u2029name",
-        "bad\u202ename",
-        "bad\u2066name",
+        "COM0.lock",
+        "CONSOLE.lock",
+        *(ch * size for ch in "aé😀" for size in (128, 129, 255, 256)),
     ]
     out: list[dict[str, Any]] = []
     if n >= len(curated):
         out.extend({"raw": s} for s in curated)
-    else:
-        for s in rng.sample(curated, k=min(n // 2, len(curated))):
-            out.append({"raw": s})
 
+    alphabet = string.ascii_letters + string.digits + "._-"
     while len(out) < n:
-        kind = rng.randint(0, 6)
+        kind = rng.randint(0, 3)
         if kind == 0:
-            # DOS reserved with random case, spaces, and extension.
-            stem = rng.choice(_DOS_BASES)
-            cased = "".join(c.lower() if rng.random() < 0.5 else c.upper() for c in stem)
-            spaces = " " * rng.randint(0, 3)
-            ext = rng.choice(["", ".lock", ".txt", ".a.b", "x.lock"])
-            raw = f"{cased}{spaces}{ext}"
+            # A Windows device name or almost one, in any letter case.
+            stem = rng.choice([*_WINDOWS_DEVICES, "COM", "LPT0", "COM10", "CON1", "NULX", "AUX_"])
+            cased = "".join(rng.choice([c.lower(), c.upper()]) for c in stem)
+            raw = cased + rng.choice(["", ".lock", ".a.b", "-1.lock", " .lock"])
         elif kind == 1:
-            # Reserved .locktmp variants with mixed case and Kelvin sign U+212A.
-            prefix = rng.choice([".", "..", ".a", ".my-lock", ""])
-            suffix_chars = list(".locktmp")
-            mutated_suffix = "".join(
-                "\u212a"
-                if ch == "k" and rng.random() < 0.5
-                else (ch.upper() if rng.random() < 0.5 else ch)
-                for ch in suffix_chars
-            )
-            tail = rng.choice(["", "", "", ".bak", "x"])
-            raw = f"{prefix}{mutated_suffix}{tail}"
-        elif kind == 2:
-            # 254 / 255 / 256 code-point boundary across ASCII, 2-byte, and 4-byte scalars.
-            ch = rng.choice(["x", "é", "中", "😀"])
-            length = rng.choice([254, 255, 256, 257])
-            raw = ch * length
-        elif kind == 3:
-            # Forbidden control / bidi / separator injection.
-            bad = rng.choice([*_FORBIDDEN_SCALAR_CHARS, *_WINDOWS_RESERVED_CHARS])
-            raw = rng.choice([f"pre_{bad}_post.lock", f"{bad}x.lock", f"x.lock{bad}"])
-        elif kind == 4:
-            # Slashes, backslashes, trailing dots/spaces.
-            sep = rng.choice(["/", "\\"])
-            raw = rng.choice(
-                [
-                    f"dir{sep}name.lock",
-                    f"name{rng.choice(['.', ' ', '..', '  ', '. '])}",
-                    f" {''.join(rng.choices('abc123-_', k=rng.randint(1, 10)))}.lock",
-                ]
-            )
-        elif kind == 5:
-            # Clean Unicode and punctuation names.
-            alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_+.é中😀"
-            body = "".join(rng.choices(alphabet, k=rng.randint(1, 20)))
-            raw = f"{body}_ok"
+            # Around both length limits, which count code points.
+            raw = rng.choice("xé中😀") * rng.choice([127, 128, 129, 130, 254, 255, 256, 257])
         else:
-            # Near-miss DOS names.
-            stem = rng.choice(["COM0", "LPT0", "COM10", "CON1", "NULX", "AUX_", "PRN-1"])
-            raw = f"{stem}.lock"
+            raw = "".join(rng.choices(alphabet, k=rng.randint(1, 20)))
+            if kind == 2:
+                # One other character at any place.
+                at = rng.randint(0, len(raw))
+                other = rng.choice([*string.printable, *_FORBIDDEN_SCALAR_CHARS, *"éſ\u212a中😀"])
+                raw = raw[:at] + other + raw[at:]
         out.append({"raw": raw})
     return out
 
@@ -826,7 +743,7 @@ def _gen_serialize_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         ticks = rng.choice([None, 0, 2**53 + 1, 2**64 - 1, rng.randint(0, 2**64 - 1)])
         out.append(
             {
-                "lock_name": rng.choice(texts),
+                "lock_name": "app.lock",
                 "token": _rand_valid_token(rng),
                 "owner": {
                     "host": rng.choice(texts),
@@ -1685,25 +1602,17 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     names = [
         *["app.lock"] * 6,
         "a",
-        "x y.lock",
-        "café.lock",
-        "\U0001f512",
-        "x" * 255,
+        "x" * 128,
         # Not lock names.
-        "C:x.lock",
-        ":x.lock",
-        "x.lock::$INDEX_ALLOCATION",
         "",
         ".",
         "..",
+        "C:x.lock",
+        "x y.lock",
+        "café.lock",
         "app.lock.",
-        "app.lock ",
         "NUL",
-        "com1.lock",
-        "a\u202eb",
-        "a\x00b",
-        ".app.lock.LOCKTMP",
-        "x" * 256,
+        "x" * 129,
     ]
     out: list[dict[str, Any]] = []
     while len(out) < n:
@@ -1720,6 +1629,7 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                     "1:\\",
                     "é:",
                     "\\:",
+                    "\\\\",
                     "\\\\server\\share\\",
                     "\\\\\\server\\share\\",
                     "\\\\?\\",

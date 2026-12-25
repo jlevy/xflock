@@ -162,7 +162,6 @@ def test_vectors_names_and_paths() -> None:
         exp = case["expected"]
         assert proto._is_text_field(s, allow_empty=False) is exp["valid_non_empty"], cid
         assert proto._is_text_field(s, allow_empty=True) is exp["valid_allow_empty"], cid
-        assert proto._is_valid_lock_name(s) is exp["valid_lock_name"], cid
 
     for case in doc["lock_name_cases"]:
         cid = case["id"]

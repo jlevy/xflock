@@ -90,7 +90,6 @@ CAPABILITIES = frozenset(
         "fifo",
         "fork",
         "non_root",
-        "pathconf_name_max",
         "posix_boot_id",
         "posix_mode",
         "symlink",
@@ -652,12 +651,6 @@ def _probe_host_capabilities(driver_caps: dict[str, Any], is_verified_local_fs: 
             (tmp / "back\\slash").mkdir()
             if os.listdir(tmp) == ["back\\slash"]:
                 caps.add("backslash_in_names")
-        pathconf = getattr(os, "pathconf", None)
-        if pathconf is not None:
-            with contextlib.suppress(OSError, ValueError):
-                nm = int(pathconf(tmp, "PC_NAME_MAX"))
-                if nm >= 64 and len(str(tmp)) + nm + 96 <= 3500:
-                    caps.add("pathconf_name_max")
     return caps
 
 
@@ -857,7 +850,6 @@ class _ScenarioContext:
     driver: DriverSpec
     local_owner: dict[str, Any]
     dead_pid: int
-    name_max: int
     normalizer: _Normalizer = field(default_factory=_Normalizer)
     vars: dict[str, str] = field(default_factory=dict)
     owners: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -868,12 +860,6 @@ class _ScenarioContext:
     def subst(self, raw: str) -> str:
         def repl(m: re.Match[str]) -> str:
             key = m.group(1)
-            if key == "NAME_MAX_MINUS_9":
-                return "a" * (self.name_max - 9)
-            if key == "NAME_MAX_MINUS_10":
-                return "a" * (self.name_max - 10)
-            if key == "NAME_MAX_MINUS_8":
-                return "b" * (self.name_max - 8)
             if key in self.vars:
                 return self.vars[key]
             raise KeyError(f"undefined scenario template variable: {key!r}")
@@ -1324,17 +1310,11 @@ def run_scenario(
         prefix=f"xflock-conf-{driver.name}-{scenario_id[:20]}-"
     ) as tmp:
         root = Path(tmp)
-        name_max = 255
-        pathconf = getattr(os, "pathconf", None)
-        if pathconf is not None:
-            with contextlib.suppress(OSError, ValueError):
-                name_max = int(pathconf(root, "PC_NAME_MAX"))
         ctx = _ScenarioContext(
             root=root,
             driver=driver,
             local_owner=local_owner,
             dead_pid=dead_pid,
-            name_max=name_max,
         )
         try:
             for setup_op in scenario.get("setup", ()):

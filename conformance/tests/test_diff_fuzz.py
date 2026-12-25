@@ -287,14 +287,24 @@ def test_language_that_recognizes_other_file_names_is_reported(
             assert case["family"] == "file_name" and only_there in case["input"]["raw"], pattern
 
 
-def test_language_that_allows_a_reserved_character_in_a_name_is_reported(
+def test_language_with_another_lock_name_rule_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reserved = ':<>"|?*'
-    for allowed in reserved:
-        others = re.compile(f"[{reserved.replace(allowed, '')}]")
-        found = _diverging_cases(monkeypatch, "_WINDOWS_RESERVED_CHAR_RE", others)
-        assert found and all(allowed in case["input"]["raw"] for case in found), allowed
+    first, rest, no_final_dot = "[A-Za-z0-9_]", "[A-Za-z0-9._-]", r"(?<!\.)"
+    for name, pattern in (
+        ("_LOCK_NAME_RE", f"{first}{rest}{{0,128}}{no_final_dot}"),
+        ("_LOCK_NAME_RE", f"{first}{rest}{{0,126}}{no_final_dot}"),
+        ("_LOCK_NAME_RE", f"{first}{rest}{{0,127}}"),
+        ("_LOCK_NAME_RE", f"{first}{rest}{{0,127}}{no_final_dot}\n?"),
+        ("_LOCK_NAME_RE", f"{rest}{{1,128}}{no_final_dot}"),
+        ("_LOCK_NAME_RE", f"[A-Za-z0-9]{rest}{{0,127}}{no_final_dot}"),
+        ("_LOCK_NAME_RE", rf"\w[\w.-]{{0,127}}{no_final_dot}"),
+        ("_WINDOWS_DEVICE_RE", r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)"),
+        ("_WINDOWS_DEVICE_RE", r"(?i:CON|PRN|AUX|NUL|COM[0-9]|LPT[1-9])(?:\.|\Z)"),
+        ("_WINDOWS_DEVICE_RE", r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\Z"),
+    ):
+        found = _diverging_cases(monkeypatch, name, re.compile(pattern))
+        assert "name" in {case["family"] for case in found}, pattern
 
 
 def test_writer_of_another_record_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:

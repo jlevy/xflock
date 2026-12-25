@@ -303,7 +303,7 @@ details such as the 64-entry prune cap or fork-child notes remain in
 | --- | --- | --- |
 | `XF-LAY-*` | Section 1: On-disk layout, permissions, foreign sidecars | `XF-LAY-01` (empty `<lock>/` is unlocked/in-transition), `XF-LAY-02` (tolerate vanishing `.locktmp/`), `XF-LAY-03` (never modify/delete foreign sidecars) |
 | `XF-TOK-*` | Section 1: Token grammar, entropy, UTC extraction | `XF-TOK-01` (strict token regex and 48-byte max), `XF-TOK-02` (impossible UTC calendar fails closed to `unknown`) |
-| `XF-NAM-*` | Section 1: Bounded text, path anchoring, name validation | `XF-NAM-01` (forbidden Unicode controls/bidi/surrogates and 255-codepoint cap), `XF-NAM-02` (Windows DOS reserved names, reserved characters such as `:`, and trailing `.`/space), `XF-NAM-03` (Kelvin-sign `.locktmp` fold and `NAME_MAX - 9`) |
+| `XF-NAM-*` | Section 1: Bounded text, path anchoring, name validation | `XF-NAM-01` (forbidden Unicode controls/bidi/surrogates and 255-codepoint cap), `XF-NAM-02` (small ASCII alphabet for lock names, 128 characters, no Windows device names), `XF-NAM-04` (path split and anchoring) |
 | `XF-JSN-*` | Section 2: Owner JSON schema, versioning, `machine_id` HMAC | `XF-JSN-01` (strict RFC 8259 and 64 KiB cap), `XF-JSN-02` (`v1.x` additive minor accepted with unknown keys; `v2.*` fails closed), `XF-JSN-03` (booleans and floats rejected for `pid`/`start_ticks`; exact `[1, 2^32 - 1]` and `[0, 2^64 - 1]` bounds), `XF-JSN-04` (Linux writer rule: `create_time` emitted only with `start_ticks`), `XF-JSN-05` (`machine_id` HMAC-SHA256 derivation and vectors) |
 | `XF-PUB-*` | Section 3.1: Publish (acquire) and reconciliation | `XF-PUB-01` (born non-empty stage rename via non-replacing rename), `XF-PUB-02` (lost `RENAME` reply reconciliation on `ENOENT` and contention), `XF-PUB-03` (refuse symlinks, NTFS junctions, reparse points, and FIFOs without blocking) |
 | `XF-INS-*` | Section 3.2: Inspection | `XF-INS-01` (bounded non-blocking regular-file read), `XF-INS-02` (foreign sibling tolerance) |
@@ -409,11 +409,9 @@ as 65,536 bytes as literals instead of reading them from the reference:
   uppercase rejection, UTC calendar extraction including impossible dates (`month=13`,
   `day=32`, `sec=60`, leap-year boundaries).
 - `conformance/vectors/names_and_paths.json`: forbidden Unicode controls/surrogates/bidi
-  characters, 255-codepoint boundary, trailing `.` and space, Windows DOS device names
-  (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with spaces/extensions),
-  characters reserved in Windows file names (`:`, `<`, `>`, `"`, `|`, `?`, `*`),
-  `.locktmp` case folding including U+212A KELVIN SIGN, raw trailing `.`/`..`, `/` and
-  `\` rejection.
+  characters and the 255-codepoint boundary of text fields, one lock name for each part of
+  the name rule, raw trailing `.`/`..`, and the path split and anchoring on Windows with
+  parent directories that look like drives.
 - `conformance/vectors/owner_records.json`: strict RFC 8259 (`NaN`/`Infinity` anywhere,
   including unknown keys), UTF-8 errors, 64 KiB byte cap, `xflock/v1.0` and additive
   `v1.1` unknown nested keys, `v2.0` and huge-digit major rejection, JSON boolean and
@@ -640,7 +638,7 @@ Targeted tests closing every remaining gap outside single-host local tests:
     default 4-thread pool (`UV_THREADPOOL_SIZE=4`).
 - **Foreign-sibling and non-UTF-8 edge matrix:** AppleDouble (`._*`), `.DS_Store`,
   `Thumbs.db`, `.nfs*`, and non-UTF-8 POSIX paths (valid on Unix parent paths in Rust
-  `OsStr`, while strict UTF-8 lock-name validation enforced per `XF-NAM-*`).
+  `OsStr`, while the lock name itself is ASCII per `XF-NAM-02`).
 - **Optional Linux power-cut durability probe (`dm-flakey` or FUSE fault injector):**
   Manual/nightly root QA script in `docs/network-fs-qa.md` proving `fsync=True` leaves a
   valid reboot-recoverable owner record across simulated crash power-cuts on

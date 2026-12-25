@@ -158,11 +158,6 @@
         "scenario:mixed-case-volume-alias-interop"
       ]
     },
-    "test_locktmp_name_max_component_boundary": {
-      "covered_by": [
-        "scenario:locktmp-name-max-boundary"
-      ]
-    },
     "test_pruner_preserves_unrelated_entries_and_accepts_optional_lock_name": {
       "covered_by": [
         "scenario:pruner-foreign-json-and-optional-lock-name"
@@ -287,7 +282,8 @@
     },
     "test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition": {
       "covered_by": [
-        "vector:names_and_paths"
+        "vector:names_and_paths",
+        "scenario:lock-name-rule"
       ],
       "native": {
         "typescript": [

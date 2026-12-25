@@ -88,30 +88,13 @@ Before performing filesystem mutations, implementations MUST validate the lock p
 2. [`XF-NAM-04`] Anchor relative paths against the working directory at call time
    without dereferencing a final symlink, so later working-directory changes cannot
    strand release and a symlink at `<lock>` fails as not a directory.
-3. Validate `<name>`:
-   - [`XF-NAM-01`] Non-empty valid **text** (non-UTF-8 POSIX byte sequences and unpaired
-     Windows UTF-16 surrogates MUST be rejected), not `.` or `..`, containing neither
-     `/` nor `\`.
-   - **No trailing `.` or `' '` (ASCII space) [`XF-NAM-02`]:** Rejected cross-platform
-     to avoid POSIX/Win32/SMB alias divergence.
-   - **No Windows DOS reserved device names [`XF-NAM-02`]:** Reject `CON`, `PRN`, `AUX`,
-     `NUL`, `COM1`–`COM9`, and `LPT1`–`LPT9` (case-insensitive), bare or followed by
-     optional ASCII spaces before the first `.` (such as `nul.lock` or `CON .lock`),
-     enforced cross-platform.
-   - **No characters reserved in Windows file names [`XF-NAM-02`]:** Reject `<name>`
-     containing `:`, `<`, `>`, `"`, `|`, `?`, or `*`, enforced cross-platform: NTFS reads
-     `name:stream:$type` as a stream of `name` (`x.lock::$INDEX_ALLOCATION` is the
-     directory `x.lock`), Win32 reads `NUL:` as a device, and SMB clients store these
-     characters under other code points.
-     Parent components are not checked.
-   - **No reserved sidecar names [`XF-NAM-03`]:** Reject names starting with `.` and
-     ending with `.locktmp` under ASCII case folding plus U+212A KELVIN SIGN
-     (`\u212a` → `k`).
-   - **Filesystem length limit [`XF-NAM-03`]:** Reject `<name>` whose UTF-8 byte length
-     exceeds the target filesystem’s `NAME_MAX - 9` (246 bytes on `NAME_MAX = 255`; 134
-     bytes on eCryptfs `143`) with a name-too-long error (`ENAMETOOLONG`);
-     implementations MAY enforce this either up front (via `pathconf`) or by propagating
-     `ENAMETOOLONG` when creating `.<name>.locktmp`.
+3. [`XF-NAM-02`] On every system, reject a `<name>` that does not match
+   `^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`, that ends with `.`, or whose part before the
+   first `.` is, in any letter case, a Windows device name: `CON`, `PRN`, `AUX`, `NUL`,
+   `COM1`–`COM9`, or `LPT1`–`LPT9`.
+   This small alphabet means the same thing on every system and file server, and no such
+   name is that of a sidecar directory.
+   Parent components are not checked.
 
 ## 2. Owner Record JSON Schema and Versioning
 

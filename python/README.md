@@ -42,6 +42,10 @@ finally:
     lock.release()
 ```
 
+The last component of a lock path is its name: up to 128 ASCII letters, digits, `_`, `-`,
+and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device name
+such as `NUL`.
+
 ## Public API
 
 Top-level `xflock` exports:
