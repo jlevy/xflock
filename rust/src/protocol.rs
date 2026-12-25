@@ -54,6 +54,7 @@ pub(crate) const CREATE_TIME_TOLERANCE_S: f64 = 1.0;
 pub(crate) const BOOT_FALLBACK_TOLERANCE_S: i64 = 5;
 pub(crate) const EARLIER_BOOT_MARGIN_S: f64 = 60.0;
 pub(crate) const BOOT_PREFIX: &str = "boot:";
+const BOOT_SECONDS_MAX_DIGITS: usize = 15;
 pub(crate) const INITIAL_PIDNS: &str = "pid:[4026531836]";
 pub(crate) const TIMENS_UNSUPPORTED: &str = "";
 
@@ -1858,6 +1859,25 @@ pub(crate) fn is_exact_boot_id_for_os(value: &str, platform: PlatformOs) -> bool
     matches!(platform, PlatformOs::Linux | PlatformOs::Darwin) && is_exact_boot_id_uuid(value)
 }
 
+/// Return `<seconds>` of a `boot:<seconds>` value that matches `0|[1-9][0-9]{0,14}`, else `None`.
+///
+/// `parse()` alone would also take a sign and leading zeros. The length limit keeps the value exact
+/// in the native number of every implementation.
+fn boot_fallback_seconds(boot_id: &str) -> Option<i64> {
+    let digits = boot_id.strip_prefix(BOOT_PREFIX)?;
+    match digits.as_bytes() {
+        b"0" => Some(0),
+        [b'1'..=b'9', rest @ ..]
+            if digits.len() <= BOOT_SECONDS_MAX_DIGITS && rest.iter().all(u8::is_ascii_digit) =>
+        {
+            digits.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+/// Compare two boot IDs: identical strings, exact UUIDs ignoring case, or two `boot:<seconds>`
+/// values within the tolerance.
 pub(crate) fn boot_ids_match(recorded: Option<&str>, current: Option<&str>) -> bool {
     let (Some(rec), Some(cur)) = (recorded, current) else {
         return false;
@@ -1868,14 +1888,10 @@ pub(crate) fn boot_ids_match(recorded: Option<&str>, current: Option<&str>) -> b
     if is_exact_boot_id_uuid(rec) && is_exact_boot_id_uuid(cur) {
         return rec.eq_ignore_ascii_case(cur);
     }
-    if let (Some(r_sec), Some(c_sec)) =
-        (rec.strip_prefix(BOOT_PREFIX), cur.strip_prefix(BOOT_PREFIX))
-    {
-        if let (Ok(r_val), Ok(c_val)) = (r_sec.parse::<i64>(), c_sec.parse::<i64>()) {
-            return r_val.abs_diff(c_val) <= BOOT_FALLBACK_TOLERANCE_S.unsigned_abs();
-        }
+    match (boot_fallback_seconds(rec), boot_fallback_seconds(cur)) {
+        (Some(rec_s), Some(cur_s)) => (rec_s - cur_s).abs() <= BOOT_FALLBACK_TOLERANCE_S,
+        _ => false,
     }
-    false
 }
 
 /// Return whether `NStgid:` in `/proc/self/status` lists exactly `[pid]` (strict LF-only split).
@@ -3045,6 +3061,42 @@ mod tests {
                 prop_assert_eq!(verdict, EarlierBootVerdict::Dead);
             }
         }
+    }
+
+    #[test]
+    fn boot_seconds_grammar_is_exact_ascii_digits() {
+        let matches = |a: &str, b: &str| {
+            let forward = boot_ids_match(Some(a), Some(b));
+            assert_eq!(forward, boot_ids_match(Some(b), Some(a)), "{a:?} {b:?}");
+            forward
+        };
+        for near in ["boot:95", "boot:100", "boot:105"] {
+            assert!(matches(near, "boot:100"), "{near:?}");
+        }
+        assert!(matches("boot:999999999999994", "boot:999999999999999"));
+        assert!(matches("boot:0", "boot:5"));
+        for no_match in [
+            "boot:94",
+            "boot:106",
+            "boot:+100",
+            "boot:-100",
+            "boot: 100",
+            "boot:100 ",
+            "boot:100\n",
+            "boot:1_00",
+            "boot:0100",
+            "boot:\u{0661}\u{0660}\u{0660}",
+            "boot:100.0",
+            "boot:",
+            "100",
+        ] {
+            assert!(!matches(no_match, "boot:100"), "{no_match:?}");
+        }
+        // 16 digits exceed the grammar, also for the smallest difference.
+        assert!(!matches("boot:1000000000000000", "boot:999999999999999"));
+        assert!(!matches("boot:1000000000000000", "boot:1000000000000001"));
+        // Identical strings match, whatever they contain.
+        assert!(matches("boot:+100", "boot:+100"));
     }
 
     #[test]
