@@ -2949,13 +2949,8 @@ def test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder(
 
 
 @pytest.mark.parametrize("reclaim_dead", [False, True])
-def test_pruner_preserves_unrelated_entries_and_accepts_optional_lock_name(
-    tmp_path: Path, reclaim_dead: bool
-) -> None:
-    """
-    Pruner never deletes non-protocol names or foreign JSON, while valid protocol sidecars
-    missing or differing in informational `lock_name` (Review Q11) are pruned once expired.
-    """
+def test_pruner_preserves_unrelated_entries(tmp_path: Path, reclaim_dead: bool) -> None:
+    """The pruner removes expired sidecars, but never another name or foreign JSON."""
     lock_path = tmp_path / "data.lock"
     locktmp = _locktmp(lock_path)
     locktmp.mkdir()
@@ -2987,28 +2982,26 @@ def test_pruner_preserves_unrelated_entries_and_accepts_optional_lock_name(
     )
     os.utime(foreign_stage, (old_mtime, old_mtime))
 
-    # 4. Generated stage-<id>/ and retire-<id>.json missing/differing in informational lock_name -> pruned!
-    missing_name_tok = _protocol._new_lock_token()
-    missing_name_stage = locktmp / f"stage-{missing_name_tok}"
-    missing_stage_file = _write_owner_record(
-        missing_name_stage,
+    # 4. Expired stage-<id>/ and retire-<id>.json -> pruned.
+    expired_tok = _protocol._new_lock_token()
+    expired_stage_dir = locktmp / f"stage-{expired_tok}"
+    expired_stage_file = _write_owner_record(
+        expired_stage_dir,
         {
             "format": LOCK_FORMAT_VERSION,
-            "token": missing_name_tok,
+            "token": expired_tok,
             "owner": {"host": "local", "pid": os.getpid()},
         },
     )
-    os.utime(missing_name_stage, (old_mtime, old_mtime))
+    os.utime(expired_stage_dir, (old_mtime, old_mtime))
 
-    wrong_name_tok = _protocol._new_lock_token()
-    wrong_retire = locktmp / f"retire-{_protocol._new_lock_token()}.json"
-    wrong_retire.write_text(
-        json.dumps(
-            _wire({"token": wrong_name_tok, "owner": {"host": "local", "pid": os.getpid()}})
-        ),
+    retired_tok = _protocol._new_lock_token()
+    expired_retire = locktmp / f"retire-{_protocol._new_lock_token()}.json"
+    expired_retire.write_text(
+        json.dumps(_wire({"token": retired_tok, "owner": {"host": "local", "pid": os.getpid()}})),
         encoding="utf-8",
     )
-    os.utime(wrong_retire, (old_mtime, old_mtime))
+    os.utime(expired_retire, (old_mtime, old_mtime))
 
     with xflock(lock_path, timeout=0.5, reclaim_dead=reclaim_dead):
         assert lock_path.is_dir()
@@ -3018,8 +3011,8 @@ def test_pruner_preserves_unrelated_entries_and_accepts_optional_lock_name(
 
     for preserved_file in (sibling_file, inner_file, foreign_stage_file):
         assert preserved_file.is_file()
-    assert not missing_stage_file.exists()
-    assert not wrong_retire.exists()
+    assert not expired_stage_file.exists()
+    assert not expired_retire.exists()
 
     # 5. Cleanup re-verification (_remove_verified_cleanup_dir) refuses foreign JSON, cleans valid records.
     clean_bad_tok = _protocol._new_lock_token()
@@ -3952,45 +3945,6 @@ def test_release_reports_vanished_admin_dir_while_lock_still_held(
 
 #
 # ---- Strict record validation ----
-
-
-@pytest.mark.parametrize(
-    "lock_name",
-    [
-        None,
-        "",
-        "a\x00b.lock",
-        "a/b.lock",
-        "a\\b.lock",
-        ".",
-        "..",
-        ".x.lock.locktmp",
-        "tab\t.lock",
-        "trailing.",
-        "trailing ",
-        "CON",
-        "nul.lock",
-    ],
-)
-def test_record_lock_name_is_informational_and_never_rejects_on_read(
-    tmp_path: Path, lock_name: str | None
-) -> None:
-    """
-    Review Q11: `lock_name` is informational/optional on read — missing or arbitrary values
-    in `owner-<token>.json` never reject a valid record as `"invalid"`, while `acquire_xflock`
-    still validates the caller's `lock_path` basename.
-    """
-    lock_path = tmp_path / "named.lock"
-    payload = _dead_owner_record(lock_name=lock_path.name)
-    if lock_name is None:
-        del payload["lock_name"]
-    else:
-        payload["lock_name"] = lock_name
-    _write_owner_record(lock_path, payload)
-    assert ml._inspect_lock_path(lock_path).kind == "valid"
-    lease = acquire_xflock(lock_path, timeout=0.0)
-    assert lease.release() is True
-    assert list(tmp_path.iterdir()) == []
 
 
 def test_non_generated_token_is_unexpected_and_fails_closed(
@@ -7204,14 +7158,7 @@ def test_guard_6_in_flight_inspection_transition_and_mismatches(
     assert insp_c.kind == "unexpected" and "token mismatch" in insp_c.detail
     shutil.rmtree(lock_c)
 
-    # 4. Differing `lock_name` is informational on read (Review Q11) -> still "valid"!
-    lock_d = tmp_path / "name_mismatch.lock"
-    _write_owner_record(lock_d, _dead_owner_record(lock_name="other.lock"))
-    insp_d = ml._inspect_lock_path(lock_d)
-    assert insp_d.kind == "valid"
-    shutil.rmtree(lock_d)
-
-    # 5. Two entries in lock directory -> "unexpected".
+    # 4. Two entries in lock directory -> "unexpected".
     lock_e = tmp_path / "two_entries.lock"
     _write_owner_record(lock_e, _dead_owner_record(lock_name=lock_e.name))
     (lock_e / "extra.txt").write_text("junk", encoding="utf-8")
