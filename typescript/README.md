@@ -3,8 +3,8 @@
 Zero-dependency, `flock`-free advisory directory mutex for Node.js, wire-compatible
 with the Python and Rust `xflock/v1.0` implementations on **Linux and macOS** across
 local disks, VM and container volumes, SMB, FAT/exFAT, and default-option NFSv3/v4
-(see [Platform and Implementation Notes](#platform-and-implementation-notes) for the
-current Windows pure-Node boundary).
+(see [Platform and Implementation Notes](#platform-and-implementation-notes) for its
+limits on Windows).
 
 ## Installation
 
@@ -125,36 +125,43 @@ Top-level `xflock` exports:
 
 ## Platform and Implementation Notes
 
-- **Pure Node.js with zero native addons (full `xflock/v1.0` conformance on Linux and
-  macOS):** Runs out of the box without binary downloads or install scripts
-  (`ignoreScripts: true`). Full `xflock/v1.0` conformance (Tier 1 vectors, Tier 2
-  scenarios, Tier 3 fault matrix, and 3-way cross-language parity/interoperability) is
-  supported and verified on **Linux and macOS**.
+- **Pure Node.js with zero native addons:** Runs out of the box without binary downloads or
+  install scripts. Conforms fully to `xflock/v1.0` on **Linux and macOS**, and passes the
+  same vectors, scenarios, and fault tests as the Python and Rust packages there.
 - **Strict RFC 8259 `bigint` JSON parser:** Owner records decode `start_ticks` as exact
   64-bit unsigned `bigint` values above `Number.MAX_SAFE_INTEGER`, rejecting floats and
   non-JSON literals (`NaN`, `Infinity`), and enforce the shared 64 KiB / 128-depth
   reader budget.
-- **Non-blocking async contention:** `acquireXflock` executes short single-attempt steps
-  and yields on non-blocking `setTimeout` timers wired to `AbortSignal` (including a
-  macrotask event-loop turn when `pollIntervalMs` is `0`), avoiding libuv thread-pool
-  starvation.
-- **Windows support is currently limited (non-full-v1):** Pure Node.js cannot call Win32
-  `CreateFileW` without `FILE_SHARE_DELETE` plus `SetFileInformationByHandle(FileRenameInfo)`,
-  inspect non-symlink reparse tags (such as NTFS junctions or `AppExecLink`), open owner
-  records through a no-follow Win32 handle, or call `OpenProcess` / `GetProcessTimes` /
-  `GetVolumeInformationW`. Consequently, on Windows:
-  - liveness probes fail closed to `"unknown"` (never risking false reclamation);
-  - `fs.renameSync` uses libuv `MoveFileExW`, so concurrent cross-process
-    `releaseXflock` races for the same token on NTFS cannot guarantee single-winner
-    exclusivity; and
-  - non-symlink reparse points and no-follow handle verification are not available.
+- **What blocks the thread:** The synchronous API blocks the thread until it returns.
+  The asynchronous API yields to the event loop between polls, also when `pollIntervalMs`
+  is `0`, but each file-system call runs synchronously.
+  On macOS and Windows, it also reads the identity of a process or machine from system
+  utilities such as `ps` and `reg.exe`. Each of them blocks the thread while it runs, for
+  up to 5 seconds if it stalls.
+- **Aborts:** An abort ends the wait and removes the staged files.
+  If the lock was acquired before the abort took effect, you get the lock as if there was no
+  abort, so release it as usual.
+- **Limited on Windows:** Pure Node.js cannot call the Win32 functions that these need, so
+  on Windows:
+  - `holderState` is never `"running"` or `"dead"`, and a lock whose holder died is never
+    reclaimed. Release it with `releaseXflock`, or let a Python or Rust process reclaim it.
+  - Two concurrent `releaseXflock` calls for one token in different processes can both
+    return `true`.
+  - Reparse points that Node.js does not report as symbolic links are not detected, and
+    owner records are not opened through a no-follow handle.
+  - Each acquire runs `reg.exe` once to read the machine ID.
+  - A path like `D:name` is refused while the working directory is on another drive.
+
   These are limits of this pure-Node package.
   If Windows users come to need reclaim or single-winner release, that will be a separate
-  native package. Basic single-process lock/release and packaging smoke tests run on Windows.
-  Use the Python or Rust `xflock` package when full Windows v1 conformance is required.
+  native package.
+  Use the Python or Rust package where you need full conformance on Windows.
   See
   [conformance/fs-policy-matrix.md](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md)
-  for the exact per-OS capability matrix.
+  for the differences per system.
+- **Paths that are not UTF-8:** Node.js has only text for paths, so you cannot lock a path
+  below a directory whose name is not valid UTF-8. A relative lock path is refused if the
+  working directory has such a name.
 - **Clocks on network file systems:** On a network file system, keep the clock of the client
   within 300 seconds of the clock of the server.
   Otherwise clients remove each other’s staged directories too early.

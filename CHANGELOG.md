@@ -21,21 +21,36 @@ across Python, Rust, and TypeScript.
   dead-owner reclamation.
 - **Python package (`xflock`, Python 3.11 or newer)**: Zero-dependency standard-library
   implementation providing `xflock`, `acquire_xflock`, `release_xflock`, `XfLock`,
-  `LockTimeoutError`, `LockLostError`, and `LockHolderState`.
+  `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError`, and
+  `LockHolderState`.
 - **Rust crate (`xflock`, Edition 2024, MSRV 1.85)**: Native library with minimal OS
   bindings (`libc` on Unix, narrow `windows-sys` features on Windows) providing
-  `with_xflock`, `acquire_xflock`, `release_xflock`, `XfLock` with explicit consuming
-  `release` and panic-safe `Drop`, `LockOptions`, and typed `LockError`.
+  `with_xflock`, `acquire_xflock`, `release_xflock`, `XfLock` with a `release` that can be
+  tried again and a panic-safe `Drop`, `LockOptions`, and typed `LockError` and
+  `WithLockError`.
 - **TypeScript package (`xflock`, Node.js 20 or newer)**: Zero-dependency ESM package
-  with `.d.mts` declarations, strict RFC 8259 `bigint` JSON parsing, non-blocking async
-  contention with `AbortSignal`, and `Symbol.dispose` and `Symbol.asyncDispose` support,
-  providing `withXflock`, `withXflockSync`, `acquireXflock`, `acquireXflockSync`,
-  `releaseXflock`, `releaseXflockSync`, `XfLock`, `LockTimeoutError`, and
-  `LockLostError`.
+  with `.d.mts` declarations, strict RFC 8259 `bigint` JSON parsing, an asynchronous API
+  that yields to the event loop between polls and accepts an `AbortSignal`, and
+  `Symbol.dispose` and `Symbol.asyncDispose` support, providing `withXflock`,
+  `withXflockSync`, `acquireXflock`, `acquireXflockSync`, `releaseXflock`,
+  `releaseXflockSync`, `XfLock`, `LockTimeoutError`, `LockLostError`, and
+  `ForeignEntriesLeftoverError`.
 - **Cross-language interoperability**: Python, Rust, and TypeScript processes contend
   safely on shared lock directories, support cross-language operator release by token,
   reclaim proven-dead local holders across languages, and preserve forward compatibility
   with additive `xflock/v1.x` owner records.
+
+### Known Limits
+
+- **TypeScript on Windows**: Never reclaims the lock of a dead holder, and two concurrent
+  releases of one lock can both report success.
+- **TypeScript paths**: Cannot name a lock below a directory whose name is not valid UTF-8,
+  and refuses a relative lock path if the working directory has such a name.
+- **Python on Windows**: Paths longer than 260 characters need the system setting
+  `LongPathsEnabled` or a `\\?\` path.
+
+See the [TypeScript README](typescript/README.md#platform-and-implementation-notes) and the
+[policy matrix](conformance/fs-policy-matrix.md) for details.
 
 ### Documentation
 

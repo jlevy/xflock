@@ -31,21 +31,23 @@ language-neutral `xflock/v1.0` wire specification, see
 
 | Language | Directory | Status | LOC | Runtime Dependencies |
 | --- | --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock/v1.0`) | ~5.3k (~14.1k tests) | 0 (stdlib only) |
-| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock/v1.0`) | ~8.8k (~6.4k tests) | OS bindings only (`libc`, `windows-sys`) |
-| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock/v1.0` on Linux and macOS; limited on Windows) | ~6.9k (~9.5k tests) | 0 (Node.js built-ins only) |
-| Conformance Suite | [conformance/](conformance/) | Active (Tiers 1–3) | ~5.3k harness (~16.8k JSON) | 0 (stdlib only) |
+| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock/v1.0`) | ~5.6k (~15.5k tests) | 0 (stdlib only) |
+| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock/v1.0`) | ~9.2k (~7.8k tests) | OS bindings only (`libc`, `windows-sys`) |
+| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock/v1.0` on Linux and macOS; limited on Windows) | ~6.9k (~12.7k tests) | 0 (Node.js built-ins only) |
+| Conformance Suite | [conformance/](conformance/) | Active (Tiers 1–3) | ~5.3k harness (~12.2k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification
 ([docs/xflock-spec.md](docs/xflock-spec.md)) and pass the shared
 [conformance/](conformance/) vector, parity, differential-fuzzing, and live
-cross-language interoperability suite: **Python and Rust** verify full `xflock/v1.0`
-conformance and 2-way parity/interop across **Linux, macOS, and Windows**, while
-pure-Node **TypeScript** verifies full `xflock/v1.0` conformance and 3-way
-parity/interop on **Linux and macOS** and is currently limited (non-full-v1) on
-**Windows** (fail-closed `"unknown"` liveness, non-exclusive libuv `MoveFileExW`
-rename, and no Win32 non-symlink reparse-tag or no-follow handle checks; Windows CI
-runs TypeScript packaging smoke tests).
+cross-language interoperability suite on Linux, macOS, and Windows:
+
+- **Python and Rust** conform fully to `xflock/v1.0` on all three systems.
+- **TypeScript** is pure Node.js and conforms fully on Linux and macOS.
+  On Windows it is limited: it never reclaims the lock of a dead holder, two concurrent
+  releases of one lock can both report success, and it does not see every reparse point.
+  Python and Rust reclaim the locks of dead TypeScript holders there.
+  The suite names each scenario that TypeScript cannot pass there, with the reason.
+
 See [conformance/fs-policy-matrix.md](conformance/fs-policy-matrix.md),
 [python/README.md](python/README.md), [rust/README.md](rust/README.md),
 [typescript/README.md](typescript/README.md), and
