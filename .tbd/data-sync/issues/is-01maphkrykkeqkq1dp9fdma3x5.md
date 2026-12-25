@@ -3,15 +3,19 @@ type: is
 id: is-01maphkrykkeqkq1dp9fdma3x5
 title: "Decision: public API of the three packages before the first release"
 kind: task
-status: open
+status: closed
 priority: 2
-version: 2
+version: 3
 labels:
   - decision
 dependencies: []
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
 created_at: 2026-12-25T12:08:04.819Z
-updated_at: 2026-12-25T15:48:43.076Z
+updated_at: 2026-12-25T19:36:34.002Z
+closed_at: 2026-12-25T19:36:34.002Z
+close_reason: "Decided by the coordinating agent, to whom the owner delegated decisions of this kind: every default stays. The simplifications removed none of these names. A failed release after a successful closure is reported in all three languages, as leaving a Python with block does. No VERSION export in TypeScript: the package metadata has it, and adding one later breaks nobody. Report to the owner with the review of #16."
+resolution: null
+duplicate_of: null
 ---
 Awaits the owner's sign-off. The code implements the default of each row. Changing one after publishing breaks users.
 
