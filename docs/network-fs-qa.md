@@ -90,6 +90,13 @@ uv run --project python --locked pytest python/tests/test_xflock.py --basetemp="
 
 Expected: `PASS` on every line, `overlaps=0`, and `local_fs=False`.
 
+On a Linux SMB mount, nobody takes over the lock of a killed holder, and a look into a held
+lock can hang the kernel.
+So leave out the last command there, and pass the directory of the drive on the server as
+`--server-dir` if it is on this machine: the harness then finds the lock of a killed holder
+there and releases it by its token.
+Otherwise pass `--sigkill-seconds 0`.
+
 ## Test Loopback NFS and SMB, and Local Disk Formats
 
 ```bash
@@ -113,10 +120,6 @@ The SMB command also triggers a known bug of the Linux SMB client on purpose
 (`smb_client_bugs.py`) and checks that locks survive it.
 If the bug did not occur in time, it prints `NOT TESTED`; set `SMB_BUG_SECONDS=600` and
 repeat.
-From Samba 4.22 on, the server grants leases on directories, and the Linux client then
-keeps each directory that it lists open.
-Set `SMB_DIR_LEASES=no` to turn that off on the server, or `SMB_MOUNT_OPTS=nohandlecache`
-to turn it off on the client.
 To keep the mounts for manual work, run the steps separately: `up`, `test`, `down`.
 
 ## Test Separate Hosts With Virtual Machines

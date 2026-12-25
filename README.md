@@ -106,9 +106,9 @@ lock.
 | --- | --- | --- | --- | --- | --- |
 | Safe on local Linux, macOS, Windows | ✅ (Python and Rust full v1; TypeScript Linux/macOS full v1, Windows limited) | ✅ | ✅ | ✅ | ✅ |
 | Safe on default-option NFS (v3/v4) | ✅ | ❌ | ❌ | ⚠️ (`noac` only) | ❌ |
-| Safe on SMB and FAT/exFAT | ✅ | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
+| Safe on SMB and FAT/exFAT | ⚠️ (no break on Linux SMB) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
-| Auto-recovers after local `SIGKILL` / crash | ✅ | ✅ (kernel) | ⚠️ (local only) | ❌ (manual) | ✅ |
+| Auto-recovers after local `SIGKILL` / crash | ✅ (not on Linux SMB) | ✅ (kernel) | ⚠️ (local only) | ❌ (manual) | ✅ |
 | ABA-safe reclaim, and nothing visible left when unlocked | ⚠️ (one empty hidden directory) | ❌ (stays) | ⚠️ (local only) | ⚠️ (`.filelock/`) | ❌ (DB files) |
 | Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ✅ |
 | Runtime dependencies | 0 | 0 | 0 | 0 | 0 (stdlib) |

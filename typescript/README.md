@@ -121,7 +121,7 @@ Top-level `xflock` exports:
 | --- | --- | --- | --- |
 | `timeoutMs` | `number` | `30_000` | Maximum wait time in milliseconds before `LockTimeoutError`. |
 | `pollIntervalMs` | `number` | `50` | Mean polling interval in milliseconds (jittered 0.5x to 1.5x). |
-| `reclaimDead` | `boolean` | `true` | Automatically reclaim proven-dead local holders under Rule 6. |
+| `reclaimDead` | `boolean` | `true` | Automatically reclaim proven-dead local holders under Rule 6 (not on a Linux SMB mount). |
 | `makeParents` | `boolean` | `false` | Create missing parent directories before staging. |
 | `fsync` | `boolean` | `true` | Flush staged owner file and directory before atomic commit rename. |
 | `signal` | `AbortSignal` | `undefined` | Cancel waiting cleanly, removing staged files without touching any active holder. |
@@ -164,8 +164,9 @@ Top-level `xflock` exports:
   Use a fixed set of lock names, not a new one for each job.
 - **FUSE mounts are not supported:** That includes `sshfs`, `gcsfuse`, and host folders
   shared through virtiofs. On Linux, an acquire there fails with `ENOTSUP`.
-- **Linux SMB mounts:** A waiter needs about 1 second to see who holds a lock. For a share
-  on which many processes wait for one lock, use the mount option `nohandlecache`.
+- **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
+  the holder. An operator finds the token and releases the lock with `releaseXflock`, see
+  [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
 - **Paths on Windows:** A path relative to a drive (`C:name`, `\name`) or on a drive that is
   not a letter from A to Z (`1:\name`) is refused.
 - **Paths that are not UTF-8:** Node.js has only text for paths, so you cannot lock a path

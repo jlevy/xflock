@@ -65,7 +65,7 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   as `EMFILE` or `EIO`) from invalid on-disk content, surfacing `LockTimeoutError` with
   `holder_state="unknown"` and the observed errno rather than `"invalid"`.
 - **Empty-directory retry pacing:** When an empty `<lock>/` cannot be removed by
-  `os.rmdir()` (such as an empty mount point or a Windows/SMB open handle), waiters
+  `os.rmdir()` (such as an empty mount point or an open handle on Windows), waiters
   sleep for the jittered poll interval instead of spinning at 100% CPU, retrying
   immediately only after `os.rmdir()` succeeds.
 - **Prune throttling:** Post-acquisition sidecar pruning runs at most once per
@@ -137,12 +137,12 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     a sleep. On a Linux SMB mount, the rename can fail for a moment with `EACCES`, `ENOENT`,
     `EIO`, or `ENOTDIR` although nothing is wrong.
   - On Linux `cifs.ko` mounts (`SMB_SUPER_MAGIC`, `CIFS_SUPER_MAGIC`,
-    `SMB2_SUPER_MAGIC`), `lstat` can say for a moment that `<lock>` is not a directory.
+    `SMB2_SUPER_MAGIC`), `lstat` can say for a moment that `<lock>` or `.<name>.locktmp` is
+    not a directory.
     A symlink there fails at once, and a real regular file after about 2 s. If the timeout
     ends first, `acquire` raises `LockTimeoutError`, because the answer may be wrong.
-  - A release on these mounts retries a refused retire rename for up to 60 s, or until the
-    acquire deadline when it reclaims a dead holder’s lock, and does not unlink the record in
-    place.
+  - A release on these mounts retries a refused retire rename for up to 60 s, and does not
+    unlink the record in place.
   - The client can make up inode numbers (`noserverino`), and it switches to that by itself
     once it distrusts those of the server.
     No rule compares inode numbers, on any file system.
@@ -160,22 +160,19 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     blocks the lock for good, while a rename succeeds once the server gives up on the
     handle (35 s on Samba).
     An open record can also refuse that rename (`EIO`).
-    So a waiter reads the record of a holder only once.
-  - The Linux client can keep a directory that it has listed open under a lease, more often
-    since Samba 4.22, which grants leases on directories.
-    The rename onto `<lock>` and the `rmdir` of a release then wait until the lease is
-    given back, and stalls of 5 to 9 s were seen.
-    `lstat` takes no such lease.
-    `_look_on_smb()` is therefore the only place where a waiter lists `<lock>`: once for
-    each directory that it has seen there for 1 s.
-    After that, `lstat` of the record shows whether the same holder still holds, and its
-    process is probed at each attempt.
-    The `mtime` of `<lock>` alone does not tell two holders apart, because it is the time of
-    staging, and two waiters can stage at the same moment.
-    `rmdir` answers whether `<lock>` is empty, so a release leaves an entry that the server
-    still shows (`.__smb*`) to the next acquire.
-    Measured on a Samba server in runs of 40 s, this gives 629 to 805 acquires, and 34 to 142
-    if waiters list `<lock>` at each attempt and holders at each release.
+  - On these mounts, a process that lists `<lock>` or opens a record in it can block all
+    processes that publish or release there, in uninterruptible sleep until a reboot.
+    In a test on Linux 7.0 with two mounts, 5 of 2225 listings of a contended `<lock>` did
+    that. An `lstat` before the listing, and a listing through a file descriptor, did not
+    help. An open of a record stalled for more than 75 s, also with the mount option
+    `nohandlecache`.
+    So on these mounts `_inspect_lock_path()` uses `lstat`, and only on `<lock>` and on
+    records whose token the caller has. It also sets the timestamp of such a record, because
+    `lstat` can show a record for a second after another mount moved it away.
+    Listing `.locktmp` is safe (12,657 listings in the same test).
+  - The publish needs no `rmdir` of an empty `<lock>` there: if the server refuses the
+    rename because `<lock>` exists, `cifs_rename2()` removes an empty directory itself and
+    repeats the rename (Linux 4.18 to 7.0).
 
 ### Verification Boundary
 
@@ -187,7 +184,7 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   ownership checks, and deterministic fault-injection replays (lost NFSv3 `RENAME`,
   `ESTALE`, stale directory views, one wrong answer at each release step, a `.locktmp`
   deleted by hand, empty-`<lock>` races, Linux SMB
-  `EIO`/`ENOTDIR`/`.__smb*`, NFS close-time flush errors,
+  `EIO`/`ENOTDIR`, NFS close-time flush errors,
   post-commit interrupts).
   Time namespaces are tested with synthetic values only.
 - **Live-executed network-filesystem CI (`verify-network-fs.yml`):** Runs on PRs
@@ -217,11 +214,11 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     cycle).
   - **Default-option SMB 3.0** across two independent client sessions (`nosharesock`,
     `vers=3.0`, `cache=strict`, `actimeo=1`, `closetimeo=1`): overlap oracle (`160/160`
-    holds, `0` overlaps), `SIGKILL` stress (`110+` holds, `45+` kills, `0`
-    overlaps), and invariants (~10.4 ms uncontended cycle).
+    holds, `0` overlaps), `SIGKILL` stress in which the harness releases the lock of each
+    killed holder by its token (`0` overlaps), and invariants (~10.4 ms uncontended cycle).
   - **SMB 3.0 with `noserverino`** (synthetic client-side inode numbers): overlap oracle
-    (`100/100` holds, `0` overlaps), `SIGKILL` stress (`220+` holds, `30+` kills, `0`
-    overlaps), and invariants (~10.0 ms uncontended cycle).
+    (`100/100` holds, `0` overlaps), the same `SIGKILL` stress (`0` overlaps), and invariants
+    (~10.0 ms uncontended cycle).
 - **Local disk formats (`verify-network-fs.yml`, `devtools/netfs/loopback.sh disks`):**
   btrfs, xfs, vfat, exfat, tmpfs, and overlayfs on Linux each pass the overlap oracle
   and the `SIGKILL` stress with `0` overlaps.

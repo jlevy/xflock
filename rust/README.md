@@ -97,8 +97,9 @@ Use `release()` or `with_xflock` when the result matters.
   Use a fixed set of lock names, not a new one for each job.
 - **FUSE mounts are not supported:** That includes `sshfs`, `gcsfuse`, and host folders
   shared through virtiofs. On Linux, an acquire there fails with `ENOTSUP`.
-- **Linux SMB mounts:** A waiter needs about 1 second to see who holds a lock. For a share
-  on which many processes wait for one lock, use the mount option `nohandlecache`.
+- **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
+  the holder. An operator finds the token and releases the lock with `release_xflock`, see
+  [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
 
 See [Operational Boundaries](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operational-boundaries)
 for all limits.

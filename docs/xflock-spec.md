@@ -257,7 +257,7 @@ make up a new inode number for each answer.
    - **Empty `<lock>/` [`XF-PUB-06`]:** An empty non-symlink `<lock>/` is
      unlocked/in-transition.
      On POSIX, `rename(stage-<token>, <lock>)` atomically replaces it; on filesystems
-     where renaming onto an existing empty directory fails (Windows NTFS, SMB), an
+     where renaming onto an existing empty directory fails (Windows NTFS, SMB on macOS), an
      acquirer observing an empty non-symlink `<lock>/` MAY remove it via `rmdir(<lock>)`
      and retry `rename`. Implementations MUST NOT remove non-empty unrelated
      directories.
@@ -297,19 +297,13 @@ On a filesystem not verified as local, a waiter may set the timestamps of `<lock
 - **Transient I/O failure [`XF-INS-04`]:** An inspection I/O error (such as `EMFILE` or
   `EIO`) MUST NOT be classified as invalid on-disk content; it MUST fail closed as
   `unknown`.
-- **When a waiter looks [`XF-INS-05`]:** A waiter inspects `<lock>/` after each refused
-  commit, except on a Linux SMB mount.
-  There, a listing of `<lock>/` makes the client keep that directory open with a lease,
-  and the release of the holder and the next commit wait for the lease.
-  So a waiter on such a mount:
-  - MUST NOT list `<lock>/` before `lstat` has shown the same directory for 1 second of
-    its waiting. It is a new directory if its `mtime` is new, or if the record that the
-    waiter found in the last one is gone;
-  - lists the same directory at most once. From then on, `lstat` of the record that it
-    found tells whether that holder still holds, and the waiter probes the process
-    (Section 4) at each attempt without reading the record again;
-  - does not look for the sake of its timeout. If the timeout comes before the look, the
-    waiter reports contention without a holder, and does not retire a dead one.
+- **Linux SMB mounts [`XF-INS-05`]:** On such a mount, implementations MUST NOT list
+  `<lock>/` or open a record in it: while others publish or release, that can block the
+  kernel of the client for good.
+  They use only the names that they know, which are `<lock>/` itself and records whose
+  `<token>` the caller has.
+  So a waiter there reports contention without a holder, and never takes over the lock of a
+  dead one.
 - **Anything else [`XF-INS-01`]** (non-owner entries with no valid owner file, multiple
   owner files, symlink/FIFO owner file, or an unreadable record): invalid (fail closed;
   never auto-reclaimed).
@@ -368,9 +362,8 @@ and dead-owner reclaim:
   `owner-<token>.json` for a successor is present), implementations MUST NOT blindly
   delete those foreign entries and SHOULD report the leftover entries clearly so an
   operator can inspect and remove them.
-  On a Linux SMB mount, release MUST NOT list `<lock>/` after a refused `rmdir`, because
-  that would hold up a successor ([`XF-INS-05`]). It returns `true`, and the next waiter
-  that looks reports the entries.
+  On a Linux SMB mount, where release does not list `<lock>/` ([`XF-INS-05`]), it returns
+  `true` without such a report.
 
 ### 3.4 Bounded Sidecar Pruning
 

@@ -300,7 +300,7 @@ details such as the 64-entry prune cap or fork-child notes remain in
 | `XF-NAM-*` | Section 1: Path anchoring, name validation, FUSE refusal | `XF-NAM-02` (small ASCII alphabet for lock names, 128 characters, no Windows device names), `XF-NAM-04` (path split and anchoring), `XF-NAM-05` (no acquire on a Linux FUSE mount) |
 | `XF-JSN-*` | Section 2: Owner record, versions, `machine_id` HMAC | `XF-JSN-01` (one flat JSON object of at most 4096 bytes; every version reads the records of earlier ones), `XF-JSN-03` (a record with a missing or malformed member is unreadable and its lock is held), `XF-JSN-04` (`start` in the unit of its system), `XF-JSN-05` (`machine_id` HMAC-SHA256 derivation and vectors) |
 | `XF-PUB-*` | Section 3.1: Publish (acquire) and reconciliation | `XF-PUB-01` (born non-empty stage rename via non-replacing rename), `XF-PUB-02` (the stage, not the errno, tells whether a refused commit ran; otherwise wait until the deadline), `XF-PUB-03` (refuse symlinks, NTFS junctions, reparse points, and FIFOs without blocking) |
-| `XF-INS-*` | Section 3.2: Inspection | `XF-INS-01` (bounded non-blocking regular-file read), `XF-INS-02` (foreign sibling tolerance), `XF-INS-05` (a waiter on Linux SMB lists `<lock>/` once per holder, after 1 s) |
+| `XF-INS-*` | Section 3.2: Inspection | `XF-INS-01` (bounded non-blocking regular-file read), `XF-INS-02` (foreign sibling tolerance), `XF-INS-05` (no look into a held lock on Linux SMB) |
 | `XF-RET-*` | Section 3.3: Release and dead-owner reclaim | `XF-RET-01` (token-named retire receipt ABA safety), `XF-RET-02` (token-safe `unlink` in place only on a full disk, `ENOSPC`/`EDQUOT`, and never on Linux SMB refused rename `EIO`) |
 | `XF-PRN-*` | Section 3.4: Bounded sidecar pruning | `XF-PRN-01` (detach-first `stage -> clean` rename before unlinking owner file), `XF-PRN-02` (retention of 1 h before pruning abandoned sidecars), `XF-PRN-05` (only the holder of the lock prunes) |
 | `XF-LIV-*` | Section 4: Conservative process liveness | `XF-LIV-01` (host, `machine_id`, and `pidns` local-scope gate), `XF-LIV-02` (verified local-FS earlier-boot 60 s skew guard and generic hostname exclusion), `XF-LIV-03` (authentic Linux `boot_id` and strict LF-only `NStgid` `/proc` check), `XF-LIV-04` (Linux reader rule: `start: null` never returns `dead`; zombie thread-group leader with `num_threads > 1` is alive) |
@@ -522,7 +522,7 @@ source shortcuts or `PATH` lookups):
 ##### Tier 3: Scripted Commit-Boundary Fault Catalog, Differential Fuzzing, and Property Tests
 
 The 116 fault-injection tests in `python/tests/test_xflock.py` prove the hardest
-invariants (NFSv3 lost `RENAME`, `ESTALE`, Linux SMB `EIO`/`ENOTDIR`/`.__smb*`/cached
+invariants (NFSv3 lost `RENAME`, `ESTALE`, Linux SMB `EIO`/`ENOTDIR`/cached
 non-dir/`noserverino`, `fsync` ordering, close-time `ENOSPC`, a `.locktmp` deleted by hand,
 post-commit interrupts, Win32 sharing violations).
 
