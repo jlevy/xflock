@@ -231,7 +231,7 @@ def _gen_token_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
 
 
 def _gen_name_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
-    """Strings for the lock name rule and for the wider rule of text fields."""
+    """Strings for the lock name rule and for the rule of the name of a host."""
     curated: list[str] = [
         "",
         ".",
@@ -302,407 +302,62 @@ def _gen_file_name_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     return out
 
 
-def _make_record_bytes(
-    *,
-    fmt: str = '"xflock/v1.0"',
-    token: str = f'"{_SAMPLE_TOKEN}"',
-    owner_body: str = '"host":"worker-01","pid":42',
-    extra_top: str = "",
-) -> bytes:
-    return f'{{"format":{fmt},"token":{token}{extra_top},"owner":{{{owner_body}}}}}'.encode()
-
-
-# Two spellings, in JSON text, of one member name and of two different ones. Escapes are resolved
-# before names are compared; an unpaired surrogate stands for itself.
-_EQUAL_NAMES = (
-    ("a", "a"),
-    ("", ""),
-    ("a", r"\u0061"),
-    ("é", r"\u00E9"),
-    ("\U0001f600", r"\ud83d\ude00"),
-    (r"\ud800", r"\uD800"),
-)
-_DISTINCT_NAMES = (
-    ("a", "A"),
-    ("a", "a "),
-    ("k", "\u212a"),
-    ("é", "e\u0301"),
-    (r"\ud800", r"\ud801"),
-    (r"\ud83d", "\U0001f600"),
-)
-
-
-def _make_name_pair_record(rng: random.Random, token: str) -> bytes:
-    """
-    A record with two members added to one of its objects, with names from the lists above.
-
-    A value can also break the depth limit, which a reader that drops it before it counts misses.
-    """
-    first, second = rng.choice(_EQUAL_NAMES if rng.random() < 0.7 else _DISTINCT_NAMES)
-    values = rng.choices(["1", "2", '"x"', "null", '{"a":1}', "[" * 128 + "]" * 128], k=2)
-    pair = f'"{first}":{values[0]},"{second}":{values[1]}'
-    ext = rng.choice([f"{{{pair}}}", f"[0,{{{pair}}}]", f'{{"b":{{{pair}}}}}'])
-    return rng.choice(
-        [
-            _make_record_bytes(fmt='"xflock/v1.1"', token=f'"{token}"', extra_top=f",{pair}"),
-            _make_record_bytes(token=f'"{token}"', owner_body=f'"host":"h",{pair},"pid":1'),
-            _make_record_bytes(fmt='"xflock/v1.1"', token=f'"{token}"', extra_top=f',"ext":{ext}'),
-        ]
-    )
-
-
-# Values of `lock_name` in JSON text. A reader keeps a string and ignores any other value.
-_LOCK_NAME_VALUES = (
-    '"app.lock"',
-    '""',
-    '"é \U0001f600"',
-    r'"\u00e9\ud83d\ude00"',
-    r'"a\u0000/\n"',
-    r'"\ud800"',
-    "null",
-    "17",
-    "true",
-    '["app.lock"]',
-    '{"a":"app.lock"}',
-)
-
-
 def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
-    base_for_size = _make_record_bytes()
-    pad_64k = 65_536 - len(base_for_size)
-
-    curated: list[tuple[bytes, str | None]] = [
-        # Exact 64 KiB boundary vs 64 KiB + 1 byte.
-        (base_for_size + b" " * pad_64k, _SAMPLE_TOKEN),
-        (base_for_size + b" " * (pad_64k + 1), _SAMPLE_TOKEN),
-        # Exact u64 start_ticks > 2^53 - 1 and u64::MAX + overflow.
-        (
-            _make_record_bytes(owner_body='"host":"h","pid":1,"start_ticks":9007199254740993'),
-            _SAMPLE_TOKEN,
-        ),
-        (
-            _make_record_bytes(owner_body='"host":"h","pid":1,"start_ticks":18446744073709551615'),
-            _SAMPLE_TOKEN,
-        ),
-        (
-            _make_record_bytes(owner_body='"host":"h","pid":1,"start_ticks":18446744073709551616'),
-            _SAMPLE_TOKEN,
-        ),
-        # Float-as-int, -0, 1e400, NaN/Infinity.
-        (_make_record_bytes(owner_body='"host":"h","pid":1.0'), _SAMPLE_TOKEN),
-        (_make_record_bytes(owner_body='"host":"h","pid":1,"start_ticks":1.0'), _SAMPLE_TOKEN),
-        (_make_record_bytes(owner_body='"host":"h","pid":1,"start_ticks":-0'), _SAMPLE_TOKEN),
-        (_make_record_bytes(owner_body='"host":"h","pid":-0'), _SAMPLE_TOKEN),
-        (_make_record_bytes(owner_body='"host":"h","pid":1,"create_time":-0'), _SAMPLE_TOKEN),
-        (_make_record_bytes(owner_body='"host":"h","pid":1,"create_time":1e400'), _SAMPLE_TOKEN),
-        (
-            _make_record_bytes(fmt='"xflock/v1.1"', extra_top=',"huge":1e400'),
-            _SAMPLE_TOKEN,
-        ),
-        (
-            _make_record_bytes(fmt='"xflock/v1.1"', extra_top=',"bad":NaN'),
-            _SAMPLE_TOKEN,
-        ),
-        (
-            _make_record_bytes(fmt='"xflock/v1.1"', extra_top=',"bad":-Infinity'),
-            _SAMPLE_TOKEN,
-        ),
-        # Surrogates: valid pair vs lone/reversed/high+ascii.
-        (_make_record_bytes(owner_body=r'"host":"ok\uD83D\uDE00host","pid":1'), _SAMPLE_TOKEN),
-        (_make_record_bytes(owner_body=r'"host":"bad\uD800host","pid":1'), _SAMPLE_TOKEN),
-        (_make_record_bytes(owner_body=r'"host":"bad\uDC00host","pid":1'), _SAMPLE_TOKEN),
-        (_make_record_bytes(owner_body=r'"host":"bad\uDE00\uD83D","pid":1'), _SAMPLE_TOKEN),
-        (_make_record_bytes(owner_body=r'"host":"bad\uD800\u0041","pid":1'), _SAMPLE_TOKEN),
-        (
-            _make_record_bytes(fmt='"xflock/v1.1"', extra_top=r',"ext":"\uD800"'),
-            _SAMPLE_TOKEN,
-        ),
-        # Duplicate keys.
-        (
-            _make_record_bytes(owner_body='"host":"h","pid":0,"pid":42'),
-            _SAMPLE_TOKEN,
-        ),
-        (
-            _make_record_bytes(owner_body='"host":"h","pid":42,"pid":0'),
-            _SAMPLE_TOKEN,
-        ),
-        (
-            f'{{"format":"xflock/v2.0","format":"xflock/v1.0","token":"{_SAMPLE_TOKEN}",'
-            f'"owner":{{"host":"h","pid":1}}}}'.encode(),
-            _SAMPLE_TOKEN,
-        ),
-        (
-            f'{{"format":"xflock/v1.0","format":"xflock/v2.0","token":"{_SAMPLE_TOKEN}",'
-            f'"owner":{{"host":"h","pid":1}}}}'.encode(),
-            _SAMPLE_TOKEN,
-        ),
-        # BOM, invalid UTF-8, trailing garbage.
-        (b"\xef\xbb\xbf" + base_for_size, _SAMPLE_TOKEN),
-        (b'{"a":"\xff"}', _SAMPLE_TOKEN),
-        (base_for_size + b" trailing", _SAMPLE_TOKEN),
-        # Nested unknown v1.1 keys & unsupported v2.0.
-        (
-            _make_record_bytes(
-                fmt='"xflock/v1.1"',
-                extra_top=',"meta":{"nested":[1,true,null,"ok",{"k":2}]}',
-                owner_body='"host":"h","pid":7,"ext":{"arr":[1,2,3]}',
-            ),
-            _SAMPLE_TOKEN,
-        ),
-        (_make_record_bytes(fmt='"xflock/v2.0"'), _SAMPLE_TOKEN),
-        (_make_record_bytes(fmt='"xflock/v0.1"'), _SAMPLE_TOKEN),
-        (_make_record_bytes(fmt='"xflock/v01.0"'), _SAMPLE_TOKEN),
-        # Deep nesting > 128 (top-level object, array, and inside `owner` — tests DoS depth guard).
-        ((b'{"a":' * 150) + b"1" + (b"}" * 150), _SAMPLE_TOKEN),
-        ((b"[" * 200) + (b"]" * 200), _SAMPLE_TOKEN),
-        ((b'{"a":' * 1500) + b"1" + (b"}" * 1500), _SAMPLE_TOKEN),
-        (
-            b'{"format":"xflock/v1.1","token":"'
-            + _SAMPLE_TOKEN.encode()
-            + b'","owner":'
-            + (b'{"a":' * 200)
-            + b"1"
-            + (b"}" * 200)
-            + b"}",
-            _SAMPLE_TOKEN,
-        ),
-        # Portable XF-JSN-01 reader budget inside otherwise VALID v1.1 owner envelopes:
-        # depth 128 (root + 127 containers) accepted, depth 129 rejected, 4,301-digit
-        # unknown RFC 8259 integer accepted, and malformed leading-zero big integer rejected.
-        (
-            _make_record_bytes(
-                fmt='"xflock/v1.1"',
-                extra_top=',"ext":' + ("[" * 127) + "1" + ("]" * 127),
-            ),
-            _SAMPLE_TOKEN,
-        ),
-        (
-            _make_record_bytes(
-                fmt='"xflock/v1.1"',
-                extra_top=',"ext":' + ("[" * 128) + "1" + ("]" * 128),
-            ),
-            _SAMPLE_TOKEN,
-        ),
-        (
-            _make_record_bytes(
-                fmt='"xflock/v1.1"',
-                extra_top=',"ext":' + ('{"a":' * 127) + "1" + ("}" * 127),
-            ),
-            _SAMPLE_TOKEN,
-        ),
-        (
-            _make_record_bytes(
-                fmt='"xflock/v1.1"',
-                extra_top=',"ext":' + ('{"a":' * 128) + "1" + ("}" * 128),
-            ),
-            _SAMPLE_TOKEN,
-        ),
-        (
-            _make_record_bytes(
-                fmt='"xflock/v1.1"',
-                extra_top=',"big":' + ("9" * 4301),
-            ),
-            _SAMPLE_TOKEN,
-        ),
-        (
-            _make_record_bytes(
-                fmt='"xflock/v1.1"',
-                extra_top=',"big":0' + ("9" * 4300),
-            ),
-            _SAMPLE_TOKEN,
-        ),
+    """
+    Records as a writer writes them, with at most one member changed: the readers agree on every
+    value of a member. They need not agree on text that no writer writes, so none is made here.
+    """
+    values: list[Any] = [
+        None,
+        "",
+        "worker-01.example",
+        "Worker_01",
+        "worker 01",
+        "a" * 255,
+        "a" * 256,
+        _UUID_A,
+        _UUID_A_UPPER,
+        "boot:1700000000",
+        _MACHINE_A,
+        _MACHINE_A.upper(),
+        _MACHINE_A[:31],
+        _INIT_PIDNS,
+        _TIMENS_A,
+        "pid:[12345678901]",
+        _SAMPLE_TOKEN,
+        "abc",
+        0,
+        1,
+        2,
+        12345,
+        0x7FFF_FFFF,
+        0xFFFF_FFFF,
+        0x1_0000_0000,
+        2**53 - 1,
+        2**53,
     ]
     out: list[dict[str, Any]] = []
-    if n >= len(curated):
-        out.extend({"raw_hex": raw.hex(), "filename_token": ftok} for raw, ftok in curated)
-    else:
-        for raw, ftok in rng.sample(curated, k=min(n // 2, len(curated))):
-            out.append({"raw_hex": raw.hex(), "filename_token": ftok})
-
     while len(out) < n:
-        kind = rng.randint(0, 9)
-        tok = _rand_valid_token(rng)
-        ftok: str | None = rng.choice([tok, tok, None, _ALT_TOKEN])
-        if kind == 0:
-            # Valid randomized v1.x record with exact u64 start_ticks and optional fields.
-            minor = rng.choice([0, 1, 2, rng.randint(0, 999_999_999)])
-            pid = rng.choice([1, 42, 0x7FFF_FFFF, 0xFFFF_FFFF, rng.randint(1, 0xFFFF_FFFF)])
-            ticks = rng.choice(
-                [
-                    None,
-                    0,
-                    9_007_199_254_740_991,
-                    9_007_199_254_740_993,
-                    18_446_744_073_709_551_615,
-                    rng.randint(0, 18_446_744_073_709_551_615),
-                ]
-            )
-            ct = rng.choice(
-                [None, 0.001, 1_700_000_000, 1_700_000_000.125, round(rng.uniform(1.0, 2e9), 3)]
-            )
-            parts = [f'"host":"worker-{rng.randint(1, 99)}"', f'"pid":{pid}']
-            if ticks is not None:
-                parts.append(f'"start_ticks":{ticks}')
-            if ct is not None:
-                parts.append(f'"create_time":{ct}')
-            if rng.random() < 0.5:
-                parts.append(f'"machine_id":"{_MACHINE_A}"')
-            if rng.random() < 0.5:
-                parts.append(f'"boot_id":"{_UUID_A}"')
-            extra_top = ""
-            if rng.random() < 0.5:
-                extra_top = f',"lock_name":{rng.choice(_LOCK_NAME_VALUES)}'
-            if minor > 0:
-                depth = rng.randint(1, 8)
-                nested = ("[" * depth) + "1" + ("]" * depth)
-                extra_top += f',"v1x_ext":{nested}'
-            raw = _make_record_bytes(
-                fmt=f'"xflock/v1.{minor}"',
-                token=f'"{tok}"',
-                owner_body=",".join(parts),
-                extra_top=extra_top,
-            )
-        elif kind == 1:
-            # Invalid numeric types/bounds on pid, start_ticks, create_time.
-            field = rng.choice(["pid", "start_ticks", "create_time"])
-            bad_val = rng.choice(
-                [
-                    "0",
-                    "-1",
-                    "-0",
-                    "1.0",
-                    "1e2",
-                    "1e400",
-                    "true",
-                    "false",
-                    '"42"',
-                    "4294967296",
-                    "18446744073709551616",
-                    "1" + ("0" * 400),
-                    "null",
-                ]
-            )
-            if field == "pid":
-                body = f'"host":"h","pid":{bad_val}'
-            else:
-                body = f'"host":"h","pid":1,"{field}":{bad_val}'
-            raw = _make_record_bytes(token=f'"{tok}"', owner_body=body)
-        elif kind == 2:
-            # Format mutations (supported & unsupported).
-            fmt_raw = rng.choice(
-                [
-                    '"xflock/v2.0"',
-                    '"xflock/v0.0"',
-                    '"xflock/v01.1"',
-                    '"xflock/v1.0.0"',
-                    '"xflock/v1000000000.0"',
-                    '"xflock/v1.1000000000"',
-                    '""',
-                    "null",
-                    "123",
-                    f'"bad-format-{"x" * 80}"',
-                    '"xflock/v1.0"',
-                ]
-            )
-            raw = _make_record_bytes(fmt=fmt_raw, token=f'"{tok}"')
-        elif kind == 3:
-            # Surrogate escape mutations in schema vs unknown keys.
-            esc = rng.choice(
-                [
-                    r"\uD800",
-                    r"\uDBFF",
-                    r"\uDC00",
-                    r"\uDFFF",
-                    r"\uD83D\uDE00",
-                    r"\uDE00\uD83D",
-                    r"\uD800\u0041",
-                    r"\uD800\uD83D\uDE00",
-                ]
-            )
-            where = rng.choice(["host", "machine_id", "format", "unknown"])
-            if where == "host":
-                raw = _make_record_bytes(token=f'"{tok}"', owner_body=f'"host":"a{esc}b","pid":1')
-            elif where == "machine_id":
-                raw = _make_record_bytes(
-                    token=f'"{tok}"',
-                    owner_body=f'"host":"h","pid":1,"machine_id":"a{esc}b"',
-                )
-            elif where == "format":
-                raw = _make_record_bytes(fmt=f'"xflock/{esc}"', token=f'"{tok}"')
-            else:
-                raw = _make_record_bytes(
-                    fmt='"xflock/v1.1"',
-                    token=f'"{tok}"',
-                    extra_top=f',"ext":"a{esc}b"',
-                )
-        elif kind == 4:
-            # RFC 8259 syntax violations & raw binary noise.
-            raw = rng.choice(
-                [
-                    b"",
-                    b"[]",
-                    b"null",
-                    b"true",
-                    b"123",
-                    b'"hello"',
-                    b'{"format":"xflock/v1.0",}',
-                    b"{'format':'xflock/v1.0'}",
-                    _make_record_bytes(token=f'"{tok}"', owner_body='"host":"h","pid":01'),
-                    _make_record_bytes(token=f'"{tok}"') + b" ,",
-                    b"\xef\xbb\xbf" + _make_record_bytes(token=f'"{tok}"'),
-                    b'{"host":"h\x01","pid":1}',
-                    bytes(rng.randint(0, 255) for _ in range(rng.randint(1, 64))),
-                ]
-            )
-        elif kind == 5:
-            raw = _make_name_pair_record(rng, tok)
-        elif kind == 6:
-            # Duplicate keys with conflicting validity.
-            if rng.random() < 0.5:
-                raw = _make_record_bytes(
-                    token=f'"{tok}"',
-                    owner_body=f'"host":"h","pid":{rng.choice([0, -1, 1.0])},"pid":7',
-                )
-            else:
-                raw = _make_record_bytes(
-                    token=f'"{tok}"',
-                    owner_body=f'"host":"h","pid":7,"pid":{rng.choice([0, -1, 1.0])}',
-                )
-        elif kind == 7:
-            # Optional text field mutations (empty, forbidden char, 255 vs 256 chars, int).
-            opt_key = rng.choice(["machine_id", "boot_id", "pidns", "timens"])
-            val = rng.choice(
-                [
-                    "null",
-                    '""',
-                    "123",
-                    f'"{"a" * 255}"',
-                    f'"{"a" * 256}"',
-                    r'"bad\nval"',
-                    r'"bad\u202eval"',
-                    '"valid-id"',
-                ]
-            )
-            raw = _make_record_bytes(
-                token=f'"{tok}"', owner_body=f'"host":"h","pid":1,"{opt_key}":{val}'
-            )
-        elif kind == 8:
-            # 64 KiB boundary variations (65535, 65536, 65537).
-            target_len = rng.choice([65_535, 65_536, 65_537, 65_600])
-            rec = _make_record_bytes(token=f'"{tok}"')
-            raw = rec + b" " * max(0, target_len - len(rec))
-        else:
-            # Deep nesting variations (> 128 on root object/array or nested `owner` object).
-            d = rng.randint(130, 1500)
-            shape = rng.randint(0, 2)
-            if shape == 0:
-                raw = (b'{"x":' * d) + b"0" + (b"}" * d)
-            elif shape == 1:
-                raw = (b"[" * d) + (b"]" * d)
-            else:
-                nested_owner = ('{"k":' * d) + "1" + ("}" * d)
-                raw = f'{{"format":"xflock/v1.1","token":"{tok}","owner":{nested_owner}}}'.encode()
-        out.append({"raw_hex": raw.hex(), "filename_token": ftok})
+        token = _rand_valid_token(rng)
+        rec: dict[str, Any] = {
+            "xflock": 1,
+            "token": token,
+            "host": rng.choice([None, "worker-01.example"]),
+            "pid": rng.randint(1, 0xFFFF_FFFF),
+            "machine_id": rng.choice([None, _MACHINE_A]),
+            "boot_id": rng.choice([None, _UUID_A]),
+            "pidns": rng.choice([None, _INIT_PIDNS]),
+            "timens": rng.choice([None, _TIMENS_A]),
+            "start": rng.choice([None, 0, rng.randint(0, 2**53 - 1)]),
+        }
+        key = rng.choice(list(rec))
+        change = rng.randint(0, 3)
+        if change == 0:
+            del rec[key]
+        elif change == 1:
+            rec[key] = rng.choice(values)
+        raw = json.dumps(rec, separators=(",", ":")) + "\n"
+        out.append({"raw_hex": raw.encode("ascii").hex(), "filename_token": token})
     return out
 
 
@@ -711,39 +366,13 @@ def _gen_serialize_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     The fields of an owner record to write. A `create_time` is the text of a float, because the JSON
     reader of the Rust evaluator does not round every number to the nearest float.
     """
-    texts = [
-        "app.lock",
-        _UUID_A,
-        "a b",
-        'quote " and \\ backslash',
-        "\b\t\n\f\r\x00\x1f\x7f\x85",
-        "</script>",
-        "é\u2028\u2029\ufeff\uffff",
-        "\U0001f600",
-        "",
-        "x" * 255,
-    ]
+    texts = ["worker-01.example", _UUID_A, _UUID_A_UPPER, "a b", "é", "", "x" * 255, "x" * 256]
     out: list[dict[str, Any]] = []
     while len(out) < n:
-        create_time = rng.choice(
-            [
-                None,
-                1_700_000_000.0,
-                1_700_000_000.25,
-                5e-324,
-                1e-07,
-                0.1 + 0.2,
-                2.0**53,
-                1e16,
-                1e21,
-                1.7976931348623157e308,
-                rng.uniform(0.0, 2e9),
-            ]
-        )
-        ticks = rng.choice([None, 0, 2**53 + 1, 2**64 - 1, rng.randint(0, 2**64 - 1)])
+        create_time = rng.choice([None, 1_700_000_000.0, 1_700_000_000.25, rng.uniform(1.0, 2e9)])
+        ticks = rng.choice([None, 0, 2**53 - 1, 2**53, rng.randint(0, 2**53 - 1)])
         out.append(
             {
-                "lock_name": "app.lock",
                 "token": _rand_valid_token(rng),
                 "owner": {
                     "host": rng.choice(texts),
@@ -1715,8 +1344,7 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
         raw = str(inp["raw"])
         return {
             "valid_lock_name": _proto._is_valid_lock_name(raw),
-            "text_non_empty": _proto._is_text_field(raw, allow_empty=False),
-            "text_allow_empty": _proto._is_text_field(raw, allow_empty=True),
+            "host": _proto._is_host(raw),
         }
 
     if family == "file_name":
@@ -1730,9 +1358,7 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
         return {kind: match and match.group(1) for kind, match in found.items()}
 
     if family == "serialize":
-        written = _proto._serialize_owner_record(
-            inp["lock_name"], inp["token"], _owner_fields(inp["owner"])
-        )
+        written = _proto._serialize_owner_record(inp["token"], _owner_fields(inp["owner"]))
         return {"written": written.decode()}
 
     if family == "owner_json":
@@ -1750,11 +1376,9 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
         return {
             "valid": True,
             "unsupported_format": False,
-            "format": str(info["format"]),
             "token": str(info["token"]),
-            "lock_name": name if isinstance(name := info.get("lock_name"), str) else None,
             "owner": {
-                "host": str(owner["host"]),
+                "host": owner["host"],
                 "pid": int(owner["pid"]),
                 "machine_id": owner["machine_id"],
                 "boot_id": owner["boot_id"],
@@ -2092,8 +1716,6 @@ def _comparable_output(case: dict[str, Any], output: object) -> Any:
         except ValueError:
             return {"not JSON": text}
     out = normalize_output(output)
-    if case["family"] == "owner_json" and re.search("[\ud800-\udfff]", out.get("lock_name") or ""):
-        out["lock_name"] = None  # Rust cannot hold it (see `docs/xflock-notes.md`).
     if case["family"] == "lock_path" and out.get("anchored") is not None:
         # Python drops the `.` and empty components of a path; the other languages keep them.
         win = case["input"]["win"]

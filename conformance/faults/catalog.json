@@ -465,7 +465,7 @@
     {
       "id": "in-flight-inspection-transition-and-mismatches",
       "category": "inspection",
-      "spec_ids": ["XF-INS-03", "XF-INS-01", "XF-JSN-06"],
+      "spec_ids": ["XF-INS-03", "XF-INS-01"],
       "syscall_boundary": "listdir(lock_path) / read_regular_file / rmdir(lock_path)",
       "injected_fault": "Owner vanishes between listdir and open; stale READDIR keeps listing vanished entry; token mismatch and multi-entry dirs.",
       "expected_outcome": "Vanished entry re-lists to empty/absent (never unexpected); stale READDIR triggers safe rmdir; token mismatch and multi-entry fail closed as invalid.",
@@ -537,7 +537,7 @@
     {
       "id": "linux-boot-id-bind-mount-rejected",
       "category": "reclaim_liveness",
-      "spec_ids": ["XF-LIV-01", "XF-LIV-02", "XF-LIV-03", "XF-JSN-08"],
+      "spec_ids": ["XF-LIV-01", "XF-LIV-02", "XF-LIV-03"],
       "syscall_boundary": "lstat(/proc/sys/kernel/random/boot_id) / /proc/self/mountinfo",
       "injected_fault": "boot_id has foreign st_dev, appears as procfs-on-procfs bind mount in mountinfo, is a symlink, or mountinfo is unreadable.",
       "expected_outcome": "Authenticity check rejects bind-mounted/symlink/unverifiable boot_id as None while allowing unrelated read-only /proc/sys mounts.",

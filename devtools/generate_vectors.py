@@ -51,7 +51,6 @@ _TIMENS_B = "time:[4026532201]"
 
 # Limits and flags are written out here and never read from `proto`. An input computed from the
 # reference would follow a wrong value there, and its expectation would still look right.
-_MAX_OWNER_BYTES = 65_536
 _MAX_POSIX_PID = 2_147_483_647
 _MNT_LOCAL = 0x1000
 _NO_TIMENS_SUPPORT = ""
@@ -350,89 +349,6 @@ def _win_lock_path_cases() -> list[dict[str, Any]]:
 
 
 def _build_names_and_paths_vectors() -> dict[str, Any]:
-    raw_text_specs: list[tuple[str, list[str], str]] = [
-        ("text-empty", ["XF-NAM-01"], ""),
-        ("text-typical-ascii", ["XF-NAM-01"], "worker-01.example"),
-        ("text-single-space", ["XF-NAM-01"], " "),
-        ("text-255-ascii-max", ["XF-NAM-01"], "a" * 255),
-        ("text-256-ascii-too-long", ["XF-NAM-01"], "a" * 256),
-        ("text-255-2byte-utf8", ["XF-NAM-01"], "\u00e9" * 255),
-        ("text-256-2byte-utf8-too-long", ["XF-NAM-01"], "\u00e9" * 256),
-        # Non-BMP emoji: 255 code points = 1020 UTF-8 bytes = 510 UTF-16 code units -> VALID!
-        ("text-255-nonbmp-emoji-valid", ["XF-NAM-01"], "\U0001f512" * 255),
-        ("text-256-nonbmp-emoji-too-long", ["XF-NAM-01"], "\U0001f512" * 256),
-        # C0 controls (U+0000..U+001F) and adjacent allowed U+0020.
-        ("text-forbid-c0-nul", ["XF-NAM-01"], "a\x00b"),
-        ("text-forbid-c0-soh", ["XF-NAM-01"], "a\x01b"),
-        ("text-forbid-c0-tab", ["XF-NAM-01"], "a\tb"),
-        ("text-forbid-c0-lf", ["XF-NAM-01"], "a\nb"),
-        ("text-forbid-c0-cr", ["XF-NAM-01"], "a\rb"),
-        ("text-forbid-c0-esc", ["XF-NAM-01"], "a\x1bb"),
-        ("text-forbid-c0-us", ["XF-NAM-01"], "a\x1fb"),
-        ("text-allow-tilde-007e", ["XF-NAM-01"], "a~b"),
-        # DEL & C1 controls (U+007F..U+009F) and adjacent allowed U+00A0.
-        ("text-forbid-del-007f", ["XF-NAM-01"], "a\x7fb"),
-        ("text-forbid-c1-0080", ["XF-NAM-01"], "a\u0080b"),
-        ("text-forbid-c1-nel-0085", ["XF-NAM-01"], "a\u0085b"),
-        ("text-forbid-c1-009f", ["XF-NAM-01"], "a\u009fb"),
-        ("text-allow-nbsp-00a0", ["XF-NAM-01"], "a\u00a0b"),
-        # Bidi and line/paragraph separators.
-        ("text-forbid-alm-061c", ["XF-NAM-01"], "a\u061cb"),
-        ("text-forbid-lrm-200e", ["XF-NAM-01"], "a\u200eb"),
-        ("text-forbid-rlm-200f", ["XF-NAM-01"], "a\u200fb"),
-        ("text-forbid-ls-2028", ["XF-NAM-01"], "a\u2028b"),
-        ("text-forbid-ps-2029", ["XF-NAM-01"], "a\u2029b"),
-        ("text-forbid-lre-202a", ["XF-NAM-01"], "a\u202ab"),
-        ("text-forbid-rle-202b", ["XF-NAM-01"], "a\u202bb"),
-        ("text-forbid-pdf-202c", ["XF-NAM-01"], "a\u202cb"),
-        ("text-forbid-lro-202d", ["XF-NAM-01"], "a\u202db"),
-        ("text-forbid-rlo-202e", ["XF-NAM-01"], "a\u202eb"),
-        ("text-forbid-lri-2066", ["XF-NAM-01"], "a\u2066b"),
-        ("text-forbid-rli-2067", ["XF-NAM-01"], "a\u2067b"),
-        ("text-forbid-fsi-2068", ["XF-NAM-01"], "a\u2068b"),
-        ("text-forbid-pdi-2069", ["XF-NAM-01"], "a\u2069b"),
-        # Adjacent non-banned characters proving exact fixed codepoint set (not Unicode Cf).
-        ("text-allow-zwj-200d", ["XF-NAM-01"], "a\u200db"),
-        ("text-allow-2027", ["XF-NAM-01"], "a\u2027b"),
-        ("text-allow-nnbsp-202f", ["XF-NAM-01"], "a\u202fb"),
-        ("text-allow-2065", ["XF-NAM-01"], "a\u2065b"),
-        ("text-allow-206a", ["XF-NAM-01"], "a\u206ab"),
-    ]
-
-    text_field_cases: list[dict[str, Any]] = []
-    for case_id, spec_ids, value in raw_text_specs:
-        text_field_cases.append(
-            {
-                "id": case_id,
-                "spec_ids": spec_ids,
-                "input": value,
-                "expected": {
-                    "valid_non_empty": proto._is_text_field(value, allow_empty=False),
-                    "valid_allow_empty": proto._is_text_field(value, allow_empty=True),
-                },
-            }
-        )
-
-    surrogate_codepoint_cases: list[dict[str, Any]] = []
-    for case_id, cp in (
-        ("surrogate-high-start-d800", 0xD800),
-        ("surrogate-high-end-dbff", 0xDBFF),
-        ("surrogate-low-start-dc00", 0xDC00),
-        ("surrogate-low-end-dfff", 0xDFFF),
-    ):
-        s = f"a{chr(cp)}b"
-        surrogate_codepoint_cases.append(
-            {
-                "id": case_id,
-                "spec_ids": ["XF-NAM-01"],
-                "codepoint": cp,
-                "expected": {
-                    "valid_non_empty": proto._is_text_field(s, allow_empty=False),
-                    "valid_allow_empty": proto._is_text_field(s, allow_empty=True),
-                },
-            }
-        )
-
     raw_lock_name_specs: list[tuple[str, str]] = [
         ("name-valid-typical", "index.lock"),
         ("name-valid-each-class", "My-app_2..lock"),
@@ -505,10 +421,8 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
 
     return _envelope(
         "names_and_paths",
-        "Bounded text grammar (255 code points, fixed forbidden codepoint set), cross-platform lock name rules, and raw path validation.",
+        "Lock name rules that are the same on every system, and raw path validation.",
         {
-            "text_field_cases": text_field_cases,
-            "surrogate_codepoint_cases": surrogate_codepoint_cases,
             "lock_name_cases": lock_name_cases,
             "lock_path_cases": lock_path_cases,
             "win_lock_path_cases": _win_lock_path_cases(),
@@ -516,837 +430,87 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
     )
 
 
-def _eval_owner_record_bytes(raw: bytes, *, filename_token: str | None) -> dict[str, Any]:
-    info, detail = proto._parse_owner_record_with_detail(raw, filename_token=filename_token)
-    if info is None:
-        return {
-            "valid": False,
-            "unsupported_format": detail.startswith(proto._UNSUPPORTED_FORMAT_DETAIL),
-        }
-    owner = cast("dict[str, object]", info["owner"])
-    raw_ticks = owner["start_ticks"]
-    assert raw_ticks is None or isinstance(raw_ticks, int)
-    return {
-        "valid": True,
-        "format": info["format"],
-        "token": info["token"],
-        "owner": {
-            "host": owner["host"],
-            "pid": owner["pid"],
-            "machine_id": owner["machine_id"],
-            "boot_id": owner["boot_id"],
-            "pidns": owner["pidns"],
-            "timens": owner["timens"],
-            "start_ticks_str": str(raw_ticks) if raw_ticks is not None else None,
-            "create_time": owner["create_time"],
-        },
-    }
-
-
-def _make_record_json(
-    *,
-    fmt: str = '"xflock/v1.0"',
-    token: str = f'"{_SAMPLE_TOKEN}"',
-    owner_body: str = (
-        f'"host":"worker-01.example","pid":12345,'
-        f'"machine_id":"{_MACHINE_A}","boot_id":"{_UUID_A}",'
-        f'"pidns":"{_INIT_PIDNS}","timens":"{_TIMENS_A}",'
-        f'"start_ticks":987654,"create_time":1766154600.125'
+# The example record of each version. A later version must still read every one of them, so an
+# entry of this table is never changed or removed (`XF-JSN-01`).
+_EXAMPLE_RECORDS: dict[int, str] = {
+    1: (
+        f'{{"xflock":1,"token":"{_SAMPLE_TOKEN}","host":"worker-01.example","pid":12345,'
+        f'"machine_id":"{_MACHINE_A}","boot_id":"{_UUID_A}","pidns":"{_INIT_PIDNS}",'
+        f'"timens":"{_TIMENS_A}","start":987654}}\n'
     ),
-    extra_top: str = ',"lock_name":"index.lock"',
-) -> str:
-    return f'{{"format":{fmt},"token":{token}{extra_top},"owner":{{{owner_body}}}}}'
+}
 
 
-def _make_ext_record_json(ext: str) -> str:
-    """A valid record with the JSON text `ext` under an unknown key."""
-    return _make_record_json(fmt='"xflock/v1.1"', extra_top=f',"ext":{ext}')
-
-
-def _duplicate_name_specs() -> list[tuple[str, list[str], str]]:
-    """`(case_id, spec_ids, raw_utf8)`. An escape such as `\\ud800` is part of the JSON text."""
-    owner = '"host":"worker-01","pid":42'
-    jsn, ext = ["XF-JSN-01"], ["XF-JSN-01", "XF-JSN-02"]
-    return [
-        (
-            "rec-invalid-dup-top-level-key",
-            jsn,
-            _make_record_json(extra_top=f',"token":"{_SAMPLE_TOKEN}"'),
-        ),
-        (
-            "rec-invalid-dup-format-v2-then-v1",
-            jsn,
-            _make_record_json(fmt='"xflock/v2.0","format":"xflock/v1.0"'),
-        ),
-        (
-            "rec-invalid-dup-key-in-owner",
-            jsn,
-            _make_record_json(owner_body=f'{owner},"pid":43'),
-        ),
-        (
-            "rec-invalid-dup-key-escaped-equal",
-            jsn,
-            _make_record_json(owner_body=owner + r',"p\u0069d":43'),
-        ),
-        ("rec-invalid-dup-key-in-unknown-object", ext, _make_ext_record_json('{"a":1,"a":2}')),
-        ("rec-invalid-dup-key-in-array-element", ext, _make_ext_record_json('[{"a":1,"a":2}]')),
-        (
-            "rec-invalid-dup-key-unpaired-surrogate",
-            ext,
-            _make_ext_record_json(r'{"\ud800":1,"\ud800":2}'),
-        ),
-        (
-            "rec-invalid-dup-key-escaped-surrogate-pair",
-            ext,
-            _make_ext_record_json('{"\U0001f600":1,' + r'"\ud83d\ude00":2}'),
-        ),
-        (
-            "rec-invalid-dup-key-hides-depth-129",
-            ext,
-            _make_ext_record_json("[" * 128 + "]" * 128 + ',"ext":0'),
-        ),
-        (
-            "rec-valid-distinct-unpaired-surrogate-keys",
-            ext,
-            _make_ext_record_json(r'{"\ud800":1,"\ud801":2}'),
-        ),
-        (
-            "rec-valid-keys-differ-only-by-normalization",
-            ext,
-            _make_ext_record_json(r'{"\u00e9":1,"e\u0301":2}'),
-        ),
-    ]
+def _record(**changes: object) -> str:
+    """The version 1 example with some members replaced, or removed if the value is `...`."""
+    rec = json.loads(_EXAMPLE_RECORDS[1]) | changes
+    return json.dumps({k: v for k, v in rec.items() if v is not ...}, separators=(",", ":"))
 
 
 def _build_owner_records_vectors() -> dict[str, Any]:
-    # Each spec: (id, spec_ids, filename_token, raw_utf8_or_none, raw_hex_or_none, pad_trailing_spaces)
-    # Note: start_ticks in expected output is serialized as `start_ticks_str` (decimal string or null)
-    # so JavaScript JSON.parse loading this vector file never corrupts u64 integers > 2^53 - 1.
-    size_base_json = _make_record_json()
-    exact_max_pad = _MAX_OWNER_BYTES - len(size_base_json.encode("utf-8"))
-
-    raw_specs: list[tuple[str, list[str], str | None, str | None, str | None, int]] = [
-        # Valid v1.0 / v1.x records.
-        (
-            "rec-valid-v1.0-full",
-            ["XF-JSN-01", "XF-JSN-02", "XF-JSN-03", "XF-JSN-06"],
-            _SAMPLE_TOKEN,
-            _make_record_json(),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-v1.1-unknown-keys",
-            ["XF-JSN-02", "XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(
-                fmt='"xflock/v1.1"',
-                extra_top=',"lock_name":"index.lock","future_top":{"nested":[1,true,null,"ok"]}',
-                owner_body=(
-                    f'"host":"worker-01.example","pid":42,"machine_id":"{_MACHINE_A}",'
-                    f'"future_owner_key":[1,2,3],"future_owner_obj":{{"a":"b"}}'
-                ),
-            ),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-v1.999999999-max-minor",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v1.999999999"'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-minimal-omitted-optionals",
-            ["XF-JSN-03", "XF-JSN-06"],
-            _SAMPLE_TOKEN,
-            _make_record_json(extra_top="", owner_body='"host":"worker-01","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-macos-win-null-ticks-with-create-time",
-            ["XF-JSN-03", "XF-JSN-04"],
-            _SAMPLE_TOKEN,
-            _make_record_json(
-                owner_body=(
-                    f'"host":"mac-mini","pid":501,"machine_id":"{_MACHINE_B}",'
-                    f'"boot_id":"{_UUID_A}","pidns":null,"timens":null,'
-                    f'"start_ticks":null,"create_time":1766154600.5'
-                )
-            ),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-informational-lock-name-mismatched",
-            ["XF-JSN-06"],
-            _SAMPLE_TOKEN,
-            _make_record_json(extra_top=',"lock_name":"COMPLETELY-DIFFERENT.LOCK"'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-informational-lock-name-non-string",
-            ["XF-JSN-06"],
-            _SAMPLE_TOKEN,
-            _make_record_json(extra_top=',"lock_name":12345'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-no-filename-token-check",
-            ["XF-JSN-06"],
-            None,
-            _make_record_json(),
-            None,
-            0,
-        ),
-        # Exact 64 KiB boundary vs 64 KiB + 1 byte.
-        (
-            "rec-valid-exact-65536-bytes",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            size_base_json,
-            None,
-            exact_max_pad,
-        ),
-        (
-            "rec-invalid-65537-bytes-oversized",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            size_base_json,
-            None,
-            exact_max_pad + 1,
-        ),
-        # Strict RFC 8259: NaN / Infinity / -Infinity rejected everywhere including unknown v1.1 keys.
-        (
-            "rec-invalid-rfc8259-nan-create-time",
-            ["XF-JSN-01", "XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":NaN'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-rfc8259-inf-create-time",
-            ["XF-JSN-01", "XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":Infinity'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-rfc8259-neginf-create-time",
-            ["XF-JSN-01", "XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":-Infinity'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-rfc8259-nan-in-v1.1-unknown-top",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v1.1"', extra_top=',"unknown_ext":NaN'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-rfc8259-inf-in-v1.1-unknown-owner",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(
-                fmt='"xflock/v1.1"',
-                owner_body='"host":"h","pid":1,"unknown_owner_ext":Infinity',
-            ),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-rfc8259-neginf-in-v1.1-nested",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v1.1"', extra_top=',"nested":[1,{"x":-Infinity}]'),
-            None,
-            0,
-        ),
-        # Invalid UTF-8 / BOM / malformed JSON / non-object JSON.
-        ("rec-invalid-utf8-ff-fe", ["XF-JSN-01"], _SAMPLE_TOKEN, None, "7b22fffe227d", 0),
-        (
-            "rec-invalid-utf8-truncated-seq",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            None,
-            "7b2261223a22c3227d",
-            0,
-        ),
-        # Otherwise valid: a decoder that replaces or skips bad bytes would accept it.
-        (
-            "rec-invalid-utf8-in-lock-name",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            None,
-            _make_record_json().encode("utf-8").replace(b"index.lock", b"index\xff.lock").hex(),
-            0,
-        ),
-        (
-            "rec-invalid-utf8-bom-prefix",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            None,
-            ("efbbbf" + _make_record_json().encode("utf-8").hex()),
-            0,
-        ),
-        ("rec-invalid-empty-bytes", ["XF-JSN-01"], _SAMPLE_TOKEN, "", None, 0),
-        (
-            "rec-invalid-malformed-json",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            '{"format": "xflock/v1.0",',
-            None,
-            0,
-        ),
-        ("rec-invalid-non-object-array", ["XF-JSN-01"], _SAMPLE_TOKEN, "[]", None, 0),
-        ("rec-invalid-non-object-string", ["XF-JSN-01"], _SAMPLE_TOKEN, '"xflock/v1.0"', None, 0),
-        ("rec-invalid-non-object-number", ["XF-JSN-01"], _SAMPLE_TOKEN, "123", None, 0),
-        ("rec-invalid-non-object-null", ["XF-JSN-01"], _SAMPLE_TOKEN, "null", None, 0),
-        ("rec-invalid-non-object-bool", ["XF-JSN-01"], _SAMPLE_TOKEN, "true", None, 0),
-        # Duplicate member names, at any depth and after resolving escapes. A reader that keeps
-        # one of the two values would accept each invalid record here.
+    all_unknown = dict.fromkeys(("host", "machine_id", "boot_id", "pidns", "timens", "start"))
+    specs: list[tuple[str, list[str], str]] = [
         *(
-            (case_id, spec_ids, _SAMPLE_TOKEN, raw, None, 0)
-            for case_id, spec_ids, raw in _duplicate_name_specs()
+            (f"rec-example-v{n}", ["XF-JSN-01", "XF-JSN-03"], raw)
+            for n, raw in _EXAMPLE_RECORDS.items()
         ),
-        # Portable XF-JSN-01 reader budget: depth <= 128 accepted, depth 129 rejected,
-        # and arbitrary-length RFC 8259 integers in ignored unknown fields accepted.
+        ("rec-all-unknown", ["XF-JSN-03"], _record(**all_unknown)),
         (
-            "rec-valid-v1.1-depth-128-arrays",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(
-                fmt='"xflock/v1.1"',
-                extra_top=',"ext":' + ("[" * 127) + "1" + ("]" * 127),
-            ),
-            None,
-            0,
+            "rec-spaced-other-order",
+            ["XF-JSN-01"],
+            json.dumps(dict(reversed(json.loads(_EXAMPLE_RECORDS[1]).items())), indent=1),
         ),
-        (
-            "rec-invalid-v1.1-depth-129-arrays",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(
-                fmt='"xflock/v1.1"',
-                extra_top=',"ext":' + ("[" * 128) + "1" + ("]" * 128),
-            ),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-depth-128-objects",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_ext_record_json(('{"a":' * 127) + "1" + ("}" * 127)),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-depth-129-objects",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_ext_record_json(('{"a":' * 128) + "1" + ("}" * 128)),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-v1.1-unknown-4301-digit-int",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(
-                fmt='"xflock/v1.1"',
-                extra_top=',"big":' + ("9" * 4301),
-            ),
-            None,
-            0,
-        ),
-        # Format version rejections.
-        (
-            "rec-invalid-format-v2.0",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v2.0"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-v0.1",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v0.1"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-v01.0-leading-zero",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v01.0"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-three-parts",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v1.0.0"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-5000-digit-major",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt=f'"xflock/v{"9" * 5000}.0"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-5000-digit-minor",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt=f'"xflock/v1.{"9" * 5000}"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-empty",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='""'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-null",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt="null"),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-missing",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            f'{{"token":"{_SAMPLE_TOKEN}","owner":{{"host":"h","pid":1}}}}',
-            None,
-            0,
-        ),
-        # Token validation & filename mismatch.
-        (
-            "rec-invalid-token-mismatch",
-            ["XF-JSN-06"],
-            _SAMPLE_TOKEN_MIN,
-            _make_record_json(),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-token-bad-grammar",
-            ["XF-TOK-01", "XF-JSN-06"],
-            None,
-            _make_record_json(token='"not-a-valid-token"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-token-non-string",
-            ["XF-JSN-06"],
-            None,
-            _make_record_json(token="12345"),
-            None,
-            0,
-        ),
-        # pid bounds & strict integer typing.
-        (
-            "rec-valid-pid-min-1",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-pid-posix-max",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":2147483647'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-pid-u32-max",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":4294967295'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-0",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":0'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-neg1",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":-1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-u32-overflow",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":4294967296'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-bool-true",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":true'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-bool-false",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":false'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-float-1.0",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1.0'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-exp-1e2",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1e2'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-string",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":"1"'),
-            None,
-            0,
-        ),
-        # start_ticks bounds (including >2^53 - 1 and exact u64::MAX!) & strict integer typing.
-        (
-            "rec-valid-ticks-0",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":0'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-ticks-2pow53-plus-1",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":9007199254740993'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-ticks-u64-max",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":18446744073709551615'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-neg1",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":-1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-u64-overflow",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":18446744073709551616'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-bool-true",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":true'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-bool-false",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":false'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-float-1.0",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":1.0'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-exp-1e5",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":1e5'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-string",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":"42"'),
-            None,
-            0,
-        ),
-        # create_time bounds & strict numeric typing.
-        (
-            "rec-valid-create-time-small-pos",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":0.001'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-create-time-int",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":1700000000'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-create-time-null",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":null'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-create-time-0",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":0'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-create-time-neg1",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":-1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-create-time-bool-true",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":true'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-create-time-huge-overflow",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body=f'"host":"h","pid":1,"create_time":1{"0" * 400}'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-create-time-string",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":"1700000000"'),
-            None,
-            0,
-        ),
-        # host and optional text field checks.
-        (
-            "rec-invalid-owner-missing",
-            ["XF-JSN-06"],
-            _SAMPLE_TOKEN,
-            f'{{"format":"xflock/v1.0","token":"{_SAMPLE_TOKEN}"}}',
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-owner-non-object",
-            ["XF-JSN-06"],
-            _SAMPLE_TOKEN,
-            f'{{"format":"xflock/v1.0","token":"{_SAMPLE_TOKEN}","owner":[]}}',
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-host-missing",
-            ["XF-JSN-03", "XF-JSN-07"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-host-empty",
-            ["XF-JSN-03", "XF-JSN-07"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-host-control-char",
-            ["XF-NAM-01", "XF-JSN-07"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"bad\\nhost","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-host-bidi-rlo",
-            ["XF-NAM-01", "XF-JSN-07"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"bad\\u202ehost","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-host-lone-surrogate",
-            ["XF-NAM-01", "XF-JSN-07"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"bad\\ud800host","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-host-256-chars",
-            ["XF-NAM-01", "XF-JSN-07"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body=f'"host":"{"h" * 256}","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-optional-machine-id-empty",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"machine_id":""'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-optional-boot-id-int",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"boot_id":123'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-optional-pidns-control",
-            ["XF-JSN-03", "XF-NAM-01"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"pidns":"pid:[1]\\u0000"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-optional-timens-empty",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"timens":""'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-create-time-overflow-1e400",
-            ["XF-JSN-01", "XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":1e400'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-trailing-newline",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt="xflock/v1.0\\n"),
-            None,
-            0,
-        ),
+        ("rec-max-values", ["XF-JSN-03"], _record(pid=2**32 - 1, start=2**53 - 1, host="a" * 255)),
+        ("rec-newer-version", ["XF-JSN-01"], '{"xflock":2,"token":"a newer form"}'),
+        ("rec-newer-version-only", ["XF-JSN-01"], '{"xflock":9007199254740991}'),
+        ("rec-empty-file", ["XF-JSN-01"], ""),
+        ("rec-truncated", ["XF-JSN-01"], _EXAMPLE_RECORDS[1][:120]),
+        ("rec-not-an-object", ["XF-JSN-01"], f"[{_EXAMPLE_RECORDS[1].strip()}]"),
+        ("rec-no-version", ["XF-JSN-01"], _record(xflock=...)),
+        ("rec-version-zero", ["XF-JSN-01"], _record(xflock=0)),
+        ("rec-version-text", ["XF-JSN-01"], _record(xflock="1")),
+        ("rec-version-null", ["XF-JSN-01"], _record(xflock=None)),
+        ("rec-token-of-other-file", ["XF-JSN-03"], _record(token=_SAMPLE_TOKEN_MIN)),
+        ("rec-token-not-a-token", ["XF-JSN-03"], _record(token="abc")),
+        ("rec-host-missing", ["XF-JSN-03"], _record(host=...)),
+        ("rec-host-empty", ["XF-JSN-03"], _record(host="")),
+        ("rec-host-space", ["XF-JSN-03"], _record(host="worker 01")),
+        ("rec-host-256", ["XF-JSN-03"], _record(host="a" * 256)),
+        ("rec-host-number", ["XF-JSN-03"], _record(host=1)),
+        ("rec-machine-id-uppercase", ["XF-JSN-03"], _record(machine_id=_MACHINE_A.upper())),
+        ("rec-machine-id-short", ["XF-JSN-03"], _record(machine_id=_MACHINE_A[:31])),
+        ("rec-boot-id-uppercase", ["XF-JSN-03"], _record(boot_id=_UUID_A_UPPER)),
+        ("rec-boot-id-seconds", ["XF-JSN-03"], _record(boot_id="boot:1766150796")),
+        ("rec-pidns-no-brackets", ["XF-JSN-03"], _record(pidns="pid:4026531836")),
+        ("rec-timens-is-pidns", ["XF-JSN-03"], _record(timens=_INIT_PIDNS)),
+        ("rec-pid-missing", ["XF-JSN-03"], _record(pid=...)),
+        ("rec-pid-null", ["XF-JSN-03"], _record(pid=None)),
+        ("rec-pid-zero", ["XF-JSN-03"], _record(pid=0)),
+        ("rec-pid-2-pow-32", ["XF-JSN-03"], _record(pid=2**32)),
+        ("rec-pid-text", ["XF-JSN-03"], _record(pid="12345")),
+        ("rec-start-missing", ["XF-JSN-03"], _record(start=...)),
+        ("rec-start-negative", ["XF-JSN-03"], _record(start=-1)),
+        ("rec-start-2-pow-53", ["XF-JSN-03"], _record(start=2**53)),
+        ("rec-start-fraction", ["XF-JSN-03"], _record(start=987654.5)),
+        ("rec-start-text", ["XF-JSN-03"], _record(start="987654")),
     ]
-
     cases: list[dict[str, Any]] = []
-    for case_id, spec_ids, filename_token, raw_utf8, raw_hex, pad_spaces in raw_specs:
-        if raw_utf8 is not None:
-            raw_bytes = raw_utf8.encode("utf-8") + (b" " * pad_spaces)
+    for case_id, spec_ids, raw in specs:
+        info, detail = proto._parse_owner_record_with_detail(
+            raw.encode("ascii"), filename_token=_SAMPLE_TOKEN
+        )
+        expected: dict[str, Any] = {"valid": info is not None}
+        if info is None:
+            expected["newer_version"] = detail.startswith(proto._UNSUPPORTED_FORMAT_DETAIL)
         else:
-            assert raw_hex is not None
-            raw_bytes = bytes.fromhex(raw_hex)
-        entry: dict[str, Any] = {
-            "id": case_id,
-            "spec_ids": spec_ids,
-            "filename_token": filename_token,
-        }
-        if raw_utf8 is not None:
-            entry["raw_utf8"] = raw_utf8
-            if pad_spaces:
-                entry["pad_trailing_spaces"] = pad_spaces
-        else:
-            entry["raw_hex"] = raw_hex
-        entry["expected"] = _eval_owner_record_bytes(raw_bytes, filename_token=filename_token)
-        cases.append(entry)
-
+            rec = json.loads(raw)
+            expected |= {key: rec[key] for key in rec if key not in ("xflock", "token")}
+        cases.append({"id": case_id, "spec_ids": spec_ids, "raw": raw, "expected": expected})
     return _envelope(
         "owner_records",
-        "Strict RFC 8259 UTF-8 JSON owner record parsing, 64 KiB cap, v1.x/v2.x versioning, exact integer bounds (>2^53-1 and u64), and schema validation.",
-        {
-            "max_owner_bytes": _MAX_OWNER_BYTES,
-            "cases": cases,
-        },
+        "Owner records: the example record of each version, and records that no reader accepts. "
+        "Every case is read as the file owner-<filename_token>.json.",
+        {"filename_token": _SAMPLE_TOKEN, "cases": cases},
     )
 
 
@@ -2016,44 +1180,44 @@ def _serialize_owner_for_vector(owner: dict[str, object]) -> dict[str, Any]:
 
 def _build_liveness_rule6_vectors() -> dict[str, Any]:
     boot_match_specs: list[tuple[str, list[str], str | None, str | None]] = [
-        ("boot-match-exact-same-case", ["XF-JSN-08", "XF-LIV-01"], _UUID_A, _UUID_A),
-        ("boot-match-exact-mixed-case", ["XF-JSN-08", "XF-LIV-01"], _UUID_A, _UUID_A_UPPER),
-        ("boot-match-different-uuid", ["XF-JSN-08", "XF-LIV-01"], _UUID_A, _UUID_B),
+        ("boot-match-exact-same-case", ["XF-LIV-01"], _UUID_A, _UUID_A),
+        ("boot-match-exact-mixed-case", ["XF-LIV-01"], _UUID_A, _UUID_A_UPPER),
+        ("boot-match-different-uuid", ["XF-LIV-01"], _UUID_A, _UUID_B),
         (
             "boot-match-fallback-exact",
-            ["XF-JSN-08", "XF-LIV-01"],
+            ["XF-LIV-01"],
             "boot:1700000000",
             "boot:1700000000",
         ),
         (
             "boot-match-fallback-plus-5s",
-            ["XF-JSN-08", "XF-LIV-01"],
+            ["XF-LIV-01"],
             "boot:1700000000",
             "boot:1700000005",
         ),
         (
             "boot-match-fallback-minus-5s",
-            ["XF-JSN-08", "XF-LIV-01"],
+            ["XF-LIV-01"],
             "boot:1700000000",
             "boot:1699999995",
         ),
         (
             "boot-match-fallback-plus-6s-false",
-            ["XF-JSN-08", "XF-LIV-01"],
+            ["XF-LIV-01"],
             "boot:1700000000",
             "boot:1700000006",
         ),
         (
             "boot-match-fallback-minus-6s-false",
-            ["XF-JSN-08", "XF-LIV-01"],
+            ["XF-LIV-01"],
             "boot:1700000000",
             "boot:1699999994",
         ),
-        ("boot-match-fallback-invalid-int", ["XF-JSN-08"], "boot:abc", "boot:1700000000"),
-        ("boot-match-uuid-vs-fallback", ["XF-JSN-08"], _UUID_A, "boot:1700000000"),
+        ("boot-match-fallback-invalid-int", ["XF-LIV-01"], "boot:abc", "boot:1700000000"),
+        ("boot-match-uuid-vs-fallback", ["XF-LIV-01"], _UUID_A, "boot:1700000000"),
         # `<seconds>` is `0|[1-9][0-9]{0,14}`. Lenient integer parsers accept several of these.
         *(
-            (f"boot-match-seconds-{name}", ["XF-JSN-08", "XF-LIV-01"], recorded, current)
+            (f"boot-match-seconds-{name}", ["XF-LIV-01"], recorded, current)
             for name, recorded, current in (
                 ("minus-5", "boot:95", "boot:100"),
                 ("minus-6-false", "boot:94", "boot:100"),
@@ -2068,8 +1232,8 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
                 ("outside-grammar-identical", "boot:+100", "boot:+100"),
             )
         ),
-        ("boot-match-none-left", ["XF-JSN-08"], None, _UUID_A),
-        ("boot-match-none-both", ["XF-JSN-08"], None, None),
+        ("boot-match-none-left", ["XF-LIV-01"], None, _UUID_A),
+        ("boot-match-none-both", ["XF-LIV-01"], None, None),
     ]
     boot_id_cases = [
         {
@@ -2083,13 +1247,13 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
     ]
 
     exact_boot_specs: list[tuple[str, list[str], str, proto._PlatformOS]] = [
-        ("exact-boot-linux-lower-uuid", ["XF-JSN-08", "XF-LIV-02"], _UUID_A, "linux"),
-        ("exact-boot-linux-upper-uuid", ["XF-JSN-08", "XF-LIV-02"], _UUID_A_UPPER, "linux"),
-        ("exact-boot-darwin-uuid", ["XF-JSN-08", "XF-LIV-02"], _UUID_A, "darwin"),
-        ("exact-boot-win32-uuid-false", ["XF-JSN-08", "XF-LIV-02"], _UUID_A, "win32"),
-        ("exact-boot-other-uuid-false", ["XF-JSN-08", "XF-LIV-02"], _UUID_A, "other"),
-        ("exact-boot-linux-fallback-false", ["XF-JSN-08", "XF-LIV-02"], "boot:1700000000", "linux"),
-        ("exact-boot-linux-non-uuid-false", ["XF-JSN-08", "XF-LIV-02"], "not-a-uuid", "linux"),
+        ("exact-boot-linux-lower-uuid", ["XF-LIV-02"], _UUID_A, "linux"),
+        ("exact-boot-linux-upper-uuid", ["XF-LIV-02"], _UUID_A_UPPER, "linux"),
+        ("exact-boot-darwin-uuid", ["XF-LIV-02"], _UUID_A, "darwin"),
+        ("exact-boot-win32-uuid-false", ["XF-LIV-02"], _UUID_A, "win32"),
+        ("exact-boot-other-uuid-false", ["XF-LIV-02"], _UUID_A, "other"),
+        ("exact-boot-linux-fallback-false", ["XF-LIV-02"], "boot:1700000000", "linux"),
+        ("exact-boot-linux-non-uuid-false", ["XF-LIV-02"], "not-a-uuid", "linux"),
     ]
     exact_boot_id_cases = [
         {
@@ -2140,7 +1304,7 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         ),
         (
             "s1-linux-same-boot-uuid-case-insensitive",
-            ["XF-JSN-08", "XF-LIV-01"],
+            ["XF-LIV-01"],
             _owner_dict(boot_id=_UUID_A_UPPER),
             linux_local,
             1700000000.0,
@@ -2225,7 +1389,7 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         ),
         (
             "s1-local-host-invalid-unknown",
-            ["XF-JSN-07", "XF-LIV-01", "XF-LIV-05"],
+            ["XF-LIV-01", "XF-LIV-05"],
             _owner_dict(host="worker-01"),
             proto._LocalLivenessScope("linux", "", _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A),
             1700000000.0,
@@ -2247,14 +1411,14 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         # Earlier-boot check routing (Rule 6.2).
         (
             "s1-linux-earlier-boot-eligible",
-            ["XF-LIV-02", "XF-JSN-08"],
+            ["XF-LIV-02"],
             _owner_dict(boot_id=_UUID_B),
             linux_local,
             1699990000.0,
         ),
         (
             "s1-darwin-earlier-boot-eligible",
-            ["XF-LIV-02", "XF-JSN-08"],
+            ["XF-LIV-02"],
             _owner_dict(
                 host="mac-01",
                 machine_id=_MACHINE_B,
@@ -2277,7 +1441,7 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         ),
         (
             "s1-earlier-boot-rejected-generic-localhost",
-            ["XF-LIV-02", "XF-JSN-07"],
+            ["XF-LIV-02"],
             _owner_dict(host="localhost", boot_id=_UUID_B),
             proto._LocalLivenessScope(
                 "linux", "localhost", _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
@@ -2286,7 +1450,7 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         ),
         (
             "s1-earlier-boot-rejected-generic-LOCALHOST-upper",
-            ["XF-LIV-02", "XF-JSN-07"],
+            ["XF-LIV-02"],
             _owner_dict(host="LOCALHOST", boot_id=_UUID_B),
             proto._LocalLivenessScope(
                 "linux", "LOCALHOST", _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
@@ -2296,7 +1460,7 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         *[
             (
                 f"s1-earlier-boot-rejected-generic-{host.replace('.', '-')}",
-                ["XF-LIV-02", "XF-JSN-07"],
+                ["XF-LIV-02"],
                 _owner_dict(host=host, boot_id=_UUID_B),
                 proto._LocalLivenessScope(
                     "linux", host, _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
@@ -2307,7 +1471,7 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         ],
         (
             "s1-earlier-boot-rejected-generic-none-fallback",
-            ["XF-LIV-02", "XF-JSN-07"],
+            ["XF-LIV-02"],
             _owner_dict(host="(none)", boot_id=_UUID_B),
             proto._LocalLivenessScope(
                 "linux", "(none)", _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
@@ -2323,7 +1487,7 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         ),
         (
             "s1-earlier-boot-rejected-non-uuid-boot-fallback",
-            ["XF-LIV-02", "XF-JSN-08"],
+            ["XF-LIV-02"],
             _owner_dict(boot_id="boot:1600000000"),
             linux_local,
             1699990000.0,

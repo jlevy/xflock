@@ -214,63 +214,6 @@ def _diverging_cases(
     return [case for case in cases if case["id"] in found]
 
 
-def _record_text(case: dict[str, Any]) -> str:
-    return bytes.fromhex(case["input"]["raw_hex"]).decode()
-
-
-@pytest.mark.parametrize("keep", ["first", "last"])
-def test_reader_that_keeps_one_of_two_equal_names_is_reported(
-    monkeypatch: pytest.MonkeyPatch, keep: str
-) -> None:
-    def members(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        return dict(pairs if keep == "last" else reversed(pairs))
-
-    found = _diverging_cases(monkeypatch, "_unique_json_members", members)
-    assert {case["family"] for case in found} == {"owner_json"}
-    texts = [_record_text(case) for case in found]
-    assert any(re.search(r'"ext":.*\{"[^{]*,"', text) for text in texts), "in a nested object"
-    assert any(re.search(r'"host":"h","(?!pid)', text) for text in texts), "in `owner`"
-    assert any('"pid":7' in text for text in texts), "of a field that readers use"
-    assert any("\\ud800" in text for text in texts), "spelled with an unpaired surrogate"
-    assert any("[" * 128 in text for text in texts), "that hides the depth of a value"
-
-
-def test_reader_that_counts_only_the_depth_of_kept_values_is_reported(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def any_depth(_decoded: object, _limit: int) -> bool:
-        return True
-
-    found = _diverging_cases(monkeypatch, "_within_json_depth", any_depth)
-    assert {case["family"] for case in found} == {"owner_json"}
-    assert all(re.search(r"(\[\s*){128}|(\{\"\w+\":){128}", _record_text(c)) for c in found)
-
-
-def test_reader_that_uses_the_recorded_lock_name_is_reported(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    parse = proto._parse_owner_record_with_detail
-
-    def checks_the_name(raw: bytes, *, filename_token: str | None = None) -> Any:
-        info, detail = parse(raw, filename_token=filename_token)
-        if info is not None and not proto._is_valid_lock_name(str(info.get("lock_name", "a"))):
-            return None, "invalid lock_name"
-        return info, detail
-
-    found = _diverging_cases(monkeypatch, "_parse_owner_record_with_detail", checks_the_name)
-    assert found and all('"lock_name":' in _record_text(case) for case in found)
-
-
-def test_an_unpaired_surrogate_in_a_recorded_lock_name_reads_as_missing() -> None:
-    record = {"valid": True, "lock_name": "a\ud800"}
-    case: dict[str, Any] = {"id": "0000:owner_json", "family": "owner_json", "input": {}}
-    records = {
-        "python": _records([case], record),
-        "rust": _records([case], {**record, "lock_name": None}),
-    }
-    assert diff_fuzz.compare_batches([case], records, ["python", "rust"]) == []
-
-
 def test_language_that_recognizes_other_file_names_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -313,23 +256,19 @@ def test_writer_of_another_record_is_reported(monkeypatch: pytest.MonkeyPatch) -
     write = proto._serialize_owner_record
 
     def patched(change: Callable[[bytes], bytes]) -> list[dict[str, Any]]:
-        def writer(lock_name: str, token: str, owner: dict[str, object]) -> bytes:
-            return change(write(lock_name, token, owner))
+        def writer(token: str, owner: dict[str, object]) -> bytes:
+            return change(write(token, owner))
 
         found = _diverging_cases(monkeypatch, "_serialize_owner_record", writer)
         assert {case["family"] for case in found} <= {"serialize"}
         return found
 
-    assert patched(lambda raw: raw.replace(b"\\u2028", b"")), "a character is lost"
-    assert patched(lambda raw: raw.replace(b"\\t", b"\t")), "a control character is not escaped"
-    assert patched(lambda raw: raw.replace(b', "timens": null', b"")), "a member is left out"
-    assert patched(lambda raw: raw.replace(b"0.30000000000000004", b"0.3")), "a digit is lost"
-    assert patched(lambda raw: raw.replace(b"9007199254740993", b"9007199254740992"))
+    assert patched(lambda raw: raw.replace(b',"timens":null', b"")), "a member is left out"
+    assert patched(lambda raw: raw.replace(b'"host":null', b'"host":""')), "another unknown"
+    assert patched(lambda raw: raw.replace(b'"start":9007199254740991', b'"start":null'))
 
     # Another spelling of the same record is no divergence.
-    assert patched(lambda raw: raw.replace(b"1700000000.0", b"1700000000")) == []
-    assert patched(lambda raw: raw.replace(b"\\u00e9", "é".encode())) == []
-    assert patched(lambda raw: raw.replace(b'": ', b'":')) == []
+    assert patched(lambda raw: raw.replace(b'":', b'": ')) == []
 
 
 def test_reader_of_proc_text_with_a_looser_grammar_is_reported(

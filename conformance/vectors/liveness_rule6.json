@@ -8,7 +8,6 @@
     {
       "id": "boot-match-exact-same-case",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "550e8400-e29b-41d4-a716-446655440000",
@@ -18,7 +17,6 @@
     {
       "id": "boot-match-exact-mixed-case",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "550e8400-e29b-41d4-a716-446655440000",
@@ -28,7 +26,6 @@
     {
       "id": "boot-match-different-uuid",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "550e8400-e29b-41d4-a716-446655440000",
@@ -38,7 +35,6 @@
     {
       "id": "boot-match-fallback-exact",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:1700000000",
@@ -48,7 +44,6 @@
     {
       "id": "boot-match-fallback-plus-5s",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:1700000000",
@@ -58,7 +53,6 @@
     {
       "id": "boot-match-fallback-minus-5s",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:1700000000",
@@ -68,7 +62,6 @@
     {
       "id": "boot-match-fallback-plus-6s-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:1700000000",
@@ -78,7 +71,6 @@
     {
       "id": "boot-match-fallback-minus-6s-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:1700000000",
@@ -88,7 +80,7 @@
     {
       "id": "boot-match-fallback-invalid-int",
       "spec_ids": [
-        "XF-JSN-08"
+        "XF-LIV-01"
       ],
       "recorded": "boot:abc",
       "current": "boot:1700000000",
@@ -97,7 +89,7 @@
     {
       "id": "boot-match-uuid-vs-fallback",
       "spec_ids": [
-        "XF-JSN-08"
+        "XF-LIV-01"
       ],
       "recorded": "550e8400-e29b-41d4-a716-446655440000",
       "current": "boot:1700000000",
@@ -106,7 +98,6 @@
     {
       "id": "boot-match-seconds-minus-5",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:95",
@@ -116,7 +107,6 @@
     {
       "id": "boot-match-seconds-minus-6-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:94",
@@ -126,7 +116,6 @@
     {
       "id": "boot-match-seconds-plus-sign-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:+100",
@@ -136,7 +125,6 @@
     {
       "id": "boot-match-seconds-leading-space-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot: 100",
@@ -146,7 +134,6 @@
     {
       "id": "boot-match-seconds-underscore-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:1_00",
@@ -156,7 +143,6 @@
     {
       "id": "boot-match-seconds-leading-zero-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:0100",
@@ -166,7 +152,6 @@
     {
       "id": "boot-match-seconds-arabic-indic-digits-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:\u0661\u0660\u0660",
@@ -176,7 +161,6 @@
     {
       "id": "boot-match-seconds-trailing-newline-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:100\n",
@@ -186,7 +170,6 @@
     {
       "id": "boot-match-seconds-15-digits-plus-5",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:999999999999994",
@@ -196,7 +179,6 @@
     {
       "id": "boot-match-seconds-16-digits-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:1000000000000000",
@@ -206,7 +188,6 @@
     {
       "id": "boot-match-seconds-outside-grammar-identical",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "recorded": "boot:+100",
@@ -216,7 +197,7 @@
     {
       "id": "boot-match-none-left",
       "spec_ids": [
-        "XF-JSN-08"
+        "XF-LIV-01"
       ],
       "recorded": null,
       "current": "550e8400-e29b-41d4-a716-446655440000",
@@ -225,7 +206,7 @@
     {
       "id": "boot-match-none-both",
       "spec_ids": [
-        "XF-JSN-08"
+        "XF-LIV-01"
       ],
       "recorded": null,
       "current": null,
@@ -236,7 +217,6 @@
     {
       "id": "exact-boot-linux-lower-uuid",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-02"
       ],
       "value": "550e8400-e29b-41d4-a716-446655440000",
@@ -246,7 +226,6 @@
     {
       "id": "exact-boot-linux-upper-uuid",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-02"
       ],
       "value": "550E8400-E29B-41D4-A716-446655440000",
@@ -256,7 +235,6 @@
     {
       "id": "exact-boot-darwin-uuid",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-02"
       ],
       "value": "550e8400-e29b-41d4-a716-446655440000",
@@ -266,7 +244,6 @@
     {
       "id": "exact-boot-win32-uuid-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-02"
       ],
       "value": "550e8400-e29b-41d4-a716-446655440000",
@@ -276,7 +253,6 @@
     {
       "id": "exact-boot-other-uuid-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-02"
       ],
       "value": "550e8400-e29b-41d4-a716-446655440000",
@@ -286,7 +262,6 @@
     {
       "id": "exact-boot-linux-fallback-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-02"
       ],
       "value": "boot:1700000000",
@@ -296,7 +271,6 @@
     {
       "id": "exact-boot-linux-non-uuid-false",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-02"
       ],
       "value": "not-a-uuid",
@@ -338,7 +312,6 @@
     {
       "id": "s1-linux-same-boot-uuid-case-insensitive",
       "spec_ids": [
-        "XF-JSN-08",
         "XF-LIV-01"
       ],
       "owner": {
@@ -667,7 +640,6 @@
     {
       "id": "s1-local-host-invalid-unknown",
       "spec_ids": [
-        "XF-JSN-07",
         "XF-LIV-01",
         "XF-LIV-05"
       ],
@@ -758,8 +730,7 @@
     {
       "id": "s1-linux-earlier-boot-eligible",
       "spec_ids": [
-        "XF-LIV-02",
-        "XF-JSN-08"
+        "XF-LIV-02"
       ],
       "owner": {
         "host": "worker-01",
@@ -788,8 +759,7 @@
     {
       "id": "s1-darwin-earlier-boot-eligible",
       "spec_ids": [
-        "XF-LIV-02",
-        "XF-JSN-08"
+        "XF-LIV-02"
       ],
       "owner": {
         "host": "mac-01",
@@ -848,8 +818,7 @@
     {
       "id": "s1-earlier-boot-rejected-generic-localhost",
       "spec_ids": [
-        "XF-LIV-02",
-        "XF-JSN-07"
+        "XF-LIV-02"
       ],
       "owner": {
         "host": "localhost",
@@ -878,8 +847,7 @@
     {
       "id": "s1-earlier-boot-rejected-generic-LOCALHOST-upper",
       "spec_ids": [
-        "XF-LIV-02",
-        "XF-JSN-07"
+        "XF-LIV-02"
       ],
       "owner": {
         "host": "LOCALHOST",
@@ -908,8 +876,7 @@
     {
       "id": "s1-earlier-boot-rejected-generic-localhost-localdomain",
       "spec_ids": [
-        "XF-LIV-02",
-        "XF-JSN-07"
+        "XF-LIV-02"
       ],
       "owner": {
         "host": "localhost.localdomain",
@@ -938,8 +905,7 @@
     {
       "id": "s1-earlier-boot-rejected-generic-localhost6",
       "spec_ids": [
-        "XF-LIV-02",
-        "XF-JSN-07"
+        "XF-LIV-02"
       ],
       "owner": {
         "host": "localhost6",
@@ -968,8 +934,7 @@
     {
       "id": "s1-earlier-boot-rejected-generic-localhost6-localdomain6",
       "spec_ids": [
-        "XF-LIV-02",
-        "XF-JSN-07"
+        "XF-LIV-02"
       ],
       "owner": {
         "host": "localhost6.localdomain6",
@@ -998,8 +963,7 @@
     {
       "id": "s1-earlier-boot-rejected-generic-none-fallback",
       "spec_ids": [
-        "XF-LIV-02",
-        "XF-JSN-07"
+        "XF-LIV-02"
       ],
       "owner": {
         "host": "(none)",
@@ -1058,8 +1022,7 @@
     {
       "id": "s1-earlier-boot-rejected-non-uuid-boot-fallback",
       "spec_ids": [
-        "XF-LIV-02",
-        "XF-JSN-08"
+        "XF-LIV-02"
       ],
       "owner": {
         "host": "worker-01",

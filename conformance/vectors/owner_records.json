@@ -3,1471 +3,428 @@
   "generator": "devtools/generate_vectors.py",
   "source_commit": "xflock/v1.0",
   "domain": "owner_records",
-  "description": "Strict RFC 8259 UTF-8 JSON owner record parsing, 64 KiB cap, v1.x/v2.x versioning, exact integer bounds (>2^53-1 and u64), and schema validation.",
-  "max_owner_bytes": 65536,
+  "description": "Owner records: the example record of each version, and records that no reader accepts. Every case is read as the file owner-<filename_token>.json.",
+  "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
   "cases": [
     {
-      "id": "rec-valid-v1.0-full",
+      "id": "rec-example-v1",
       "spec_ids": [
         "XF-JSN-01",
-        "XF-JSN-02",
-        "XF-JSN-03",
-        "XF-JSN-06"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01.example",
-          "pid": 12345,
-          "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-          "pidns": "pid:[4026531836]",
-          "timens": "time:[4026531834]",
-          "start_ticks_str": "987654",
-          "create_time": 1766154600.125
-        }
-      }
-    },
-    {
-      "id": "rec-valid-v1.1-unknown-keys",
-      "spec_ids": [
-        "XF-JSN-02",
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"future_top\":{\"nested\":[1,true,null,\"ok\"]},\"owner\":{\"host\":\"worker-01.example\",\"pid\":42,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"future_owner_key\":[1,2,3],\"future_owner_obj\":{\"a\":\"b\"}}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
       "expected": {
         "valid": true,
-        "format": "xflock/v1.1",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01.example",
-          "pid": 42,
-          "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-          "boot_id": null,
-          "pidns": null,
-          "timens": null,
-          "start_ticks_str": null,
-          "create_time": null
-        }
+        "host": "worker-01.example",
+        "pid": 12345,
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
+        "pidns": "pid:[4026531836]",
+        "timens": "time:[4026531834]",
+        "start": 987654
       }
     },
     {
-      "id": "rec-valid-v1.999999999-max-minor",
+      "id": "rec-all-unknown",
       "spec_ids": [
-        "XF-JSN-02"
+        "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.999999999\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":null,\"pid\":12345,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}",
       "expected": {
         "valid": true,
-        "format": "xflock/v1.999999999",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01.example",
-          "pid": 12345,
-          "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-          "pidns": "pid:[4026531836]",
-          "timens": "time:[4026531834]",
-          "start_ticks_str": "987654",
-          "create_time": 1766154600.125
-        }
+        "host": null,
+        "pid": 12345,
+        "machine_id": null,
+        "boot_id": null,
+        "pidns": null,
+        "timens": null,
+        "start": null
       }
     },
     {
-      "id": "rec-valid-minimal-omitted-optionals",
-      "spec_ids": [
-        "XF-JSN-03",
-        "XF-JSN-06"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"owner\":{\"host\":\"worker-01\",\"pid\":1}}",
-      "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01",
-          "pid": 1,
-          "machine_id": null,
-          "boot_id": null,
-          "pidns": null,
-          "timens": null,
-          "start_ticks_str": null,
-          "create_time": null
-        }
-      }
-    },
-    {
-      "id": "rec-valid-macos-win-null-ticks-with-create-time",
-      "spec_ids": [
-        "XF-JSN-03",
-        "XF-JSN-04"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"mac-mini\",\"pid\":501,\"machine_id\":\"187a414fec730e88463cc477533e4a54\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":null,\"timens\":null,\"start_ticks\":null,\"create_time\":1766154600.5}}",
-      "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "mac-mini",
-          "pid": 501,
-          "machine_id": "187a414fec730e88463cc477533e4a54",
-          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-          "pidns": null,
-          "timens": null,
-          "start_ticks_str": null,
-          "create_time": 1766154600.5
-        }
-      }
-    },
-    {
-      "id": "rec-valid-informational-lock-name-mismatched",
-      "spec_ids": [
-        "XF-JSN-06"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"COMPLETELY-DIFFERENT.LOCK\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01.example",
-          "pid": 12345,
-          "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-          "pidns": "pid:[4026531836]",
-          "timens": "time:[4026531834]",
-          "start_ticks_str": "987654",
-          "create_time": 1766154600.125
-        }
-      }
-    },
-    {
-      "id": "rec-valid-informational-lock-name-non-string",
-      "spec_ids": [
-        "XF-JSN-06"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":12345,\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01.example",
-          "pid": 12345,
-          "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-          "pidns": "pid:[4026531836]",
-          "timens": "time:[4026531834]",
-          "start_ticks_str": "987654",
-          "create_time": 1766154600.125
-        }
-      }
-    },
-    {
-      "id": "rec-valid-no-filename-token-check",
-      "spec_ids": [
-        "XF-JSN-06"
-      ],
-      "filename_token": null,
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01.example",
-          "pid": 12345,
-          "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-          "pidns": "pid:[4026531836]",
-          "timens": "time:[4026531834]",
-          "start_ticks_str": "987654",
-          "create_time": 1766154600.125
-        }
-      }
-    },
-    {
-      "id": "rec-valid-exact-65536-bytes",
+      "id": "rec-spaced-other-order",
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "pad_trailing_spaces": 65181,
+      "raw": "{\n \"start\": 987654,\n \"timens\": \"time:[4026531834]\",\n \"pidns\": \"pid:[4026531836]\",\n \"boot_id\": \"550e8400-e29b-41d4-a716-446655440000\",\n \"machine_id\": \"37c7ebc6409b69a8a2a7a1d716905d57\",\n \"pid\": 12345,\n \"host\": \"worker-01.example\",\n \"token\": \"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\n \"xflock\": 1\n}",
       "expected": {
         "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01.example",
-          "pid": 12345,
-          "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-          "pidns": "pid:[4026531836]",
-          "timens": "time:[4026531834]",
-          "start_ticks_str": "987654",
-          "create_time": 1766154600.125
-        }
+        "start": 987654,
+        "timens": "time:[4026531834]",
+        "pidns": "pid:[4026531836]",
+        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "pid": 12345,
+        "host": "worker-01.example"
       }
     },
     {
-      "id": "rec-invalid-65537-bytes-oversized",
+      "id": "rec-max-values",
       "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "pad_trailing_spaces": 65182,
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-rfc8259-nan-create-time",
-      "spec_ids": [
-        "XF-JSN-01",
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":NaN}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-rfc8259-inf-create-time",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-03"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":Infinity}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-rfc8259-neginf-create-time",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-03"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":-Infinity}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-rfc8259-nan-in-v1.1-unknown-top",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"unknown_ext\":NaN,\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-rfc8259-inf-in-v1.1-unknown-owner",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"unknown_owner_ext\":Infinity}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-rfc8259-neginf-in-v1.1-nested",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"nested\":[1,{\"x\":-Infinity}],\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-utf8-ff-fe",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_hex": "7b22fffe227d",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-utf8-truncated-seq",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_hex": "7b2261223a22c3227d",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-utf8-in-lock-name",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_hex": "7b22666f726d6174223a2278666c6f636b2f76312e30222c22746f6b656e223a223230323631323139543134333031325a2d3438313932302d6b386632783971316d3076376333623570346e222c226c6f636b5f6e616d65223a22696e646578ff2e6c6f636b222c226f776e6572223a7b22686f7374223a22776f726b65722d30312e6578616d706c65222c22706964223a31323334352c226d616368696e655f6964223a223337633765626336343039623639613861326137613164373136393035643537222c22626f6f745f6964223a2235353065383430302d653239622d343164342d613731362d343436363535343430303030222c227069646e73223a227069643a5b343032363533313833365d222c2274696d656e73223a2274696d653a5b343032363533313833345d222c2273746172745f7469636b73223a3938373635342c226372656174655f74696d65223a313736363135343630302e3132357d7d",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-utf8-bom-prefix",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_hex": "efbbbf7b22666f726d6174223a2278666c6f636b2f76312e30222c22746f6b656e223a223230323631323139543134333031325a2d3438313932302d6b386632783971316d3076376333623570346e222c226c6f636b5f6e616d65223a22696e6465782e6c6f636b222c226f776e6572223a7b22686f7374223a22776f726b65722d30312e6578616d706c65222c22706964223a31323334352c226d616368696e655f6964223a223337633765626336343039623639613861326137613164373136393035643537222c22626f6f745f6964223a2235353065383430302d653239622d343164342d613731362d343436363535343430303030222c227069646e73223a227069643a5b343032363533313833365d222c2274696d656e73223a2274696d653a5b343032363533313833345d222c2273746172745f7469636b73223a3938373635342c226372656174655f74696d65223a313736363135343630302e3132357d7d",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-empty-bytes",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-malformed-json",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\": \"xflock/v1.0\",",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-non-object-array",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "[]",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-non-object-string",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "\"xflock/v1.0\"",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-non-object-number",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "123",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-non-object-null",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "null",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-non-object-bool",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "true",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-dup-top-level-key",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-dup-format-v2-then-v1",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v2.0\",\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-dup-key-in-owner",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01\",\"pid\":42,\"pid\":43}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-dup-key-escaped-equal",
-      "spec_ids": [
-        "XF-JSN-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01\",\"pid\":42,\"p\\u0069d\":43}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-dup-key-in-unknown-object",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"ext\":{\"a\":1,\"a\":2},\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-dup-key-in-array-element",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"ext\":[{\"a\":1,\"a\":2}],\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-dup-key-unpaired-surrogate",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"ext\":{\"\\ud800\":1,\"\\ud800\":2},\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-dup-key-escaped-surrogate-pair",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"ext\":{\"\ud83d\ude00\":1,\"\\ud83d\\ude00\":2},\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-dup-key-hides-depth-129",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"ext\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],\"ext\":0,\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-valid-distinct-unpaired-surrogate-keys",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"ext\":{\"\\ud800\":1,\"\\ud801\":2},\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"pid\":4294967295,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":9007199254740991}",
       "expected": {
         "valid": true,
-        "format": "xflock/v1.1",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01.example",
-          "pid": 12345,
-          "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-          "pidns": "pid:[4026531836]",
-          "timens": "time:[4026531834]",
-          "start_ticks_str": "987654",
-          "create_time": 1766154600.125
-        }
+        "host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pid": 4294967295,
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
+        "pidns": "pid:[4026531836]",
+        "timens": "time:[4026531834]",
+        "start": 9007199254740991
       }
     },
     {
-      "id": "rec-valid-keys-differ-only-by-normalization",
+      "id": "rec-newer-version",
       "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
+        "XF-JSN-01"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"ext\":{\"\\u00e9\":1,\"e\\u0301\":2},\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": true,
-        "format": "xflock/v1.1",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01.example",
-          "pid": 12345,
-          "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-          "pidns": "pid:[4026531836]",
-          "timens": "time:[4026531834]",
-          "start_ticks_str": "987654",
-          "create_time": 1766154600.125
-        }
-      }
-    },
-    {
-      "id": "rec-valid-v1.1-depth-128-arrays",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"ext\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": true,
-        "format": "xflock/v1.1",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01.example",
-          "pid": 12345,
-          "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-          "pidns": "pid:[4026531836]",
-          "timens": "time:[4026531834]",
-          "start_ticks_str": "987654",
-          "create_time": 1766154600.125
-        }
-      }
-    },
-    {
-      "id": "rec-invalid-v1.1-depth-129-arrays",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"ext\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
+      "raw": "{\"xflock\":2,\"token\":\"a newer form\"}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": true
       }
     },
     {
-      "id": "rec-valid-depth-128-objects",
+      "id": "rec-newer-version-only",
       "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
+        "XF-JSN-01"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"ext\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}},\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": true,
-        "format": "xflock/v1.1",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01.example",
-          "pid": 12345,
-          "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-          "pidns": "pid:[4026531836]",
-          "timens": "time:[4026531834]",
-          "start_ticks_str": "987654",
-          "create_time": 1766154600.125
-        }
-      }
-    },
-    {
-      "id": "rec-invalid-depth-129-objects",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"ext\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}},\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
+      "raw": "{\"xflock\":9007199254740991}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": true
       }
     },
     {
-      "id": "rec-valid-v1.1-unknown-4301-digit-int",
+      "id": "rec-empty-file",
       "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-02"
+        "XF-JSN-01"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"big\":99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999,\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": true,
-        "format": "xflock/v1.1",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "worker-01.example",
-          "pid": 12345,
-          "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-          "pidns": "pid:[4026531836]",
-          "timens": "time:[4026531834]",
-          "start_ticks_str": "987654",
-          "create_time": 1766154600.125
-        }
-      }
-    },
-    {
-      "id": "rec-invalid-format-v2.0",
-      "spec_ids": [
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v2.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
+      "raw": "",
       "expected": {
         "valid": false,
-        "unsupported_format": true
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-format-v0.1",
+      "id": "rec-truncated",
       "spec_ids": [
-        "XF-JSN-02"
+        "XF-JSN-01"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v0.1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"3",
       "expected": {
         "valid": false,
-        "unsupported_format": true
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-format-v01.0-leading-zero",
+      "id": "rec-not-an-object",
       "spec_ids": [
-        "XF-JSN-02"
+        "XF-JSN-01"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v01.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
+      "raw": "[{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}]",
       "expected": {
         "valid": false,
-        "unsupported_format": true
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-format-three-parts",
+      "id": "rec-no-version",
       "spec_ids": [
-        "XF-JSN-02"
+        "XF-JSN-01"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
+      "raw": "{\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": true
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-format-5000-digit-major",
+      "id": "rec-version-zero",
       "spec_ids": [
-        "XF-JSN-02"
+        "XF-JSN-01"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
+      "raw": "{\"xflock\":0,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": true
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-format-5000-digit-minor",
+      "id": "rec-version-text",
       "spec_ids": [
-        "XF-JSN-02"
+        "XF-JSN-01"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
+      "raw": "{\"xflock\":\"1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": true
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-format-empty",
+      "id": "rec-version-null",
       "spec_ids": [
-        "XF-JSN-02"
+        "XF-JSN-01"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
+      "raw": "{\"xflock\":null,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-format-null",
-      "spec_ids": [
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":null,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-format-missing",
-      "spec_ids": [
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"owner\":{\"host\":\"h\",\"pid\":1}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-token-mismatch",
-      "spec_ids": [
-        "XF-JSN-06"
-      ],
-      "filename_token": "20261219T143012Z-000000-0",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-token-bad-grammar",
-      "spec_ids": [
-        "XF-TOK-01",
-        "XF-JSN-06"
-      ],
-      "filename_token": null,
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"not-a-valid-token\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-token-non-string",
-      "spec_ids": [
-        "XF-JSN-06"
-      ],
-      "filename_token": null,
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":12345,\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-valid-pid-min-1",
+      "id": "rec-token-of-other-file",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-000000-0\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "h",
-          "pid": 1,
-          "machine_id": null,
-          "boot_id": null,
-          "pidns": null,
-          "timens": null,
-          "start_ticks_str": null,
-          "create_time": null
-        }
+        "valid": false,
+        "newer_version": false
       }
     },
     {
-      "id": "rec-valid-pid-posix-max",
+      "id": "rec-token-not-a-token",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":2147483647}}",
+      "raw": "{\"xflock\":1,\"token\":\"abc\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "h",
-          "pid": 2147483647,
-          "machine_id": null,
-          "boot_id": null,
-          "pidns": null,
-          "timens": null,
-          "start_ticks_str": null,
-          "create_time": null
-        }
+        "valid": false,
+        "newer_version": false
       }
     },
     {
-      "id": "rec-valid-pid-u32-max",
+      "id": "rec-host-missing",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":4294967295}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "h",
-          "pid": 4294967295,
-          "machine_id": null,
-          "boot_id": null,
-          "pidns": null,
-          "timens": null,
-          "start_ticks_str": null,
-          "create_time": null
-        }
+        "valid": false,
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-pid-0",
+      "id": "rec-host-empty",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":0}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-pid-neg1",
+      "id": "rec-host-space",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":-1}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker 01\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-pid-u32-overflow",
+      "id": "rec-host-256",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":4294967296}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-pid-bool-true",
+      "id": "rec-host-number",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":true}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":1,\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-pid-bool-false",
+      "id": "rec-machine-id-uppercase",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":false}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37C7EBC6409B69A8A2A7A1D716905D57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-pid-float-1.0",
+      "id": "rec-machine-id-short",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1.0}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d5\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-pid-exp-1e2",
+      "id": "rec-boot-id-uppercase",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1e2}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550E8400-E29B-41D4-A716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-pid-string",
+      "id": "rec-boot-id-seconds",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":\"1\"}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"boot:1766150796\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-valid-ticks-0",
+      "id": "rec-pidns-no-brackets",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"start_ticks\":0}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:4026531836\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "h",
-          "pid": 1,
-          "machine_id": null,
-          "boot_id": null,
-          "pidns": null,
-          "timens": null,
-          "start_ticks_str": "0",
-          "create_time": null
-        }
+        "valid": false,
+        "newer_version": false
       }
     },
     {
-      "id": "rec-valid-ticks-2pow53-plus-1",
+      "id": "rec-timens-is-pidns",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"start_ticks\":9007199254740993}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"pid:[4026531836]\",\"start\":987654}",
       "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "h",
-          "pid": 1,
-          "machine_id": null,
-          "boot_id": null,
-          "pidns": null,
-          "timens": null,
-          "start_ticks_str": "9007199254740993",
-          "create_time": null
-        }
+        "valid": false,
+        "newer_version": false
       }
     },
     {
-      "id": "rec-valid-ticks-u64-max",
+      "id": "rec-pid-missing",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"start_ticks\":18446744073709551615}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "h",
-          "pid": 1,
-          "machine_id": null,
-          "boot_id": null,
-          "pidns": null,
-          "timens": null,
-          "start_ticks_str": "18446744073709551615",
-          "create_time": null
-        }
+        "valid": false,
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-ticks-neg1",
+      "id": "rec-pid-null",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"start_ticks\":-1}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":null,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-ticks-u64-overflow",
+      "id": "rec-pid-zero",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"start_ticks\":18446744073709551616}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":0,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-ticks-bool-true",
+      "id": "rec-pid-2-pow-32",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"start_ticks\":true}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":4294967296,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-ticks-bool-false",
+      "id": "rec-pid-text",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"start_ticks\":false}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":\"12345\",\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-ticks-float-1.0",
+      "id": "rec-start-missing",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"start_ticks\":1.0}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\"}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-ticks-exp-1e5",
+      "id": "rec-start-negative",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"start_ticks\":1e5}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":-1}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-invalid-ticks-string",
+      "id": "rec-start-2-pow-53",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"start_ticks\":\"42\"}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":9007199254740992}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     },
     {
-      "id": "rec-valid-create-time-small-pos",
+      "id": "rec-start-fraction",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":0.001}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654.5}",
       "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "h",
-          "pid": 1,
-          "machine_id": null,
-          "boot_id": null,
-          "pidns": null,
-          "timens": null,
-          "start_ticks_str": null,
-          "create_time": 0.001
-        }
+        "valid": false,
+        "newer_version": false
       }
     },
     {
-      "id": "rec-valid-create-time-int",
+      "id": "rec-start-text",
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":1700000000}}",
-      "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "h",
-          "pid": 1,
-          "machine_id": null,
-          "boot_id": null,
-          "pidns": null,
-          "timens": null,
-          "start_ticks_str": null,
-          "create_time": 1700000000
-        }
-      }
-    },
-    {
-      "id": "rec-valid-create-time-null",
-      "spec_ids": [
-        "XF-JSN-03"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":null}}",
-      "expected": {
-        "valid": true,
-        "format": "xflock/v1.0",
-        "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "owner": {
-          "host": "h",
-          "pid": 1,
-          "machine_id": null,
-          "boot_id": null,
-          "pidns": null,
-          "timens": null,
-          "start_ticks_str": null,
-          "create_time": null
-        }
-      }
-    },
-    {
-      "id": "rec-invalid-create-time-0",
-      "spec_ids": [
-        "XF-JSN-03"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":0}}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":\"987654\"}",
       "expected": {
         "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-create-time-neg1",
-      "spec_ids": [
-        "XF-JSN-03"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":-1}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-create-time-bool-true",
-      "spec_ids": [
-        "XF-JSN-03"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":true}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-create-time-huge-overflow",
-      "spec_ids": [
-        "XF-JSN-03"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-create-time-string",
-      "spec_ids": [
-        "XF-JSN-03"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":\"1700000000\"}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-owner-missing",
-      "spec_ids": [
-        "XF-JSN-06"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\"}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-owner-non-object",
-      "spec_ids": [
-        "XF-JSN-06"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"owner\":[]}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-host-missing",
-      "spec_ids": [
-        "XF-JSN-03",
-        "XF-JSN-07"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"pid\":1}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-host-empty",
-      "spec_ids": [
-        "XF-JSN-03",
-        "XF-JSN-07"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"\",\"pid\":1}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-host-control-char",
-      "spec_ids": [
-        "XF-NAM-01",
-        "XF-JSN-07"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"bad\\nhost\",\"pid\":1}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-host-bidi-rlo",
-      "spec_ids": [
-        "XF-NAM-01",
-        "XF-JSN-07"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"bad\\u202ehost\",\"pid\":1}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-host-lone-surrogate",
-      "spec_ids": [
-        "XF-NAM-01",
-        "XF-JSN-07"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"bad\\ud800host\",\"pid\":1}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-host-256-chars",
-      "spec_ids": [
-        "XF-NAM-01",
-        "XF-JSN-07"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\",\"pid\":1}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-optional-machine-id-empty",
-      "spec_ids": [
-        "XF-JSN-03"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"machine_id\":\"\"}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-optional-boot-id-int",
-      "spec_ids": [
-        "XF-JSN-03"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"boot_id\":123}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-optional-pidns-control",
-      "spec_ids": [
-        "XF-JSN-03",
-        "XF-NAM-01"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"pidns\":\"pid:[1]\\u0000\"}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-optional-timens-empty",
-      "spec_ids": [
-        "XF-JSN-03"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"timens\":\"\"}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-create-time-overflow-1e400",
-      "spec_ids": [
-        "XF-JSN-01",
-        "XF-JSN-03"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":\"xflock/v1.0\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"h\",\"pid\":1,\"create_time\":1e400}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
-      }
-    },
-    {
-      "id": "rec-invalid-format-trailing-newline",
-      "spec_ids": [
-        "XF-JSN-02"
-      ],
-      "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "raw_utf8": "{\"format\":xflock/v1.0\\n,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"lock_name\":\"index.lock\",\"owner\":{\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start_ticks\":987654,\"create_time\":1766154600.125}}",
-      "expected": {
-        "valid": false,
-        "unsupported_format": false
+        "newer_version": false
       }
     }
   ]

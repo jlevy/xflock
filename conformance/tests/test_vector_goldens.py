@@ -21,9 +21,6 @@ if str(REPO_ROOT) not in sys.path:
 from devtools import generate_vectors  # noqa: E402
 
 GENERIC = _protocol._GENERIC_HOST_NAMES
-WITHOUT_NEL = re.compile(
-    r"[\x00-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]"
-)
 
 
 def test_a_bug_in_the_python_reference_cannot_become_an_expected_answer(
@@ -47,12 +44,11 @@ def test_a_bug_in_the_python_reference_cannot_become_an_expected_answer(
 @pytest.mark.parametrize(
     ("name", "value", "case"),
     [
-        ("_MAX_OWNER_BYTES", 1_048_576, "rec-invalid-65537-bytes-oversized"),
-        ("_MAX_OWNER_BYTES", 65_535, "rec-valid-exact-65536-bytes"),
+        ("_MAX_RECORD_INT", 2**53, "rec-start-2-pow-53"),
+        ("_RECORD_VERSION", 2, "rec-newer-version"),
         ("_LINUX_MACHINE_ID_RE", re.compile(rb"^[0-9a-fA-F]{32}$"), "linux-mid-invalid-uppercase"),
         ("_MACOS_MNT_LOCAL", 0x4000, "macos-fs-apfs-local"),
-        ("_MAX_START_TICKS", 2**64 - 2, "rec-valid-ticks-u64-max"),
-        ("_FORBIDDEN_TEXT_RE", WITHOUT_NEL, "text-forbid-c1-nel-0085"),
+        ("_MAX_START_TICKS", 2**64 - 2, "stat-ticks-u64-max"),
         *[
             ("_GENERIC_HOST_NAMES", GENERIC - {name}, f"s1-earlier-boot-rejected-generic-{suffix}")
             for name, suffix in (
