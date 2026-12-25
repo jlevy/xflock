@@ -59,8 +59,6 @@ anything that the system and the language can express:
 For the same path and working directory, all implementations use the same lock, with these
 exceptions:
 
-- TypeScript refuses a path like `D:name` while the working directory is on another drive.
-  Python and Rust take it relative to the working directory of drive `D:`.
 - Windows does not resolve `.` or empty components in a path that starts with `\\?\`.
   Python removes them (`\\?\C:\dir\.\app.lock` becomes `\\?\C:\dir\app.lock`). Rust and
   TypeScript pass them on, so they do not find the same lock there.
@@ -72,6 +70,8 @@ All refuse a path or a working directory with a `:` anywhere but after the lette
 drive, such as `1:\name` or `C:\a:b\name`, one that starts with `\\.\`, which names a
 device, and a bare `\\server`, which names no share.
 NTFS cannot store a directory with a `:` in its name.
+All refuse `C:name` and `\name`, which depend on the working directory of a drive or on the
+current drive (`XF-NAM-04`).
 
 ## Text from `/proc`
 

@@ -362,8 +362,7 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
     Check the lock name in `raw` and anchor a relative path to `cwd()`, by the path rules of
     Windows if `win`, else of POSIX. Either set of rules can be evaluated on any host.
 
-    `cwd` is not called for an absolute path, so that works in a deleted working directory. The
-    result is not absolute only for a Windows path relative to another drive (`D:app.lock`).
+    `cwd` is not called for an absolute path, so that works in a deleted working directory.
     """
     text = raw.replace("/", "\\").rstrip("\\") if win else raw.rstrip("/")
     drive, root, rest = _win_split_root(text) if win else ("", "", text)
@@ -373,27 +372,22 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
     if not win:
         return text if text.startswith("/") else f"{cwd().rstrip('/')}/{text}"
 
-    # A path without a drive is checked as one on `C:`.
-    if not _WIN_PATH_RE.fullmatch(f"{drive or 'C:'}\\{rest}"):
+    if bool(drive) != bool(root):
+        # Such a path depends on the current drive, or on a working directory that Windows keeps
+        # for each drive.
         raise ValueError(
-            f"unsupported lock path: {raw!r} (it names a device, or has a ':' that does not follow "
+            f"unsupported lock path: {raw!r} (it is relative to a drive: pass an absolute path "
+            f"with a drive, or a path relative to the working directory)"
+        )
+    if not drive:
+        base = cwd().replace("/", "\\").rstrip("\\")
+        text = base + "\\" + re.sub(r"^(\.\\+)+", "", rest)
+    if not _WIN_PATH_RE.fullmatch(text):
+        raise ValueError(
+            f"unsupported lock path: {text!r} (it names a device, or has a ':' that does not follow "
             f"a drive letter from A to Z)"
         )
-    if drive and root:
-        return text
-    base = cwd().replace("/", "\\")
-    if not _WIN_PATH_RE.fullmatch(base):
-        raise ValueError(
-            f"unsupported lock path: {raw!r} (the working directory {base!r} is not an absolute "
-            f"path on a share or on a drive with a letter from A to Z)"
-        )
-    cwd_drive, _, cwd_rest = _win_split_root(base.rstrip("\\"))
-    if root:
-        return f"{cwd_drive}\\{rest}"
-    if drive.upper() not in {"", cwd_drive.upper()}:
-        return text
-    rest = re.sub(r"^(\.\\+)+", "", rest)
-    return "\\".join(part for part in (cwd_drive, cwd_rest, rest) if part)
+    return text
 
 
 def _validate_lock_path(lock_path: str | os.PathLike[str]) -> Path:
@@ -405,9 +399,6 @@ def _validate_lock_path(lock_path: str | os.PathLike[str]) -> Path:
         # the share it keeps them, or, in Python 3.11, loses the server.
         text = "\\\\" + re.sub(r"\\+", r"\\", text[2:].lstrip("\\"))
     path = Path(text)
-    if not path.is_absolute():
-        # Only Windows knows the working directory of another drive.
-        path = Path(os.path.abspath(raw))
     if not path.name:
         raise _invalid_lock_name(raw)
     return path

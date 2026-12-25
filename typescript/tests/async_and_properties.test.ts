@@ -1035,12 +1035,11 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     }
   });
 
-  it("handles year 0001-0099 token UTC, Windows drive-relative and non-collapsing paths, and frozen errors", () => {
+  it("handles year 0001-0099 token UTC, non-collapsing paths, and frozen errors", () => {
     // H1: Year 0050 must match Python (`0050-01-01T00:00:00Z`), not 1950!
     expect(parseTokenTimestampUtc("00500101T000000Z-000000-a")).toBe(-60_589_296_000);
 
-    // H2: Windows drive-relative path anchors onto cwd drive; relative `sym/..` does not lexically collapse.
-    expect(validateLockPath("\\foo.lock", "C:\\work", "win32")).toBe("C:\\foo.lock");
+    // H2: Relative `sym/..` does not lexically collapse.
     expect(validateLockPath("sym/../foo.lock", "/base/dir", "linux")).toBe(
       "/base/dir/sym/../foo.lock",
     );

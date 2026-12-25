@@ -4142,7 +4142,17 @@ def test_plain_timeout_checks_only_its_stage(
 
 @pytest.mark.parametrize(
     "raw",
-    ["1:", "1:app.lock", "1:\\app.lock", "\u00e9:app.lock", "\u0131:\\app.lock", "::app.lock"]
+    [
+        "1:",
+        "1:app.lock",
+        "C:app.lock",
+        "\\app.lock",
+        "/app.lock",
+        "1:\\app.lock",
+        "\u00e9:app.lock",
+        "\u0131:\\app.lock",
+        "::app.lock",
+    ]
     + ["\\\\server", "//server", "\\\\server\\"],
 )
 def test_windows_path_without_a_usable_drive_is_refused_by_every_python(raw: str) -> None:

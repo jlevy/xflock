@@ -201,18 +201,6 @@ def _build_tokens_vectors() -> dict[str, Any]:
 # `(id, input, working directory, expected)`. `expected` is the anchored path, or None for a path
 # without a lock name. Written by hand: `_win_lock_path_cases` compares each one with the reference.
 _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
-    # Rooted: only the drive or share comes from the working directory.
-    ("rooted-in-unc-dir", r"\app.lock", r"\\server\share\dir", r"\\server\share\app.lock"),
-    ("rooted-nested-in-share", r"\sub\app.lock", r"\\server\share", r"\\server\share\sub\app.lock"),
-    ("rooted-in-drive", r"\app.lock", r"C:\work", r"C:\app.lock"),
-    ("rooted-slash-in-drive", "/app.lock", r"C:\work", r"C:\app.lock"),
-    ("rooted-in-verbatim-drive", r"\app.lock", r"\\?\C:\work", r"\\?\C:\app.lock"),
-    (
-        "rooted-in-verbatim-unc-dir",
-        r"\app.lock",
-        r"\\?\UNC\server\share\dir",
-        r"\\?\UNC\server\share\app.lock",
-    ),
     # Relative.
     ("relative-in-drive-dir", "app.lock", r"C:\work", r"C:\work\app.lock"),
     ("relative-in-drive-root", "app.lock", "C:\\", r"C:\app.lock"),
@@ -224,10 +212,6 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     ("relative-nested-slash", "sub/app.lock", r"C:\work", r"C:\work\sub\app.lock"),
     ("relative-leading-dot", r".\app.lock", r"C:\work", r"C:\work\app.lock"),
     ("relative-dotdot-is-kept", r"..\app.lock", r"C:\work\x", r"C:\work\x\..\app.lock"),
-    # Relative to the working directory of the same drive.
-    ("drive-relative", "C:app.lock", r"C:\work", r"C:\work\app.lock"),
-    ("drive-relative-nested", r"C:sub\app.lock", r"C:\work", r"C:\work\sub\app.lock"),
-    ("drive-relative-other-case", "c:app.lock", r"C:\work", r"C:\work\app.lock"),
     # Absolute: the working directory plays no part.
     ("absolute-drive", r"C:\app.lock", r"D:\work", r"C:\app.lock"),
     ("absolute-drive-slash", "C:/app.lock", r"D:\work", r"C:\app.lock"),
@@ -282,6 +266,12 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
 
 # `(id, input, working directory)` of paths that have a lock name, but whose form is not supported.
 _WIN_UNSUPPORTED_SPECS: tuple[tuple[str, str, str], ...] = (
+    # Relative to a drive.
+    ("invalid-drive-relative", "C:app.lock", r"C:\work"),
+    ("invalid-drive-relative-nested", r"C:sub\app.lock", r"C:\work"),
+    ("invalid-rooted", r"\app.lock", r"C:\work"),
+    ("invalid-rooted-slash", "/app.lock", r"C:\work"),
+    ("invalid-rooted-in-unc-dir", r"\app.lock", r"\\server\share\dir"),
     # The drive is not a letter.
     ("invalid-drive-digit", r"1:\app.lock", r"C:\work"),
     ("invalid-drive-digit-relative", "1:app.lock", r"C:\work"),
@@ -292,7 +282,6 @@ _WIN_UNSUPPORTED_SPECS: tuple[tuple[str, str, str], ...] = (
     ("invalid-drive-verbatim-digit", r"\\?\1:\app.lock", r"C:\work"),
     ("invalid-device-drive", r"\\.\C:\app.lock", r"C:\work"),
     ("relative-in-digit-drive", "app.lock", r"1:\work"),
-    ("rooted-in-digit-drive", r"\app.lock", r"1:\work"),
     # A `:` that does not end the drive.
     ("invalid-colon-in-dir", r"C:\dir:x\app.lock", r"C:\work"),
     ("invalid-colon-in-relative-dir", r"dir\c:\app.lock", r"C:\work"),
@@ -310,11 +299,9 @@ _WIN_UNSUPPORTED_SPECS: tuple[tuple[str, str, str], ...] = (
     ("invalid-device-volume", r"//./Volume{0}/app.lock", r"C:\work"),
     ("relative-in-device-share", "app.lock", r"\\.\UNC\server\share"),
     # The working directory is not absolute.
-    ("relative-in-bare-drive", "app.lock", "C:"),
     ("relative-in-drive-relative-dir", "app.lock", "C:work"),
     ("relative-in-rooted-dir", "app.lock", r"\work"),
     ("relative-in-relative-dir", "app.lock", "work"),
-    ("rooted-in-drive-relative-dir", r"\app.lock", "C:work"),
 )
 
 
@@ -387,10 +374,9 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         )
 
     raw_lock_path_specs: list[tuple[str, list[str], str]] = [
-        ("path-valid-abs", ["XF-NAM-04"], "/tmp/app.lock"),
-        ("path-valid-abs-trailing-slash", ["XF-NAM-04"], "/tmp/nested/app.lock/"),
         ("path-valid-relative-simple", ["XF-NAM-04"], "app.lock"),
         ("path-valid-relative-nested", ["XF-NAM-04"], "nested/app.lock"),
+        ("path-valid-trailing-slash", ["XF-NAM-04"], "nested/app.lock/"),
         ("path-invalid-empty", ["XF-NAM-04"], ""),
         ("path-invalid-root", ["XF-NAM-04"], "/"),
         ("path-invalid-multi-slash", ["XF-NAM-04"], "///"),
@@ -401,7 +387,7 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("path-invalid-trailing-dot-slash", ["XF-NAM-04"], "/tmp/./"),
         ("path-invalid-trailing-dotdot-slash", ["XF-NAM-04"], "dir/../"),
         ("path-invalid-dos-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/CON.lock"),
-        ("path-valid-odd-parents", ["XF-NAM-04"], "/srv/host, port/.\u00e9 /app.lock"),
+        ("path-valid-odd-parents", ["XF-NAM-04"], "srv/host, port/.\u00e9 /app.lock"),
     ]
 
     lock_path_cases: list[dict[str, Any]] = []

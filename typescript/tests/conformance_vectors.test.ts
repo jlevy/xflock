@@ -175,7 +175,9 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
 
     for (const wc of doc.win_lock_path_cases as WinLockPathCase[]) {
       const cwd = (): string => {
-        expect(wc.cwd_independent, `${wc.id} read the working directory`).toBe(false);
+        // An absolute path also works in a deleted working directory.
+        const isAbsolute = wc.cwd_independent && wc.expected.valid;
+        expect(isAbsolute, `${wc.id} read the working directory`).toBe(false);
         return wc.cwd;
       };
       let anchored: string | null = null;

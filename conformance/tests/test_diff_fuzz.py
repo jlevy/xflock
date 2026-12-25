@@ -122,15 +122,13 @@ def test_lock_path_generator_covers_every_form_of_both_path_rules() -> None:
         r"\\\\\.\\UNC\\server\\",
     ):
         assert any(re.match(form, raw) for raw, _, _ in win), form
-    assert {r"1:\work", "C:", "C:work"} <= {cwd for _, cwd, _ in win}
+    assert {r"1:\work", "C:work"} <= {cwd for _, cwd, _ in win}
 
-    # The two forms with a known difference are left out.
-    for raw, cwd, path in win:
+    # The form with a known difference is left out.
+    for raw, cwd, _ in win:
         if str(PureWindowsPath(cwd) / raw).startswith("\\\\?\\"):
             _, _, below_drive = proto._win_split_root(raw.replace("/", "\\").rstrip("\\"))
             assert not {"", "."} & set(below_drive.split("\\")[:-1]), raw
-        if re.match(r"[A-Z]:", path.drive) and not path.root:
-            assert PureWindowsPath(cwd).drive == path.drive, raw
 
 
 def test_rust_evaluates_the_lock_paths_that_are_absolute_on_this_host() -> None:

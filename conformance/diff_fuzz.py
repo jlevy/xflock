@@ -936,9 +936,8 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     """
     Lock paths with the path rules (`win`) and the working directory that apply to them.
 
-    Two forms with a known difference are left out (see `fs-policy-matrix.md`): a path relative to
-    another drive, which TypeScript refuses, and a `.` or empty component after `\\\\?\\`, which
-    only Python removes.
+    A `.` or empty component after `\\\\?\\`, which only Python removes, is left out (see
+    `fs-policy-matrix.md`).
     """
     names = [
         *["app.lock"] * 6,
@@ -988,17 +987,19 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             sep = "/"
         raw = prefix + sep.join([*middle, rng.choice(names)]) + sep * rng.choice([0, 0, 0, 1, 2])
         if win:
-            cwds = ["C:\\", "C:\\work", "C:\\work\\x", "C:", "C:work"]
-            if not raw.startswith("C:"):
-                cwds += [
-                    "1:\\work",
-                    "\\\\server\\share",
-                    "\\\\server\\share\\",
-                    "\\\\server\\share\\dir",
-                    "\\\\?\\C:\\work",
-                    "\\\\?\\UNC\\server\\share\\dir",
-                    "\\\\.\\UNC\\server\\share",
-                ]
+            cwds = [
+                "C:\\",
+                "C:\\work",
+                "C:\\work\\x",
+                "C:work",
+                "1:\\work",
+                "\\\\server\\share",
+                "\\\\server\\share\\",
+                "\\\\server\\share\\dir",
+                "\\\\?\\C:\\work",
+                "\\\\?\\UNC\\server\\share\\dir",
+                "\\\\.\\UNC\\server\\share",
+            ]
         else:
             cwds = ["/", "/work", "/work/x", "/we\\ird"]
         cwd = rng.choice(cwds)

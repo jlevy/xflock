@@ -93,8 +93,9 @@ Use `release()` or `with_xflock` when the result matters.
 
 ## Lock Paths on Windows
 
-A path on a drive that is not a letter from A to Z, such as `1:\name`, is refused with
-`LockError::InvalidInput`. See
+A path that is relative to a drive (`C:name`, `\name`), one with a `:` that does not follow a
+drive letter from A to Z (`1:\name`), and one that names a device (`\\.\C:\name`) are refused
+with `LockError::InvalidInput`. See
 [Lock Paths on Windows](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md#lock-paths-on-windows)
 for how the implementations differ.
 

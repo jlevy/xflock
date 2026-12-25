@@ -58,7 +58,6 @@ import {
   ownerFilename,
   parseOwnerRecord,
   serializeOwnerRecord,
-  validateLockPath,
 } from "../src/protocol.js";
 import {
   TEST_BOOT_UUID,
@@ -2964,15 +2963,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     expect(clock.monotonicMs() - start).toBeGreaterThan(29);
   });
 
-  it("handles Windows drive-relative paths consistently and guards XfLock construction (A8, A10)", () => {
-    expect(validateLockPath("C:app.lock", "C:\\dir", "win32")).toBe("C:\\dir\\app.lock");
-    expect(validateLockPath("c:sub\\app.lock", "C:\\dir", "win32")).toBe("C:\\dir\\sub\\app.lock");
-    expect(validateLockPath("C:app.lock", "C:\\", "win32")).toBe("C:\\app.lock");
-    expect(() => validateLockPath("C:.", "C:\\dir", "win32")).toThrow(RangeError);
-    expect(() => validateLockPath("C:..", "C:\\dir", "win32")).toThrow(RangeError);
-    expect(() => validateLockPath("C:nul.lock", "C:\\dir", "win32")).toThrow(RangeError);
-    expect(() => validateLockPath("D:app.lock", "C:\\dir", "win32")).toThrow(RangeError);
-
+  it("refuses to construct an XfLock from outside (A10)", () => {
     expect(
       () => new (XfLock as unknown as new (...a: unknown[]) => XfLock)(Symbol("bad"), "/x", "t"),
     ).toThrow(TypeError);

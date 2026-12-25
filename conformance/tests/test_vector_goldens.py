@@ -84,7 +84,7 @@ def test_a_reference_that_reads_a_windows_path_differently_stops_the_generator(
         return "C:\\" + _protocol._win_split_root(path)[2] if win else path
 
     monkeypatch.setattr(_protocol, "_anchor_lock_path", loses_the_share)
-    with pytest.raises(ValueError, match="win-path-rooted-in-unc-dir: expected"):
+    with pytest.raises(ValueError, match="win-path-relative-in-share: expected"):
         generate_vectors.main(["--output-dir", str(tmp_path)])
     assert list(tmp_path.iterdir()) == []
 

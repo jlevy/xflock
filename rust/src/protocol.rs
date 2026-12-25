@@ -930,15 +930,17 @@ fn win_drive_len(path: &str) -> Option<usize> {
     })
 }
 
-/// Whether a Windows path written with `\` has a `:` only after the letter of its drive, and does
-/// not name a device (`\\.\`).
+/// Whether a Windows path written with `\` has a `:` only after the letter of its drive, does not
+/// name a device (`\\.\`), and has both a drive or share and a root, or neither. `C:name` depends on
+/// a working directory that Windows keeps for each drive, and `\name` on the current drive.
 #[cfg(any(not(unix), test))]
 fn is_supported_win_path(path: &str) -> bool {
     let (drive, rest) = path.split_at(win_drive_len(path).unwrap_or(0));
     let letter = drive.strip_prefix(r"\\?\").unwrap_or(drive);
     let is_drive = matches!(letter.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':']);
     let is_device = path.starts_with(r"\\") && path.trim_start_matches('\\').starts_with(r".\");
-    !is_device && (is_drive || !drive.contains(':')) && !rest.contains(':')
+    let is_drive_relative = drive.is_empty() == rest.starts_with('\\');
+    !is_device && !is_drive_relative && (is_drive || !drive.contains(':')) && !rest.contains(':')
 }
 
 /// Validate and anchor a lock path against the current working directory without resolving a final
@@ -955,16 +957,16 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
     };
     #[cfg(windows)]
     {
-        // `std::path::absolute` calls `GetFullPathNameW` on Windows: anchors `C:foo.lock`,
-        // `\foo.lock`, `./foo.lock`, and `../foo.lock` and collapses `.`/`..` before `\\?\`
-        // verbatim normalization without dereferencing a final symlink/reparse point.
+        // `std::path::absolute` calls `GetFullPathNameW` on Windows: anchors a relative path and
+        // collapses `.`/`..` before `\\?\` verbatim normalization without dereferencing a final
+        // symlink/reparse point.
         let anchored = std::path::absolute(&path).map_err(LockError::io)?;
         // The second check is for the working directory. The first sees what `..` removes.
         for path in [&path, &anchored] {
             if !path.to_str().is_some_and(is_supported_win_path) {
                 return Err(LockError::invalid_input(format!(
-                    "unsupported lock path: {} (it names a device, or has a ':' that does not \
-                     follow a drive letter from A to Z)",
+                    "unsupported lock path: {} (it is relative to a drive, names a device, or has \
+                     a ':' that does not follow a drive letter from A to Z)",
                     escape_diagnostic_str(&path.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
                 )));
             }
@@ -2493,19 +2495,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_relative_forms_are_anchored_like_the_working_directory() {
-        use std::path::Component;
-
         let cwd = std::env::current_dir().unwrap();
-        let Some(Component::Prefix(prefix)) = cwd.components().next() else {
-            panic!("{cwd:?} has no prefix");
-        };
-        let prefix = prefix.as_os_str().to_str().unwrap();
-        let anchored = |raw: &str| validate_lock_path(Path::new(raw)).unwrap();
-        assert_eq!(anchored("x.lock"), cwd.join("x.lock"));
-        let rooted = PathBuf::from(format!(r"{prefix}\x.lock"));
-        assert_eq!(anchored(r"\x.lock"), rooted);
-        if prefix.ends_with(':') {
-            assert_eq!(anchored(&format!("{prefix}x.lock")), cwd.join("x.lock"));
+        for raw in ["x.lock", r".\x.lock", "./x.lock"] {
+            let anchored = validate_lock_path(Path::new(raw)).unwrap();
+            assert_eq!(anchored, cwd.join("x.lock"), "{raw}");
         }
     }
 
@@ -2528,17 +2521,16 @@ mod tests {
                 "C:.foo.locktmp",
                 "C:.",
                 "C:..",
+                "C:app.lock",
+                r"C:sub\app.lock",
+                r"\app.lock",
+                "/app.lock",
             ] {
                 assert!(
                     validate_lock_path(Path::new(bad)).is_err(),
                     "expected rejection for {bad:?}"
                 );
             }
-            let rel = validate_lock_path(Path::new("./app.lock")).expect("dot-relative path");
-            assert!(rel.is_absolute());
-            assert!(!rel.to_string_lossy().contains(r"\.\"));
-            let drv = validate_lock_path(Path::new("C:app.lock")).expect("drive-relative path");
-            assert!(drv.is_absolute());
         }
         // Extreme timestamps clamp to valid UTC calendar dates (never e.g. 19700229 or 99990229).
         let lo = format_token(-999_999_999, 0, [0u8; 12]);

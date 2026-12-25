@@ -448,33 +448,6 @@ export function isValidLockName(raw: string): boolean {
  */
 const WIN_PATH_RE = /^(?:(?:\\\\\?\\)?[A-Za-z]:\\|\\\\(?!\\*\.\\))[^:]*$/;
 
-/** Anchor a Windows path that has no drive, or no root, to the working directory. */
-function anchorWinPath(
-  lockPath: string,
-  [drive, root, rest]: readonly [string, string, string],
-  cwd: string,
-): string {
-  const base = cwd.replaceAll("/", "\\");
-  if (!WIN_PATH_RE.test(base)) {
-    throw new RangeError(
-      `unsupported lock path: ${reprString(lockPath)} (the working directory ${reprString(base)} ` +
-        `is not an absolute path on a share or on a drive with a letter from A to Z)`,
-    );
-  }
-  const [cwdDrive, , cwdRest] = winSplitRoot(base.replace(/\\+$/, ""));
-  if (root.length > 0) {
-    return `${cwdDrive}\\${rest}`;
-  }
-  if (drive.length > 0 && drive.toUpperCase() !== cwdDrive.toUpperCase()) {
-    throw new RangeError(
-      `unsupported cross-drive relative lock path: ${reprString(lockPath)} ` +
-        `(specify an absolute path such as ${drive.toUpperCase()}\\...)`,
-    );
-  }
-  const relative = rest.replace(/^(?:\.\\+)+/, "");
-  return cwdRest.length > 0 ? `${cwdDrive}\\${cwdRest}\\${relative}` : `${cwdDrive}\\${relative}`;
-}
-
 /**
  * Check the final name of `lockPath` and return the path made absolute (XF-NAM-04).
  *
@@ -505,18 +478,19 @@ export function validateLockPath(
         `and not be a Windows device name such as NUL)`,
     );
   }
-  // A path without a drive is checked as one on `C:`.
-  if (win && !WIN_PATH_RE.test(`${drive || "C:"}\\${rest}`)) {
+  if (win && (drive === "") !== (root === "")) {
+    // Such a path depends on the current drive, or on a working directory that Windows keeps
+    // for each drive.
     throw new RangeError(
-      `unsupported lock path: ${reprString(lockPath)} ` +
-        `(it names a device, or has a ':' that does not follow a drive letter from A to Z)`,
+      `unsupported lock path: ${reprString(lockPath)} (it is relative to a drive: pass an ` +
+        `absolute path with a drive, or a path relative to the working directory)`,
     );
   }
   let absolute = trimmed;
-  if (root.length === 0 || (win && drive.length === 0)) {
+  if (root.length === 0) {
     const base = typeof cwd === "function" ? cwd() : cwd;
     absolute = win
-      ? anchorWinPath(lockPath, [drive, root, rest], base)
+      ? `${base.replaceAll("/", "\\").replace(/\\+$/, "")}\\${rest.replace(/^(?:\.\\+)+/, "")}`
       : `${base.replace(/\/+$/, "")}/${rest.replace(/^(?:\.\/+)+/, "")}`;
   }
   // Node.js encodes an unpaired surrogate as U+FFFD, which names another directory.
@@ -524,6 +498,12 @@ export function validateLockPath(
     throw new RangeError(
       `unsupported lock path: ${reprString(absolute)} ` +
         `(the name of a parent directory has an unpaired surrogate)`,
+    );
+  }
+  if (win && !WIN_PATH_RE.test(absolute)) {
+    throw new RangeError(
+      `unsupported lock path: ${reprString(absolute)} ` +
+        `(it names a device, or has a ':' that does not follow a drive letter from A to Z)`,
     );
   }
   return absolute;
