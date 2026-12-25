@@ -5,7 +5,7 @@ title: Tighten loose requirements before the first release
 kind: epic
 status: open
 priority: 1
-version: 10
+version: 11
 labels: []
 dependencies: []
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
@@ -19,10 +19,10 @@ child_order_hints:
   - is-01mapwevp3wa2j41yfq9tfwt9y
   - is-01mapy5vnje9f7cgv4k24d5g2c
 created_at: 2026-12-25T14:08:44.075Z
-updated_at: 2026-12-25T15:47:40.337Z
+updated_at: 2026-12-25T15:48:42.408Z
 ---
 From the senior review xf-sal1, with the full report and two corrections: https://github.com/jlevy/xflock/pull/15#issuecomment-8068314083. The owner's principle: question the requirement before handling the corner case (docs/development.md). Each child changes the specification or the record format, which is cheap only before a release.
 
 ## Notes
 
-The owner on record parsing and versions: "This is another example of creating complexity that doesn't need to exist." The senior reviewer now checks all 45 XF-* requirements: what fails for a real user without it; keep, loosen or remove.
+The owner: "If you understand the principle here, and the need for reducing the complexity and maintaining the value of a library like this, then you don't need to ask my decision on each case, because it will be obvious." The principles are in docs/development.md: inherent complexity is acceptable, complexity from a decision in the specification is not; support only common and reliable file systems; every version reads all older records.
