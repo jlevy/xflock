@@ -8779,16 +8779,25 @@ def test_win_wait_for_single_object_detects_exit_code_259_and_handles_synchroniz
         _fs._win_kernel32.cache_clear()
 
 
-@pytest.mark.parametrize("primitive_available", [True, False])
+@pytest.mark.parametrize(
+    "cause",
+    [
+        None,
+        "ctypes is unavailable",
+        "kernel32 could not be loaded",
+        "kernel32 does not have this function",
+    ],
+)
 def test_windows_retire_rename_falls_back_only_when_the_exclusive_call_is_missing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    primitive_available: bool,
+    cause: str | None,
 ) -> None:
     """
     #9 B5: the exclusive rename is used whenever Win32 offers it, also when `os.rename` was
-    replaced. Without it, retirement still works through `os.rename` and warns once.
+    replaced. Without it, retirement still works through `os.rename` and warns once, with the
+    cause (#9 C9).
     """
     exclusive_calls: list[int] = []
     plain_calls: list[tuple[Path, Path]] = []
@@ -8804,10 +8813,13 @@ def test_windows_retire_rename_falls_back_only_when_the_exclusive_call_is_missin
         return 7
 
     kernel32 = SimpleNamespace(CreateFileW=returns_7, CloseHandle=returns_7)
-    if primitive_available:
+    if cause != "kernel32 does not have this function":
         kernel32.SetFileInformationByHandle = set_file_information
+    if cause == "ctypes is unavailable":
+        monkeypatch.setattr(_fs, "_import_ctypes", lambda: None)
+    no_kernel32 = cause in ("ctypes is unavailable", "kernel32 could not be loaded")
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(_fs, "_win_kernel32", lambda: kernel32)
+    monkeypatch.setattr(_fs, "_win_kernel32", lambda: None if no_kernel32 else kernel32)
     monkeypatch.setattr(ctypes, "set_last_error", returns_7, raising=False)
     monkeypatch.setattr(ctypes, "get_last_error", returns_7, raising=False)
     monkeypatch.setattr(os, "rename", plain_rename)
@@ -8817,14 +8829,14 @@ def test_windows_retire_rename_falls_back_only_when_the_exclusive_call_is_missin
         _REAL_RETIRE_RENAME(src, dst)
         _REAL_RETIRE_RENAME(src, dst)
 
-    if primitive_available:
+    if cause is None:
         assert exclusive_calls == [_fs._WIN_FILE_RENAME_INFO_CLASS] * 2
         assert plain_calls == []
         assert caplog.messages == []
     else:
         assert plain_calls == [(src, dst)] * 2
         assert len(caplog.messages) == 1
-        assert "SetFileInformationByHandle" in caplog.messages[0]
+        assert f"SetFileInformationByHandle ({cause})" in caplog.messages[0]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires real Win32 CreateFileW")

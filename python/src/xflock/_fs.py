@@ -320,12 +320,13 @@ def _win_error_to_oserror(err: int, path: Path) -> OSError:
 
 
 @functools.lru_cache(maxsize=1)
-def _warn_retire_rename_not_exclusive() -> None:
+def _warn_retire_rename_not_exclusive(cause: str) -> None:
     """Log the degraded Windows retire rename once per process."""
     log.warning(
-        "xflock cannot call SetFileInformationByHandle (ctypes is unavailable), so lock "
-        "releases use a plain rename. If two processes release the same lock at once, both "
-        "may be told that they released it."
+        "xflock cannot call SetFileInformationByHandle (%s), so lock releases use a plain "
+        "rename. If two processes release the same lock at once, both may be told that they "
+        "released it.",
+        cause,
     )
 
 
@@ -345,7 +346,7 @@ def _rename_file_exclusive_on_win32(src: Path, dst: Path) -> None:
     `SetFileInformationByHandle(FileRenameInfo)` with `ReplaceIfExists = 0` performs the
     non-replacing rename atomically.
 
-    Off Windows this is `os.rename`. On Windows without `ctypes` it is too, with one warning
+    Off Windows this is `os.rename`. On Windows without that call it is too, with one warning
     per process: failing instead would strand every lock.
     """
     if sys.platform != "win32":
@@ -361,7 +362,13 @@ def _rename_file_exclusive_on_win32(src: Path, dst: Path) -> None:
         or set_last_error is None
         or get_last_error is None
     ):
-        _warn_retire_rename_not_exclusive()
+        if ct is None or set_last_error is None or get_last_error is None:
+            cause = "ctypes is unavailable"
+        elif k32 is None:
+            cause = "kernel32 could not be loaded"
+        else:
+            cause = "kernel32 does not have this function"
+        _warn_retire_rename_not_exclusive(cause)
         _retry_eintr(os.rename, src, dst)
         return
     assert k32 is not None
