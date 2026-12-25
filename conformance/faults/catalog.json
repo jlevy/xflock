@@ -85,6 +85,15 @@
       "python_test": "test_lost_nfs_rename_reply_recovery"
     },
     {
+      "id": "publish-ok-but-lock-empty",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-05", "XF-LAY-01"],
+      "syscall_boundary": "rename(stage, lock) / utime(owner-<token>.json)",
+      "injected_fault": "The publish rename reports success, but <lock> is an empty directory: the server held the rename back while a holder pruned the stage and released.",
+      "expected_outcome": "The acquire does not take <lock> for its own: it removes the empty directory, stages again, and holds the lock with the record of the new stage. With a timeout of 0 it reports a timeout and leaves no <lock>.",
+      "python_test": "test_publish_that_left_an_empty_lock_is_no_acquisition"
+    },
+    {
       "id": "pruned-stage-dir-refresh-and-recovery",
       "category": "pruning",
       "spec_ids": ["XF-PRN-02", "XF-LAY-02", "XF-PUB-01"],

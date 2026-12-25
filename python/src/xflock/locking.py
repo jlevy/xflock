@@ -1995,6 +1995,13 @@ def _try_commit_stage(
             return "contended", insp
         # Leave `state.rename_attempted = True` so outer cleanup reconciles ambiguous errors (EIO).
         raise
+    # A server can hold this rename back while a holder prunes the stage and releases. Samba then
+    # moves the emptied directory to `<lock>` and reports success. Setting the timestamp of the
+    # record asks the server instead of a cache.
+    if not _fs._touch_owner_file_best_effort(state.path, _protocol._owner_filename(state.token)):
+        _try_rmdir_empty_lock(state.path)
+        _abandon_vanished_stage(state)
+        return "restage", None
     return "committed", None
 
 

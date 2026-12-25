@@ -205,9 +205,17 @@ verify regular-file type without blocking before reading `owner-<token>.json` or
    storage before committing whenever post-power-loss reboot recovery is required
    [`XF-PUB-04`].
 2. **Commit [`XF-PUB-01`]:** Atomically execute `rename(stage-<token>, <lock>)`.
-   - **Success [`XF-PUB-05`]:** The caller holds `<lock>` with `<token>`. If an error or
-     interruption occurs after commit before control returns to the caller, the caller
-     SHOULD run bounded retirement of its exact `<token>`.
+   - **Success [`XF-PUB-05`]:** After a rename that reported success, the caller MUST set
+     the timestamp of `<lock>/owner-<token>.json`, by path and without following a link.
+     If that file does not exist, the caller has not acquired the lock: it removes
+     `<lock>/` if it is empty, and continues with step 1 until its deadline.
+     In every other case, also after another error of this call, it holds `<lock>` with
+     `<token>`.
+     The reason is that a server can hold the rename back while a holder prunes the stage
+     and releases.
+     Samba then moves the emptied directory to `<lock>` and reports success.
+     If an error or interruption occurs after commit before control returns to the caller,
+     the caller SHOULD run bounded retirement of its exact `<token>`.
    - **Lost-reply and contention reconciliation [`XF-PUB-02`]:** After `ENOENT`
      (possible lost NFSv3 `RENAME` reply or pruned stage) or after contention errors
      (`EEXIST`, `ENOTEMPTY`, `EACCES`, `EPERM`, `EBUSY`), if inspecting `<lock>/`

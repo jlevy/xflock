@@ -823,11 +823,12 @@ export function touchDirNofollow(ops: RuntimeOps, targetPath: string): boolean {
   }
 }
 
+/** Sets the timestamp of `owner-<token>.json`. Returns `false` only if it does not exist. */
 export function touchOwnerFileBestEffort(
   ops: RuntimeOps,
   lockDir: string,
   ownerName: string,
-): void {
+): boolean {
   try {
     const nowS = ops.clock.nowMs() / 1000.0;
     ops.fs.lutimes(joinChildPath(lockDir, ownerName), nowS, nowS);
@@ -835,8 +836,9 @@ export function touchOwnerFileBestEffort(
     if (!isErrnoError(err)) {
       throw err;
     }
-    // Best-effort timestamp refresh before retirement.
+    return getErrnoCode(err) !== "ENOENT";
   }
+  return true;
 }
 
 export function revalidateParentDir(ops: RuntimeOps, parent: string): void {

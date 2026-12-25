@@ -286,6 +286,41 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
+  "publish-ok-but-lock-empty": () => {
+    const rt = createFaultRuntime({ verifiedLocal: false });
+    try {
+      const lockPath = path.join(rt.rootDir, "emptied.lock");
+      let lost: string[] = [];
+      const ops = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          rename(src: string, dst: string) {
+            rt.baseFs.rename(src, dst);
+            if (dst === lockPath && lost.length === 0) {
+              lost = fs.readdirSync(lockPath);
+              fs.unlinkSync(path.join(lockPath, lost[0]!));
+            }
+          },
+        },
+      };
+      expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, ops)).toThrow(
+        LockTimeoutError,
+      );
+      expect(lost).toHaveLength(1);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
+
+      lost = [];
+      const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 10_000 }, ops);
+      expect(lost).toHaveLength(1);
+      expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(lease.token)]);
+      expect(lease.releaseSync()).toBe(true);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
+    } finally {
+      rt.cleanup();
+    }
+  },
+
   "post-commit-base-exception-and-lazy-fs-probe": () => {
     let openProbeCount = 0;
     const rt = createFaultRuntime();

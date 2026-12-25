@@ -2425,6 +2425,14 @@ function* tryCommitStageGen(
   try {
     state.renameAttempted = true;
     renameNoReplace(ops, stageDir, state.path, "ENOTDIR");
+    // A server can hold this rename back while a holder prunes the stage and releases. Samba then
+    // moves the emptied directory to `<lock>` and reports success. Setting the timestamp of the
+    // record asks the server instead of a cache.
+    if (!touchOwnerFileBestEffort(ops, state.path, ownerFilename(state.token))) {
+      tryRmdirEmptyLock(ops, state.path);
+      abandonVanishedStage(state);
+      return { outcome: "restage", insp: null };
+    }
     return { outcome: "committed", insp: null };
   } catch (err) {
     if (isNotFoundError(err)) {

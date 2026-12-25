@@ -2322,6 +2322,39 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
         }),
+        ("publish-ok-but-lock-empty", |lock| {
+            let fs = FaultFs::nfs();
+            let live = FakeLiveness::new();
+            let clock = FakeClock::new();
+            let lost = Arc::new(AtomicUsize::new(0));
+            for timeout_ms in [0, 500] {
+                let (lock_c, lost_c) = (lock.clone(), Arc::clone(&lost));
+                let once = AtomicBool::new(false);
+                fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
+                    if dst != lock_c || once.swap(true, Ordering::AcqRel) {
+                        return None;
+                    }
+                    real.rename(src, dst).unwrap();
+                    for record in std::fs::read_dir(dst).unwrap() {
+                        std::fs::remove_file(record.unwrap().path()).unwrap();
+                        lost_c.fetch_add(1, Ordering::AcqRel);
+                    }
+                    Some(Ok(()))
+                }));
+                let got =
+                    acquire_xflock_with_ops(&lock, &opts_fast(timeout_ms), &fs, &live, &clock);
+                if timeout_ms == 0 {
+                    assert!(matches!(got, Err(LockError::Timeout { .. })), "{got:?}");
+                    assert!(!lock.exists());
+                    continue;
+                }
+                let lease = got.unwrap();
+                assert!(lock.join(protocol::owner_filename(lease.token())).is_file());
+                assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+                std::mem::forget(lease);
+            }
+            assert_eq!(lost.load(Ordering::Acquire), 2);
+        }),
         ("post-commit-base-exception-and-lazy-fs-probe", |lock| {
             // Uncontended acquire with timeout=0 performs zero probe_fs_now writes and refreshes commit mtime.
             let fs = FaultFs::new(PlatformOs::Linux);

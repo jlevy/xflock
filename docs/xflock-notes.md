@@ -142,6 +142,12 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     synthetic `st_ino` shifts (`noserverino` or `cifs_autodisable_serverino`) never trigger
     spurious `LockLostError`; and ephemeral Linux CIFS `.__smb*` silly-rename
     placeholders are ignored during inspection and release cleanup.
+  - Samba renames a directory through a handle, not by name.
+    If the process that serves a client is held up after it opened the stage, a holder can
+    prune that stage and release in the meantime, and Samba 4.19 and 4.23 then move the
+    removed, empty directory to `<lock>` and answer OK.
+    After each publish, the library therefore sets the timestamp of its record in `<lock>`,
+    which costs one more request, and stages again if the record is not there.
   - The Linux SMB client can leak a server handle when a process is killed while it opens
     a file: `smb2_handle_cancelled_mid()` looks up the tree ID in the reply header, which
     an asynchronous reply does not carry, so it never sends the close.

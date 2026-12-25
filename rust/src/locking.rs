@@ -2525,7 +2525,18 @@ fn try_commit_stage(
 
     state.rename_attempted = true;
     match fs.rename(&stage_dir, &state.path) {
-        Ok(()) => Ok(CommitOutcome::Committed),
+        Ok(()) => {
+            // A server can hold this rename back while a holder prunes the stage and releases.
+            // Samba then moves the emptied directory to `<lock>` and reports success. Setting the
+            // timestamp of the record asks the server instead of a cache.
+            let owner_name = protocol::owner_filename(&state.token);
+            if !touch_owner_file_best_effort(fs, &state.path, &owner_name) {
+                try_rmdir_empty_lock(&state.path, None, fs, clock);
+                abandon_vanished_stage(state);
+                return Ok(CommitOutcome::Restage);
+            }
+            Ok(CommitOutcome::Committed)
+        }
         Err(err) if err.kind() == ErrorKind::NotFound => {
             drop_stale_dir_cache(fs, &parent, &[&locktmp]);
             if !parent_is_dir(fs, &state.path)? {

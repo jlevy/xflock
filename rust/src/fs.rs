@@ -833,8 +833,16 @@ pub(crate) fn touch_dir_nofollow(fs: &dyn FsOps, path: &Path) -> bool {
         && fs.utime_now(path, false).is_ok()
 }
 
-pub(crate) fn touch_owner_file_best_effort(fs: &dyn FsOps, lock_path: &Path, owner_name: &str) {
-    let _ = fs.utime_now(&lock_path.join(owner_name), false);
+/// Sets the timestamp of `owner-<token>.json`. Returns `false` only if it does not exist.
+pub(crate) fn touch_owner_file_best_effort(
+    fs: &dyn FsOps,
+    lock_path: &Path,
+    owner_name: &str,
+) -> bool {
+    !matches!(
+        fs.utime_now(&lock_path.join(owner_name), false),
+        Err(err) if err.kind() == ErrorKind::NotFound
+    )
 }
 
 // ---- Production `RealFs` Implementation ----

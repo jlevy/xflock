@@ -1142,6 +1142,38 @@ def test_lost_nfs_rename_reply_recovery(tmp_path: Path, monkeypatch: pytest.Monk
         assert lease.release() is True
 
 
+def test_publish_that_left_an_empty_lock_is_no_acquisition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A server can hold a publish rename back while a holder prunes the stage and releases. Samba
+    then moves the emptied directory to `<lock>` and answers OK. Nobody holds that lock.
+    """
+    lock_path = tmp_path / "x.lock"
+    real_rename = os.rename
+    lost: list[str] = []
+
+    def rename(src: Any, dst: Any, **kwargs: Any) -> None:
+        real_rename(src, dst, **kwargs)
+        if Path(dst) == lock_path and not lost:
+            (record,) = lock_path.iterdir()
+            lost.append(record.name)
+            record.unlink()
+
+    monkeypatch.setattr("os.rename", rename)
+    with pytest.raises(LockTimeoutError):
+        acquire_xflock(lock_path, timeout=0)
+    assert len(lost) == 1
+    assert _entries(tmp_path) == []
+
+    lost.clear()
+    lock = acquire_xflock(lock_path, timeout=10)
+    assert len(lost) == 1
+    assert [entry.name for entry in lock_path.iterdir()] == [f"owner-{lock.token}.json"]
+    assert lock.release() is True
+    assert _entries(tmp_path) == []
+
+
 def test_pruned_stage_dir_refreshes_and_recovers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5892,9 +5924,9 @@ def test_astra_handoff_all_four_cases_fixed(
             "        events.append('sigusr1')\n"
             "        os.kill(os.getpid(), signal.SIGUSR1)\n"
             "    return real_touch(*args, **kwargs)\n"
-            "_fs._touch_owner_file_best_effort = send_sig\n"
             "with xflock(sys.argv[1], timeout=0) as lease:\n"
             "    signal.signal(signal.SIGUSR1, lambda *_: events.append(lease.release()))\n"
+            "    _fs._touch_owner_file_best_effort = send_sig\n"
             "print('ok', events, lease.released, flush=True)\n"
         )
         proc = subprocess.run(

@@ -857,13 +857,18 @@ def _touch_dir_nofollow(path: Path) -> bool:
         return False
 
 
-def _touch_owner_file_best_effort(path: Path, owner_name: str) -> None:
-    """Refresh `owner-<token>.json`'s timestamp best-effort before retirement."""
-    with contextlib.suppress(OSError):
+def _touch_owner_file_best_effort(path: Path, owner_name: str) -> bool:
+    """Set the timestamp of `owner-<token>.json`. Returns `False` only if it does not exist."""
+    try:
         if os.utime in os.supports_follow_symlinks:
             _retry_eintr(os.utime, path / owner_name, None, follow_symlinks=False)
         else:
             _retry_eintr(os.utime, path / owner_name, None)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return True
 
 
 def _win_flush_file_buffers(fd: int) -> bool:
