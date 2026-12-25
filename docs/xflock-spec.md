@@ -304,13 +304,19 @@ and dead-owner reclaim:
      locks produce a fresh receipt timestamp.
   5. Atomically execute
      `rename(<lock>/owner-<token>.json, .<name>.locktmp/retire-<attempt_id>.json)`.
-  6. **Reconcile `ENOENT`, `ESTALE`, or macOS `EINVAL`:**
+  6. **Reconcile any error from step 5:** An error reply does not prove that the rename
+     was not applied (lost NFS `RENAME` reply, soft-mount timeout, interrupted SMB
+     request). After **any** error from step 5, before retrying, falling back, or
+     reporting the error, refresh any cached view of `.<name>.locktmp/` and then:
      - If `.<name>.locktmp/retire-<attempt_id>.json` exists as a regular file with
-       matching `token`, this caller won (lost `RENAME` reply): proceed to step 7 and
-       return `true`.
-     - Otherwise, if `<lock>/owner-<token>.json` is still present, `.<name>.locktmp/`
-       vanished concurrently: recreate it and retry boundedly from step 3.
-     - Otherwise, another actor already retired `<token>`: return `false`.
+       matching `token`, this caller won: proceed to step 7 and return `true`.
+     - Otherwise, after `ENOENT`, `ESTALE`, or macOS `EINVAL`: if
+       `<lock>/owner-<token>.json` is still present, `.<name>.locktmp/` vanished
+       concurrently: recreate it and retry boundedly from step 3; if it is absent, another
+       actor already retired `<token>`: return `false`.
+     - Otherwise handle the error as before (bounded retry of a transient denial, the
+       [`XF-RET-02`] fallback, or reporting it).
+     Every retry reuses the same `<attempt_id>` and repeats this check.
   7. Attempt `rmdir(<lock>)` (suppressing `ENOENT`, and suppressing `ENOTEMPTY`/`EEXIST`
      when a successor already holds `<lock>`).
   8. Unlink `.<name>.locktmp/retire-<attempt_id>.json` (suppressing `ENOENT`), MAY

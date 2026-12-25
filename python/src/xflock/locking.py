@@ -1822,9 +1822,14 @@ def _retire_lock(
                     rename_tried = True
                     os.rename(path / owner_name, locktmp / retire_name)
                 except OSError as exc:
+                    # No errno proves that the rename did not run, but this attempt's receipt
+                    # proves that it did, so look for that before anything else. A failed rename
+                    # also makes an NFS client cache our owner file as missing, so refresh
+                    # <lock> as well as `.locktmp` before looking.
+                    _fs._drop_stale_dir_cache(path.parent, locktmp, path)
+                    if _verify_retire_receipt(locktmp, retire_name, token=token):
+                        break
                     if exc.errno in _SPACE_EXHAUSTED_ERRNOS:
-                        if _verify_retire_receipt(locktmp, retire_name, token=token):
-                            break
                         return release_in_place()
                     is_smb_eio = _fs._is_linux_smb_transient_error(exc, path)
                     is_smb_enotdir = isinstance(
@@ -1866,12 +1871,7 @@ def _retire_lock(
                     if _is_locktmp_race_error(exc) or (
                         sys.platform == "win32" and isinstance(exc, FileExistsError)
                     ):
-                        # A failed rename also makes an NFS client cache our owner file as
-                        # missing, so refresh <lock> as well as `.locktmp` before looking.
-                        _fs._drop_stale_dir_cache(path.parent, locktmp, path)
-                        # Guard #1 & #4: check lost-reply receipt first, else re-inspect <lock>.
-                        if _verify_retire_receipt(locktmp, retire_name, token=token):
-                            break
+                        # Guard #1 & #4: without a receipt, re-inspect <lock>.
                         if vanish_retries == 0:
                             # The listing may be stale. Open the record once to make sure.
                             _smb_records.pop((str(path), token), None)

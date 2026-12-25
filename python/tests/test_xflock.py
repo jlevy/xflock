@@ -10766,7 +10766,17 @@ def test_acquire_recovers_from_stale_cached_lock_path(
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX errno injection")
 @pytest.mark.parametrize(
     ("reported", "receipt_fails"),
-    [(errno.EACCES, False), (errno.EBUSY, False), (errno.ENOENT, True)],
+    [
+        (errno.EACCES, False),
+        (errno.EBUSY, False),
+        (errno.ENOENT, True),
+        (errno.EIO, False),
+        (errno.ETIMEDOUT, False),
+        (errno.EROFS, False),
+        (errno.ENOTDIR, False),
+        (errno.EEXIST, False),
+        (errno.ENOTEMPTY, False),
+    ],
 )
 def test_release_is_not_lost_if_the_retire_rename_ran_but_reported_an_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reported: int, receipt_fails: bool
@@ -10792,6 +10802,31 @@ def test_release_is_not_lost_if_the_retire_rename_ran_but_reported_an_error(
     monkeypatch.setattr(ml, "_verify_retire_receipt", receipt)
     assert held.release() is True
     assert calls["rename"] == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX errno injection")
+def test_retire_rename_failed_leaves_handle_retryable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a receipt, a failed retire rename is reported and the handle can release again."""
+    lock_path = tmp_path / "x.lock"
+    held = acquire_xflock(lock_path)
+    renames: list[str] = []
+
+    def rename(src: Any, dst: Any, **_kwargs: Any) -> None:
+        renames.append(Path(dst).name)
+        raise OSError(errno.EIO, os.strerror(errno.EIO), str(src), None, str(dst))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "rename", rename)
+        with pytest.raises(OSError) as failed:
+            held.release()
+    assert failed.value.errno == errno.EIO
+    assert len(renames) == 1 and renames[0].startswith("retire-")
+    assert held.released is False
+    assert _owner_file(lock_path, held.token).is_file()
+    assert held.release() is True
     assert list(tmp_path.iterdir()) == []
 
 
