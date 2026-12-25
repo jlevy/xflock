@@ -1,8 +1,8 @@
 # `xflock`
 
-Cross-platform, `flock`-free advisory file locking safe across local disks, VM/container
-volumes, SMB, FAT/exFAT, and default-option NFSv3/v4—designed for interoperable
-implementations in **Python**, **Rust**, and **TypeScript**.
+Cross-platform, `flock`-free advisory file locking safe across local disks (also in
+VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4—designed for
+interoperable implementations in **Python**, **Rust**, and **TypeScript**.
 
 ## Why `xflock`
 
