@@ -23,6 +23,7 @@ import {
   withXflockSyncWithOps,
 } from "../src/locking.js";
 import { makeErrnoError } from "../src/fs.js";
+import { clearIdentityCache } from "../src/liveness.js";
 import {
   INITIAL_PIDNS,
   type LocalLivenessScope,
@@ -553,52 +554,37 @@ describe("Seeded deterministic property tests", () => {
 describe("Randomized multi-actor state-machine fuzzer", () => {
   it("preserves mutual exclusion (activeHolders <= 1) across 250 seeded operations", () => {
     const rng = makeRng(0xdecafbad);
-    const rt = createFaultRuntime({ verifiedLocal: true });
+    interface Actor {
+      readonly id: number;
+      readonly pid: number;
+      startTicks: bigint;
+      alive: boolean;
+      holding: boolean;
+      token: string | null;
+      staleTokens: string[];
+    }
+
+    const actors: Actor[] = Array.from({ length: 5 }, (_, idx) => ({
+      id: idx,
+      pid: 10_000 + idx,
+      startTicks: BigInt(100 + idx),
+      alive: true,
+      holding: false,
+      token: null,
+      staleTokens: [],
+    }));
+    let current = actors[0]!;
+    let reclaims = 0;
+    const rt = createFaultRuntime({
+      verifiedLocal: true,
+      pid: () => current.pid,
+      startTicksOf(pid) {
+        const target = actors.find((a) => a.pid === pid);
+        return target?.alive ? target.startTicks : null;
+      },
+    });
     try {
       const lockPath = path.join(rt.rootDir, "fuzz.lock");
-      interface Actor {
-        readonly id: number;
-        readonly pid: number;
-        alive: boolean;
-        holding: boolean;
-        token: string | null;
-        staleTokens: string[];
-      }
-
-      const actors: Actor[] = Array.from({ length: 5 }, (_, idx) => ({
-        id: idx,
-        pid: 10_000 + idx,
-        alive: true,
-        holding: false,
-        token: null,
-        staleTokens: [],
-      }));
-
-      const makeActorOps = (actor: Actor) => ({
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          getPid: () => actor.pid,
-          platformPidInfo(pid: number) {
-            const target = actors.find((a) => a.pid === pid);
-            if (target !== undefined) {
-              return target.alive
-                ? {
-                    alive: true,
-                    createTime: 1000.0 + target.id,
-                    startTicks: BigInt(100 + target.id),
-                  }
-                : { alive: false, createTime: null, startTicks: null };
-            }
-            return { alive: false, createTime: null, startTicks: null };
-          },
-          killZero(pid: number) {
-            const target = actors.find((a) => a.pid === pid);
-            return target?.alive ? ("alive" as const) : ("dead" as const);
-          },
-        },
-      });
-
       let onDiskToken: string | null = null;
       const assertInvariant = (): void => {
         const liveHolders = actors.filter((a) => a.holding && a.alive);
@@ -607,11 +593,14 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
 
       for (let step = 0; step < 250; step += 1) {
         const actor = actors[Math.floor(rng() * actors.length)]!;
+        current = actor;
         const op = rng();
 
         if (!actor.alive) {
           // Respawn actor (new process without old hold; orphaned token may remain on disk).
           actor.alive = true;
+          actor.startTicks += 1000n;
+          clearIdentityCache(rt.ops);
           if (actor.token !== null) {
             actor.staleTokens.push(actor.token);
           }
@@ -622,13 +611,15 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
 
         if (op < 0.4) {
           // Attempt acquire (reclaimDead=true).
-          const ops = makeActorOps(actor);
           try {
             const lease = acquireXflockSyncWithOps(
               lockPath,
               { timeoutMs: 0, reclaimDead: true, fsync: false },
-              ops,
+              rt.ops,
             );
+            if (onDiskToken !== null) {
+              reclaims += 1;
+            }
             // If anyone else was holding, they MUST have been crashed (dead)!
             for (const other of actors) {
               if (other.id !== actor.id && other.holding) {
@@ -650,8 +641,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
         } else if (op < 0.68) {
           // Clean release if holding.
           if (actor.holding && actor.token !== null) {
-            const ops = makeActorOps(actor);
-            const released = releaseXflockSyncWithOps(lockPath, { token: actor.token }, ops);
+            const released = releaseXflockSyncWithOps(lockPath, { token: actor.token }, rt.ops);
             expect(released).toBe(true);
             actor.staleTokens.push(actor.token);
             actor.holding = false;
@@ -668,8 +658,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
           const staleCandidates = actor.staleTokens.filter((t) => t !== onDiskToken);
           if (staleCandidates.length > 0) {
             const staleTok = staleCandidates[Math.floor(rng() * staleCandidates.length)]!;
-            const ops = makeActorOps(actor);
-            const released = releaseXflockSyncWithOps(lockPath, { token: staleTok }, ops);
+            const released = releaseXflockSyncWithOps(lockPath, { token: staleTok }, rt.ops);
             expect(released).toBe(false);
           }
         } else {
@@ -690,6 +679,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
         onDiskToken = null;
       }
       expect(fs.existsSync(lockPath)).toBe(false);
+      expect(reclaims).toBeGreaterThan(0);
 
       // Verify one final fresh acquire succeeds via real API.
       const finalLease = acquireXflockSync(lockPath, { timeoutMs: 0, fsync: false });

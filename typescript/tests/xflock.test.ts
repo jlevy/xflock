@@ -35,7 +35,6 @@ import {
 } from "../src/index.js";
 import {
   buildOwnerIdentity,
-  clearIdentityCache,
   localBootId,
   localMachineId,
   probeOwnerLiveness,
@@ -63,12 +62,15 @@ import {
   validateLockPath,
 } from "../src/protocol.js";
 import {
+  TEST_BOOT_TIME_UTC,
   TEST_BOOT_UUID,
+  TEST_OTHER_BOOT_UUID,
   TEST_MACHINE_ID_HASH,
   TEST_SELF_START_TICKS,
   TEST_TIMENS,
   createFaultRuntime,
   patchStat,
+  testOwner,
   writeOwnerFile,
 } from "./fault_helpers.js";
 
@@ -433,9 +435,9 @@ describe("xflock native mapped tests", () => {
           }
           throw makeErrnoError("ENOENT", "not found", p);
         },
-        killZero() {
+        kill0() {
           killCalls += 1;
-          return "dead";
+          throw makeErrnoError("ESRCH", "kill");
         },
       },
     });
@@ -489,36 +491,25 @@ describe("xflock native mapped tests", () => {
         const identity = buildOwnerIdentity(rt.ops);
         expect(identity.host).toBe("(none)");
         expect(isTextField(identity.host, false)).toBe(true);
+        // The name in the record is not the name of this host, so no process is judged by it.
+        expect(probeOwnerLiveness(rt.ops, testOwner({ host: "(none)" }))).toBeNull();
       } finally {
         rt.cleanup();
       }
     }
 
-    // Rule 6 fails closed when host is "(none)" and machine_id is absent.
-    const rtNone = createFaultRuntime({
-      fsOverrides: {
-        hostname: () => "(none)",
-        readFileBytes(p: string) {
-          if (p === "/etc/machine-id" || p === "/var/lib/dbus/machine-id") {
-            throw makeErrnoError("ENOENT", "no machine-id", p);
-          }
-          return defaultRuntimeOps.fs.readFileBytes(p);
-        },
-      },
-    });
+    // On a host that is really called "(none)", the boot ID decides. A generic name without a
+    // machine ID never proves an earlier boot (Rule 6.2).
+    const rtNone = createFaultRuntime({ host: "(none)", machineIdBytes: null });
     try {
-      expect(
-        probeOwnerLiveness(rtNone.ops, {
-          host: "(none)",
-          pid: 77777,
-          machine_id: null,
-          boot_id: TEST_BOOT_UUID,
-          pidns: INITIAL_PIDNS,
-          timens: TEST_TIMENS,
-          start_ticks: null,
-          create_time: null,
-        }),
-      ).toBeNull();
+      const lockPath = path.join(rtNone.rootDir, "none.lock");
+      const token = "20200101T000000Z-000000-1111111111111111";
+      const owner = testOwner({ host: "(none)", machine_id: null });
+      writeOwnerFile(lockPath, { token, owner });
+      const probe = (bootId: string) =>
+        probeOwnerLiveness(rtNone.ops, { ...owner, boot_id: bootId }, { lockPath, token });
+      expect(probe(TEST_BOOT_UUID)).toBe(false);
+      expect(probe(TEST_OTHER_BOOT_UUID)).toBeNull();
     } finally {
       rtNone.cleanup();
     }
@@ -976,84 +967,69 @@ describe("xflock native mapped tests", () => {
   });
 
   it("process_identity_cached_and_start_ticks_skips_btime", () => {
-    let bootReads = 0;
-    let pidnsReads = 0;
-    let timensReads = 0;
-    let btimeReads = 0;
-    let selfPidInfoCalls = 0;
-    let probeNeedCreateTimeValues: boolean[] = [];
-
+    const reads = new Map<string, number>();
+    const taken = (key: string): number => {
+      const n = reads.get(key) ?? 0;
+      reads.delete(key);
+      return n;
+    };
+    const count = (key: string): void => {
+      reads.set(key, (reads.get(key) ?? 0) + 1);
+    };
     const rt = createFaultRuntime({
       platform: "linux",
-      fsOverrides: {
-        localBootId() {
-          bootReads += 1;
-          return TEST_BOOT_UUID;
+      startTicksOf: (pid) => (pid === 4242 ? TEST_SELF_START_TICKS : 500n),
+      fsOverrides: (base) => ({
+        readFileBytes(p) {
+          count(p);
+          return base.readFileBytes(p);
         },
-        getCurrentBootTimeUtc() {
-          btimeReads += 1;
-          return 1_700_000_000;
+        readlink(p) {
+          count(p);
+          return base.readlink(p);
         },
-        platformPidInfo(
-          pid: number,
-          opts: { readonly procfsKnownOwn: boolean; readonly needCreateTime: boolean },
-        ) {
-          if (pid === 4242) {
-            selfPidInfoCalls += 1;
-            return { alive: true, createTime: 1_700_000_100, startTicks: TEST_SELF_START_TICKS };
-          }
-          probeNeedCreateTimeValues.push(opts.needCreateTime);
-          return {
-            alive: true,
-            createTime: opts.needCreateTime ? 1_700_000_500 : null,
-            startTicks: 500n,
-          };
+        execText(exe, args) {
+          count(path.posix.basename(exe));
+          return base.execText(exe, args);
         },
-        readlink(p: string) {
-          if (p === "/proc/self/ns/pid") {
-            pidnsReads += 1;
-            return INITIAL_PIDNS;
-          }
-          if (p === "/proc/thread-self/ns/time" || p === "/proc/self/ns/time") {
-            timensReads += 1;
-            return TEST_TIMENS;
-          }
-          throw makeErrnoError("ENOENT", "not found", p);
-        },
-      },
+      }),
     });
 
     try {
-      clearIdentityCache(rt.ops);
       const id1 = buildOwnerIdentity(rt.ops);
       const id2 = buildOwnerIdentity(rt.ops);
       expect(id1.boot_id).toBe(TEST_BOOT_UUID);
-      expect(id2.boot_id).toBe(TEST_BOOT_UUID);
+      expect(id2).toEqual(id1);
       expect(id1.pidns).toBe(INITIAL_PIDNS);
       expect(id1.timens).toBe(TEST_TIMENS);
       expect(id1.start_ticks).toBe(TEST_SELF_START_TICKS);
 
       // Immutable fields cached after first call!
-      expect(bootReads).toBe(1);
-      expect(pidnsReads).toBe(1);
-      expect(timensReads).toBe(1);
-      expect(selfPidInfoCalls).toBe(1);
+      for (const once of [
+        "/proc/sys/kernel/random/boot_id",
+        "/proc/self/ns/pid",
+        "/proc/thread-self/ns/time",
+        "/proc/4242/stat",
+        "/proc/stat",
+        "getconf",
+      ]) {
+        expect(taken(once), once).toBe(1);
+      }
+      // The machine ID can change under a running process.
+      expect(taken("/etc/machine-id")).toBe(2);
 
-      // Probing an owner record that carries start_ticks passes needCreateTime=false and skips btime!
-      probeNeedCreateTimeValues = [];
-      const verdict = probeOwnerLiveness(rt.ops, {
-        host: "fault-host.local",
+      // Probing an owner record that carries start_ticks skips btime!
+      const owner = testOwner({
         pid: 9999,
-        machine_id: TEST_MACHINE_ID_HASH,
-        boot_id: TEST_BOOT_UUID,
-        pidns: INITIAL_PIDNS,
-        timens: TEST_TIMENS,
         start_ticks: 500n,
-        create_time: 1_700_000_500,
+        create_time: TEST_BOOT_TIME_UTC + 5,
       });
-      expect(verdict).toBe(true);
-      expect(probeNeedCreateTimeValues).toEqual([false]);
-      expect(btimeReads).toBe(0);
+      expect(probeOwnerLiveness(rt.ops, owner)).toBe(true);
+      expect(taken("/proc/9999/stat")).toBe(1);
+      expect(taken("/proc/stat")).toBe(0);
+      expect(probeOwnerLiveness(rt.ops, { ...owner, start_ticks: null })).toBe(true);
+      expect(taken("/proc/stat")).toBe(1);
+      expect(taken("getconf")).toBe(0);
     } finally {
       rt.cleanup();
     }
@@ -1129,7 +1105,7 @@ describe("xflock native mapped tests", () => {
       platform: "linux",
       fsOverrides: {
         hostname: () => currentHost,
-        platformMachineId: () => currentMid,
+        readFileBytes: (p) => (p === "/etc/machine-id" ? currentMid : rt.baseFs.readFileBytes(p)),
       },
     });
     try {

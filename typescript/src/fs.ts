@@ -11,10 +11,8 @@ import { execFileSync } from "node:child_process";
 import { randomInt } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
 
 import {
-  EXACT_BOOT_ID_RE,
   LINUX_LOCAL_FS_MAGICS,
   LINUX_SMB_FS_MAGICS,
   MACOS_LOCAL_FS_TYPES,
@@ -22,24 +20,12 @@ import {
   type PlatformOs,
   isLinuxLocalFs,
   joinChildPath,
-  mountinfoCoversPath,
-  normalizeLinuxMachineId,
-  normalizeWindowsMachineId,
   parentDirPath,
-  parseLinuxBtime,
   parseLinuxFdinfoMntId,
   parseLinuxMountinfoFstype,
-  parseLinuxProcStat,
-  winDriveRoot,
 } from "./protocol.js";
 
 export const LINUX_MOUNTINFO_PATH = "/proc/self/mountinfo";
-export const LINUX_BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id";
-export const LINUX_PROC_PATH = "/proc";
-export const LINUX_MACHINE_ID_PATHS: readonly string[] = [
-  "/etc/machine-id",
-  "/var/lib/dbus/machine-id",
-];
 
 export const NOFOLLOW_CODES: ReadonlySet<string> = new Set(["ELOOP", "EMLINK", "EFTYPE"]);
 export const NOFOLLOW_OR_NONREG_CODES: ReadonlySet<string> = new Set([
@@ -73,27 +59,7 @@ const MAX_SET_TIMEOUT_MS = 2_147_483_647;
 const S_ISVTX = 0o1000;
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
-const MONTH_ABBR: Readonly<Record<string, number>> = {
-  Jan: 0,
-  Feb: 1,
-  Mar: 2,
-  Apr: 3,
-  May: 4,
-  Jun: 5,
-  Jul: 6,
-  Aug: 7,
-  Sep: 8,
-  Oct: 9,
-  Nov: 10,
-  Dec: 11,
-};
-
-const MACOS_PS_LINE_RE =
-  /^(\S+)\s+[A-Z][a-z]{2}\s+([A-Z][a-z]{2})\s+([0-9]{1,2})\s+([0-9]{2}):([0-9]{2}):([0-9]{2})\s+([0-9]{4})$/;
-const MACOS_BOOTTIME_RE = /sec\s*=\s*([0-9]+)\s*,\s*usec\s*=\s*([0-9]+)/;
-const MACOS_IOPLATFORM_UUID_RE = /"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]+)"/;
 const MACOS_MOUNT_LINE_RE = /^(.+) on (.+) \(([^,)]+)(?:,\s*(.*))?\)$/;
-const WIN_REG_MACHINE_GUID_RE = /^[ \t]*MachineGuid[ \t]+REG_SZ[ \t]+([^\r\n]+)/im;
 
 export interface StatInfo {
   readonly isDirectory: boolean;
@@ -115,12 +81,6 @@ export interface ReadRegularFileResult {
   readonly data: Uint8Array | null;
 }
 
-export interface PlatformPidInfo {
-  readonly alive: boolean;
-  readonly createTime: number | null;
-  readonly startTicks: bigint | null;
-}
-
 export interface OsConstants {
   readonly O_RDONLY: number;
   readonly O_WRONLY: number;
@@ -133,6 +93,12 @@ export interface OsConstants {
   readonly X_OK: number;
 }
 
+/**
+ * The raw facts and effects of the operating system.
+ *
+ * No member draws a conclusion, such as "alive", "local file system", or "this boot". A function
+ * that takes `ops` does that, so the tests, which replace only raw facts, run it.
+ */
 export interface FsOps {
   readonly platform: PlatformOs;
   readonly osConstants: OsConstants;
@@ -157,7 +123,6 @@ export interface FsOps {
   access(targetPath: string, mode: number): void;
   readFileBytes(targetPath: string): Uint8Array;
   statfsMagic(targetPath: string): number | null;
-  isVerifiedLocalFilesystem(targetPath: string): boolean;
   readRegularFile?(targetPath: string, maxBytes: number): ReadRegularFileResult;
   flushFileBuffers?(fd: number): boolean;
   listxattr?(targetPath: string): string[];
@@ -167,15 +132,12 @@ export interface FsOps {
   getPid(): number;
   getUid(): number | null;
   hostname(): string;
-  platformMachineId(): Uint8Array | null;
-  localBootId(): string | null;
-  getCurrentBootTimeUtc(): number | null;
-  linuxClkTck(): number;
-  platformPidInfo(
-    pid: number,
-    options: { readonly procfsKnownOwn: boolean; readonly needCreateTime: boolean },
-  ): PlatformPidInfo | null;
-  killZero(pid: number): "alive" | "dead" | "unknown";
+  /** Seconds since the system started. */
+  uptimeS(): number;
+  /** `kill(pid, 0)`. Throws its error. */
+  kill0(pid: number): void;
+  /** Standard output of a command, or `null` if it did not run or did not succeed. */
+  execText(exe: string, args: readonly string[], env?: NodeJS.ProcessEnv): string | null;
 }
 
 export interface ClockOps {
@@ -345,280 +307,8 @@ function statsToStatInfo(st: fs.Stats): StatInfo {
   };
 }
 
-function readExecText(
-  exe: string,
-  args: readonly string[],
-  env?: NodeJS.ProcessEnv,
-): string | null {
-  try {
-    return execFileSync(exe, args, {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5000,
-      ...(env !== undefined ? { env } : {}),
-    });
-  } catch {
-    return null;
-  }
-}
-
-function macosReadPlatformMachineId(): Uint8Array | null {
-  const out = readExecText("/usr/sbin/ioreg", [
-    "-d2",
-    "-c",
-    "IOPlatformExpertDevice",
-    "-k",
-    "IOPlatformUUID",
-  ]);
-  if (out === null) {
-    return null;
-  }
-  const m = MACOS_IOPLATFORM_UUID_RE.exec(out);
-  if (m === null) {
-    return null;
-  }
-  const uuid = m[1]!.trim().toUpperCase();
-  if (!EXACT_BOOT_ID_RE.test(uuid) || uuid === "00000000-0000-0000-0000-000000000000") {
-    return null;
-  }
-  return Buffer.from(uuid, "ascii");
-}
-
-function macosReadBootId(): string | null {
-  const uuid = readExecText("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"])?.trim();
-  if (uuid !== undefined && uuid.length > 0) {
-    return uuid;
-  }
-  const bt = macosReadBootTimeUtc();
-  if (bt !== null) {
-    return `boot:${Math.floor(bt)}`;
-  }
-  return null;
-}
-
-function macosReadBootTimeUtc(): number | null {
-  const out = readExecText("/usr/sbin/sysctl", ["-n", "kern.boottime"]);
-  if (out === null) {
-    return null;
-  }
-  const m = MACOS_BOOTTIME_RE.exec(out);
-  if (m === null) {
-    return null;
-  }
-  const sec = Number(m[1]);
-  const usec = Number(m[2]);
-  if (sec > 0 && usec >= 0 && usec < 1_000_000) {
-    return sec + usec / 1_000_000.0;
-  }
-  return null;
-}
-
-function macosIsVerifiedLocalFs(targetPath: string): boolean {
-  let checkPath = targetPath;
-  let targetDev: number;
-  try {
-    targetDev = fs.lstatSync(checkPath).dev;
-  } catch {
-    checkPath = parentDirPath(targetPath);
-    try {
-      targetDev = fs.lstatSync(checkPath).dev;
-    } catch {
-      return false;
-    }
-  }
-  // `/bin/df -P -l` restricts output strictly to MNT_LOCAL filesystems.
-  const dfOut = readExecText("/bin/df", ["-P", "-l", "--", checkPath]);
-  if (dfOut === null) {
-    return false;
-  }
-  const lines = dfOut
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
-  if (lines.length < 2) {
-    return false;
-  }
-  // POSIX `df -P` columns: Filesystem 512-blocks Used Available Capacity Mounted-on (may contain spaces).
-  const dataLine = lines[lines.length - 1]!;
-  const dfMatch = /^(\S+)\s+\d+\s+\d+\s+\d+\s+\S+\s+(.+)$/.exec(dataLine);
-  if (dfMatch === null) {
-    return false;
-  }
-  const dfDev = dfMatch[1]!;
-  const dfMountPoint = dfMatch[2]!;
-  try {
-    if (fs.statSync(dfMountPoint).dev !== targetDev) {
-      return false;
-    }
-  } catch {
-    return false;
-  }
-  const mountOut = readExecText("/sbin/mount", []);
-  if (mountOut === null) {
-    return false;
-  }
-  for (const line of mountOut.split("\n")) {
-    const mm = MACOS_MOUNT_LINE_RE.exec(line.trim());
-    if (mm === null) {
-      continue;
-    }
-    const mDev = mm[1]!;
-    const mPoint = mm[2]!;
-    const mFstype = mm[3]!.trim().toLowerCase();
-    const mFlags = (mm[4] ?? "")
-      .split(",")
-      .map((f) => f.trim().toLowerCase())
-      .filter((f) => f.length > 0);
-    if (mPoint === dfMountPoint && mDev === dfDev) {
-      return mFlags.includes("local") && MACOS_LOCAL_FS_TYPES.has(mFstype);
-    }
-  }
-  return false;
-}
-
-function macosProbePidInfo(pid: number): PlatformPidInfo | null {
-  const out = readExecText("/bin/ps", ["-p", String(pid), "-o", "state=,lstart="], {
-    ...process.env,
-    TZ: "UTC",
-    LC_ALL: "C",
-  });
-  if (out === null) {
-    return null;
-  }
-  const line = out.trim();
-  if (line.length === 0) {
-    return null;
-  }
-  const m = MACOS_PS_LINE_RE.exec(line);
-  if (m === null) {
-    return null;
-  }
-  const state = m[1]!;
-  if (state.startsWith("Z")) {
-    return { alive: false, createTime: null, startTicks: null };
-  }
-  const monthIdx = MONTH_ABBR[m[2]!];
-  if (monthIdx === undefined) {
-    return { alive: true, createTime: null, startTicks: null };
-  }
-  const day = Number(m[3]);
-  const hh = Number(m[4]);
-  const mm = Number(m[5]);
-  const ss = Number(m[6]);
-  const year = Number(m[7]);
-  const utcMs = Date.UTC(year, monthIdx, day, hh, mm, ss);
-  if (!Number.isFinite(utcMs) || utcMs <= 0) {
-    return { alive: true, createTime: null, startTicks: null };
-  }
-  return { alive: true, createTime: utcMs / 1000.0, startTicks: null };
-}
-
-let cachedWindowsMachineId: Uint8Array | null | undefined;
-
-function windowsReadMachineId(): Uint8Array | null {
-  if (cachedWindowsMachineId !== undefined) {
-    return cachedWindowsMachineId;
-  }
-  const rawSysRoot = process.env.SystemRoot;
-  const sysRoot =
-    typeof rawSysRoot === "string" && rawSysRoot.length > 0 && winDriveRoot(rawSysRoot) !== null
-      ? rawSysRoot
-      : "C:\\Windows";
-  const regExe = path.win32.join(sysRoot, "System32", "reg.exe");
-  const out = readExecText(regExe, [
-    "query",
-    "HKLM\\SOFTWARE\\Microsoft\\Cryptography",
-    "/v",
-    "MachineGuid",
-    "/reg:64",
-  ]);
-  if (out === null) {
-    cachedWindowsMachineId = null;
-    return null;
-  }
-  const m = WIN_REG_MACHINE_GUID_RE.exec(out);
-  if (m === null) {
-    cachedWindowsMachineId = null;
-    return null;
-  }
-  cachedWindowsMachineId = normalizeWindowsMachineId(m[1]!);
-  return cachedWindowsMachineId;
-}
-
-let cachedLinuxClkTck: number | undefined;
-
-function readLinuxClkTck(): number {
-  if (cachedLinuxClkTck !== undefined) {
-    return cachedLinuxClkTck;
-  }
-  const out =
-    readExecText("/usr/bin/getconf", ["CLK_TCK"]) ?? readExecText("/bin/getconf", ["CLK_TCK"]);
-  if (out !== null) {
-    const val = Number(out.trim());
-    if (Number.isInteger(val) && val > 0) {
-      cachedLinuxClkTck = val;
-      return val;
-    }
-  }
-  cachedLinuxClkTck = 0;
-  return 0;
-}
-
-function defaultLinuxMountFstype(targetPath: string): string | null {
-  // HACK(conformance/fs-policy-matrix.md #10): Node `fs.constants` lacks `O_PATH`;
-  // fall back to `O_RDONLY | O_NONBLOCK` to resolve `/proc/self/fdinfo/<fd>` `mnt_id`.
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0);
-  let fd: number;
-  try {
-    fd = fs.openSync(targetPath, flags);
-  } catch {
-    return null;
-  }
-  let fdinfoText: string;
-  try {
-    fdinfoText = fs.readFileSync(`/proc/self/fdinfo/${fd}`).toString("utf8");
-  } catch {
-    return null;
-  } finally {
-    try {
-      fs.closeSync(fd);
-    } catch {
-      // ignore close error on read-only fdinfo probe
-    }
-  }
-  const mountId = parseLinuxFdinfoMntId(fdinfoText);
-  if (mountId === null) {
-    return null;
-  }
-  let mountinfo: string;
-  try {
-    mountinfo = fs.readFileSync(LINUX_MOUNTINFO_PATH).toString("utf8");
-  } catch {
-    return null;
-  }
-  return parseLinuxMountinfoFstype(mountinfo, mountId);
-}
-
-function defaultLinuxBootId(): string | null {
-  try {
-    const st = fs.lstatSync(LINUX_BOOT_ID_PATH);
-    if (!st.isFile() || st.isSymbolicLink() || st.dev !== fs.statSync(LINUX_PROC_PATH).dev) {
-      return null;
-    }
-    const mountinfo = fs.readFileSync(LINUX_MOUNTINFO_PATH).toString("latin1");
-    if (mountinfoCoversPath(mountinfo, LINUX_BOOT_ID_PATH)) {
-      return null;
-    }
-    const raw = fs.readFileSync(LINUX_BOOT_ID_PATH, "utf8").trim();
-    return raw.length > 0 ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
 export function createDefaultFsOps(): FsOps {
   const platform = detectPlatformOs();
-  let cachedBootId: string | null | undefined;
 
   const osConstants: OsConstants = {
     O_RDONLY: fs.constants.O_RDONLY,
@@ -733,21 +423,6 @@ export function createDefaultFsOps(): FsOps {
         return null;
       }
     },
-    isVerifiedLocalFilesystem(targetPath: string): boolean {
-      if (platform === "linux") {
-        const magic = fsOps.statfsMagic(targetPath);
-        if (magic === null || !LINUX_LOCAL_FS_MAGICS.has(magic)) {
-          return false;
-        }
-        return isLinuxLocalFs(magic, defaultLinuxMountFstype(targetPath));
-      }
-      if (platform === "darwin") {
-        return macosIsVerifiedLocalFs(targetPath);
-      }
-      // HACK(conformance/fs-policy-matrix.md #10): Pure Node lacks Win32 `GetDriveTypeW`;
-      // fail closed to `false` on Windows (Windows never qualifies for Rule 6.2 anyway).
-      return false;
-    },
     getCwd(): string {
       return process.cwd();
     },
@@ -764,107 +439,22 @@ export function createDefaultFsOps(): FsOps {
     hostname(): string {
       return os.hostname();
     },
-    platformMachineId(): Uint8Array | null {
-      if (platform === "linux") {
-        for (const p of LINUX_MACHINE_ID_PATHS) {
-          try {
-            const norm = normalizeLinuxMachineId(fs.readFileSync(p));
-            if (norm !== null) {
-              return norm;
-            }
-          } catch {
-            // fall through to next candidate path
-          }
-        }
-        return null;
-      }
-      if (platform === "darwin") {
-        return macosReadPlatformMachineId();
-      }
-      if (platform === "win32") {
-        return windowsReadMachineId();
-      }
-      return null;
+    uptimeS(): number {
+      return os.uptime();
     },
-    localBootId(): string | null {
-      if (cachedBootId !== undefined) {
-        return cachedBootId;
-      }
-      if (platform === "linux") {
-        cachedBootId = defaultLinuxBootId();
-      } else if (platform === "darwin") {
-        cachedBootId = macosReadBootId();
-      } else if (platform === "win32") {
-        cachedBootId = `boot:${Math.floor(Date.now() / 1000 - os.uptime())}`;
-      } else {
-        cachedBootId = null;
-      }
-      return cachedBootId;
+    kill0(pid: number): void {
+      process.kill(pid, 0);
     },
-    getCurrentBootTimeUtc(): number | null {
-      if (platform === "linux") {
-        try {
-          return parseLinuxBtime(fs.readFileSync("/proc/stat").toString("utf8"));
-        } catch {
-          return null;
-        }
-      }
-      if (platform === "darwin") {
-        return macosReadBootTimeUtc();
-      }
-      if (platform === "win32") {
-        return Date.now() / 1000.0 - os.uptime();
-      }
-      return null;
-    },
-    linuxClkTck(): number {
-      return platform === "linux" ? readLinuxClkTck() : 0;
-    },
-    platformPidInfo(
-      pid: number,
-      options: { readonly procfsKnownOwn: boolean; readonly needCreateTime: boolean },
-    ): PlatformPidInfo | null {
-      if (platform === "linux") {
-        if (!options.procfsKnownOwn) {
-          return null;
-        }
-        let raw: string;
-        try {
-          raw = fs.readFileSync(`/proc/${pid}/stat`).toString("utf8");
-        } catch {
-          // Fall through to `killZero` for `/proc` hidepid=2 safety.
-          return null;
-        }
-        if (!options.needCreateTime) {
-          return parseLinuxProcStat(raw, 0, null);
-        }
-        const btime = fsOps.getCurrentBootTimeUtc();
-        return parseLinuxProcStat(raw, fsOps.linuxClkTck(), btime);
-      }
-      if (platform === "darwin") {
-        return macosProbePidInfo(pid);
-      }
-      // HACK(conformance/fs-policy-matrix.md #19): Pure Node lacks Win32 `OpenProcess` /
-      // `WaitForSingleObject` / `GetProcessTimes`, and spec `XF-LIV-06` forbids POSIX-emulated
-      // `kill(pid, 0)` on Windows. Fail closed to `null` (`unknown`) until optional `napi-rs`.
-      return null;
-    },
-    killZero(pid: number): "alive" | "dead" | "unknown" {
-      if (platform !== "linux" && platform !== "darwin") {
-        return "unknown";
-      }
+    execText(exe: string, args: readonly string[], env?: NodeJS.ProcessEnv): string | null {
       try {
-        process.kill(pid, 0);
-        return "alive";
-      } catch (err) {
-        const code = getErrnoCode(err);
-        if (code === "ESRCH") {
-          return "dead";
-        }
-        if (code === "EPERM") {
-          return "alive";
-        }
-        return "unknown";
+        return execFileSync(exe, args, {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+          timeout: 5000,
+          ...(env !== undefined ? { env } : {}),
+        });
+      } catch {
+        return null;
       }
     },
   };
@@ -1025,6 +615,14 @@ function readFdBounded(ops: RuntimeOps, fd: number, maxBytes: number): ReadRegul
   return { status: "ok", data: buf.slice(0, total) };
 }
 
+export function readText(
+  ops: RuntimeOps,
+  targetPath: string,
+  encoding: BufferEncoding = "utf8",
+): string {
+  return Buffer.from(ops.fs.readFileBytes(targetPath)).toString(encoding);
+}
+
 export function linuxStatfsMagic(ops: RuntimeOps, targetPath: string): number | null {
   if (ops.fs.platform !== "linux") {
     return null;
@@ -1077,8 +675,114 @@ export function isLinuxSmbSillyRename(ops: RuntimeOps, name: string, targetPath:
   return name.startsWith(".__smb") && isLinuxSmbFilesystem(ops, targetPath);
 }
 
+/** Return the device and the mount point in the output of `df -P -l -- <path>`. */
+export function parseMacosDf(
+  dfOut: string,
+): { readonly device: string; readonly mountPoint: string } | null {
+  const lines = dfOut
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (lines.length < 2) {
+    return null;
+  }
+  // POSIX `df -P` columns: Filesystem 512-blocks Used Available Capacity Mounted-on (may contain spaces).
+  const m = /^(\S+)\s+\d+\s+\d+\s+\d+\s+\S+\s+(.+)$/.exec(lines[lines.length - 1]!);
+  return m === null ? null : { device: m[1]!, mountPoint: m[2]! };
+}
+
+/** Whether the output of `mount` lists `device` on `mountPoint` as a known local file system. */
+export function macosMountIsLocal(mountOut: string, device: string, mountPoint: string): boolean {
+  for (const line of mountOut.split("\n")) {
+    const m = MACOS_MOUNT_LINE_RE.exec(line.trim());
+    if (m?.[1] !== device || m[2] !== mountPoint) {
+      continue;
+    }
+    const flags = (m[4] ?? "").split(",").map((flag) => flag.trim().toLowerCase());
+    return flags.includes("local") && MACOS_LOCAL_FS_TYPES.has(m[3]!.trim().toLowerCase());
+  }
+  return false;
+}
+
+function macosIsVerifiedLocalFs(ops: RuntimeOps, targetPath: string): boolean {
+  let checkPath = targetPath;
+  let targetDev: number;
+  try {
+    targetDev = ops.fs.lstat(checkPath).dev;
+  } catch {
+    checkPath = parentDirPath(targetPath);
+    try {
+      targetDev = ops.fs.lstat(checkPath).dev;
+    } catch {
+      return false;
+    }
+  }
+  // `/bin/df -P -l` restricts output strictly to MNT_LOCAL filesystems.
+  const dfOut = ops.fs.execText("/bin/df", ["-P", "-l", "--", checkPath]);
+  const mount = dfOut !== null ? parseMacosDf(dfOut) : null;
+  if (mount === null) {
+    return false;
+  }
+  try {
+    if (ops.fs.stat(mount.mountPoint).dev !== targetDev) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  const mountOut = ops.fs.execText("/sbin/mount", []);
+  return mountOut !== null && macosMountIsLocal(mountOut, mount.device, mount.mountPoint);
+}
+
+function linuxMountFstype(ops: RuntimeOps, targetPath: string): string | null {
+  // HACK(conformance/fs-policy-matrix.md #10): Node `fs.constants` lacks `O_PATH`;
+  // fall back to `O_RDONLY | O_NONBLOCK` to resolve `/proc/self/fdinfo/<fd>` `mnt_id`.
+  const flags = ops.fs.osConstants.O_RDONLY | ops.fs.osConstants.O_NONBLOCK;
+  let fd: number;
+  try {
+    fd = ops.fs.open(targetPath, flags);
+  } catch {
+    return null;
+  }
+  let fdinfoText: string;
+  try {
+    fdinfoText = readText(ops, `/proc/self/fdinfo/${fd}`);
+  } catch {
+    return null;
+  } finally {
+    try {
+      ops.fs.close(fd);
+    } catch {
+      // ignore close error on read-only fdinfo probe
+    }
+  }
+  const mountId = parseLinuxFdinfoMntId(fdinfoText);
+  if (mountId === null) {
+    return null;
+  }
+  let mountinfo: string;
+  try {
+    mountinfo = readText(ops, LINUX_MOUNTINFO_PATH);
+  } catch {
+    return null;
+  }
+  return parseLinuxMountinfoFstype(mountinfo, mountId);
+}
+
 export function isVerifiedLocalFilesystem(ops: RuntimeOps, targetPath: string): boolean {
-  return ops.fs.isVerifiedLocalFilesystem(targetPath);
+  if (ops.fs.platform === "linux") {
+    const magic = ops.fs.statfsMagic(targetPath);
+    if (magic === null || !LINUX_LOCAL_FS_MAGICS.has(magic)) {
+      return false;
+    }
+    return isLinuxLocalFs(magic, linuxMountFstype(ops, targetPath));
+  }
+  if (ops.fs.platform === "darwin") {
+    return macosIsVerifiedLocalFs(ops, targetPath);
+  }
+  // HACK(conformance/fs-policy-matrix.md #10): Pure Node lacks Win32 `GetDriveTypeW`;
+  // fail closed to `false` on Windows (Windows never qualifies for Rule 6.2 anyway).
+  return false;
 }
 
 export function touchDirNofollow(ops: RuntimeOps, targetPath: string): boolean {

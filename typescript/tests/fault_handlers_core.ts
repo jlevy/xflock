@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect } from "vitest";
 
 import {
+  type FsOps,
   type StatInfo,
   fsyncIfSupported,
   getErrnoCode,
@@ -11,9 +12,10 @@ import {
   readRegularFile,
 } from "../src/fs.js";
 import {
-  clearIdentityCache,
+  buildOwnerIdentity,
   linuxBootIdIsAuthentic,
   localTimens,
+  pidIdentity,
   probeOwnerLiveness,
 } from "../src/liveness.js";
 import {
@@ -29,21 +31,26 @@ import {
   LockTimeoutError,
   MAX_OWNER_BYTES,
   TIMENS_UNSUPPORTED,
+  evaluatePidProbe,
   locktmpDir,
   newLockToken,
   ownerFilename,
   validateLockPath,
 } from "../src/protocol.js";
 import {
+  TEST_BOOT_TIME_UTC,
   TEST_BOOT_UUID,
-  TEST_MACHINE_ID_HASH,
-  TEST_SELF_CREATE_TIME,
   TEST_SELF_START_TICKS,
-  TEST_TIMENS,
   createFaultRuntime,
   patchStat,
+  testOwner,
   writeOwnerFile,
 } from "./fault_helpers.js";
+
+/** `kill(pid, 0)` for a process of another user. */
+function eperm(): never {
+  throw makeErrnoError("EPERM", "kill");
+}
 
 export type FaultHandler = () => Promise<void> | void;
 
@@ -659,25 +666,8 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
   // ==== reclaim_liveness (10) ====
 
   "timeout-uninspectable-pid-never-dead": () => {
-    const rt = createFaultRuntime({
-      fsOverrides: {
-        platformPidInfo(p) {
-          if (p === 4242) {
-            return {
-              alive: true,
-              createTime: TEST_SELF_CREATE_TIME,
-              startTicks: TEST_SELF_START_TICKS,
-            };
-          }
-          // hidepid=2 hides /proc/<pid>/stat
-          return null;
-        },
-        killZero(p) {
-          // EPERM proves process exists -> alive (unverified)
-          return p === 8888 ? "alive" : "dead";
-        },
-      },
-    });
+    // hidepid=2 hides /proc/8888/stat (ENOENT), and EPERM proves that the process exists.
+    const rt = createFaultRuntime({ fsOverrides: { kill0: eperm } });
     try {
       const lockPath = path.join(rt.rootDir, "hidepid.lock");
       const tok = writeOwnerFile(lockPath, {
@@ -693,6 +683,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
         expect(te.holderToken).toBe(tok);
         expect(te.message).toContain("releaseXflock");
       }
+      expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(tok)]);
     } finally {
       rt.cleanup();
     }
@@ -783,47 +774,43 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
   },
 
   "linux-hidepid2-and-ntp-btime-immune": () => {
-    // 1. hidepid=2: /proc/<pid>/stat unavailable (null), killZero returns alive -> alive (not dead).
-    const rtHide = createFaultRuntime({
-      fsOverrides: {
-        platformPidInfo: () => null,
-        killZero: () => "alive",
-      },
-    });
-    try {
-      const verdict = probeOwnerLiveness(rtHide.ops, {
-        host: "fault-host.local",
-        pid: 9999,
-        machine_id: TEST_MACHINE_ID_HASH,
-        boot_id: TEST_BOOT_UUID,
-        pidns: INITIAL_PIDNS,
-        timens: TEST_TIMENS,
-        start_ticks: 100n,
-        create_time: 1000.0,
-      });
-      expect(verdict).toBe(true);
-    } finally {
-      rtHide.cleanup();
+    // 1. hidepid=2: /proc/9999/stat is hidden (ENOENT). kill(9999, 0) succeeds or gives EPERM.
+    for (const kill0 of [() => undefined, eperm]) {
+      const rtHide = createFaultRuntime({ fsOverrides: { kill0 } });
+      try {
+        expect(probeOwnerLiveness(rtHide.ops, testOwner({ pid: 9999 }))).toBe(true);
+      } finally {
+        rtHide.cleanup();
+      }
     }
 
-    // 2. NTP btime step: live create_time jumped +3600s, but start_ticks still equals 500n -> alive!
-    const rtNtp = createFaultRuntime({
-      fsOverrides: {
-        platformPidInfo: () => ({ alive: true, createTime: 9_999_999.0, startTicks: 500n }),
-      },
-    });
+    // Control: the same process, hidden or gone, with ESRCH. It is dead, and its lock is reclaimed.
+    const rtGone = createFaultRuntime();
     try {
-      const verdict = probeOwnerLiveness(rtNtp.ops, {
-        host: "fault-host.local",
-        pid: 9999,
-        machine_id: TEST_MACHINE_ID_HASH,
-        boot_id: TEST_BOOT_UUID,
-        pidns: INITIAL_PIDNS,
-        timens: TEST_TIMENS,
-        start_ticks: 500n,
-        create_time: 1000.0,
-      });
-      expect(verdict).toBe(true);
+      expect(probeOwnerLiveness(rtGone.ops, testOwner({ pid: 9999 }))).toBe(false);
+      const lockPath = path.join(rtGone.rootDir, "gone.lock");
+      const tok = writeOwnerFile(lockPath, { owner: { pid: 9999 } });
+      const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rtGone.ops);
+      expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(held.token)]);
+      expect(held.token).not.toBe(tok);
+      expect(held.releaseSync()).toBe(true);
+    } finally {
+      rtGone.cleanup();
+    }
+
+    // 2. A clock step moves btime by an hour, and with it every create_time. Start ticks decide.
+    const rtNtp = createFaultRuntime({
+      bootTimeUtc: TEST_BOOT_TIME_UTC + 3600,
+      startTicksOf: () => 500n,
+    });
+    const recorded = (startTicks: bigint | null) =>
+      testOwner({ pid: 9999, start_ticks: startTicks, create_time: TEST_BOOT_TIME_UTC + 5 });
+    try {
+      expect(probeOwnerLiveness(rtNtp.ops, recorded(500n))).toBe(true);
+      // Without them, a create_time that differs proves nothing on Linux.
+      expect(probeOwnerLiveness(rtNtp.ops, recorded(null))).toBeNull();
+      // Control: the PID was reused by a process that started later.
+      expect(probeOwnerLiveness(rtNtp.ops, recorded(499n))).toBe(false);
     } finally {
       rtNtp.cleanup();
     }
@@ -918,85 +905,55 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
   },
 
   "linux-boot-id-bind-mount-rejected": () => {
-    const baseStat: StatInfo = {
-      isDirectory: false,
-      isFile: true,
-      isSymbolicLink: false,
-      isReparsePoint: false,
-      mode: 0o100444,
-      size: 37,
-      dev: 21,
-      ino: 99,
-      mtimeMs: 0,
-      ctimeMs: 0,
-      uid: 0,
-      gid: 0,
-    };
-
-    // Foreign st_dev rejected.
-    const rtDev = createFaultRuntime({
-      fsOverrides: {
-        lstat: () => patchStat(baseStat, { dev: 999 }),
-        stat: () => patchStat(baseStat, { isDirectory: true, isFile: false, dev: 21 }),
-        readFileBytes: () => Buffer.from("35 28 0:21 / /proc rw - proc proc rw\n"),
-      },
-    });
-    expect(linuxBootIdIsAuthentic(rtDev.ops)).toBe(false);
-    rtDev.cleanup();
-
-    // Bind mount listed in mountinfo rejected.
-    const rtBind = createFaultRuntime({
-      fsOverrides: {
-        lstat: () => baseStat,
-        stat: () => patchStat(baseStat, { isDirectory: true, isFile: false, dev: 21 }),
-        readFileBytes: () =>
-          Buffer.from(
-            "35 28 0:21 / /proc rw - proc proc rw\n" +
-              "91 35 0:21 /fake /proc/sys/kernel/random/boot_id ro - proc proc rw\n",
-          ),
-      },
-    });
-    expect(linuxBootIdIsAuthentic(rtBind.ops)).toBe(false);
-    rtBind.cleanup();
-
-    // Symlink rejected.
-    const rtSym = createFaultRuntime({
-      fsOverrides: {
-        lstat: () => patchStat(baseStat, { isSymbolicLink: true }),
-        stat: () => patchStat(baseStat, { isDirectory: true, isFile: false, dev: 21 }),
-        readFileBytes: () => Buffer.from("35 28 0:21 / /proc rw - proc proc rw\n"),
-      },
-    });
-    expect(linuxBootIdIsAuthentic(rtSym.ops)).toBe(false);
-    rtSym.cleanup();
-
-    // Unreadable mountinfo rejected.
-    const rtErr = createFaultRuntime({
-      fsOverrides: {
-        lstat: () => baseStat,
-        stat: () => patchStat(baseStat, { isDirectory: true, isFile: false, dev: 21 }),
-        readFileBytes: () => {
-          throw makeErrnoError("EACCES", "unreadable mountinfo");
+    const bootIdPath = "/proc/sys/kernel/random/boot_id";
+    const mountinfo =
+      (...rows: string[]) =>
+      (base: FsOps): Partial<FsOps> => ({
+        readFileBytes(p) {
+          const text = Buffer.from(base.readFileBytes(p)).toString();
+          return Buffer.from(p === "/proc/self/mountinfo" ? text + rows.join("") : text);
         },
-      },
-    });
-    expect(linuxBootIdIsAuthentic(rtErr.ops)).toBe(false);
-    rtErr.cleanup();
+      });
+    const bootIdStat =
+      (patch: Partial<StatInfo>) =>
+      (base: FsOps): Partial<FsOps> => ({
+        lstat: (p) => (p === bootIdPath ? patchStat(base.lstat(p), patch) : base.lstat(p)),
+      });
 
-    // Clean /proc mount with unrelated /proc/sys accepted!
-    const rtOk = createFaultRuntime({
-      fsOverrides: {
-        lstat: () => baseStat,
-        stat: () => patchStat(baseStat, { isDirectory: true, isFile: false, dev: 21 }),
-        readFileBytes: () =>
-          Buffer.from(
-            "35 28 0:21 / /proc rw - proc proc rw\n" +
-              "36 35 0:21 /sys /proc/sys ro - proc proc ro\n",
-          ),
-      },
-    });
-    expect(linuxBootIdIsAuthentic(rtOk.ops)).toBe(true);
-    rtOk.cleanup();
+    const cases: readonly (readonly [string, (base: FsOps) => Partial<FsOps>, string | null])[] = [
+      ["clean /proc", () => ({}), TEST_BOOT_UUID],
+      [
+        "unrelated read-only /proc/sys",
+        mountinfo("90 21 0:21 /sys /proc/sys ro - proc proc ro\n"),
+        TEST_BOOT_UUID,
+      ],
+      ["foreign st_dev", bootIdStat({ dev: 999 }), null],
+      ["symlink", bootIdStat({ isSymbolicLink: true }), null],
+      ["bind mount", mountinfo(`91 21 0:21 /fake ${bootIdPath} ro - proc proc rw\n`), null],
+      [
+        "unreadable mountinfo",
+        (base) => ({
+          readFileBytes(p) {
+            if (p === "/proc/self/mountinfo") {
+              throw makeErrnoError("EACCES", "unreadable mountinfo", p);
+            }
+            return base.readFileBytes(p);
+          },
+        }),
+        null,
+      ],
+    ];
+    for (const [label, fsOverrides, bootId] of cases) {
+      const rt = createFaultRuntime({ fsOverrides });
+      try {
+        expect(linuxBootIdIsAuthentic(rt.ops), label).toBe(bootId !== null);
+        // The forged value never enters a record, and it is never compared with one.
+        expect(buildOwnerIdentity(rt.ops).boot_id, label).toBe(bootId);
+        expect(probeOwnerLiveness(rt.ops, testOwner()), label).toBe(bootId !== null ? false : null);
+      } finally {
+        rt.cleanup();
+      }
+    }
   },
 
   "linux-timens-enoent-vs-eacces": () => {
@@ -1020,88 +977,50 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
     // 2. Both ENOENT -> TIMENS_UNSUPPORTED ("") matching null owner.timens.
     const rtNoTimens = createFaultRuntime({ timens: "" });
     expect(localTimens(rtNoTimens.ops)).toBe(TIMENS_UNSUPPORTED);
-    clearIdentityCache(rtNoTimens.ops);
-    expect(
-      probeOwnerLiveness(rtNoTimens.ops, {
-        host: "fault-host.local",
-        pid: 77777,
-        machine_id: TEST_MACHINE_ID_HASH,
-        boot_id: TEST_BOOT_UUID,
-        pidns: INITIAL_PIDNS,
-        timens: null,
-        start_ticks: 100n,
-        create_time: null,
-      }),
-    ).toBe(false);
+    expect(probeOwnerLiveness(rtNoTimens.ops, testOwner({ timens: null }))).toBe(false);
     rtNoTimens.cleanup();
 
     // 3. EACCES -> null, causing liveness to fail closed to null (unknown).
     const rtDenied = createFaultRuntime({ timens: null });
     expect(localTimens(rtDenied.ops)).toBeNull();
-    clearIdentityCache(rtDenied.ops);
-    expect(
-      probeOwnerLiveness(rtDenied.ops, {
-        host: "fault-host.local",
-        pid: 77777,
-        machine_id: TEST_MACHINE_ID_HASH,
-        boot_id: TEST_BOOT_UUID,
-        pidns: INITIAL_PIDNS,
-        timens: null,
-        start_ticks: 100n,
-        create_time: null,
-      }),
-    ).toBeNull();
+    expect(probeOwnerLiveness(rtDenied.ops, testOwner({ timens: null }))).toBeNull();
+    // Nor does a recorded namespace match one that cannot be read.
+    expect(probeOwnerLiveness(rtDenied.ops, testOwner())).toBeNull();
     rtDenied.cleanup();
   },
 
   "win-wait-for-single-object-still-active-259": () => {
-    // Exited Windows process (WAIT_OBJECT_0 even with exit code 259) reported dead by platformPidInfo.
-    const rtDead = createFaultRuntime({
-      platform: "win32",
-      pidns: null,
-      timens: null,
-      bootId: "boot:1766150000",
-      fsOverrides: {
-        platformPidInfo: () => ({ alive: false, createTime: null, startTicks: null }),
-      },
-    });
-    expect(
-      probeOwnerLiveness(rtDead.ops, {
-        host: "fault-host.local",
-        pid: 7777,
-        machine_id: TEST_MACHINE_ID_HASH,
-        boot_id: "boot:1766150000",
+    // Pure Node cannot make these calls (conformance/fs-policy-matrix.md #19), so no Windows
+    // holder is ever judged dead, and `kill(pid, 0)`, which would mislead, is never issued.
+    for (const pid of [4242, 7777]) {
+      const kills: number[] = [];
+      const rt = createFaultRuntime({
+        platform: "win32",
         pidns: null,
         timens: null,
-        start_ticks: null,
-        create_time: 1000.0,
-      }),
-    ).toBe(false);
-    rtDead.cleanup();
-
-    // SYNCHRONIZE denial fallback with unknown exit -> alive (unverified, never false dead).
-    const rtDenied = createFaultRuntime({
-      platform: "win32",
-      pidns: null,
-      timens: null,
-      bootId: "boot:1766150000",
-      fsOverrides: {
-        platformPidInfo: () => ({ alive: true, createTime: null, startTicks: null }),
-      },
-    });
-    expect(
-      probeOwnerLiveness(rtDenied.ops, {
-        host: "fault-host.local",
-        pid: 7777,
-        machine_id: TEST_MACHINE_ID_HASH,
-        boot_id: "boot:1766150000",
-        pidns: null,
-        timens: null,
-        start_ticks: null,
-        create_time: 1000.0,
-      }),
-    ).toBe(true);
-    rtDenied.cleanup();
+        fsOverrides: { kill0: (p) => void kills.push(p) },
+      });
+      try {
+        const owner = testOwner({
+          pid,
+          pidns: null,
+          timens: null,
+          start_ticks: null,
+          boot_id: `boot:${TEST_BOOT_TIME_UTC}`,
+        });
+        expect(probeOwnerLiveness(rt.ops, owner)).toBeNull();
+        expect(pidIdentity(rt.ops, pid)).toBeNull();
+        expect(kills).toEqual([]);
+      } finally {
+        rt.cleanup();
+      }
+    }
+    // The verdict for a backend that can: a signalled process is dead whatever its exit code is,
+    // and a process that could not be waited for is never dead.
+    expect(evaluatePidProbe("win32", { state: "dead" }, { expectedCreateTime: 1000 })).toBe("dead");
+    expect(evaluatePidProbe("win32", { state: "alive" }, { expectedCreateTime: 1000 })).toBe(
+      "unverified",
+    );
   },
 
   "sticky-parent-overflowuid": () => {
