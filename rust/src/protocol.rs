@@ -2452,6 +2452,12 @@ mod tests {
         val.as_str().map(|s| s.parse::<u64>().unwrap())
     }
 
+    fn parse_opt_f64(val: &Value) -> Option<f64> {
+        // NaN and the infinities have no JSON number, so they come as text.
+        val.as_str()
+            .map_or_else(|| val.as_f64(), |s| Some(s.parse().unwrap()))
+    }
+
     fn parse_platform(s: &str) -> PlatformOs {
         match s {
             "linux" => PlatformOs::Linux,
@@ -3503,6 +3509,19 @@ mod tests {
         out
     }
 
+    fn owner_fields(raw: &Value) -> OwnerIdentity {
+        OwnerIdentity {
+            host: raw["host"].as_str().expect("owner.host").to_owned(),
+            pid: u32::try_from(raw["pid"].as_u64().expect("owner.pid")).expect("pid fits in u32"),
+            machine_id: raw["machine_id"].as_str().map(str::to_owned),
+            boot_id: raw["boot_id"].as_str().map(str::to_owned),
+            pidns: raw["pidns"].as_str().map(str::to_owned),
+            timens: raw["timens"].as_str().map(str::to_owned),
+            start_ticks: parse_opt_u64_str(&raw["start_ticks_str"]),
+            create_time: parse_opt_f64(&raw["create_time"]),
+        }
+    }
+
     fn eval_diff_fuzz_case(case: &Value) -> Value {
         let family = case["family"].as_str().expect("missing family");
         let inp = &case["input"];
@@ -3524,6 +3543,23 @@ mod tests {
                     "text_allow_empty": is_text_field(raw, true),
                 })
             }
+            "file_name" => {
+                let raw = inp["raw"].as_str().expect("file_name.raw");
+                serde_json::json!({
+                    "owner": match_owner_file(raw),
+                    "stage": match_stage_entry(raw),
+                    "retire": match_retire_entry(raw),
+                    "clean": match_clean_entry(raw),
+                })
+            }
+            "serialize" => {
+                let written = serialize_owner_record(
+                    inp["lock_name"].as_str().expect("serialize.lock_name"),
+                    inp["token"].as_str().expect("serialize.token"),
+                    &owner_fields(&inp["owner"]),
+                );
+                serde_json::json!({ "written": String::from_utf8(written).expect("UTF-8") })
+            }
             "owner_json" => {
                 let raw = decode_hex(inp["raw_hex"].as_str().expect("owner_json.raw_hex"));
                 let filename_token = inp["filename_token"].as_str();
@@ -3533,6 +3569,7 @@ mod tests {
                         "unsupported_format": false,
                         "format": rec.format,
                         "token": rec.token,
+                        "lock_name": rec.lock_name,
                         "owner": {
                             "host": rec.owner.host,
                             "pid": rec.owner.pid,
@@ -3628,6 +3665,17 @@ mod tests {
                         "btime": parse_linux_btime(proc_stat),
                     })
                 }
+                "fdinfo" => {
+                    let fdinfo = inp["fdinfo"].as_str().expect("fdinfo.fdinfo");
+                    serde_json::json!({ "mount_id": parse_linux_fdinfo_mnt_id(fdinfo) })
+                }
+                "fstype" => {
+                    let mountinfo = inp["mountinfo"].as_str().expect("fstype.mountinfo");
+                    let mount_id = inp["mount_id"].as_str().expect("fstype.mount_id");
+                    serde_json::json!({
+                        "fstype": parse_linux_mountinfo_fstype(mountinfo, mount_id),
+                    })
+                }
                 "unescape" => {
                     let raw = inp["raw"].as_str().expect("unescape.raw");
                     serde_json::json!({
@@ -3643,20 +3691,31 @@ mod tests {
                 }
                 other => panic!("unknown proc_mount op {other:?}"),
             },
+            "local_fs" => match inp["op"].as_str().expect("local_fs.op") {
+                "linux" => serde_json::json!({
+                    "local": is_linux_local_fs(inp["magic"].as_u64(), inp["fstype"].as_str()),
+                }),
+                "macos" => {
+                    let flags = u32::try_from(inp["flags"].as_u64().expect("macos.flags"))
+                        .expect("macos.flags fits in u32");
+                    let fstype = decode_hex(inp["fstype_hex"].as_str().expect("macos.fstype_hex"));
+                    serde_json::json!({ "local": is_macos_local_fs(flags, &fstype) })
+                }
+                "windows" => {
+                    let drive_type = inp["type"].as_u64().map(|t| u32::try_from(t).unwrap());
+                    serde_json::json!({
+                        "local": is_windows_local_fs(inp["root"].as_str(), drive_type),
+                    })
+                }
+                "drive_root" => {
+                    let path = inp["path"].as_str().expect("drive_root.path");
+                    serde_json::json!({ "root": win_drive_root(path) })
+                }
+                other => panic!("unknown local_fs op {other:?}"),
+            },
             "rule6" => match inp["op"].as_str().expect("rule6.op") {
                 "scope" => {
-                    let raw_owner = &inp["owner"];
-                    let pid = u32::try_from(raw_owner["pid"].as_i64().unwrap_or(0)).unwrap_or(0);
-                    let owner = OwnerIdentity {
-                        host: raw_owner["host"].as_str().expect("owner.host").to_owned(),
-                        pid,
-                        machine_id: raw_owner["machine_id"].as_str().map(str::to_owned),
-                        boot_id: raw_owner["boot_id"].as_str().map(str::to_owned),
-                        pidns: raw_owner["pidns"].as_str().map(str::to_owned),
-                        timens: raw_owner["timens"].as_str().map(str::to_owned),
-                        start_ticks: parse_opt_u64_str(&raw_owner["start_ticks_str"]),
-                        create_time: raw_owner["create_time"].as_f64(),
-                    };
+                    let owner = owner_fields(&inp["owner"]);
                     let loc = &inp["local"];
                     let local = LocalLivenessScope {
                         platform: parse_platform(loc["platform"].as_str().expect("local.platform")),
@@ -3666,7 +3725,8 @@ mod tests {
                         boot_id: loc["boot_id"].as_str(),
                         timens: loc["timens"].as_str(),
                     };
-                    let dec = evaluate_liveness_scope(&owner, &local, inp["token_utc"].as_f64());
+                    let dec =
+                        evaluate_liveness_scope(&owner, &local, parse_opt_f64(&inp["token_utc"]));
                     let action = match dec.action {
                         LivenessAction::Unknown => "unknown",
                         LivenessAction::NeedEarlierBootCheck => "need_earlier_boot_check",
@@ -3682,8 +3742,8 @@ mod tests {
                         inp["is_verified_local_fs"]
                             .as_bool()
                             .expect("is_verified_local_fs"),
-                        inp["boot_time_utc"].as_f64(),
-                        inp["token_utc"].as_f64(),
+                        parse_opt_f64(&inp["boot_time_utc"]),
+                        parse_opt_f64(&inp["token_utc"]),
                     );
                     let label = match verdict {
                         EarlierBootVerdict::Dead => "dead",
@@ -3701,13 +3761,13 @@ mod tests {
                     };
                     let outcome = PidProbeOutcome {
                         state,
-                        actual_create_time: out["actual_create_time"].as_f64(),
+                        actual_create_time: parse_opt_f64(&out["actual_create_time"]),
                         actual_start_ticks: parse_opt_u64_str(&out["actual_start_ticks_str"]),
                     };
                     let verdict = evaluate_pid_probe(
                         parse_platform(inp["platform"].as_str().expect("pid_probe.platform")),
                         outcome,
-                        inp["expected_create_time"].as_f64(),
+                        parse_opt_f64(&inp["expected_create_time"]),
                         parse_opt_u64_str(&inp["expected_start_ticks_str"]),
                     );
                     let label: Value = match verdict {
@@ -3778,7 +3838,7 @@ mod tests {
                     .unwrap_or_else(|e| panic!("failed writing {out_path}: {e}"));
             }
             (None, None) => {
-                // Built-in 20-case deterministic Layer 0 smoke batch (zero silent skip).
+                // Built-in deterministic Layer 0 smoke batch (zero silent skip).
                 let tok = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n";
                 let valid_rec = format!(
                     "{{\"format\":\"xflock/v1.0\",\"token\":\"{tok}\",\"owner\":{{\"host\":\"worker-01\",\"pid\":42,\"start_ticks\":18446744073709551615}}}}"
@@ -3825,6 +3885,7 @@ mod tests {
                             "unsupported_format":false,
                             "format":"xflock/v1.0",
                             "token":tok,
+                            "lock_name":Value::Null,
                             "owner":{
                                 "host":"worker-01",
                                 "pid":42,
@@ -3896,8 +3957,49 @@ mod tests {
                         serde_json::json!({"id":"s20","family":"rule6","input":{"op":"pid_probe","platform":"linux","outcome":{"state":"alive","actual_create_time":2000.0,"actual_start_ticks_str":Value::Null},"expected_create_time":1000.0,"expected_start_ticks_str":Value::Null}}),
                         serde_json::json!({"verdict":Value::Null}),
                     ),
+                    // 21-28: file names, record text, mounts, local file systems, no finite number
+                    (
+                        serde_json::json!({"id":"s21","family":"file_name","input":{"raw":format!("retire-{tok}.json")}}),
+                        serde_json::json!({"owner":Value::Null,"stage":Value::Null,"retire":tok,"clean":Value::Null}),
+                    ),
+                    (
+                        serde_json::json!({
+                            "id":"s22","family":"serialize",
+                            "input":{
+                                "lock_name":"é \"q\"","token":tok,
+                                "owner":{"host":"h","pid":42,"machine_id":Value::Null,"boot_id":Value::Null,"pidns":Value::Null,"timens":Value::Null,"start_ticks_str":"18446744073709551615","create_time":"1700000000.25"}
+                            }
+                        }),
+                        serde_json::json!({"written":format!(
+                            "{{\"format\":\"xflock/v1.0\",\"lock_name\":\"é \\\"q\\\"\",\"owner\":{{\"boot_id\":null,\"create_time\":1700000000.25,\"host\":\"h\",\"machine_id\":null,\"pid\":42,\"pidns\":null,\"start_ticks\":18446744073709551615,\"timens\":null}},\"token\":\"{tok}\"}}"
+                        )}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s23","family":"proc_mount","input":{"op":"fdinfo","fdinfo":"pos:\t0\nmnt_id:\t22\n"}}),
+                        serde_json::json!({"mount_id":"22"}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s24","family":"proc_mount","input":{"op":"fstype","mountinfo":"22 1 0:21 / / rw - ext4 /dev/a rw\n","mount_id":"22"}}),
+                        serde_json::json!({"fstype":"ext4"}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s25","family":"local_fs","input":{"op":"linux","magic":0xEF53,"fstype":"ext4"}}),
+                        serde_json::json!({"local":true}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s26","family":"local_fs","input":{"op":"macos","flags":0x1000,"fstype_hex":encode_hex(b"APFS\0")}}),
+                        serde_json::json!({"local":true}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s27","family":"local_fs","input":{"op":"drive_root","path":"\\\\?\\c:\\app.lock"}}),
+                        serde_json::json!({"root":"C:\\"}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s28","family":"rule6","input":{"op":"earlier_boot","is_verified_local_fs":true,"boot_time_utc":"Infinity","token_utc":1_700_000_039.5}}),
+                        serde_json::json!({"verdict":"unknown"}),
+                    ),
                 ];
-                assert_eq!(smoke_cases.len(), 20);
+                assert_eq!(smoke_cases.len(), 28);
                 for (case, expected) in smoke_cases {
                     let cid = case["id"].as_str().expect("smoke id");
                     assert_eq!(eval_diff_fuzz_case(&case), expected, "smoke case {cid}");

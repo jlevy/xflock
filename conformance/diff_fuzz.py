@@ -6,9 +6,6 @@ Deterministically generates mutated inputs across all `xflock/v1.0` Layer 0 prot
 (`ALL_FAMILIES`), evaluates the identical JSONL batch through each selected implementation, and
 asserts canonical output agreement case-by-case.
 
-The `/proc` texts have only the characters that a kernel writes. The shared vectors have others, such
-as a sign or an underscore in a number.
-
 Python stdlib-only (plus `xflock._protocol` for the Python evaluator).
 """
 
@@ -20,6 +17,7 @@ import json
 import math
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -41,15 +39,18 @@ import xflock._protocol as _proto  # noqa: E402
 ALL_FAMILIES: tuple[str, ...] = (
     "token",
     "name",
+    "file_name",
     "owner_json",
+    "serialize",
     "hmac",
     "proc_mount",
+    "local_fs",
     "rule6",
     "lock_path",
 )
 ALL_LANGS: tuple[str, ...] = ("python", "rust", "typescript")
 DEFAULT_SEED = 20261224
-DEFAULT_COUNT = 1400
+DEFAULT_COUNT = 2000
 
 _SAMPLE_TOKEN = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n"
 _ALT_TOKEN = "20261219T143012Z-000001-0"
@@ -104,7 +105,7 @@ class Divergence:
     per_lang: dict[str, Any]
 
 
-# ---- Deterministic Seeded Case Generators (6 Layer 0 Families) ----
+# ---- Deterministic Seeded Case Generators ----
 
 
 def _rand_base36(rng: random.Random, min_len: int = 1, max_len: int = 24) -> str:
@@ -350,6 +351,33 @@ def _gen_name_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     return out
 
 
+def _gen_file_name_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
+    """Names of the files and directories of the protocol, and names close to them."""
+    out: list[dict[str, Any]] = []
+    while len(out) < n:
+        token = _rand_valid_token(rng)
+        if rng.random() < 0.3:
+            token = rng.choice(
+                [
+                    "",
+                    token.upper(),
+                    f"{token[:24]}{'z' * 25}",
+                    f"{token}\n",
+                    f"{token}-0",
+                    f"é{token}",
+                ]
+            )
+        stem, suffix = rng.choice(
+            [("owner-", ".json"), ("stage-", ""), ("retire-", ".json"), ("clean-", "")]
+        )
+        if rng.random() < 0.3:
+            stem = rng.choice(["", "-", stem.upper(), stem[:-1], f" {stem}", stem * 2, "stage-"])
+        if rng.random() < 0.3:
+            suffix = rng.choice(["", ".json", "xjson", ".JSON", ".json\n", ".json.json", ".", " "])
+        out.append({"raw": f"{stem}{token}{suffix}"})
+    return out
+
+
 def _make_record_bytes(
     *,
     fmt: str = '"xflock/v1.0"',
@@ -397,6 +425,22 @@ def _make_name_pair_record(rng: random.Random, token: str) -> bytes:
             _make_record_bytes(fmt='"xflock/v1.1"', token=f'"{token}"', extra_top=f',"ext":{ext}'),
         ]
     )
+
+
+# Values of `lock_name` in JSON text. A reader keeps a string and ignores any other value.
+_LOCK_NAME_VALUES = (
+    '"app.lock"',
+    '""',
+    '"é \U0001f600"',
+    r'"\u00e9\ud83d\ude00"',
+    r'"a\u0000/\n"',
+    r'"\ud800"',
+    "null",
+    "17",
+    "true",
+    '["app.lock"]',
+    '{"a":"app.lock"}',
+)
 
 
 def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
@@ -582,10 +626,12 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             if rng.random() < 0.5:
                 parts.append(f'"boot_id":"{_UUID_A}"')
             extra_top = ""
+            if rng.random() < 0.5:
+                extra_top = f',"lock_name":{rng.choice(_LOCK_NAME_VALUES)}'
             if minor > 0:
                 depth = rng.randint(1, 8)
                 nested = ("[" * depth) + "1" + ("]" * depth)
-                extra_top = f',"v1x_ext":{nested}'
+                extra_top += f',"v1x_ext":{nested}'
             raw = _make_record_bytes(
                 fmt=f'"xflock/v1.{minor}"',
                 token=f'"{tok}"',
@@ -736,6 +782,60 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     return out
 
 
+def _gen_serialize_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
+    """
+    The fields of an owner record to write. A `create_time` is the text of a float, because the JSON
+    reader of the Rust evaluator does not round every number to the nearest float.
+    """
+    texts = [
+        "app.lock",
+        _UUID_A,
+        "a b",
+        'quote " and \\ backslash',
+        "\b\t\n\f\r\x00\x1f\x7f\x85",
+        "</script>",
+        "é\u2028\u2029\ufeff\uffff",
+        "\U0001f600",
+        "",
+        "x" * 255,
+    ]
+    out: list[dict[str, Any]] = []
+    while len(out) < n:
+        create_time = rng.choice(
+            [
+                None,
+                1_700_000_000.0,
+                1_700_000_000.25,
+                5e-324,
+                1e-07,
+                0.1 + 0.2,
+                2.0**53,
+                1e16,
+                1e21,
+                1.7976931348623157e308,
+                rng.uniform(0.0, 2e9),
+            ]
+        )
+        ticks = rng.choice([None, 0, 2**53 + 1, 2**64 - 1, rng.randint(0, 2**64 - 1)])
+        out.append(
+            {
+                "lock_name": rng.choice(texts),
+                "token": _rand_valid_token(rng),
+                "owner": {
+                    "host": rng.choice(texts),
+                    "pid": rng.choice([1, 0x7FFF_FFFF, 0xFFFF_FFFF, rng.randint(1, 100_000)]),
+                    "machine_id": rng.choice([None, _MACHINE_A, *texts]),
+                    "boot_id": rng.choice([None, "boot:1700000000", *texts]),
+                    "pidns": rng.choice([None, _INIT_PIDNS, *texts]),
+                    "timens": rng.choice([None, _TIMENS_A, *texts]),
+                    "start_ticks_str": None if ticks is None else str(ticks),
+                    "create_time": None if create_time is None else repr(create_time),
+                },
+            }
+        )
+    return out
+
+
 def _gen_hmac_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     curated: list[dict[str, Any]] = [
         {"op": "hash", "raw_hex": b"".hex()},
@@ -818,9 +918,37 @@ def _gen_hmac_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     return out
 
 
-# From 2**53 on, a tick count has no exact float: Python rounds `ticks / clk_tck` once, the other
-# languages round `ticks` first. No kernel reports such a count (it is 285,000 years at 1000 Hz).
-_INEXACT_TICKS = ("9007199254740993", "18446744073709551615")
+# Characters that a standard library may split at or strip, though they do not separate the fields
+# of `/proc` text.
+_NO_SEPARATORS = "\r\x0b\x0c\x1c\x85\xa0\u2028\u3000\ufeff"
+
+
+def _other_spellings(number: str) -> list[str]:
+    """Texts that some integer parser takes for `number`, and no kernel writes."""
+    return [
+        f"+{number}",
+        f"-{number}",
+        f" {number}",
+        f"{number}\n",
+        f"0{number}",
+        f"{number}.0",
+        f"{number[:1]}_{number[1:]}",
+        number.translate({ord("0") + d: 0x0660 + d for d in range(10)}),  # Arabic-Indic digits.
+        number.translate({ord("0") + d: 0xFF10 + d for d in range(10)}),  # Fullwidth digits.
+        "",
+    ]
+
+
+def _respell(rng: random.Random, number: str) -> str:
+    return rng.choice(_other_spellings(number)) if rng.random() < 0.25 else number
+
+
+def _confuse_separators(rng: random.Random, text: str) -> str:
+    """Often put a character of `_NO_SEPARATORS` beside or in place of a separator of `text`."""
+    if rng.random() < 0.6:
+        return text
+    at = rng.choice([m.start() for m in re.finditer("[ \t\n]", text)])
+    return text[:at] + rng.choice(_NO_SEPARATORS) + text[at + rng.randint(0, 1) :]
 
 
 def _make_proc_stat_line(
@@ -925,9 +1053,8 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         out.extend(rng.sample(curated, k=min(n // 2, len(curated))))
 
     while len(out) < n:
-        op = rng.choice(["proc_stat", "nstgid", "btime", "unescape", "covers"])
+        op = rng.choice(["proc_stat", "nstgid", "btime", "fdinfo", "fstype", "unescape", "covers"])
         if op == "proc_stat":
-            ticks = ""
             if rng.random() < 0.12:
                 raw = rng.choice(["42 (trunc) S 0 1 2", "missing_paren", "42 (eof)", "42 () "])
             else:
@@ -942,31 +1069,36 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                     ]
                 )
                 state = rng.choice(["R", "S", "D", "T", "Z", "Z", "X", "x"])
-                nthreads = rng.choice(["-1", "0", "1", "2", "16", "bad"])
+                nthreads = rng.choice(["-1", "0", "1", "2", "16", "bad", *_other_spellings("1")])
                 ticks = rng.choice(
                     [
                         "0",
                         "1",
                         str(rng.randint(10, 10_000_000)),
-                        *_INEXACT_TICKS,
+                        str(rng.randint(2**53, 2**64 - 1)),
+                        str(2**64 - 1),
+                        str(2**64),
+                        "9" * 5000,
                         "bad_ticks",
-                        "12.34",
                     ]
                 )
                 raw = _make_proc_stat_line(
-                    comm, state, nthreads, ticks, trailing_fields=rng.choice([0, 1, 3])
+                    comm,
+                    state,
+                    nthreads,
+                    _respell(rng, ticks),
+                    trailing_fields=rng.choice([0, 1, 3]),
                 )
+                raw = _confuse_separators(rng, raw)
             clk_tck = rng.choice([0, -1, 100, 250, 1000])
             btime_s = rng.choice(
                 [None, 0, 1_700_000_000, rng.randint(1_500_000_000, 1_900_000_000)]
             )
-            if ticks in _INEXACT_TICKS:
-                btime_s = None  # No `create_time`, so only the exact tick count is compared.
             out.append({"op": "proc_stat", "raw": raw, "clk_tck": clk_tck, "boot_time_s": btime_s})
         elif op == "nstgid":
             pid = rng.choice([1, 42, 9999, rng.randint(1, 100_000)])
             spoof_sep = rng.choice(["\r", "\u2028", "\u0085"])
-            variant = rng.randint(0, 4)
+            variant = rng.randint(0, 6)
             if variant == 0:
                 status = f"Name:\tapp\nPid:\t{pid}\nNStgid:\t{pid}\n"
             elif variant == 1:
@@ -975,25 +1107,59 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                 status = f"Name:\tevil{spoof_sep}NStgid:\t{pid}\nNStgid:\t{pid + 1}\n"
             elif variant == 3:
                 status = f"Name:\tapp\nNStgid:\t{rng.choice(['', '   ', str(pid + 5)])}\n"
-            else:
+            elif variant == 4:
                 status = f"Name:\tevil{spoof_sep}NStgid:\t{pid}\nPid:\t{pid}\n"
+            else:
+                blank = rng.choice(["\t", " ", " \t "])
+                line = f"NStgid:{blank}{_respell(rng, str(pid))}{rng.choice(['', blank])}\n"
+                status = f"Name:\tapp\n{_confuse_separators(rng, line)}Pid:\t{pid}\n"
             out.append({"op": "nstgid", "status": status, "pid": pid})
         elif op == "btime":
-            variant = rng.randint(0, 3)
-            if variant == 0:
-                bt = rng.choice([0, 1_700_000_000, rng.randint(1_000_000_000, 2_000_000_000)])
+            variant = rng.randint(0, 5)
+            if variant <= 2:
+                seconds = [0, rng.randint(1_000_000_000, 2_000_000_000), 10**15 - 1, 10**15]
+                bt = _respell(rng, str(rng.choice(seconds)))
                 ws = rng.choice([" ", "   ", " \t"])
-                proc_stat = f"cpu 1 2 3\nbtime{ws}{bt}\nprocesses 10\n"
-            elif variant == 1:
+                line = _confuse_separators(rng, f"btime{ws}{bt}\n")
+                proc_stat = f"cpu 1 2 3\n{line}processes 10\n"
+            elif variant == 3:
                 sep = rng.choice(["\r", "\u2028", "\u0085"])
                 proc_stat = (
                     f"intr 0{sep}btime 111\nbtime {rng.randint(1_600_000_000, 1_800_000_000)}\n"
                 )
-            elif variant == 2:
+            elif variant == 4:
                 proc_stat = f"cpu 1 2\nbtime {rng.choice(['bad', '', '12.5', 'xyz'])}\n"
             else:
                 proc_stat = "cpu 1 2 3\nprocesses 42\n"
             out.append({"op": "btime", "proc_stat": proc_stat})
+        elif op == "fdinfo":
+            key = rng.choice([*["mnt_id"] * 4, "mnt_idx", "MNT_ID", " mnt_id", "mnt_id "])
+            value = rng.choice(["22", "1234", "", " ", "22 33", "22:33"])
+            blank = rng.choice(["\t", " ", "", "\t \t"])
+            line = f"{key}:{blank}{value}{rng.choice(['', '', ' '])}\n"
+            lines = ["pos:\t0\n", _confuse_separators(rng, line), "mnt_id\n", "\n"]
+            if rng.random() < 0.3:
+                lines.append("mnt_id:\t99\n")
+            rng.shuffle(lines)
+            out.append({"op": "fdinfo", "fdinfo": "".join(lines)})
+        elif op == "fstype":
+            fstype = rng.choice([*["ext4"] * 4, "", "fuse.sshfs", "-"])
+            dash = rng.choice([*[" - "] * 6, " ", "", " -", "- ", "  -  ", "\t-\t", " - a - "])
+            options = rng.choice(["rw", "rw shared:1", "rw shared:1 master:2"])
+            lines = [
+                f"{rng.choice(['22', '022', '22x', ' 22'])} 1 0:21 / /a {options}{dash}{fstype} /dev/a rw",
+                "2 1 0:22 / /b rw - xfs /dev/b rw",
+                f"22 1 0:23 / /c rw{dash}{fstype}",
+                rng.choice(["", "22"]),
+            ]
+            rng.shuffle(lines)
+            out.append(
+                {
+                    "op": "fstype",
+                    "mountinfo": _confuse_separators(rng, "\n".join(lines) + "\n"),
+                    "mount_id": rng.choice([*["22"] * 6, "2", "", "3", "22 1"]),
+                }
+            )
         elif op == "unescape":
             pieces = rng.choices(
                 [
@@ -1047,10 +1213,64 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             out.append(
                 {
                     "op": "covers",
-                    "mountinfo": "\n".join(lines) + "\n",
+                    "mountinfo": _confuse_separators(rng, "\n".join(lines) + "\n"),
                     "target_posix": target,
                 }
             )
+    return out
+
+
+def _gen_local_fs_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    while len(out) < n:
+        op = rng.choice(["linux", "macos", "windows", "drive_root"])
+        if op == "linux":
+            magic = rng.choice([*sorted(_proto._LINUX_LOCAL_FS_MAGICS), 0x6969, 0, 2**32, None])
+            fstype = rng.choice(
+                [*sorted(_proto._LINUX_LOCAL_FSTYPES), "nfs4", "EXT4", " xfs", "", None]
+            )
+            out.append({"op": "linux", "magic": magic, "fstype": fstype})
+        elif op == "macos":
+            name = rng.choice([*sorted(_proto._MACOS_LOCAL_FS_TYPES), b"smbfs", b"apf", b""])
+            raw = rng.choice(
+                [
+                    name,
+                    name.upper(),
+                    name + b"\x00\xff",
+                    b"\x00" + name,
+                    b" " + name,
+                    # The same characters if only seven bits of a byte count.
+                    bytes([*(b | 0x80 for b in name[:1]), *name[1:]]),
+                ]
+            )
+            flags = rng.choice([0x1000, 0x1000, 0x8020_1000, 0xFFFF_FFFF, 0, 0xFFFF_EFFF])
+            out.append({"op": "macos", "flags": flags, "fstype_hex": raw.hex()})
+        elif op == "windows":
+            root = rng.choice(["C:\\", "C:\\", "", None])
+            out.append({"op": "windows", "root": root, "type": rng.choice([3, 3, 2, 4, 0, None])})
+        else:
+            prefix = rng.choice(
+                [
+                    "",
+                    "",
+                    "\\\\?\\",
+                    "//?/",
+                    "\\\\.\\",
+                    "//./",
+                    "\\\\?/",
+                    "\\??\\",
+                    "\\\\",
+                    "\\",
+                    " ",
+                ]
+            )
+            drive = rng.choice(
+                ["C:", "z:", "C:", "UNC", "unc", "Unc", "1:", "é:", "\u212a:", "CC:", ""]
+            )
+            tail = rng.choice(
+                ["", "\\", "/", "\\dir\\app.lock", "/dir/app.lock", "app.lock", "\\\\"]
+            )
+            out.append({"op": "drive_root", "path": f"{prefix}{drive}{tail}"})
     return out
 
 
@@ -1058,22 +1278,12 @@ def _rand_boot_seconds_pair(rng: random.Random) -> tuple[str, str]:
     """Two `boot:<seconds>` values close to each other, the first often not spelled canonically."""
     seconds = rng.choice([0, 9, 100, 1_700_000_000, 999_999_999_999_997])
     near = str(max(0, seconds + rng.randint(-7, 7)))
-    spelling = rng.choice(
-        [
-            *[near] * 4,
-            f"+{near}",
-            f"-{near}",
-            f" {near}",
-            f"{near}\n",
-            f"0{near}",
-            f"{near}.0",
-            f"{near[:1]}_{near[1:]}",
-            near.translate({ord("0") + d: 0x0660 + d for d in range(10)}),  # Arabic-Indic digits.
-            near.translate({ord("0") + d: 0xFF10 + d for d in range(10)}),  # Fullwidth digits.
-            "",
-        ]
-    )
+    spelling = rng.choice([*[near] * 4, *_other_spellings(near)])
     return f"boot:{spelling}", f"boot:{seconds}"
+
+
+# JSON has no such numbers, so a case has them as text.
+_NON_FINITE = ("NaN", "Infinity", "-Infinity")
 
 
 def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
@@ -1376,7 +1586,9 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                         "pidns": opidns,
                         "timens": otimens,
                         "start_ticks_str": rng.choice(ticks_choices),
-                        "create_time": rng.choice([None, 1_700_000_000.0, 1_700_000_500.25]),
+                        "create_time": rng.choice(
+                            [None, 1_700_000_000.0, 1_700_000_500.25, rng.choice(_NON_FINITE)]
+                        ),
                     },
                     "local": {
                         "platform": plat,
@@ -1386,7 +1598,9 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                         "boot_id": lboot,
                         "timens": ltimens,
                     },
-                    "token_utc": rng.choice([None, 1_700_000_000.0, 1_699_999_000.5]),
+                    "token_utc": rng.choice(
+                        [None, 1_700_000_000.0, 1_699_999_000.5, rng.choice(_NON_FINITE)]
+                    ),
                 }
             )
         elif op == "earlier_boot":
@@ -1396,6 +1610,9 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             else:
                 delta = rng.choice([-3600.0, -60.5, -60.001, -60.0, -59.999, 0.0, 30.0, None])
                 tu = None if delta is None else bt + delta
+            if rng.random() < 0.25:
+                bt = rng.choice([bt, *_NON_FINITE])
+                tu = rng.choice([tu, *_NON_FINITE])
             out.append(
                 {
                     "op": "earlier_boot",
@@ -1408,9 +1625,11 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             plat = rng.choice(platforms)
             state = rng.choices(["alive", "dead", "unknown"], weights=[75, 15, 10], k=1)[0]
             base_ct = 1_700_000_000.0
-            act_ct = rng.choice([None, base_ct])
+            act_ct = rng.choice([None, base_ct, base_ct, base_ct, rng.choice(_NON_FINITE)])
             exp_delta = rng.choice([None, -5.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 5.0])
             exp_ct = None if exp_delta is None else base_ct + exp_delta
+            if rng.random() < 0.15:
+                exp_ct = rng.choice(_NON_FINITE)
             out.append(
                 {
                     "op": "pid_probe",
@@ -1540,9 +1759,12 @@ def generate_cases(*, seed: int, count: int) -> list[dict[str, Any]]:
     generators = {
         "token": _gen_token_inputs,
         "name": _gen_name_inputs,
+        "file_name": _gen_file_name_inputs,
         "owner_json": _gen_owner_json_inputs,
+        "serialize": _gen_serialize_inputs,
         "hmac": _gen_hmac_inputs,
         "proc_mount": _gen_proc_mount_inputs,
+        "local_fs": _gen_local_fs_inputs,
         "rule6": _gen_rule6_inputs,
         "lock_path": _gen_lock_path_inputs,
     }
@@ -1566,6 +1788,23 @@ def _parse_opt_int(raw: Any) -> int | None:
     return int(raw) if isinstance(raw, str) else None
 
 
+def _parse_opt_float(raw: Any) -> float | None:
+    return None if raw is None else float(raw)
+
+
+def _owner_fields(raw: dict[str, Any]) -> dict[str, object]:
+    return {
+        "host": str(raw["host"]),
+        "pid": int(raw["pid"]),
+        "machine_id": raw["machine_id"],
+        "boot_id": raw["boot_id"],
+        "pidns": raw["pidns"],
+        "timens": raw["timens"],
+        "start_ticks": _parse_opt_int(raw["start_ticks_str"]),
+        "create_time": _parse_opt_float(raw["create_time"]),
+    }
+
+
 def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
     """Evaluate one Layer 0 fuzz case directly against `xflock._protocol`."""
     family = str(case["family"])
@@ -1586,6 +1825,22 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
             "text_allow_empty": _proto._is_text_field(raw, allow_empty=True),
         }
 
+    if family == "file_name":
+        recognizers = {
+            "owner": _proto._OWNER_FILE_RE,
+            "stage": _proto._STAGE_ENTRY_RE,
+            "retire": _proto._RETIRE_ENTRY_RE,
+            "clean": _proto._CLEAN_ENTRY_RE,
+        }
+        found = {kind: regex.fullmatch(inp["raw"]) for kind, regex in recognizers.items()}
+        return {kind: match and match.group(1) for kind, match in found.items()}
+
+    if family == "serialize":
+        written = _proto._serialize_owner_record(
+            inp["lock_name"], inp["token"], _owner_fields(inp["owner"])
+        )
+        return {"written": written.decode()}
+
     if family == "owner_json":
         raw_bytes = bytes.fromhex(str(inp["raw_hex"]))
         ftok = cast("str | None", inp["filename_token"])
@@ -1603,6 +1858,7 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
             "unsupported_format": False,
             "format": str(info["format"]),
             "token": str(info["token"]),
+            "lock_name": name if isinstance(name := info.get("lock_name"), str) else None,
             "owner": {
                 "host": str(owner["host"]),
                 "pid": int(owner["pid"]),
@@ -1670,6 +1926,12 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
             return {"result": _proto._nstgid_names_only(str(inp["status"]), int(inp["pid"]))}
         if op == "btime":
             return {"btime": _proto._parse_linux_btime(str(inp["proc_stat"]))}
+        if op == "fdinfo":
+            return {"mount_id": _proto._parse_linux_fdinfo_mnt_id(inp["fdinfo"])}
+        if op == "fstype":
+            return {
+                "fstype": _proto._parse_linux_mountinfo_fstype(inp["mountinfo"], inp["mount_id"])
+            }
         if op == "unescape":
             return {"unescaped": _proto._unescape_mountinfo_path(str(inp["raw"]))}
         if op == "covers":
@@ -1680,20 +1942,22 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
             }
         raise ValueError(f"unknown proc_mount op: {op!r}")
 
+    if family == "local_fs":
+        op = str(inp["op"])
+        if op == "linux":
+            return {"local": _proto._is_linux_local_fs(inp["magic"], inp["fstype"])}
+        if op == "macos":
+            raw_fstype = bytes.fromhex(inp["fstype_hex"])
+            return {"local": _proto._is_macos_local_fs(inp["flags"], raw_fstype)}
+        if op == "windows":
+            return {"local": _proto._is_windows_local_fs(inp["root"], inp["type"])}
+        if op == "drive_root":
+            return {"root": _proto._win_drive_root(inp["path"])}
+        raise ValueError(f"unknown local_fs op: {op!r}")
+
     if family == "rule6":
         op = str(inp["op"])
         if op == "scope":
-            raw_owner = cast("dict[str, Any]", inp["owner"])
-            owner_map: dict[str, object] = {
-                "host": str(raw_owner["host"]),
-                "pid": int(raw_owner["pid"]),
-                "machine_id": raw_owner["machine_id"],
-                "boot_id": raw_owner["boot_id"],
-                "pidns": raw_owner["pidns"],
-                "timens": raw_owner["timens"],
-                "start_ticks": _parse_opt_int(raw_owner["start_ticks_str"]),
-                "create_time": raw_owner["create_time"],
-            }
             loc = cast("dict[str, Any]", inp["local"])
             local = _proto._LocalLivenessScope(
                 platform=cast("_proto._PlatformOS", loc["platform"]),
@@ -1704,9 +1968,9 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
                 timens=cast("str | None", loc["timens"]),
             )
             dec = _proto._evaluate_liveness_scope(
-                owner_map,
+                _owner_fields(inp["owner"]),
                 local,
-                token_utc=cast("float | None", inp["token_utc"]),
+                token_utc=_parse_opt_float(inp["token_utc"]),
             )
             return {
                 "action": dec.action,
@@ -1715,21 +1979,21 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
         if op == "earlier_boot":
             verdict = _proto._evaluate_earlier_boot(
                 is_verified_local_fs=bool(inp["is_verified_local_fs"]),
-                boot_time_utc=cast("float | None", inp["boot_time_utc"]),
-                token_utc=cast("float | None", inp["token_utc"]),
+                boot_time_utc=_parse_opt_float(inp["boot_time_utc"]),
+                token_utc=_parse_opt_float(inp["token_utc"]),
             )
             return {"verdict": verdict}
         if op == "pid_probe":
             out_raw = cast("dict[str, Any]", inp["outcome"])
             outcome = _proto._PidProbeOutcome(
                 state=cast("Literal['alive', 'dead', 'unknown']", out_raw["state"]),
-                actual_create_time=cast("float | None", out_raw["actual_create_time"]),
+                actual_create_time=_parse_opt_float(out_raw["actual_create_time"]),
                 actual_start_ticks=_parse_opt_int(out_raw["actual_start_ticks_str"]),
             )
             verdict = _proto._evaluate_pid_probe(
                 cast("_proto._PlatformOS", inp["platform"]),
                 outcome,
-                expected_create_time=cast("float | None", inp["expected_create_time"]),
+                expected_create_time=_parse_opt_float(inp["expected_create_time"]),
                 expected_start_ticks=_parse_opt_int(inp["expected_start_ticks_str"]),
             )
             return {"verdict": verdict}
@@ -1930,7 +2194,16 @@ def _langs_for_case(case: dict[str, Any], langs: list[str]) -> list[str]:
 
 
 def _comparable_output(case: dict[str, Any], output: object) -> Any:
+    if case["family"] == "serialize":
+        # The languages may spell a value in different ways, but a reader must get the same one.
+        text = cast("dict[str, str]", output)["written"]
+        try:
+            return normalize_output(json.loads(text))
+        except ValueError:
+            return {"not JSON": text}
     out = normalize_output(output)
+    if case["family"] == "owner_json" and re.search("[\ud800-\udfff]", out.get("lock_name") or ""):
+        out["lock_name"] = None  # Rust cannot hold it (see `docs/xflock-notes.md`).
     if case["family"] == "lock_path" and out.get("anchored") is not None:
         # Python drops the `.` and empty components of a path; the other languages keep them.
         win = case["input"]["win"]

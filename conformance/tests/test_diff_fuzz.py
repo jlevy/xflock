@@ -3,7 +3,7 @@ Meta-tests for `conformance/diff_fuzz.py`.
 
 Verifies:
 1. Deterministic case generation across all Layer 0 protocol families and seed sensitivity.
-2. Small-batch 3-way Python <-> Rust <-> TypeScript differential parity (`--count 140`).
+2. Small-batch 3-way Python <-> Rust <-> TypeScript differential parity (`--count 200`).
 3. Exact comparison of floats, and of the languages that evaluate a case.
 4. Mandatory `--self-test-detect-divergence` negative probe and nonzero CLI exit on a
    synthetic 1-case divergence with exact `--seed`, `case_id`, and per-language outputs.
@@ -37,11 +37,12 @@ _NO_PROCESS: dict[str, Any] = {"create_time": None}
 
 
 def test_deterministic_generation_covers_all_families() -> None:
-    cases_a = diff_fuzz.generate_cases(seed=20261224, count=140)
-    cases_b = diff_fuzz.generate_cases(seed=20261224, count=140)
-    cases_other = diff_fuzz.generate_cases(seed=99999, count=140)
+    count = 20 * len(diff_fuzz.ALL_FAMILIES)
+    cases_a = diff_fuzz.generate_cases(seed=20261224, count=count)
+    cases_b = diff_fuzz.generate_cases(seed=20261224, count=count)
+    cases_other = diff_fuzz.generate_cases(seed=99999, count=count)
 
-    assert len(cases_a) == 140
+    assert len(cases_a) == count
     assert cases_a == cases_b
     assert cases_a != cases_other
 
@@ -95,21 +96,23 @@ def test_float_divergence_of_one_unit_in_the_last_place_is_reported() -> None:
     assert [d.case_id for d in divergences] == [target["id"]]
 
 
-def test_proc_stat_arithmetic_stays_exact_in_every_language() -> None:
-    """Above 2**53 the languages round a tick count differently, so no case may depend on it."""
-    ticks_seen: set[int] = set()
-    for seed in range(20):
-        for case in diff_fuzz.generate_cases(seed=seed, count=1400):
-            if case["input"].get("op") != "proc_stat":
-                continue
-            parsed = diff_fuzz.evaluate_python_case(case)["parsed"]
-            if parsed is None or parsed["start_ticks_str"] is None:
-                continue
-            ticks = int(parsed["start_ticks_str"])
-            ticks_seen.add(ticks)
-            if parsed["create_time"] is not None:
-                assert max(ticks, case["input"]["boot_time_s"], case["input"]["clk_tck"]) < 2**53
-    assert max(ticks_seen) == 2**64 - 1, "large tick counts are still generated"
+def test_language_that_rounds_a_large_tick_count_differently_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parse = proto._parse_linux_proc_stat
+
+    def rounds_once(raw: str, *, clk_tck: int, boot_time_s: int | None) -> Any:
+        parsed = parse(raw, clk_tck=clk_tck, boot_time_s=boot_time_s)
+        if parsed is not None and boot_time_s is not None:
+            alive, create_time, ticks = parsed
+            if create_time is not None and ticks is not None:
+                return alive, boot_time_s + ticks / clk_tck, ticks
+        return parsed
+
+    found = _diverging_cases(monkeypatch, "_parse_linux_proc_stat", rounds_once, 70_000)
+    assert found
+    for case in found:
+        assert int(case["input"]["raw"].rpartition(")")[2].split()[19]) > 2**53
 
 
 def test_lock_path_generator_covers_every_form_of_both_path_rules() -> None:
@@ -192,7 +195,7 @@ def test_rust_evaluates_the_lock_paths_that_are_absolute_on_this_host() -> None:
 
 
 def _diverging_cases(
-    monkeypatch: pytest.MonkeyPatch, name: str, replacement: object, count: int = 7000
+    monkeypatch: pytest.MonkeyPatch, name: str, replacement: object, count: int = 10_000
 ) -> list[dict[str, Any]]:
     """The cases that report a language which has `replacement` in place of `name`."""
     cases = diff_fuzz.generate_cases(seed=diff_fuzz.DEFAULT_SEED, count=count)
@@ -241,6 +244,194 @@ def test_reader_that_counts_only_the_depth_of_kept_values_is_reported(
     assert all(re.search(r"(\[\s*){128}|(\{\"\w+\":){128}", _record_text(c)) for c in found)
 
 
+def test_reader_that_uses_the_recorded_lock_name_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parse = proto._parse_owner_record_with_detail
+
+    def checks_the_name(raw: bytes, *, filename_token: str | None = None) -> Any:
+        info, detail = parse(raw, filename_token=filename_token)
+        if info is not None and not proto._is_valid_lock_name(str(info.get("lock_name", "a"))):
+            return None, "invalid lock_name"
+        return info, detail
+
+    found = _diverging_cases(monkeypatch, "_parse_owner_record_with_detail", checks_the_name)
+    assert found and all('"lock_name":' in _record_text(case) for case in found)
+
+
+def test_an_unpaired_surrogate_in_a_recorded_lock_name_reads_as_missing() -> None:
+    record = {"valid": True, "lock_name": "a\ud800"}
+    case: dict[str, Any] = {"id": "0000:owner_json", "family": "owner_json", "input": {}}
+    records = {
+        "python": _records([case], record),
+        "rust": _records([case], {**record, "lock_name": None}),
+    }
+    assert diff_fuzz.compare_batches([case], records, ["python", "rust"]) == []
+
+
+def test_language_that_recognizes_other_file_names_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = r"[0-9]{8}T[0-9]{6}Z-[0-9]{6}-[0-9a-z]{1,24}"
+    for name, pattern, only_there in (
+        ("_OWNER_FILE_RE", rf"(?i:owner)-({token})\.json", "OWNER-"),
+        ("_OWNER_FILE_RE", rf"owner-({token})\.json\n?", ".json\n"),
+        ("_STAGE_ENTRY_RE", rf"stage-({token})(?:\.json)?", ".json"),
+        ("_RETIRE_ENTRY_RE", rf"retire-({token}).json", "xjson"),
+        ("_CLEAN_ENTRY_RE", rf"clean-({token[:-6]}{{1,25}})", "clean-"),
+        ("_CLEAN_ENTRY_RE", rf" ?clean-({token})", " clean-"),
+    ):
+        found = _diverging_cases(monkeypatch, name, re.compile(pattern), 20_000)
+        assert found, pattern
+        for case in found:
+            assert case["family"] == "file_name" and only_there in case["input"]["raw"], pattern
+
+
+def test_writer_of_another_record_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    write = proto._serialize_owner_record
+
+    def patched(change: Callable[[bytes], bytes]) -> list[dict[str, Any]]:
+        def writer(lock_name: str, token: str, owner: dict[str, object]) -> bytes:
+            return change(write(lock_name, token, owner))
+
+        found = _diverging_cases(monkeypatch, "_serialize_owner_record", writer)
+        assert {case["family"] for case in found} <= {"serialize"}
+        return found
+
+    assert patched(lambda raw: raw.replace(b"\\u2028", b"")), "a character is lost"
+    assert patched(lambda raw: raw.replace(b"\\t", b"\t")), "a control character is not escaped"
+    assert patched(lambda raw: raw.replace(b', "timens": null', b"")), "a member is left out"
+    assert patched(lambda raw: raw.replace(b"0.30000000000000004", b"0.3")), "a digit is lost"
+    assert patched(lambda raw: raw.replace(b"9007199254740993", b"9007199254740992"))
+
+    # Another spelling of the same record is no divergence.
+    assert patched(lambda raw: raw.replace(b"1700000000.0", b"1700000000")) == []
+    assert patched(lambda raw: raw.replace(b"\\u00e9", "é".encode())) == []
+    assert patched(lambda raw: raw.replace(b'": ', b'":')) == []
+
+
+def test_reader_of_proc_text_with_a_looser_grammar_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def ops(found: list[dict[str, Any]]) -> set[str]:
+        return {case["input"].get("op", case["family"]) for case in found}
+
+    def any_integer(field: str) -> int | None:
+        try:
+            return int(field)
+        except ValueError:
+            return None
+
+    assert ops(_diverging_cases(monkeypatch, "_proc_fields", str.split)) == {
+        "proc_stat",
+        "nstgid",
+        "btime",
+    }
+    found = _diverging_cases(monkeypatch, "_proc_number", any_integer, 40_000)
+    assert ops(found) == {"proc_stat"}
+    texts = "".join(case["input"]["raw"] for case in found)
+    for spelling in (
+        r" \+[0-9]",
+        " 0[0-9]",
+        "[0-9]_[0-9]",
+        "[\u0660-\u0669]",
+        "[\uff10-\uff19]",
+        str(2**64),
+    ):
+        assert re.search(spelling, texts), spelling
+    found = _diverging_cases(monkeypatch, "_parse_boot_seconds", any_integer)
+    assert ops(found) == {"btime", "boot_match"}
+
+
+def test_reader_of_another_mount_or_type_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    def reported(name: str, replacement: object) -> set[tuple[str, str]]:
+        found = _diverging_cases(monkeypatch, name, replacement)
+        return {(case["family"], case["input"].get("op")) for case in found}
+
+    def value_with_any_blank(fdinfo: str) -> str | None:
+        lines = [line.split(":", 1) for line in fdinfo.split("\n") if ":" in line]
+        return next((value.strip() or None for key, value in lines if key == "mnt_id"), None)
+
+    def name_without_a_colon(fdinfo: str) -> str | None:
+        lines = [line.partition(":") for line in fdinfo.split("\n")]
+        return next((val.strip(" \t") or None for key, _, val in lines if key == "mnt_id"), None)
+
+    for parse in (value_with_any_blank, name_without_a_colon):
+        assert reported("_parse_linux_fdinfo_mnt_id", parse) == {("proc_mount", "fdinfo")}
+
+    def first_line_with_a_type(mountinfo: str, mount_id: str) -> str | None:
+        for line in mountinfo.split("\n"):
+            fields, dash, source = line.partition(" - ")
+            if mount_id and dash and fields.split(" ")[0] == mount_id:
+                return source.split(" ")[0] or None
+        return None
+
+    def split_at_any_blank(mountinfo: str, mount_id: str) -> str | None:
+        for line in mountinfo.split("\n"):
+            fields, _, source = line.partition(" - ")
+            if mount_id and fields.split()[:1] == [mount_id]:
+                return next(iter(source.split()), None)
+        return None
+
+    for parse_type in (first_line_with_a_type, split_at_any_blank):
+        assert reported("_parse_linux_mountinfo_fstype", parse_type) == {("proc_mount", "fstype")}
+
+
+def test_language_that_takes_another_file_system_for_local_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    is_macos_local, drive_root = proto._is_macos_local_fs, proto._win_drive_root
+
+    def linux_by_magic_only(magic: int | None, _fstype: str | None) -> bool:
+        return magic in proto._LINUX_LOCAL_FS_MAGICS
+
+    def linux_by_type_only(_magic: int | None, fstype: str | None) -> bool:
+        return fstype in proto._LINUX_LOCAL_FSTYPES
+
+    def macos_with_seven_bits(flags: int, raw_fstype: bytes) -> bool:
+        return is_macos_local(flags, bytes(b & 0x7F for b in raw_fstype))
+
+    def macos_without_flags(_flags: int, raw_fstype: bytes) -> bool:
+        return is_macos_local(proto._MACOS_MNT_LOCAL, raw_fstype)
+
+    def windows_removable(root: str | None, drive_type: int | None) -> bool:
+        return root is not None and drive_type in {2, 3}
+
+    def any_letter(path: str) -> str | None:
+        return f"{path[0]}:\\" if re.match(r"[^\W\d_]:(?:[\\/]|$)", path) else drive_root(path)
+
+    for name, replacement, op in (
+        ("_is_linux_local_fs", linux_by_magic_only, "linux"),
+        ("_is_linux_local_fs", linux_by_type_only, "linux"),
+        ("_is_macos_local_fs", macos_with_seven_bits, "macos"),
+        ("_is_macos_local_fs", macos_without_flags, "macos"),
+        ("_is_windows_local_fs", windows_removable, "windows"),
+        ("_win_drive_root", any_letter, "drive_root"),
+    ):
+        # The default run reports each of them.
+        found = _diverging_cases(monkeypatch, name, replacement, diff_fuzz.DEFAULT_COUNT)
+        assert {(c["family"], c["input"]["op"]) for c in found} == {("local_fs", op)}, replacement
+
+
+def test_liveness_check_that_takes_a_time_that_is_no_finite_number_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def earlier_boot(
+        *, is_verified_local_fs: bool, boot_time_utc: float | None, token_utc: float | None
+    ) -> str:
+        if not is_verified_local_fs or boot_time_utc is None or token_utc is None:
+            return "unknown"
+        return "dead" if token_utc < boot_time_utc - proto._EARLIER_BOOT_MARGIN_S else "unknown"
+
+    found = _diverging_cases(monkeypatch, "_evaluate_earlier_boot", earlier_boot)
+    assert found and all(case["input"]["op"] == "earlier_boot" for case in found)
+    for case in found:
+        assert {"Infinity", "-Infinity"} & {
+            case["input"]["boot_time_utc"],
+            case["input"]["token_utc"],
+        }
+
+
 def test_reader_with_a_looser_boot_seconds_grammar_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -271,7 +462,7 @@ def test_the_default_run_reports_a_bound_that_is_off_by_one(
     count = diff_fuzz.DEFAULT_COUNT
     sixteen_digits = re.compile(r"0|[1-9][0-9]{0,15}")
     found = _diverging_cases(monkeypatch, "_BOOT_SECONDS_RE", sixteen_digits, count)
-    assert found and all(case["input"]["op"] == "boot_match" for case in found)
+    assert {case["input"]["op"] for case in found} == {"btime", "boot_match"}
 
     just_below = math.nextafter(proto._CREATE_TIME_TOLERANCE_S, 0)
     found = _diverging_cases(monkeypatch, "_CREATE_TIME_TOLERANCE_S", just_below, count)
@@ -348,13 +539,13 @@ def test_language_that_takes_a_later_part_of_a_path_for_a_drive_is_reported(
 
 
 def test_three_way_small_batch_parity() -> None:
-    rc = diff_fuzz.main(["--seed", "20261224", "--count", "140"])
+    rc = diff_fuzz.main(["--seed", "20261224", "--count", "200"])
     assert rc == 0
 
 
 def test_self_test_detect_divergence_negative_probe() -> None:
     # 1. Self-test mode passes (exit 0) after confirming baseline + synthetic divergence detection.
-    rc = diff_fuzz.main(["--seed", "20261224", "--count", "140", "--self-test-detect-divergence"])
+    rc = diff_fuzz.main(["--seed", "20261224", "--count", "200", "--self-test-detect-divergence"])
     assert rc == 0
 
     # 2. Subprocess CLI probe: injecting a 1-case mutation exits nonzero and prints

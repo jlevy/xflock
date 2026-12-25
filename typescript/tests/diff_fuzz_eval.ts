@@ -3,10 +3,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  CLEAN_ENTRY_RE,
+  LOCK_FORMAT_VERSION,
   type LocalLivenessScope,
+  OWNER_FILE_RE,
   type OwnerIdentity,
   type PidProbeOutcome,
   type PlatformOs,
+  RETIRE_ENTRY_RE,
+  STAGE_ENTRY_RE,
   UNSUPPORTED_FORMAT_DETAIL,
   bootIdsMatch,
   evaluateEarlierBoot,
@@ -15,19 +20,26 @@ import {
   formatMacosMachineId,
   hashMachineId,
   isExactBootIdForOs,
+  isLinuxLocalFs,
+  isMacosLocalFs,
   isTextField,
   isValidLockName,
   isValidToken,
+  isWindowsLocalFs,
   mountinfoCoversPath,
   normalizeLinuxMachineId,
   normalizeWindowsMachineId,
   nstgidNamesOnly,
   parseLinuxBtime,
+  parseLinuxFdinfoMntId,
+  parseLinuxMountinfoFstype,
   parseLinuxProcStat,
   parseOwnerRecordWithDetail,
   parseTokenTimestampUtc,
+  serializeOwnerRecord,
   unescapeMountinfoPath,
   validateLockPath,
+  winDriveRoot,
 } from "../src/protocol.js";
 
 interface DiffFuzzCase {
@@ -86,6 +98,24 @@ function asNullableNumber(raw: unknown): number | null {
   return typeof raw === "number" ? raw : null;
 }
 
+/** NaN and the infinities have no JSON number, so they come as text. */
+function parseOptionalFloat(raw: unknown): number | null {
+  return typeof raw === "string" ? Number(raw) : asNullableNumber(raw);
+}
+
+function ownerFields(raw: Record<string, unknown>): OwnerIdentity {
+  return {
+    host: asString(raw.host, "owner.host"),
+    pid: asNumber(raw.pid, "owner.pid"),
+    machine_id: asNullableString(raw.machine_id),
+    boot_id: asNullableString(raw.boot_id),
+    pidns: asNullableString(raw.pidns),
+    timens: asNullableString(raw.timens),
+    start_ticks: parseOptionalU64(raw.start_ticks_str),
+    create_time: parseOptionalFloat(raw.create_time),
+  };
+}
+
 export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
   const inp = c.input;
   switch (c.family) {
@@ -106,6 +136,26 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
       };
     }
 
+    case "file_name": {
+      const raw = asString(inp.raw, "file_name.raw");
+      return {
+        owner: OWNER_FILE_RE.exec(raw)?.[1] ?? null,
+        stage: STAGE_ENTRY_RE.exec(raw)?.[1] ?? null,
+        retire: RETIRE_ENTRY_RE.exec(raw)?.[1] ?? null,
+        clean: CLEAN_ENTRY_RE.exec(raw)?.[1] ?? null,
+      };
+    }
+
+    case "serialize": {
+      const written = serializeOwnerRecord({
+        format: LOCK_FORMAT_VERSION,
+        lock_name: asString(inp.lock_name, "serialize.lock_name"),
+        token: asString(inp.token, "serialize.token"),
+        owner: ownerFields(asRecord(inp.owner, "serialize.owner")),
+      });
+      return { written: Buffer.from(written).toString("utf8") };
+    }
+
     case "owner_json": {
       const rawHex = asString(inp.raw_hex, "owner_json.raw_hex");
       const filenameToken = asNullableString(inp.filename_token);
@@ -122,6 +172,7 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
         unsupported_format: false,
         format: info.format,
         token: info.token,
+        lock_name: info.lock_name ?? null,
         owner: {
           host: info.owner.host,
           pid: info.owner.pid,
@@ -209,6 +260,14 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
           const procStat = asString(inp.proc_stat, "btime.proc_stat");
           return { btime: parseLinuxBtime(procStat) };
         }
+        case "fdinfo": {
+          return { mount_id: parseLinuxFdinfoMntId(asString(inp.fdinfo, "fdinfo.fdinfo")) };
+        }
+        case "fstype": {
+          const mountinfo = asString(inp.mountinfo, "fstype.mountinfo");
+          const mountId = asString(inp.mount_id, "fstype.mount_id");
+          return { fstype: parseLinuxMountinfoFstype(mountinfo, mountId) };
+        }
         case "unescape": {
           const raw = asString(inp.raw, "unescape.raw");
           return { unescaped: unescapeMountinfoPath(raw) };
@@ -223,21 +282,33 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
       }
     }
 
+    case "local_fs": {
+      const op = asString(inp.op, "local_fs.op");
+      switch (op) {
+        case "linux":
+          return {
+            local: isLinuxLocalFs(asNullableNumber(inp.magic), asNullableString(inp.fstype)),
+          };
+        case "macos": {
+          const fstype = Buffer.from(asString(inp.fstype_hex, "macos.fstype_hex"), "hex");
+          return { local: isMacosLocalFs(asNumber(inp.flags, "macos.flags"), fstype) };
+        }
+        case "windows":
+          return {
+            local: isWindowsLocalFs(asNullableString(inp.root), asNullableNumber(inp.type)),
+          };
+        case "drive_root":
+          return { root: winDriveRoot(asString(inp.path, "drive_root.path")) };
+        default:
+          throw new Error(`unknown local_fs op: ${op}`);
+      }
+    }
+
     case "rule6": {
       const op = asString(inp.op, "rule6.op");
       switch (op) {
         case "scope": {
-          const rawOwner = asRecord(inp.owner, "rule6.scope.owner");
-          const owner: OwnerIdentity = {
-            host: asString(rawOwner.host, "owner.host"),
-            pid: asNumber(rawOwner.pid, "owner.pid"),
-            machine_id: asNullableString(rawOwner.machine_id),
-            boot_id: asNullableString(rawOwner.boot_id),
-            pidns: asNullableString(rawOwner.pidns),
-            timens: asNullableString(rawOwner.timens),
-            start_ticks: parseOptionalU64(rawOwner.start_ticks_str),
-            create_time: asNullableNumber(rawOwner.create_time),
-          };
+          const owner = ownerFields(asRecord(inp.owner, "rule6.scope.owner"));
           const rawLocal = asRecord(inp.local, "rule6.scope.local");
           const local: LocalLivenessScope = {
             platform: parsePlatform(rawLocal.platform),
@@ -247,7 +318,7 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
             bootId: asNullableString(rawLocal.boot_id),
             timens: asNullableString(rawLocal.timens),
           };
-          const tokenUtc = asNullableNumber(inp.token_utc);
+          const tokenUtc = parseOptionalFloat(inp.token_utc);
           const dec = evaluateLivenessScope(owner, local, tokenUtc);
           return {
             action: dec.action,
@@ -257,8 +328,8 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
         case "earlier_boot": {
           const verdict = evaluateEarlierBoot({
             isVerifiedLocalFs: asBoolean(inp.is_verified_local_fs, "is_verified_local_fs"),
-            bootTimeUtc: asNullableNumber(inp.boot_time_utc),
-            tokenUtc: asNullableNumber(inp.token_utc),
+            bootTimeUtc: parseOptionalFloat(inp.boot_time_utc),
+            tokenUtc: parseOptionalFloat(inp.token_utc),
           });
           return { verdict };
         }
@@ -270,11 +341,11 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
           }
           const outcome: PidProbeOutcome = {
             state: rawState,
-            actualCreateTime: asNullableNumber(rawOut.actual_create_time),
+            actualCreateTime: parseOptionalFloat(rawOut.actual_create_time),
             actualStartTicks: parseOptionalU64(rawOut.actual_start_ticks_str),
           };
           const verdict = evaluatePidProbe(parsePlatform(inp.platform), outcome, {
-            expectedCreateTime: asNullableNumber(inp.expected_create_time),
+            expectedCreateTime: parseOptionalFloat(inp.expected_create_time),
             expectedStartTicks: parseOptionalU64(inp.expected_start_ticks_str),
           });
           return { verdict };
