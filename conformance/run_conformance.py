@@ -361,7 +361,12 @@ def build_packaged_python_driver(repo_root: Path = REPO_ROOT) -> Generator[Drive
         yield spec
 
 
-_EXEC_WITH_ENV = "import json, os, sys; os.execvpe(sys.argv[1], sys.argv[1:], json.load(sys.stdin))"
+# The timer keeps running in the command.
+_EXEC_WITH_LIMIT_AND_ENV = (
+    "import json, os, signal, sys; "
+    "signal.setitimer(signal.ITIMER_REAL, float(sys.argv[1])); "
+    "os.execvpe(sys.argv[2], sys.argv[2:], json.load(sys.stdin))"
+)
 _HIDEPID_SH = (
     "mount -t proc -o hidepid=2 proc /proc && uid=$1 && gid=$2 && shift 2 && "
     'exec setpriv --reuid="$uid" --regid="$gid" --init-groups "$@"'
@@ -375,21 +380,27 @@ def _run_behind_hidepid(argv: Sequence[str], *, timeout: float) -> subprocess.Co
     The mount is made in a private mount namespace, so the host's `/proc` stays as it is.
     `sudo` resets the environment. The command gets the runner's own back through a pipe, so no
     value appears in a file or on a command line.
+
+    The command limits its own time, with `SIGALRM`. To kill `sudo` from here is not always
+    permitted, and would leave its command running.
     """
     if sys.platform == "win32":
         raise RuntimeError("hidepid is a Linux procfs option")
-    return subprocess.run(
+    with subprocess.Popen(
         [
             *("sudo", "-n", "unshare", "--mount", "sh", "-c", _HIDEPID_SH, "sh"),
             *(str(os.getuid()), str(os.getgid())),
-            *(sys.executable, "-I", "-c", _EXEC_WITH_ENV, *argv),
+            *(sys.executable, "-I", "-c", _EXEC_WITH_LIMIT_AND_ENV, str(timeout), *argv),
         ],
-        input=json.dumps(_scrubbed_env()),
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=timeout,
-        check=False,
-    )
+    ) as proc:
+        stdout, stderr = proc.communicate(json.dumps(_scrubbed_env()))
+    if proc.returncode in (-signal.SIGALRM, 128 + signal.SIGALRM):
+        raise subprocess.TimeoutExpired(list(argv), timeout, stdout, stderr)
+    return subprocess.CompletedProcess(list(argv), proc.returncode, stdout, stderr)
 
 
 def can_hide_a_second_uid() -> bool:

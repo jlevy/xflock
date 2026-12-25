@@ -227,6 +227,31 @@ def test_the_driver_behind_hidepid_gets_the_environment_and_no_file_holds_it(
 
 
 @pytest.mark.usefixtures("fake_sudo")
+def test_the_driver_timeout_holds_behind_sudo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def kill(_self: object) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    pid_file = tmp_path / "pid"
+    driver = _driver_script(
+        tmp_path / "driver.py",
+        "import os, sys, time\n"
+        "with open(sys.argv[1], 'w') as fh:\n"
+        "    fh.write(str(os.getpid()))\n"
+        "time.sleep(20)\n",
+    )
+    # `sudo` runs as root. Where this user may kill it, its command stays behind.
+    monkeypatch.setattr(subprocess.Popen, "kill", kill)
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired, match=r"driver\.py.* timed out after 1\.5 sec"):
+        run_conformance.run_driver_json(driver, [str(pid_file)], timeout=1.5, hidepid=True)
+    assert time.monotonic() - started < 10.0
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text(encoding="utf-8")), 0)
+
+
+@pytest.mark.usefixtures("fake_sudo")
 @pytest.mark.skipif(sys.platform != "linux", reason="the scenario needs Linux procfs")
 def test_a_runner_ended_by_sigterm_leaves_nothing_behind(tmp_path: Path) -> None:
     pids = tmp_path / "pids"
