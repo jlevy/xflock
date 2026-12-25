@@ -57,6 +57,27 @@ DEFAULT_MAIN_REF = "refs/remotes/origin/main"
 EXPECTED_PACKAGE_NAME = "xflock"
 VALID_CHANNELS = frozenset({"pypi", "npm", "crates.io"})
 VALID_ARTIFACT_TYPES = frozenset({"python_wheel", "python_sdist", "npm_tarball", "rust_crate"})
+# What release.yml writes to the artifacts directory besides the four artifacts.
+_OTHER_RELEASE_FILES = frozenset({"release-manifest.json", "release-notes.md"})
+
+# Every source file of the Python package and of the crate. An archive must have all of them and
+# no other, so a new module needs an entry here. A test compares the lists with the source tree.
+_PYTHON_SOURCES = (
+    "__init__.py",
+    "_fs.py",
+    "_liveness.py",
+    "_protocol.py",
+    "locking.py",
+    "py.typed",
+)
+_RUST_SOURCES = (
+    "fs.rs",
+    "lib.rs",
+    "liveness.rs",
+    "locking.rs",
+    "locking/fault_tests.rs",
+    "protocol.rs",
+)
 
 # The release grammar: SemVer limited to the prereleases that map one-to-one to PEP 440 and
 # sort in the same order on PyPI, npm, and crates.io.
@@ -255,6 +276,26 @@ def resolve_git_commit(repo_root: Path, commit_ref: str = "HEAD") -> str | None:
     return rev.stdout.strip()
 
 
+def _require_checked_out(repo_root: Path, commit: str | None) -> None:
+    """Require that the tracked files of `repo_root` are those of `commit`."""
+    head = resolve_git_commit(repo_root)
+    if head is None:
+        raise ReleasePlanError(f"{repo_root} is not a Git repository root")
+    if commit != head:
+        raise ReleasePlanError(f"Commit {commit!r} is not the checked-out commit {head!r}")
+    status = subprocess.run(
+        ["git", "-C", str(repo_root), "status", "--porcelain", "--untracked-files=no"],
+        env=_git_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if status.returncode != 0 or status.stdout:
+        raise ReleasePlanError(
+            f"{repo_root} has changed tracked files:\n{status.stdout}{status.stderr}"
+        )
+
+
 def verify_main_ancestry(
     repo_root: Path,
     commit_ref: str = "HEAD",
@@ -385,11 +426,11 @@ def verify_rust_lockfile(repo_root: Path, expected_version: str) -> str:
     return "rust/Cargo.lock"
 
 
-def verify_python_pyproject(repo_root: Path, expected_version: str) -> str | None:
+def verify_python_pyproject(repo_root: Path, expected_version: str) -> str:
     """Verify `python/pyproject.toml` declares matching static version or dynamic versioning."""
     pyproject_path = repo_root / "python" / "pyproject.toml"
     if not pyproject_path.is_file():
-        return None
+        raise ReleasePlanError(f"Missing Python manifest: {pyproject_path}")
 
     try:
         parsed = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
@@ -564,19 +605,27 @@ def _read_archive(
     path: Path,
     relpath: str,
     *,
-    allowed: str,
     metadata: str,
-    required: tuple[str, ...] = (),
+    others: tuple[str, ...],
+    optional: str | None = None,
 ) -> str:
-    """Check the members of the archive `path` and return the text of its `metadata` file."""
+    """
+    Check the members of the archive `path` and return the text of its `metadata` file.
+
+    The archive must contain that file and `others`. It can also contain files whose name matches
+    the pattern `optional`.
+    """
+    required = {metadata, *others}
+    patterns = [*map(re.escape, required), *([optional] if optional else [])]
+    allowed = re.compile("|".join(patterns))
 
     def check(members: list[tuple[str, str]]) -> None:
-        unexpected = _unexpected_members(members, re.compile(allowed))
+        unexpected = _unexpected_members(members, allowed)
         if unexpected:
             raise ReleasePlanError(
                 f"{relpath} has {len(unexpected)} unexpected member(s): {unexpected[:10]}"
             )
-        missing = sorted({metadata, *required}.difference(name for name, _ in members))
+        missing = sorted(required.difference(name for name, _ in members))
         if missing:
             raise ReleasePlanError(f"{relpath} is missing {missing}")
 
@@ -598,17 +647,18 @@ def _read_archive(
 def _inspect_python_wheel(
     path: Path,
     relpath: str,
-    expected_pep440: str,
+    expected_version: str,
 ) -> ArtifactRecord:
+    expected_pep440 = semver_to_pep440(expected_version)
     dist_info = f"{EXPECTED_PACKAGE_NAME}-{expected_pep440}.dist-info"
     metadata_text = _read_archive(
         path,
         relpath,
-        allowed=(
-            r"xflock/(?:[a-z0-9_]+\.py|py\.typed)"
-            rf"|{re.escape(dist_info)}/(?:METADATA|WHEEL|RECORD|licenses/LICENSE)"
-        ),
         metadata=f"{dist_info}/METADATA",
+        others=(
+            *(f"xflock/{name}" for name in _PYTHON_SOURCES),
+            *(f"{dist_info}/{name}" for name in ("WHEEL", "RECORD", "licenses/LICENSE")),
+        ),
     )
 
     parsed = Parser().parsestr(metadata_text)
@@ -649,17 +699,19 @@ def _inspect_python_wheel(
 def _inspect_python_sdist(
     path: Path,
     relpath: str,
-    expected_pep440: str,
+    expected_version: str,
 ) -> ArtifactRecord:
+    expected_pep440 = semver_to_pep440(expected_version)
     expected_root = f"{EXPECTED_PACKAGE_NAME}-{expected_pep440}"
     pkg_info_text = _read_archive(
         path,
         relpath,
-        allowed=(
-            rf"{re.escape(expected_root)}/(?:PKG-INFO|README\.md|LICENSE|pyproject\.toml"
-            r"|\.gitignore|src/xflock/(?:[a-z0-9_]+\.py|py\.typed)|tests/[a-z0-9_]+\.py)"
-        ),
         metadata=f"{expected_root}/PKG-INFO",
+        others=(
+            *(f"{expected_root}/{name}" for name in ("README.md", "LICENSE", "pyproject.toml")),
+            *(f"{expected_root}/src/xflock/{name}" for name in _PYTHON_SOURCES),
+        ),
+        optional=rf"{re.escape(expected_root)}/(?:\.gitignore|tests/[a-z0-9_]+\.py)",
     )
 
     parsed = Parser().parsestr(pkg_info_text)
@@ -701,19 +753,16 @@ def _inspect_npm_tarball(
     relpath: str,
     expected_version: str,
 ) -> ArtifactRecord:
-    package_files = (
-        "package/package.json",
-        "package/README.md",
-        "package/LICENSE",
-        "package/dist/index.mjs",
-        "package/dist/index.d.mts",
-    )
     package_json = _read_archive(
         path,
         relpath,
-        allowed="|".join(map(re.escape, package_files)),
-        required=package_files,
         metadata="package/package.json",
+        others=(
+            "package/README.md",
+            "package/LICENSE",
+            "package/dist/index.mjs",
+            "package/dist/index.d.mts",
+        ),
     )
     try:
         pkg_raw = json.loads(package_json)
@@ -762,16 +811,18 @@ def _inspect_rust_crate(
     expected_version: str,
 ) -> ArtifactRecord:
     expected_root = f"{EXPECTED_PACKAGE_NAME}-{expected_version}"
-    # No `build.rs`: it would run on every machine that builds the crate.
     cargo_toml = _read_archive(
         path,
         relpath,
-        allowed=(
-            rf"{re.escape(expected_root)}/(?:Cargo\.toml|Cargo\.toml\.orig|Cargo\.lock|README\.md"
-            r"|LICENSE|\.cargo_vcs_info\.json|src/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs"
+        metadata=f"{expected_root}/Cargo.toml",
+        others=(
+            *(f"{expected_root}/{name}" for name in ("Cargo.lock", "README.md", "LICENSE")),
+            *(f"{expected_root}/src/{name}" for name in _RUST_SOURCES),
+        ),
+        optional=(
+            rf"{re.escape(expected_root)}/(?:Cargo\.toml\.orig|\.cargo_vcs_info\.json"
             r"|(?:tests|examples)/[a-z0-9_-]+\.rs)"
         ),
-        metadata=f"{expected_root}/Cargo.toml",
     )
     try:
         cargo_data = tomllib.loads(cargo_toml)
@@ -796,6 +847,10 @@ def _inspect_rust_crate(
             f"Rust crate {relpath} Cargo.toml version drift: found {pkg_version!r}, "
             f"expected {expected_version!r}"
         )
+    # It would run on every machine that builds the crate. Without the key, Cargo runs `build.rs`,
+    # which is not in the list above.
+    if pkg.get("build", False) is not False:
+        raise ReleasePlanError(f"Rust crate {relpath} has a build script: {pkg['build']!r}")
     expected_filename = f"{expected_root}.crate"
     if path.name != expected_filename:
         raise ReleasePlanError(
@@ -815,17 +870,29 @@ def _inspect_rust_crate(
     )
 
 
-def _classify_artifact(path: Path) -> str | None:
-    name = path.name
-    if name.endswith(".whl"):
-        return "python_wheel"
-    if name.endswith(".tar.gz"):
-        return "python_sdist"
-    if name.endswith(".tgz"):
-        return "npm_tarball"
-    if name.endswith(".crate"):
-        return "rust_crate"
-    return None
+_INSPECTORS = {
+    ".whl": _inspect_python_wheel,
+    ".tar.gz": _inspect_python_sdist,
+    ".tgz": _inspect_npm_tarball,
+    ".crate": _inspect_rust_crate,
+}
+
+
+def _find_artifacts(artifacts_dir: Path) -> dict[str, Path]:
+    """Return the artifacts below `artifacts_dir` by relative path. Reject any file but these."""
+    if not artifacts_dir.is_dir():
+        raise ReleasePlanError(f"Artifacts directory does not exist: {artifacts_dir}")
+    found: dict[str, Path] = {}
+    for candidate in sorted(artifacts_dir.rglob("*")):
+        relpath = candidate.relative_to(artifacts_dir).as_posix()
+        if candidate.is_symlink():
+            raise ReleasePlanError(f"Refusing symlink in {artifacts_dir}: {relpath!r}")
+        if candidate.is_dir() or relpath in _OTHER_RELEASE_FILES:
+            continue
+        if not candidate.is_file() or not candidate.name.endswith(tuple(_INSPECTORS)):
+            raise ReleasePlanError(f"{artifacts_dir} has an unexpected file: {relpath!r}")
+        found[relpath] = candidate
+    return found
 
 
 def inspect_artifacts(artifacts_dir: Path, expected_version: str) -> tuple[ArtifactRecord, ...]:
@@ -834,38 +901,18 @@ def inspect_artifacts(artifacts_dir: Path, expected_version: str) -> tuple[Artif
 
     A release has exactly one artifact of each type: wheel, sdist, npm tarball, and crate.
     """
-    if not artifacts_dir.is_dir():
-        raise ReleasePlanError(f"Artifacts directory does not exist: {artifacts_dir}")
-
-    expected_pep440 = semver_to_pep440(expected_version)
     records: list[ArtifactRecord] = []
     seen_filenames: dict[str, str] = {}
 
-    for candidate in sorted(artifacts_dir.rglob("*")):
-        artifact_kind = _classify_artifact(candidate)
-        if artifact_kind is None:
-            continue
-        if candidate.is_symlink():
-            raise ReleasePlanError(f"Refusing symlink artifact in {artifacts_dir}: {candidate}")
-        if not candidate.is_file():
-            continue
-
-        relpath = candidate.relative_to(artifacts_dir).as_posix()
-        if candidate.name in seen_filenames:
+    for relpath, path in _find_artifacts(artifacts_dir).items():
+        if path.name in seen_filenames:
             raise ReleasePlanError(
-                f"Duplicate artifact filename {candidate.name!r} at "
-                f"{seen_filenames[candidate.name]!r} and {relpath!r}"
+                f"Duplicate artifact filename {path.name!r} at "
+                f"{seen_filenames[path.name]!r} and {relpath!r}"
             )
-        seen_filenames[candidate.name] = relpath
-
-        if artifact_kind == "python_wheel":
-            records.append(_inspect_python_wheel(candidate, relpath, expected_pep440))
-        elif artifact_kind == "python_sdist":
-            records.append(_inspect_python_sdist(candidate, relpath, expected_pep440))
-        elif artifact_kind == "npm_tarball":
-            records.append(_inspect_npm_tarball(candidate, relpath, expected_version))
-        elif artifact_kind == "rust_crate":
-            records.append(_inspect_rust_crate(candidate, relpath, expected_version))
+        seen_filenames[path.name] = relpath
+        inspect = next(fn for suffix, fn in _INSPECTORS.items() if path.name.endswith(suffix))
+        records.append(inspect(path, relpath, expected_version))
 
     # One name per type, and no name twice, so there cannot be two artifacts of one type.
     missing = sorted(VALID_ARTIFACT_TYPES.difference(rec.artifact_type for rec in records))
@@ -1068,19 +1115,9 @@ def verify_artifact_manifest(
         seen_relpaths.add(record.relpath)
         manifest_records.append(record)
 
-    if not artifacts_dir.is_dir():
-        raise ReleasePlanError(f"Artifacts directory does not exist: {artifacts_dir}")
-
     # Compare discovered artifact relpaths against the manifest before deep archive inspection so
     # missing or unmanifested files always produce crisp manifest-drift errors.
-    discovered_relpaths: set[str] = set()
-    for candidate in sorted(artifacts_dir.rglob("*")):
-        if _classify_artifact(candidate) is None:
-            continue
-        if candidate.is_symlink():
-            raise ReleasePlanError(f"Refusing symlink artifact in {artifacts_dir}: {candidate}")
-        if candidate.is_file():
-            discovered_relpaths.add(candidate.relative_to(artifacts_dir).as_posix())
+    discovered_relpaths = _find_artifacts(artifacts_dir).keys()
 
     expected_by_relpath = {r.relpath: r for r in manifest_records}
     missing_on_disk = sorted(expected_by_relpath.keys() - discovered_relpaths)
@@ -1180,14 +1217,14 @@ def verify_release_plan(
             f"--expect-commit {expect_commit!r} does not match the resolved commit "
             f"{source_commit!r}"
         )
+    if write_manifest_path is not None:
+        _require_checked_out(repo_root, source_commit)
 
     checked_targets.append(verify_typescript_package(repo_root, version))
     checked_targets.append(verify_rust_crate_manifest(repo_root, version))
     checked_targets.append(verify_rust_lockfile(repo_root, version))
 
-    py_target = verify_python_pyproject(repo_root, version)
-    if py_target is not None:
-        checked_targets.append(py_target)
+    checked_targets.append(verify_python_pyproject(repo_root, version))
 
     changelog_notes = verify_changelog(repo_root, version)
     checked_targets.append("CHANGELOG.md")

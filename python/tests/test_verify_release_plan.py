@@ -36,7 +36,7 @@ def _write_minimal_repo(
     ts_version: str | None = None,
     rust_version: str | None = None,
     lock_version: str | None = None,
-    pyproject_toml: str | None = None,
+    pyproject_toml: str = '[project]\nname = "xflock"\ndynamic = ["version"]\n',
     changelog: str | None = None,
 ) -> Path:
     root.mkdir(parents=True, exist_ok=True)
@@ -71,10 +71,9 @@ def _write_minimal_repo(
         encoding="utf-8",
     )
 
-    if pyproject_toml is not None:
-        py_dir = root / "python"
-        py_dir.mkdir(parents=True, exist_ok=True)
-        (py_dir / "pyproject.toml").write_text(pyproject_toml, encoding="utf-8")
+    py_dir = root / "python"
+    py_dir.mkdir(parents=True, exist_ok=True)
+    (py_dir / "pyproject.toml").write_text(pyproject_toml, encoding="utf-8")
 
     if changelog is None:
         changelog = (
@@ -89,6 +88,16 @@ def _write_minimal_repo(
         )
     (root / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
     return root
+
+
+_PYTHON_SOURCES = ["_fs.py", "_liveness.py", "_protocol.py", "locking.py", "py.typed"]
+_RUST_SOURCES = [
+    "fs.rs",
+    "liveness.rs",
+    "locking.rs",
+    "locking/fault_tests.rs",
+    "protocol.rs",
+]
 
 
 @contextlib.contextmanager
@@ -122,6 +131,10 @@ def _make_wheel(
     whl_path = dest_dir / f"{pkg_name}-{filename_version}-py3-none-any.whl"
     with zipfile.ZipFile(whl_path, "w") as zf:
         zf.writestr(f"{pkg_name}/__init__.py", payload)
+        for name in _PYTHON_SOURCES:
+            zf.writestr(f"{pkg_name}/{name}", "")
+        for name in ("WHEEL", "RECORD", "licenses/LICENSE"):
+            zf.writestr(f"{pkg_name}-{filename_version}.dist-info/{name}", "")
         zf.writestr(
             f"{pkg_name}-{filename_version}.dist-info/METADATA",
             f"Metadata-Version: 2.3\nName: {pkg_name}\nVersion: {ver}\n",
@@ -148,6 +161,10 @@ def _make_sdist(
             f"Metadata-Version: 2.3\nName: {pkg_name}\nVersion: {ver}\n".encode(),
         )
         _add_tar_bytes(tf, f"{root}/src/{pkg_name}/__init__.py", payload)
+        for name in _PYTHON_SOURCES:
+            _add_tar_bytes(tf, f"{root}/src/{pkg_name}/{name}", b"")
+        for name in ("README.md", "LICENSE", "pyproject.toml"):
+            _add_tar_bytes(tf, f"{root}/{name}", b"")
     return sdist_path
 
 
@@ -179,15 +196,22 @@ def _make_rust_crate(
     root_version: str = "0.1.0",
     cargo_version: str | None = None,
     lib_rs: bytes = b"//! xflock\n",
+    build: str = "false",
 ) -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
     ver = root_version if cargo_version is None else cargo_version
     crate_path = dest_dir / f"{crate_name}-{root_version}.crate"
     root = f"{crate_name}-{root_version}"
-    cargo_toml = f'[package]\nname = "{crate_name}"\nversion = "{ver}"\nedition = "2024"\n'.encode()
+    cargo_toml = (
+        f'[package]\nname = "{crate_name}"\nversion = "{ver}"\nedition = "2024"\nbuild = {build}\n'
+    ).encode()
     with _open_deterministic_targz(crate_path) as tf:
         _add_tar_bytes(tf, f"{root}/Cargo.toml", cargo_toml)
         _add_tar_bytes(tf, f"{root}/src/lib.rs", lib_rs)
+        for name in _RUST_SOURCES:
+            _add_tar_bytes(tf, f"{root}/src/{name}", b"")
+        for name in ("Cargo.lock", "README.md", "LICENSE"):
+            _add_tar_bytes(tf, f"{root}/{name}", b"")
     return crate_path
 
 
@@ -498,6 +522,10 @@ def test_python_pyproject_static_and_dynamic_checks(tmp_path: Path):
     with pytest.raises(vrp.ReleasePlanError, match="must declare static"):
         vrp.verify_release_plan(repo_missing_ver)
 
+    (repo_dyn / "python" / "pyproject.toml").unlink()
+    with pytest.raises(vrp.ReleasePlanError, match="Missing Python manifest"):
+        vrp.verify_release_plan(repo_dyn)
+
 
 def test_changelog_extraction_and_error_modes(tmp_path: Path):
     multi_changelog = (
@@ -632,6 +660,45 @@ def test_expect_commit_is_checked_in_every_mode(tmp_path: Path, capsys: pytest.C
     # Outside a Git worktree there is no commit to compare.
     no_git = _write_minimal_repo(tmp_path / "no_git")
     assert vrp.main(["--repo-root", str(no_git), "--expect-commit", head_sha]) == 1
+
+
+def test_a_manifest_names_the_commit_of_an_unchanged_checkout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    repo, old_sha = _write_git_repo(tmp_path)
+    changelog = repo / "CHANGELOG.md"
+    changelog.write_text(changelog.read_text("utf-8") + "\n<!-- Note. -->\n", encoding="utf-8")
+    _git(repo, "commit", "-a", "-m", "second commit")
+    dist_dir = tmp_path / "dist"
+    _make_all_artifacts(dist_dir)
+    manifest_path = tmp_path / "manifest.json"
+    check = ["--repo-root", str(repo), "--artifacts-dir", str(dist_dir)]
+    write = [*check, "--write-manifest", str(manifest_path)]
+
+    assert vrp.main([*check, "--commit", old_sha]) == 0
+    capsys.readouterr()
+    assert vrp.main([*write, "--commit", old_sha]) == 1
+    assert "is not the checked-out commit" in capsys.readouterr().err
+
+    changed = repo / "typescript" / "package.json"
+    original = changed.read_bytes()
+    changed.write_bytes(original + b"\n")
+    for stage in (False, True):
+        if stage:
+            _git(repo, "add", ".")
+        assert vrp.main(write) == 1
+        err = capsys.readouterr().err
+        assert "changed tracked files" in err and "typescript/package.json" in err
+    changed.write_bytes(original)
+    _git(repo, "add", ".")
+
+    no_git = _write_minimal_repo(tmp_path / "no_git")
+    assert vrp.main([*write, "--repo-root", str(no_git)]) == 1
+    assert "not a Git repository root" in capsys.readouterr().err
+
+    assert not manifest_path.exists()
+    (repo / "untracked.txt").write_text("", encoding="utf-8")
+    assert vrp.main(write) == 0
 
 
 @pytest.mark.parametrize(
@@ -806,6 +873,7 @@ _CRATE = "xflock-0.1.0.crate"
         # Files that would run or shadow code after an install, or during a build.
         (_WHEEL, _zip_member("evil.pth")),
         (_WHEEL, _zip_member("evil/__init__.py")),
+        (_WHEEL, _zip_member("xflock/evil.py")),
         (_WHEEL, _zip_member("xflock/sub/evil.py")),
         (_WHEEL, _zip_member("xflock/_fast.so")),
         (_WHEEL, _zip_member("xflock-0.1.0.dist-info/entry_points.txt")),
@@ -815,7 +883,9 @@ _CRATE = "xflock-0.1.0.crate"
         (_NPM, _tar_member("package/binding.gyp")),
         (_NPM, _tar_member("package/dist/extra.mjs")),
         (_NPM, _tar_member("other/package.json")),
+        (_SDIST, _tar_member("xflock-0.1.0/src/xflock/evil.py")),
         (_CRATE, _tar_member("xflock-0.1.0/build.rs")),
+        (_CRATE, _tar_member("xflock-0.1.0/src/evil.rs")),
         (_CRATE, _tar_member("xflock-0.1.0/.cargo/config.toml")),
         (_CRATE, _tar_member("xflock-0.2.0/src/lib.rs")),
         # Names that leave the root directory.
@@ -865,20 +935,109 @@ def test_archive_directories_of_package_files_are_accepted(tmp_path: Path):
     assert len(vrp.inspect_artifacts(tmp_path, "0.1.0")) == 4
 
 
-def test_npm_tarball_must_contain_every_package_file(tmp_path: Path):
-    _make_npm_tarball(tmp_path)
-    with tarfile.open(tmp_path / _NPM, "r:gz") as tf:
-        package_json = tf.extractfile("package/package.json")
-        assert package_json is not None
-        data = package_json.read()
-    with _open_deterministic_targz(tmp_path / _NPM) as tf:
-        _add_tar_bytes(tf, "package/package.json", data)
-    with pytest.raises(vrp.ReleasePlanError, match=r"missing.*package/dist/index\.mjs"):
+def _package_files() -> list[tuple[str, str]]:
+    info = "xflock-0.1.0.dist-info"
+    root = "xflock-0.1.0"
+    python_sources = ["__init__.py", *_PYTHON_SOURCES]
+    rust_sources = ["lib.rs", *_RUST_SOURCES]
+    names = {
+        _WHEEL: [
+            *(f"xflock/{name}" for name in python_sources),
+            *(f"{info}/{name}" for name in ("METADATA", "WHEEL", "RECORD", "licenses/LICENSE")),
+        ],
+        _SDIST: [
+            *(f"{root}/src/xflock/{name}" for name in python_sources),
+            *(f"{root}/{name}" for name in ("PKG-INFO", "README.md", "LICENSE", "pyproject.toml")),
+        ],
+        _NPM: [
+            *(f"package/{name}" for name in ("package.json", "README.md", "LICENSE")),
+            *(f"package/dist/{name}" for name in ("index.mjs", "index.d.mts")),
+        ],
+        _CRATE: [
+            *(f"{root}/src/{name}" for name in rust_sources),
+            *(f"{root}/{name}" for name in ("Cargo.toml", "Cargo.lock", "README.md", "LICENSE")),
+        ],
+    }
+    return [(archive, name) for archive, members in names.items() for name in members]
+
+
+@pytest.mark.parametrize(("archive", "removed"), _package_files())
+def test_archive_must_contain_every_package_file(archive: str, removed: str, tmp_path: Path):
+    _make_all_artifacts(tmp_path)
+    path = tmp_path / archive
+    if path.suffix == ".whl":
+        with zipfile.ZipFile(path) as zf:
+            kept = {name: zf.read(name) for name in zf.namelist() if name != removed}
+        with zipfile.ZipFile(path, "w") as zf:
+            for name, data in kept.items():
+                zf.writestr(name, data)
+    else:
+        with tarfile.open(path, "r:gz") as tf:
+            kept = {
+                name: extracted.read()
+                for name in tf.getnames()
+                if name != removed and (extracted := tf.extractfile(name)) is not None
+            }
+        with _open_deterministic_targz(path) as tf:
+            for name, data in kept.items():
+                _add_tar_bytes(tf, name, data)
+    with pytest.raises(vrp.ReleasePlanError, match=rf"is missing \['{re.escape(removed)}'\]"):
         vrp.inspect_artifacts(tmp_path, "0.1.0")
 
 
+def test_the_lists_of_source_files_match_the_source_tree():
+    for directory, listed in (
+        (REPO_ROOT / "python" / "src" / "xflock", ["__init__.py", *_PYTHON_SOURCES]),
+        (REPO_ROOT / "rust" / "src", ["lib.rs", *_RUST_SOURCES]),
+    ):
+        in_tree = {
+            path.relative_to(directory).as_posix()
+            for path in directory.rglob("*")
+            if path.is_file() and path.suffix != ".pyc"
+        }
+        assert in_tree == set(listed), "update the lists here and in verify_release_plan.py"
+
+
+@pytest.mark.parametrize("build", ['"src/gen.rs"', '["src/a.rs", "src/b.rs"]', "true"])
+def test_a_crate_with_a_build_script_is_rejected(build: str, tmp_path: Path):
+    _make_all_artifacts(tmp_path)
+    _make_rust_crate(tmp_path, build=build)
+    with pytest.raises(vrp.ReleasePlanError, match="build script"):
+        vrp.inspect_artifacts(tmp_path, "0.1.0")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "xflock-0.1.0.zip",
+        "xflock-0.1.0.tar.bz2",
+        "xflock-0.1.0-py3-none-any.whl.bak",
+        "notes.txt",
+        "python/.gitignore",
+        "python/release-notes.md",
+    ],
+)
+def test_other_files_next_to_the_artifacts_are_rejected(name: str, tmp_path: Path):
+    _make_all_artifacts(tmp_path)
+    records = vrp.inspect_artifacts(tmp_path, "0.1.0")
+    # release.yml writes these two to the same directory.
+    manifest_path = tmp_path / "release-manifest.json"
+    vrp.write_artifact_manifest(vrp.build_artifact_manifest("0.1.0", records), manifest_path)
+    (tmp_path / "release-notes.md").write_text("Notes.\n", encoding="utf-8")
+    vrp.verify_artifact_manifest(manifest_path, tmp_path)
+
+    (tmp_path / "python").mkdir()
+    (tmp_path / name).write_text("", encoding="utf-8")
+    for check in (
+        lambda: vrp.inspect_artifacts(tmp_path, "0.1.0"),
+        lambda: vrp.verify_artifact_manifest(manifest_path, tmp_path),
+    ):
+        with pytest.raises(vrp.ReleasePlanError, match=rf"unexpected file.*{re.escape(name)}"):
+            check()
+
+
 def test_artifact_manifest_determinism_separation_and_tamper_detection(tmp_path: Path):
-    repo = _write_minimal_repo(tmp_path / "repo", version="0.1.0")
+    repo, _ = _write_git_repo(tmp_path)
     dist_dir = tmp_path / "dist"
     _make_all_artifacts(dist_dir)
 

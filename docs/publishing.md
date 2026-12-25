@@ -33,8 +33,11 @@ contract (also in `make check`) and cleanly separates **immutable build-and-vali
 artifact manifests** (`xflock-artifact-manifest/v1`, recording exact SHA-256 digests and
 sizes of every `.whl`, `.tar.gz`, `.crate`, and `.tgz` artifact, and rejecting any
 publication-status fields) from **per-channel publication evidence**.
-With `--artifacts-dir` it also requires exactly those four files under their exact names,
-and rejects an archive that contains anything but the known files of the package:
+With `--artifacts-dir` it also requires exactly those four files under their exact names
+(only `release-manifest.json` and `release-notes.md` may be next to them), and rejects an
+archive that lacks a file of the package or contains any other.
+`--write-manifest` records the commit that is checked out, and fails if a tracked file has
+changed:
 
 ```shell
 # Verify version agreement, tag, main ancestry, Rust manifest, and CHANGELOG.md:
