@@ -15,12 +15,13 @@ import math
 import os
 import re
 import secrets
+import sys
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast, final
+from typing import Any, Literal, cast
 
 __all__ = (
     "DEFAULT_LOCK_POLL_INTERVAL_S",
@@ -50,7 +51,6 @@ __all__ = (
     "_MACHINE_ID_HMAC_MESSAGE",
     "_MACOS_LOCAL_FS_TYPES",
     "_MACOS_MNT_LOCAL",
-    "_MAX_JSON_DEPTH",
     "_MAX_OWNER_BYTES",
     "_MAX_POSIX_PID",
     "_MAX_WIN_PID",
@@ -63,7 +63,6 @@ __all__ = (
     "_SIDECAR_RETENTION_S",
     "_STAGE_ENTRY_RE",
     "_TIMENS_UNSUPPORTED",
-    "_UNKNOWN_HOST_FALLBACK",
     "_UNSUPPORTED_FORMAT_DETAIL",
     "_anchor_lock_path",
     "_boot_ids_match",
@@ -76,7 +75,7 @@ __all__ = (
     "_is_exact_boot_id_for_os",
     "_is_linux_local_fs",
     "_is_macos_local_fs",
-    "_is_text_field",
+    "_is_host",
     "_is_valid_create_time",
     "_is_valid_lock_name",
     "_is_valid_pid_for_os",
@@ -88,7 +87,6 @@ __all__ = (
     "_normalize_linux_machine_id",
     "_normalize_windows_machine_id",
     "_nstgid_names_only",
-    "_optional_text_or_none",
     "_owner_filename",
     "_owner_pid_probe_args",
     "_parse_linux_btime",
@@ -120,25 +118,23 @@ LOCK_FORMAT_VERSION: str = "xflock/v1.0"
 _SIDECAR_RETENTION_S = 300.0
 """Minimum seconds to retain abandoned sidecars inside `.<name>.locktmp/` before pruning."""
 
-_LOCK_FORMAT_MAJOR = 1
-_LOCK_FORMAT_RE = re.compile(r"^xflock/v([1-9][0-9]{0,8})\.([0-9]{1,9})$")
-_MAX_TEXT_FIELD_CHARS = 255
-# Fixed code-point ban so the text rule never depends on the interpreter's Unicode database:
-# C0 controls, DEL and C1 controls, surrogates, line/paragraph separators, and bidi controls.
-_FORBIDDEN_TEXT_RE = re.compile(
-    r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
-)
+_RECORD_VERSION = 1
 _LOCK_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?<!\.)")
 _WINDOWS_DEVICE_RE = re.compile(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)")
-_REQUIRED_OWNER_KEYS = frozenset({"host", "pid"})
-_OPTIONAL_OWNER_TEXT_KEYS = ("machine_id", "boot_id", "pidns", "timens")
-_UNKNOWN_HOST_FALLBACK = "(none)"
+# One pattern per text field of a record. A value that is unknown is `null`.
+_HOST_RE = re.compile(r"[A-Za-z0-9._-]{1,255}")
+_RECORD_TEXT_FIELDS: dict[str, re.Pattern[str]] = {
+    "host": _HOST_RE,
+    "machine_id": re.compile(r"[0-9a-f]{32}"),
+    "boot_id": re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+    "pidns": re.compile(r"pid:\[[0-9]{1,10}\]"),
+    "timens": re.compile(r"time:\[[0-9]{1,10}\]"),
+}
+_MAX_RECORD_INT = 2**53 - 1
 
 _LOCKTMP_SUFFIX = ".locktmp"
 _UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format"
-_MAX_OWNER_BYTES = 65_536
-_MAX_JSON_DEPTH = 128
-_MAX_JSON_INT_CHARS = 30
+_MAX_OWNER_BYTES = 4096
 
 _BASE36_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 _TOKEN_RAND_BITS = 96
@@ -320,19 +316,6 @@ def _locktmp_dir(lock_path: Path) -> Path:
     return lock_path.parent / f".{lock_path.name}{_LOCKTMP_SUFFIX}"
 
 
-def _parse_format_version(raw: object) -> tuple[int, int] | None:
-    """Parse `xflock/v<MAJOR>.<MINOR>` into `(major, minor)`, or `None` if invalid."""
-    if not isinstance(raw, str):
-        return None
-    m = _LOCK_FORMAT_RE.fullmatch(raw)
-    if m is None:
-        return None
-    try:
-        return int(m.group(1)), int(m.group(2))
-    except ValueError:
-        return None
-
-
 def _new_lock_token() -> str:
     """Return a UTC-timestamped base36 ID with 96 bits of entropy."""
     now = datetime.now(UTC)
@@ -370,115 +353,18 @@ def _is_int(raw: object) -> bool:
     return isinstance(raw, int) and not isinstance(raw, bool)
 
 
-def _is_text_field(raw: object, *, allow_empty: bool) -> bool:
-    """Bounded text: at most 255 code points with no forbidden control/surrogate/bidi chars."""
-    return (
-        isinstance(raw, str)
-        and (allow_empty or bool(raw))
-        and len(raw) <= _MAX_TEXT_FIELD_CHARS
-        and _FORBIDDEN_TEXT_RE.search(raw) is None
-    )
-
-
-def _is_optional_text_field(raw: object) -> bool:
-    return raw is None or _is_text_field(raw, allow_empty=False)
-
-
-def _optional_text_or_none(raw: str | None) -> str | None:
-    return raw if raw is not None and _is_text_field(raw, allow_empty=False) else None
-
-
-@final
-class _JsonBigInt:
-    """Syntax-validated RFC 8259 integer exceeding `_MAX_JSON_INT_CHARS` characters."""
-
-    __slots__ = ("raw",)
-    raw: str
-
-    def __init__(self, raw: str) -> None:
-        self.raw = raw
-
-
-def _parse_json_int(raw: str) -> int | _JsonBigInt:
-    """Parse short integers as `int` and keep long unknown integers syntax-checked only."""
-    if len(raw) <= _MAX_JSON_INT_CHARS:
-        return int(raw)
-    return _JsonBigInt(raw)
-
-
-def _within_json_depth(root: object, max_depth: int = _MAX_JSON_DEPTH) -> bool:
-    """Return `True` iff JSON container nesting depth does not exceed `max_depth`."""
-    stack: list[tuple[object, int]] = [(root, 1)]
-    while stack:
-        node, depth = stack.pop()
-        if depth > max_depth:
-            return False
-        if isinstance(node, dict):
-            for v in cast("dict[object, object]", node).values():
-                if isinstance(v, (dict, list)):
-                    stack.append((cast(object, v), depth + 1))
-        elif isinstance(node, list):
-            for v in cast("list[object]", node):
-                if isinstance(v, (dict, list)):
-                    stack.append((cast(object, v), depth + 1))
-    return True
+def _is_host(raw: object) -> bool:
+    """Whether `raw` is a node name that a record can hold."""
+    return isinstance(raw, str) and _HOST_RE.fullmatch(raw) is not None
 
 
 def _is_valid_create_time(raw: object) -> bool:
     """Process start time: finite number of Unix seconds `> 0` (bools excluded)."""
-    if isinstance(raw, _JsonBigInt):
-        raw = float(raw.raw)
-    if not (_is_int(raw) or isinstance(raw, float)):
-        return False
-    try:
-        value = float(cast(float, raw))
-    except OverflowError:
-        return False
-    return math.isfinite(value) and value > 0
+    return _is_int(raw) or isinstance(raw, float) and math.isfinite(raw) and raw > 0
 
 
 def _is_valid_token(raw: object) -> bool:
     return isinstance(raw, str) and _GENERATED_TOKEN_RE.fullmatch(raw) is not None
-
-
-def _validate_owner(raw_owner: object) -> dict[str, object] | None:
-    """
-    Validate an `xflock/v1.x` `"owner"` object, returning a normalized copy or `None`.
-
-    Required keys: `host` (non-empty text) and `pid` (`int` in `[1, 2**32 - 1]`).
-    Optional nullable keys default to `None` when omitted (`machine_id`, `boot_id`,
-    `pidns`, `timens`, `start_ticks`, `create_time`) and are strictly type/format-checked
-    whenever present and non-null. Unknown extra keys are ignored for `v1.x` compatibility.
-    """
-    if not isinstance(raw_owner, dict):
-        return None
-    owner = {str(k): v for k, v in cast("dict[object, object]", raw_owner).items()}
-    if not _REQUIRED_OWNER_KEYS <= owner.keys():
-        return None
-    pid = owner["pid"]
-    if not _is_int(pid) or not 1 <= cast(int, pid) <= _MAX_WIN_PID:
-        return None
-    if not _is_text_field(owner["host"], allow_empty=False):
-        return None
-    for key in _OPTIONAL_OWNER_TEXT_KEYS:
-        val = owner.get(key)
-        if not _is_optional_text_field(val):
-            return None
-        owner.setdefault(key, None)
-    create_time = owner.get("create_time")
-    if create_time is not None:
-        if not _is_valid_create_time(create_time):
-            return None
-        if isinstance(create_time, _JsonBigInt):
-            owner["create_time"] = float(create_time.raw)
-    owner.setdefault("create_time", None)
-    start_ticks = owner.get("start_ticks")
-    if start_ticks is not None and not (
-        _is_int(start_ticks) and 0 <= cast(int, start_ticks) <= _MAX_START_TICKS
-    ):
-        return None
-    owner.setdefault("start_ticks", None)
-    return owner
 
 
 def _is_valid_lock_name(raw: str) -> bool:
@@ -590,22 +476,8 @@ def _validate_timing(timeout: float, poll_interval: float) -> None:
         )
 
 
-def _reject_json_constant(token: str) -> object:
-    """Reject non-standard JSON constants (`NaN`, `Infinity`, `-Infinity`) per RFC 8259."""
-    raise ValueError(f"Non-standard JSON constant: {token!r}")
-
-
-def _unique_json_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """
-    Build a JSON object, rejecting a repeated member name.
-
-    Keeping one of the values would let two readers see different owners in one record, and
-    would hide the nesting of the dropped value from `_within_json_depth()`.
-    """
-    members = dict(pairs)
-    if len(members) != len(pairs):
-        raise ValueError("Duplicate JSON member name")
-    return members
+def _on_linux() -> bool:
+    return sys.platform.startswith("linux")
 
 
 def _parse_owner_record_with_detail(
@@ -615,49 +487,47 @@ def _parse_owner_record_with_detail(
     filename_token: str | None = None,
 ) -> tuple[dict[str, object] | None, str]:
     """
-    Parse and validate an `xflock/v1.x` owner JSON record.
+    Read an owner record: the standard JSON parser, then one check per field.
 
-    `lock_name` is informational and optional on read (emitted by writers for human
-    readability, never a reason to reject a record if missing or renamed).
+    Anything that is not a record of this version or an older one is unreadable, so the lock
+    counts as held. `start` is the holder's start time in the unit of this system: clock ticks
+    since boot on Linux, milliseconds since 1970 elsewhere.
     """
-    if len(raw) > _MAX_OWNER_BYTES:
-        return None, f"{filename} exceeds max size"
     try:
-        decoded = cast(
-            object,
-            json.loads(
-                raw.decode("utf-8"),
-                parse_constant=_reject_json_constant,
-                parse_int=_parse_json_int,
-                object_pairs_hook=_unique_json_members,
-            ),
-        )
-    except (UnicodeDecodeError, ValueError, RecursionError):
+        rec = cast(object, json.loads(raw))
+    except (ValueError, RecursionError):
         return None, f"invalid {filename}"
-    if not isinstance(decoded, dict) or not _within_json_depth(
-        cast(object, decoded), _MAX_JSON_DEPTH
-    ):
+    if type(rec) is not dict:
         return None, f"invalid {filename}"
-    info = {str(k): v for k, v in cast("dict[object, object]", decoded).items()}
-    raw_fmt = info.get("format")
-    parsed_fmt = _parse_format_version(raw_fmt)
-    if parsed_fmt is None:
-        if isinstance(raw_fmt, str) and raw_fmt:
-            shown = raw_fmt if len(raw_fmt) <= 64 else f"{raw_fmt[:61]}..."
-            return None, f"{_UNSUPPORTED_FORMAT_DETAIL} {shown!r}"
-        return None, f"missing or invalid lock format in {filename}"
-    if parsed_fmt[0] != _LOCK_FORMAT_MAJOR:
-        return None, f"{_UNSUPPORTED_FORMAT_DETAIL} {raw_fmt!r}"
-    tok = info.get("token")
+    rec = cast("dict[str, object]", rec)
+    version = rec.get("xflock")
+    if type(version) is not int or version < 1:
+        return None, f"invalid {filename}"
+    if version > _RECORD_VERSION:
+        return None, f"{_UNSUPPORTED_FORMAT_DETAIL}: record version {version}"
+    tok = rec.get("token")
     if not _is_valid_token(tok):
         return None, f"invalid token in {filename}"
     if filename_token is not None and tok != filename_token:
         return None, f"token mismatch in {filename}"
-    validated_owner = _validate_owner(info.get("owner"))
-    if validated_owner is None:
+    owner: dict[str, object] = {}
+    for key, pattern in _RECORD_TEXT_FIELDS.items():
+        if key not in rec:
+            return None, f"invalid owner in {filename}"
+        value = rec[key]
+        if value is not None and not (isinstance(value, str) and pattern.fullmatch(value)):
+            return None, f"invalid owner in {filename}"
+        owner[key] = value
+    pid, start = rec.get("pid"), rec.get("start", False)
+    if type(pid) is not int or not 1 <= pid <= _MAX_WIN_PID:
         return None, f"invalid owner in {filename}"
-    info["owner"] = validated_owner
-    return info, ""
+    if start is not None and not (type(start) is int and 0 <= start <= _MAX_RECORD_INT):
+        return None, f"invalid owner in {filename}"
+    owner["pid"] = pid
+    linux = _on_linux()
+    owner["start_ticks"] = start if linux else None
+    owner["create_time"] = None if linux or start is None else start / 1000.0
+    return {"xflock": version, "token": tok, "owner": owner}, ""
 
 
 def _parse_owner_record(
@@ -667,9 +537,23 @@ def _parse_owner_record(
     return info
 
 
-def _serialize_owner_record(lock_name: str, token: str, owner: Mapping[str, object]) -> bytes:
-    record = {"format": LOCK_FORMAT_VERSION, "lock_name": lock_name, "token": token, "owner": owner}
-    return json.dumps(record, sort_keys=True).encode("utf-8")
+def _serialize_owner_record(token: str, owner: Mapping[str, object]) -> bytes:
+    """Write an owner record. A value that does not fit its field is written as `null`."""
+    rec: dict[str, object] = {"xflock": _RECORD_VERSION, "token": token}
+    for key, pattern in _RECORD_TEXT_FIELDS.items():
+        value = owner.get(key)
+        if key == "boot_id" and isinstance(value, str):
+            value = value.lower()
+        rec[key] = value if isinstance(value, str) and pattern.fullmatch(value) else None
+        if key == "host":
+            rec["pid"] = owner["pid"]
+    ticks, created = owner.get("start_ticks"), owner.get("create_time")
+    if _on_linux():
+        start = ticks if _is_int(ticks) else None
+    else:
+        start = round(cast(float, created) * 1000) if _is_valid_create_time(created) else None
+    rec["start"] = start if start is not None and 0 <= cast(int, start) <= _MAX_RECORD_INT else None
+    return json.dumps(rec, separators=(",", ":")).encode("ascii") + b"\n"
 
 
 @dataclass(frozen=True)
@@ -691,7 +575,8 @@ class _LockInspection:
 
     @property
     def owner(self) -> dict[str, object] | None:
-        return _validate_owner(self.info.get("owner")) if self.info is not None else None
+        owner = self.info.get("owner") if self.info is not None else None
+        return cast("dict[str, object]", owner) if isinstance(owner, dict) else None
 
 
 #
@@ -953,11 +838,7 @@ def _earlier_boot_preconditions_met(
     token_utc: float | None,
 ) -> bool:
     """Pure Rule 6.2 preconditions checked before any filesystem or boot-time OS probe."""
-    if (
-        not _is_text_field(host, allow_empty=False)
-        or machine_id is None
-        or host.lower() in _GENERIC_HOST_NAMES
-    ):
+    if not _is_host(host) or machine_id is None or host.lower() in _GENERIC_HOST_NAMES:
         return False
     if platform == "linux" and pidns != _INITIAL_PIDNS:
         return False
@@ -984,7 +865,7 @@ def _evaluate_liveness_scope(
     boot-time check (`"need_earlier_boot_check"`), or qualifies for a local PID probe
     (`"need_pid_probe"` with `need_create_time` indicating lazy `btime` requirement).
     """
-    if not _is_text_field(local.host, allow_empty=False):
+    if not _is_host(local.host):
         return _LivenessScopeDecision("unknown")
     rec_host = owner.get("host")
     if not (

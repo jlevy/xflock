@@ -536,12 +536,12 @@ def _compute_local_process_identity(pid: int) -> _LocalProcessIdentity:
     return _LocalProcessIdentity(
         pid=pid,
         boot_id=boot_id,
-        boot_id_field=_protocol._optional_text_or_none(boot_id),
+        boot_id_field=boot_id,
         procfs_own=procfs_own,
         pidns=pidns,
-        pidns_field=_protocol._optional_text_or_none(pidns),
+        pidns_field=pidns,
         timens=timens,
-        timens_field=_protocol._optional_text_or_none(timens),
+        timens_field=timens or None,
         start_ticks=valid_ticks,
         create_time=valid_ct,
     )
@@ -575,13 +575,9 @@ def _build_owner_identity() -> dict[str, object]:
     host = _local_host()
     machine_id = _local_machine_id()
     return {
-        "host": (
-            host
-            if _protocol._is_text_field(host, allow_empty=False)
-            else _protocol._UNKNOWN_HOST_FALLBACK
-        ),
+        "host": host,
         "pid": ident.pid,
-        "machine_id": _protocol._optional_text_or_none(machine_id),
+        "machine_id": machine_id,
         "boot_id": ident.boot_id_field,
         "pidns": ident.pidns_field,
         "timens": ident.timens_field,

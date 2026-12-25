@@ -884,9 +884,7 @@ class _StageVanishedError(Exception):
 def _prepare_stage_dir(
     lock_path: Path, token: str, *, fsync: bool = True, deadline: float | None = None
 ) -> tuple[Path, os.stat_result]:
-    encoded = _protocol._serialize_owner_record(
-        lock_path.name, token, _liveness._build_owner_identity()
-    )
+    encoded = _protocol._serialize_owner_record(token, _liveness._build_owner_identity())
     owner_name = _protocol._owner_filename(token)
     candidate = _protocol._locktmp_dir(lock_path) / f"stage-{token}"
     stage_dir: Path | None = None
@@ -1392,8 +1390,8 @@ def _format_timeout_message(
         detail = insp.detail or "unexpected lock path state"
         if detail.startswith(_protocol._UNSUPPORTED_FORMAT_DETAIL):
             action = (
-                "a newer version of xflock may hold this lock: do not remove it; use the same "
-                "version in every process that shares the lock"
+                "a newer version of xflock holds this lock: do not remove it; upgrade "
+                "xflock in this program"
             )
         else:
             action = (

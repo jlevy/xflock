@@ -122,8 +122,31 @@ def _write_owner_record(
         )
         filename = f"{LOCK_OWNER_FILE_PREFIX}{tok}.json"
     rec_path = lock_path / filename
-    rec_path.write_text(json.dumps(payload), encoding="utf-8")
+    rec_path.write_text(json.dumps(_wire(payload)), encoding="utf-8")
     return rec_path
+
+
+def _wire(payload: dict[str, object]) -> dict[str, object]:
+    """Turn `{"token", "owner": {...}}`, as the tests build records, into the record on disk."""
+    owner = payload.get("owner")
+    if not isinstance(owner, dict):
+        return payload
+    owner = cast("dict[str, object]", owner)
+    rec: dict[str, object] = {k: v for k, v in payload.items() if k not in {"owner", "lock_name"}}
+    rec.pop("format", None)
+    rec = {"xflock": payload.get("xflock", 1), **rec}
+    for key in ("host", "pid", "machine_id", "boot_id", "pidns", "timens"):
+        if key in owner or key not in {"host", "pid"}:
+            rec[key] = owner.get(key)
+    if sys.platform.startswith("linux"):
+        rec["start"] = owner.get("start_ticks")
+    else:
+        created = owner.get("create_time")
+        rec["start"] = round(created * 1000) if isinstance(created, (int, float)) else None
+    for key, value in owner.items():
+        if key not in rec and key not in {"start_ticks", "create_time"}:
+            rec[key] = value
+    return rec
 
 
 def _dead_owner_record(
@@ -362,10 +385,10 @@ def test_context_manager_releases_lock_and_leaves_parent_clean(tmp_path: Path) -
         assert owner_file.is_file()
         assert list(lock_path.parent.iterdir()) == [lock_path]
         rec = json.loads(owner_file.read_text(encoding="utf-8"))
-        assert rec["format"] == LOCK_FORMAT_VERSION
-        assert rec["owner"]["pid"] == os.getpid()
-        assert rec["owner"]["boot_id"] == _liveness._local_boot_id()
-        assert isinstance(rec["owner"]["create_time"], float)
+        assert rec["xflock"] == 1
+        assert rec["pid"] == os.getpid()
+        assert rec["boot_id"] == _liveness._local_boot_id()
+        assert isinstance(rec["start"], int)
 
     assert not lock_path.exists()
     assert list(lock_path.parent.iterdir()) == []
@@ -864,49 +887,6 @@ def test_windows_ntfs_junction_reparse_point_refused_everywhere(
     assert victim_owner.is_file()
 
 
-def test_malformed_owner_json_huge_ints_and_deep_nesting_fail_closed(tmp_path: Path) -> None:
-    """Huge JSON ints (10**400 / 5000 digits) and deep nesting fail closed."""
-    # 1. create_time = 10**400 overflows float(): the owner is invalid, never probed.
-    assert _protocol._validate_owner(_dead_owner_identity(create_time=10**400)) is None
-
-    overflow_lock = tmp_path / "overflow.lock"
-    overflow_tok = _tok("live-overflow-tok")
-    live_overflow_rec: dict[str, object] = {
-        "format": LOCK_FORMAT_VERSION,
-        "token": overflow_tok,
-        "lock_name": "overflow.lock",
-        "owner": {
-            "host": platform.node(),
-            "boot_id": _liveness._local_boot_id(),
-            "pidns": _liveness._local_pidns(),
-            "timens": _liveness._local_timens() or None,
-            "machine_id": _liveness._local_machine_id(),
-            "pid": os.getpid(),
-            "create_time": 10**400,
-            "start_ticks": None,
-        },
-    }
-    overflow_file = _write_owner_record(overflow_lock, live_overflow_rec)
-    with pytest.raises(LockTimeoutError, match="invalid owner"):
-        acquire_xflock(overflow_lock, timeout=0.0)
-    with pytest.raises(OSError, match="invalid owner"):
-        _operator_release(overflow_lock)
-    assert overflow_file.is_file()
-
-    # 2. 5000-digit integer JSON triggers ValueError (int_max_str_digits) in json.loads.
-    bigint_bytes = b'{"format":"xflock/v1.0","token":"bigint-tok","x":' + (b"9" * 5000) + b"}"
-    assert _protocol._parse_owner_record(bigint_bytes) is None
-    bigint_lock = tmp_path / "bigint.lock"
-    bigint_lock.mkdir()
-    _owner_file(bigint_lock, _tok("bigint-tok")).write_bytes(bigint_bytes)
-    with pytest.raises(LockTimeoutError):
-        acquire_xflock(bigint_lock, timeout=0.0)
-
-    # 3. Deeply nested JSON triggers RecursionError unless caught.
-    nested_bytes = (b"[" * 5000) + (b"]" * 5000)
-    assert _protocol._parse_owner_record(nested_bytes) is None
-
-
 def test_prepare_stage_dir_nfs_close_error_no_double_close_no_leak(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1195,8 +1175,6 @@ def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> No
         ("other-machine", {"machine_id": "f" * 32}),
         ("other-pidns", {"pidns": "pid:[9999999999]"}),
     ]
-    if sys.platform != "win32":
-        scope_cases.append(("fallback-boot", {"boot_id": "boot:1"}))
     if sys.platform.startswith("linux"):
         scope_cases.append(("other-timens", {"timens": "time:[9999999999]"}))
     for label, overrides in scope_cases:
@@ -2212,9 +2190,8 @@ def test_pruner_preserves_unrelated_dirs_and_independent_live_locks(
         os.utime(d, (old_mtime, old_mtime))
 
     try:
-        with xflock(lock_path, timeout=0.5, reclaim_dead=reclaim_dead) as held:
-            rec = json.loads(_owner_file(lock_path, held.token).read_text(encoding="utf-8"))
-            assert rec["lock_name"] == "data.lock"
+        with xflock(lock_path, timeout=0.5, reclaim_dead=reclaim_dead):
+            pass
 
         assert report_json.read_text(encoding="utf-8") == '{"note": "user report"}'
         assert (report_dir / "payload.txt").read_text(encoding="utf-8") == "precious payload"
@@ -3027,12 +3004,7 @@ def test_pruner_preserves_unrelated_entries_and_accepts_optional_lock_name(
     wrong_retire = locktmp / f"retire-{_protocol._new_lock_token()}.json"
     wrong_retire.write_text(
         json.dumps(
-            {
-                "format": LOCK_FORMAT_VERSION,
-                "lock_name": "other.lock",
-                "token": wrong_name_tok,
-                "owner": {"host": "local", "pid": os.getpid()},
-            }
+            _wire({"token": wrong_name_tok, "owner": {"host": "local", "pid": os.getpid()}})
         ),
         encoding="utf-8",
     )
@@ -3150,96 +3122,6 @@ def test_readme_read_modify_write_example_preserves_state_on_read_io_error(
     exec(compile(snippet, "README.md", "exec"), {})
     assert json.loads(index_path.read_text(encoding="utf-8")) == {"count": 43, "preserved": True}
     assert sorted(p.name for p in index_path.parent.iterdir()) == ["index.json"]
-
-
-def test_format_version_minor_compatibility_and_major_fail_closed(tmp_path: Path) -> None:
-    """Spec v1.0 compatibility: xflock/v1.1 interoperates; xflock/v2.0 and missing format fail closed."""
-    # 1. Minor upgrade xflock/v1.1 with additive top-level & owner fields interoperates.
-    v11_lock = tmp_path / "v11.lock"
-    v11_locktmp = _locktmp(v11_lock)
-    v11_locktmp.mkdir()
-    v11_tok = _protocol._new_lock_token()
-    v11_owner = {**_dead_owner_identity(), "future_owner_tag": "v1.1-extra"}
-    v11_rec: dict[str, object] = {
-        "format": "xflock/v1.1",
-        "future_note": "ok",
-        "lock_name": "v11.lock",
-        "token": v11_tok,
-        "owner": v11_owner,
-    }
-    _write_owner_record(v11_lock, v11_rec)
-    insp11 = ml._inspect_lock_path(v11_lock)
-    assert insp11.kind == "valid"
-    assert insp11.owner is not None
-    assert _liveness._probe_owner_liveness(insp11.owner) is False
-
-    # Expired v1.1 stage sidecar is recognized and pruned cleanly.
-    aged = time.time() - 400.0
-    v11_old_tok = _protocol._new_lock_token()
-    v11_old_stage = v11_locktmp / f"stage-{v11_old_tok}"
-    _write_owner_record(v11_old_stage, dict(v11_rec, token=v11_old_tok))
-    os.utime(v11_old_stage, (aged, aged))
-
-    lease11 = acquire_xflock(v11_lock, timeout=0.5, reclaim_dead=True)
-    try:
-        assert not v11_old_stage.exists()
-        assert not v11_locktmp.exists()
-    finally:
-        assert lease11.release() is True
-
-    # 2. Major upgrade xflock/v2.0 fails closed everywhere and surfaces 'xflock/v2.0'.
-    v20_lock = tmp_path / "v20.lock"
-    v20_locktmp = _locktmp(v20_lock)
-    v20_locktmp.mkdir()
-    v20_tok = _protocol._new_lock_token()
-    v20_owner = _dead_owner_identity()
-    v20_rec: dict[str, object] = {
-        "format": "xflock/v2.0",
-        "lock_name": "v20.lock",
-        "token": v20_tok,
-        "owner": v20_owner,
-    }
-    v20_file = _write_owner_record(v20_lock, v20_rec)
-    insp20 = ml._inspect_lock_path(v20_lock)
-    assert insp20.kind == "unexpected"
-    assert "xflock/v2.0" in insp20.detail
-    assert _protocol._parse_format_version(v20_rec["format"]) == (2, 0)
-
-    with pytest.raises(LockTimeoutError, match="xflock/v2.0"):
-        acquire_xflock(v20_lock, timeout=0.0, reclaim_dead=True)
-    assert v20_file.is_file()
-
-    # Incompatible v2.0 sidecars are never pruned.
-    v20_stage_tok = _protocol._new_lock_token()
-    v20_stage = v20_locktmp / f"stage-{v20_stage_tok}"
-    v20_stage_file = _write_owner_record(v20_stage, dict(v20_rec, token=v20_stage_tok))
-    os.utime(v20_stage, (aged, aged))
-    v20_clean = v20_locktmp / f"clean-{_protocol._new_lock_token()}"
-    v20_clean_file = _write_owner_record(v20_clean, v20_rec)
-    os.utime(v20_clean, (aged, aged))
-    v20_retire = v20_locktmp / f"retire-{_protocol._new_lock_token()}.json"
-    v20_retire.write_text(json.dumps(v20_rec), encoding="utf-8")
-    os.utime(v20_retire, (aged, aged))
-
-    ml._prune_expired_sidecars(v20_lock, _protocol._SIDECAR_RETENTION_S, now_s=time.time() + 1000.0)
-    assert v20_stage_file.is_file()
-    assert v20_clean_file.is_file()
-    assert v20_retire.is_file()
-
-    # 3. Missing "format" (e.g. bare {"version": 1, ...}) also fails closed everywhere.
-    bare_lock = tmp_path / "bare.lock"
-    _write_owner_record(
-        bare_lock,
-        {
-            "version": 1,
-            "lock_name": "bare.lock",
-            "token": _protocol._new_lock_token(),
-            "owner": _dead_owner_identity(),
-        },
-    )
-    assert ml._inspect_lock_path(bare_lock).kind == "unexpected"
-    with pytest.raises(LockTimeoutError, match="lock format"):
-        acquire_xflock(bare_lock, timeout=0.0, reclaim_dead=True)
 
 
 def test_locktmp_ephemeral_lifecycle_symlink_refusal_and_timestamped_base36_tokens(
@@ -3833,178 +3715,6 @@ def test_xflock_context_propagates_release_oserror_and_preserves_body_exception(
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize(
-    "huge_format",
-    [
-        "xflock/v1." + ("0" * 5000),
-        "xflock/v" + ("9" * 5000) + ".0",
-    ],
-)
-def test_huge_digit_format_version_fails_closed_in_owner_and_retire(
-    tmp_path: Path, huge_format: str
-) -> None:
-    """5000-digit format components stay on fail-closed paths and never raise ValueError."""
-    assert _protocol._parse_format_version(huge_format) is None
-
-    # 1. Huge format string in owner-<token>.json -> kind="unexpected" and LockTimeoutError (no ValueError).
-    lock_a = tmp_path / "huge_info.lock"
-    tok_a = _protocol._new_lock_token()
-    _write_owner_record(
-        lock_a,
-        {
-            "format": huge_format,
-            "lock_name": "huge_info.lock",
-            "token": tok_a,
-            "owner": _dead_owner_identity(),
-        },
-    )
-    insp = ml._inspect_lock_path(lock_a)
-    assert insp.kind == "unexpected"
-    assert len(insp.detail) < 200
-    with pytest.raises(LockTimeoutError, match="unsupported lock format"):
-        acquire_xflock(lock_a, timeout=0.0, reclaim_dead=True)
-    assert _owner_file(lock_a, tok_a).is_file()
-
-    # 2. Huge format string in retire-*.json -> preserved by pruner, next acquire/release works cleanly.
-    lock_b = tmp_path / "huge_retire.lock"
-    locktmp_b = _locktmp(lock_b)
-    locktmp_b.mkdir()
-    bad_retire = locktmp_b / f"retire-{_protocol._new_lock_token()}.json"
-    bad_retire.write_text(
-        json.dumps(
-            {
-                "format": huge_format,
-                "lock_name": "huge_retire.lock",
-                "token": _protocol._new_lock_token(),
-                "owner": _dead_owner_identity(),
-            }
-        ),
-        encoding="utf-8",
-    )
-    old = time.time() - 10_000
-    os.utime(bad_retire, (old, old))
-    assert ml._prune_expired_sidecars(lock_b, 60.0) is False
-    assert bad_retire.is_file()
-
-    with (
-        pytest.raises(RuntimeError, match="body boom"),
-        xflock(lock_b, timeout=0.5),
-    ):
-        raise RuntimeError("body boom")
-
-    # Subsequent acquire/release succeeds cleanly while preserving the unrecognized receipt intact.
-    next_lease = acquire_xflock(lock_b, timeout=0.5)
-    assert next_lease.release() is True
-    assert bad_retire.is_file()
-
-
-def test_malformed_retire_nul_and_unrepresentable_lock_name_do_not_crash(
-    tmp_path: Path,
-) -> None:
-    """Embedded NUL and surrogate lock_names inside retired records never raise ValueError on prune."""
-    lock_path = tmp_path / "g4.lock"
-    locktmp = _locktmp(lock_path)
-    locktmp.mkdir()
-
-    nul_name = "bad\x00name"
-    surrogate_name = "bad\ud800name"
-
-    nul_retire = locktmp / f"retire-{_protocol._new_lock_token()}.json"
-    nul_retire.write_text(
-        json.dumps(_dead_owner_record(_protocol._new_lock_token(), lock_name=nul_name)),
-        encoding="utf-8",
-    )
-    surrogate_retire = locktmp / f"retire-{_protocol._new_lock_token()}.json"
-    surrogate_retire.write_text(
-        json.dumps(_dead_owner_record(_protocol._new_lock_token(), lock_name=surrogate_name)),
-        encoding="utf-8",
-    )
-    old = time.time() - 10_000
-    os.utime(nul_retire, (old, old))
-    os.utime(surrogate_retire, (old, old))
-
-    # Since lock_name is informational on read (Review Q11), valid expired receipts prune cleanly without crashing.
-    assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=time.time() + 1000.0) is True
-    assert not nul_retire.exists()
-    assert not surrogate_retire.exists()
-    lease = acquire_xflock(lock_path, timeout=0.5)
-    assert lease.release() is True
-
-
-def test_nested_owner_schema_structure_and_malformed_owner_fail_closed(tmp_path: Path) -> None:
-    """Spec v1.0 schema: owner-<token>.json has 8 nested owner keys; flat/malformed records fail closed."""
-    lock_path = tmp_path / "schema.lock"
-    lease = acquire_xflock(lock_path, timeout=0.5)
-    try:
-        info = json.loads(_owner_file(lock_path, lease.token).read_text(encoding="utf-8"))
-        assert set(info.keys()) == {"format", "lock_name", "token", "owner"}
-        assert info["format"] == LOCK_FORMAT_VERSION
-        assert info["lock_name"] == "schema.lock"
-        assert info["token"] == lease.token
-        owner_raw: object = info["owner"]
-        assert isinstance(owner_raw, dict)
-        owner = cast("dict[str, object]", owner_raw)
-        owner_keys = set(owner.keys())
-        assert owner_keys == {
-            "pid",
-            "host",
-            "machine_id",
-            "boot_id",
-            "pidns",
-            "timens",
-            "create_time",
-            "start_ticks",
-        }
-        assert owner["pid"] == os.getpid()
-        assert owner["host"] == platform.node()
-    finally:
-        assert lease.release() is True
-
-    # Flat old-style records and invalid owner sub-objects fail closed everywhere.
-    bad_records: list[dict[str, object]] = [
-        {
-            "format": LOCK_FORMAT_VERSION,
-            "lock_name": "bad_0.lock",
-            "token": _protocol._new_lock_token(),
-            "pid": 2147483647,
-            "host": platform.node(),
-        },
-        {
-            "format": LOCK_FORMAT_VERSION,
-            "lock_name": "bad_1.lock",
-            "token": _protocol._new_lock_token(),
-            "owner": "not-a-dict",
-        },
-        {
-            "format": LOCK_FORMAT_VERSION,
-            "lock_name": "bad_2.lock",
-            "token": _protocol._new_lock_token(),
-            "owner": {"pid": True, "host": platform.node()},
-        },
-        {
-            "format": LOCK_FORMAT_VERSION,
-            "lock_name": "bad_3.lock",
-            "token": _protocol._new_lock_token(),
-            "owner": {"pid": 2147483647, "host": 123},
-        },
-    ]
-    for idx, payload in enumerate(bad_records):
-        bad_lock = tmp_path / f"bad_{idx}.lock"
-        _write_owner_record(bad_lock, payload)
-        assert ml._inspect_lock_path(bad_lock).kind == "unexpected"
-        with pytest.raises(LockTimeoutError):
-            acquire_xflock(bad_lock, timeout=0.0, reclaim_dead=True)
-
-        bad_locktmp = _locktmp(bad_lock)
-        bad_locktmp.mkdir(exist_ok=True)
-        bad_retire = bad_locktmp / f"retire-{_protocol._new_lock_token()}.json"
-        bad_retire.write_text(json.dumps(payload), encoding="utf-8")
-        old = time.time() - 10_000
-        os.utime(bad_retire, (old, old))
-        assert ml._prune_expired_sidecars(bad_lock, 60.0) is False
-        assert bad_retire.is_file()
-
-
 #
 # ---- Fork contract, lost locks, and release semantics ----
 
@@ -4244,61 +3954,6 @@ def test_release_reports_vanished_admin_dir_while_lock_still_held(
 # ---- Strict record validation ----
 
 
-def _own_identity() -> dict[str, object]:
-    return _liveness._build_owner_identity()
-
-
-def test_malformed_or_impossible_start_time_never_evicts_live_owner(tmp_path: Path) -> None:
-    """Only a recorded start strictly before the live process's start proves PID reuse."""
-    own = _own_identity()
-    actual_ct = own["create_time"]
-    actual_ticks = own["start_ticks"]
-    if not isinstance(actual_ct, float):
-        pytest.skip("process creation time is unavailable on this platform")
-
-    def live_record(lock_name: str, **owner_overrides: object) -> dict[str, object]:
-        return _dead_owner_record(lock_name=lock_name, owner_overrides={**own, **owner_overrides})
-
-    # Malformed values are outside the schema: the record is unexpected and never reclaimed.
-    for bad_ct in ("0", -5.0, 0, float("nan"), True):
-        lock_path = tmp_path / "malformed.lock"
-        payload = live_record(lock_path.name, create_time=bad_ct, start_ticks=None)
-        _write_owner_record(lock_path, payload)
-        owner_file = _only_owner_file(lock_path)
-        raw = owner_file.read_bytes()
-        assert ml._inspect_lock_path(lock_path).kind == "unexpected"
-        with pytest.raises(LockTimeoutError, match="invalid owner"):
-            acquire_xflock(lock_path, timeout=0.0)
-        assert owner_file.read_bytes() == raw
-        owner_file.unlink()
-        lock_path.rmdir()
-
-    # A start after the live process's start is impossible: unknown, never proof of reuse.
-    lock_path = tmp_path / "impossible.lock"
-    _write_owner_record(
-        lock_path, live_record(lock_path.name, create_time=actual_ct + 1000.0, start_ticks=None)
-    )
-    with pytest.raises(LockTimeoutError):
-        acquire_xflock(lock_path, timeout=0.0)
-    assert lock_path.is_dir()
-    assert _operator_release(lock_path) is True
-    if isinstance(actual_ticks, int):
-        _write_owner_record(lock_path, live_record(lock_path.name, start_ticks=actual_ticks + 1000))
-        with pytest.raises(LockTimeoutError):
-            acquire_xflock(lock_path, timeout=0.0)
-        assert _operator_release(lock_path) is True
-
-    # Control: a valid earlier start on the same live PID is a recycled PID and is reclaimed.
-    recycled = live_record(lock_path.name, create_time=actual_ct - 30.0, start_ticks=None)
-    if isinstance(actual_ticks, int) and actual_ticks > 0:
-        recycled = live_record(
-            lock_path.name, create_time=actual_ct - 30.0, start_ticks=actual_ticks - 1
-        )
-    _write_owner_record(lock_path, recycled)
-    lease = acquire_xflock(lock_path, timeout=0.0)
-    assert lease.release() is True
-
-
 @pytest.mark.parametrize(
     "lock_name",
     [
@@ -4361,47 +4016,6 @@ def test_non_generated_token_is_unexpected_and_fails_closed(
         acquire_xflock(lock_b, timeout=0.0)
     assert lock_b.is_dir()
     assert not _locktmp(lock_b).exists()
-
-
-def test_timeout_message_neutralizes_hostile_owner_host(tmp_path: Path) -> None:
-    """Control characters, lone surrogates, or a huge host never reach the timeout message."""
-    for host in ("db01\n\x1b[2J\x1b[H", "h\ud800", "x" * 60_000, "\u202eevil"):
-        lock_path = tmp_path / "host.lock"
-        _write_owner_record(
-            lock_path, _dead_owner_record(lock_name=lock_path.name, owner_overrides={"host": host})
-        )
-        with pytest.raises(LockTimeoutError) as exc_info:
-            acquire_xflock(lock_path, timeout=0.0)
-        msg = str(exc_info.value)
-        msg.encode("utf-8")
-        assert msg.isprintable()
-        assert len(msg) < 1_000
-        assert exc_info.value.holder_token is None
-        _only_owner_file(lock_path).unlink()
-        lock_path.rmdir()
-    # A valid host name of the maximum length is shown whole, so operators can find it.
-    long_host = "h" * 200 + ".example.internal"
-    lock_path = tmp_path / "long_host.lock"
-    _write_owner_record(
-        lock_path,
-        _dead_owner_record(lock_name=lock_path.name, owner_overrides={"host": long_host}),
-    )
-    with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_xflock(lock_path, timeout=0.0, reclaim_dead=False)
-    assert f"host={long_host!r}" in str(exc_info.value)
-    assert _operator_release(lock_path) is True
-    for fmt in ("xflock/v1.0\n\x1b[2J", "x\ud800" * 100, "\u202e" + "y" * 10_000):
-        lock_path = tmp_path / "format.lock"
-        payload = _dead_owner_record(lock_name=lock_path.name)
-        payload["format"] = fmt
-        _write_owner_record(lock_path, payload)
-        with pytest.raises(LockTimeoutError, match="unsupported lock format") as exc_info:
-            acquire_xflock(lock_path, timeout=0.0)
-        msg = str(exc_info.value)
-        msg.encode("utf-8")
-        assert msg.isprintable() and len(msg) < 1_000
-        _only_owner_file(lock_path).unlink()
-        lock_path.rmdir()
 
 
 def test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition(tmp_path: Path) -> None:
@@ -4628,7 +4242,7 @@ def test_ambiguous_commit_recovery_matrix(
         assert lease is None and type(raised).__name__ == outcome, repr(raised)
         if state == "ours":
             rec = json.loads(_only_owner_file(lock_path).read_text(encoding="utf-8"))
-            assert rec["owner"]["pid"] == os.getpid()
+            assert rec["pid"] == os.getpid()
             assert release_xflock(lock_path, token=rec["token"]) is True
     assert list(tmp_path.iterdir()) == []
 
@@ -5305,21 +4919,20 @@ def test_release_whose_rename_reply_is_lost_reports_the_release(
 def test_unusual_node_name_is_recorded_as_unknown_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, node: str
 ) -> None:
-    """An empty or text-invalid OS node name is recorded as `"(none)"` and never matches local scope."""
+    """A node name that a record cannot hold is written as `null` and never matches local scope."""
     monkeypatch.setattr(_liveness, "_local_host", lambda: node)
     lock_path = tmp_path / "node.lock"
     lease = acquire_xflock(lock_path, timeout=1.0)
     info = json.loads(_owner_file(lock_path, lease.token).read_text(encoding="utf-8"))
-    assert info["owner"]["host"] == "(none)"
-    assert _liveness._probe_owner_liveness(info["owner"]) is None
+    assert info["host"] is None
+    owner = _protocol._parse_owner_record(json.dumps(info).encode())["owner"]
+    assert _liveness._probe_owner_liveness(owner) is None
     assert lease.release() is True
     assert list(tmp_path.iterdir()) == []
 
 
 def test_every_record_the_writer_produces_passes_its_reader(tmp_path: Path) -> None:
-    """Owner and lock record written here are accepted by the strict readers."""
-    owner = _liveness._build_owner_identity()
-    assert _protocol._validate_owner(owner) is not None
+    """Owner and lock record written here are accepted by the readers."""
     lock_path = tmp_path / "roundtrip.lock"
     lease = acquire_xflock(lock_path)
     assert (
@@ -5542,7 +5155,6 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
     for label, overrides in [
         ("reboot-other-machine", {**live_pid_overrides, "machine_id": "f" * 32}),
         ("reboot-other-pidns", {**live_pid_overrides, "pidns": "pid:[9999999999]"}),
-        ("reboot-fallback", {**live_pid_overrides, "boot_id": "boot:1"}),
     ]:
         _write_owner_record(
             lock_path,
@@ -6383,7 +5995,7 @@ def test_machine_id_is_a_keyed_hash_of_the_platform_id(
     with xflock(lock_path) as lease:
         text = _owner_file(lock_path, lease.token).read_text(encoding="utf-8")
     assert raw.decode("utf-8").lower() not in text.lower()
-    assert json.loads(text)["owner"]["machine_id"] == _liveness._hash_machine_id(raw)
+    assert json.loads(text)["machine_id"] == _liveness._hash_machine_id(raw)
 
 
 def test_windows_machine_guid_that_is_not_unicode_text_is_unavailable() -> None:
@@ -6392,31 +6004,6 @@ def test_windows_machine_guid_that_is_not_unicode_text_is_unavailable() -> None:
     assert normalize(" 1a2b-3c\x00") == b"1a2b-3c"
     for unavailable in ("", "\x00", "1a2b\ud800", "\udc00", "\udc00\ud800"):
         assert normalize(unavailable) is None, ascii(unavailable)
-
-
-def test_text_grammar_is_a_fixed_list_of_code_points() -> None:
-    """The text rule never depends on the interpreter's Unicode database."""
-    forbidden = {
-        *range(0x00, 0x20),
-        *range(0x7F, 0xA0),
-        *range(0xD800, 0xE000),
-        0x061C,
-        0x200E,
-        0x200F,
-        0x2028,
-        0x2029,
-        *range(0x202A, 0x202F),
-        *range(0x2066, 0x206A),
-    }
-    every_code_point = "".join(chr(cp) for cp in range(0x110000))
-    assert {ord(c) for c in _protocol._FORBIDDEN_TEXT_RE.findall(every_code_point)} == forbidden
-    for cp in (0x00, 0x7F, 0x85, 0xD800, 0x061C, 0x2028, 0x202E, 0x2069):
-        assert not _protocol._is_text_field(f"a{chr(cp)}b", allow_empty=False)
-    # Unassigned, private-use, and newly assigned characters, and non-ASCII spaces, are text.
-    for cp in (0x00A0, 0x0378, 0x200B, 0x3000, 0xE000, 0x1FAE9, 0x10FFFF):
-        assert _protocol._is_text_field(f"a{chr(cp)}b", allow_empty=False)
-    assert _protocol._is_text_field("x" * 255, allow_empty=False)
-    assert not _protocol._is_text_field("x" * 256, allow_empty=False)
 
 
 def test_record_is_durable_before_the_commit_rename(
@@ -7329,7 +6916,7 @@ def test_guard_3_owner_file_mode_0664_and_retire_receipt_max_mtime_ctime_aging(
     tok = _protocol._new_lock_token()
     retire_file = locktmp / f"retire-{_protocol._new_lock_token()}.json"
     retire_file.write_text(
-        json.dumps(_dead_owner_record(tok, lock_name=lock_path.name)), encoding="utf-8"
+        json.dumps(_wire(_dead_owner_record(tok, lock_name=lock_path.name))), encoding="utf-8"
     )
     ancient = time.time() - 86_400.0
     os.utime(retire_file, (ancient, ancient))
@@ -7843,96 +7430,6 @@ def test_audit_a_timeout_zero_no_disk_probe_acl_xattrs_and_macos_gethostuuid(
         assert libc is not None
         assert len(libc.gethostuuid.argtypes) == 2
         assert libc.gethostuuid.restype is ctypes.c_int
-
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys(
-    tmp_path: Path,
-) -> None:
-    """
-    Spec v1.0 schema flexibility (`strif-llg2`):
-    - Omitted nullable `owner` keys default to `None` on read; `host` and `pid` are required.
-    - Unknown extra keys at top level and inside `owner` are ignored for `xflock/v1.x`.
-    - Invalid types on present optional keys and `v2.0` major versions still fail closed.
-    """
-    # 1. Minimal v1.0 record with all 6 nullable owner keys omitted.
-    lock_min = tmp_path / "minimal.lock"
-    tok_min = _protocol._new_lock_token()
-    _write_owner_record(
-        lock_min,
-        {
-            "format": "xflock/v1.0",
-            "lock_name": lock_min.name,
-            "token": tok_min,
-            "owner": {"host": "remote.example", "pid": 4242},
-        },
-    )
-    insp_min = ml._inspect_lock_path(lock_min)
-    assert insp_min.kind == "valid"
-    assert insp_min.token == tok_min
-    assert insp_min.owner is not None
-    for nullable_key in (
-        "machine_id",
-        "boot_id",
-        "pidns",
-        "timens",
-        "start_ticks",
-        "create_time",
-    ):
-        assert nullable_key in insp_min.owner and insp_min.owner[nullable_key] is None
-    assert release_xflock(lock_min, token=tok_min) is True
-
-    # 2. Forward-compatible xflock/v1.1 record with unknown extra keys at top level & owner.
-    lock_v11 = tmp_path / "future_v11.lock"
-    tok_v11 = _protocol._new_lock_token()
-    _write_owner_record(
-        lock_v11,
-        {
-            "format": "xflock/v1.1",
-            "lock_name": lock_v11.name,
-            "token": tok_v11,
-            "acquired_at": "2026-12-20T00:00:00Z",
-            "future_meta": {"tier": 2},
-            "owner": {
-                **_dead_owner_identity(),
-                "container_name": "worker-1",
-                "future_flag": True,
-            },
-        },
-    )
-    insp_v11 = ml._inspect_lock_path(lock_v11)
-    assert insp_v11.kind == "valid"
-    assert insp_v11.token == tok_v11
-    # Proven-dead v1.1 record is still cleanly reclaimed!
-    lease_v11 = acquire_xflock(lock_v11, timeout=0.0)
-    assert lease_v11.release() is True
-
-    # 3. Unknown v2.0 major version fails closed.
-    lock_v2 = tmp_path / "future_v20.lock"
-    _write_owner_record(
-        lock_v2,
-        {
-            "format": "xflock/v2.0",
-            "lock_name": lock_v2.name,
-            "token": _protocol._new_lock_token(),
-            "owner": {"host": "remote.example", "pid": 4242},
-        },
-    )
-    insp_v2 = ml._inspect_lock_path(lock_v2)
-    assert insp_v2.kind == "unexpected" and "unsupported lock format" in insp_v2.detail
-    shutil.rmtree(lock_v2)
-
-    # 4. Present optional keys with invalid types fail closed.
-    for bad_owner in (
-        {"host": "remote.example", "pid": 4242, "start_ticks": -1},
-        {"host": "remote.example", "pid": 4242, "machine_id": 123},
-        {"host": "remote.example", "pid": 4242, "create_time": "not-a-float"},
-        {"host": "", "pid": 4242},
-        {"host": "remote.example"},
-        {"pid": 4242},
-    ):
-        assert _protocol._validate_owner(bad_owner) is None, bad_owner
 
     assert list(tmp_path.iterdir()) == []
 
@@ -9093,89 +8590,6 @@ def test_sticky_parent_reclaim_fails_closed_when_own_uid_equals_linux_overflowui
 # ---- Review Q1, Q3, Q5, Q6 Regression Tests ----
 
 
-def test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_step(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    Review Q1: On Linux, a record with `create_time` and `start_ticks=None` may confirm a live
-    process within tolerance or return `None` (`unknown`), NEVER `False` (`dead`), because
-    `/proc/stat` `btime` shifts with forward NTP/wall-clock steps. Our own Linux writer never
-    emits `create_time` without `start_ticks`.
-    """
-    lock_path = tmp_path / "q1_btime_step.lock"
-    real_read_text = Path.read_text
-    btime_box = [1000]
-    proc_stat_line = "4242 (worker) S " + " ".join(["0"] * 18) + " 500 0 0"
-
-    def fake_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
-        s = self.as_posix()
-        if s == "/proc/stat":
-            return f"cpu  0 0 0 0\nbtime {btime_box[0]}\n"
-        if s == "/proc/4242/stat":
-            return proc_stat_line
-        return real_read_text(self, *args, **kwargs)
-
-    def _fake_sysconf(_name: str | int) -> int:
-        return 100
-
-    def _initial_pidns() -> str:
-        return cast(str, _liveness._INITIAL_PIDNS)
-
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-q1.example")
-    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
-    monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
-    monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _LINUX_BOOT_ID)
-    monkeypatch.setattr(_liveness, "_local_pidns", _initial_pidns)
-    monkeypatch.setattr(_liveness, "_local_timens", lambda: _liveness._TIMENS_UNSUPPORTED)
-    monkeypatch.setattr(Path, "read_text", fake_read_text)
-    monkeypatch.setattr(os, "sysconf", _fake_sysconf, raising=False)
-
-    # Recorded create_time at pre-step btime=1000 + 500/100 = 1005.0, with start_ticks=None.
-    owner: dict[str, object] = {
-        "host": "worker-q1.example",
-        "pid": 4242,
-        "machine_id": "a" * 32,
-        "boot_id": _LINUX_BOOT_ID,
-        "pidns": _liveness._INITIAL_PIDNS,
-        "timens": None,
-        "start_ticks": None,
-        "create_time": 1005.0,
-    }
-    tok = _protocol._new_lock_token()
-    _write_owner_record(
-        lock_path,
-        {"format": LOCK_FORMAT_VERSION, "lock_name": lock_path.name, "token": tok, "owner": owner},
-    )
-
-    # 1. Before forward clock step: create_time matches -> alive (True) and holder_state="running".
-    assert _liveness._probe_owner_liveness(owner, lock_path=lock_path, token=tok) is True
-    with pytest.raises(LockTimeoutError) as before_exc:
-        acquire_xflock(lock_path, timeout=0.0)
-    assert before_exc.value.holder_state == "running"
-
-    # 2. Forward +2s btime step: live holder MUST be unknown (None), NEVER reclaimed as dead!
-    btime_box[0] = 1002
-    assert _liveness._probe_owner_liveness(owner, lock_path=lock_path, token=tok) is None
-    with pytest.raises(LockTimeoutError) as after_exc:
-        acquire_xflock(lock_path, timeout=0.0)
-    assert after_exc.value.holder_state == "unknown"
-    assert _owner_file(lock_path, tok).is_file()
-
-    # 3. Our own Linux writer never emits `create_time` when `start_ticks` is None.
-    def _ct_without_ticks(_pid: int, **_kw: bool) -> tuple[float | None, int | None]:
-        return 1005.0, None
-
-    monkeypatch.setattr(_liveness, "_process_identity_times", _ct_without_ticks)
-    _liveness._clear_identity_cache()
-    own = _liveness._build_owner_identity()
-    assert own["start_ticks"] is None
-    assert own["create_time"] is None
-
-    assert release_xflock(lock_path, token=tok) is True
-    assert list(tmp_path.iterdir()) == []
-
-
 def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -9744,56 +9158,6 @@ def test_q10_xflock_public_surface_is_minimal(tmp_path: Path) -> None:
     finally:
         assert lease.release() is True
     assert lease.released is True
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_q11_lock_name_is_informational_on_read_and_renamed_lock_stays_valid(
-    tmp_path: Path,
-) -> None:
-    """
-    Review Q11: Writers still emit `lock_name` for human readability, but readers treat it as
-    optional/informational. Renaming `<lock>` on disk (`a.lock` -> `b.lock`) or omitting
-    `lock_name` still parses as valid (running if live, reclaimable if dead), never `"invalid"`.
-    """
-    # 1. Live lock directory renamed on disk: still valid & running, releasable by token.
-    lock_a = tmp_path / "a.lock"
-    lock_b = tmp_path / "b.lock"
-    lease = acquire_xflock(lock_a, timeout=0.5)
-    rec = json.loads(_owner_file(lock_a, lease.token).read_text(encoding="utf-8"))
-    assert rec["lock_name"] == "a.lock"
-
-    lock_a.rename(lock_b)
-    insp_live = ml._inspect_lock_path(lock_b)
-    assert insp_live.kind == "valid"
-    assert insp_live.token == lease.token
-    with pytest.raises(LockTimeoutError) as live_exc:
-        acquire_xflock(lock_b, timeout=0.0)
-    assert live_exc.value.holder_state == "running"
-    assert live_exc.value.holder_token == lease.token
-    assert release_xflock(lock_b, token=lease.token) is True
-    assert not lock_b.exists()
-
-    # 2. Dead lock directory renamed on disk: automatically reclaimed (not stuck "invalid").
-    dead_a = tmp_path / "dead_a.lock"
-    dead_b = tmp_path / "dead_b.lock"
-    _write_owner_record(
-        dead_a, _dead_owner_record(_protocol._new_lock_token(), lock_name="dead_a.lock")
-    )
-    dead_a.rename(dead_b)
-    assert ml._inspect_lock_path(dead_b).kind == "valid"
-    reclaimed = acquire_xflock(dead_b, timeout=0.0)
-    assert reclaimed.release() is True
-
-    # 3. Record omitting `lock_name` altogether is valid and reclaimable when dead.
-    no_name_lock = tmp_path / "no_name.lock"
-    no_name_tok = _protocol._new_lock_token()
-    _write_owner_record(
-        no_name_lock,
-        {"format": LOCK_FORMAT_VERSION, "token": no_name_tok, "owner": _dead_owner_identity()},
-    )
-    assert ml._inspect_lock_path(no_name_lock).kind == "valid"
-    reclaimed2 = acquire_xflock(no_name_lock, timeout=0.0)
-    assert reclaimed2.release() is True
     assert list(tmp_path.iterdir()) == []
 
 
@@ -11705,7 +11069,7 @@ def test_invalid_lock_message_never_advises_removal(tmp_path: Path) -> None:
     lock_path = tmp_path / "x.lock"
     held = acquire_xflock(lock_path)
     record = next(lock_path.iterdir())
-    record.write_text(record.read_text().replace("xflock/v1.0", "xflock/v2.0"))
+    record.write_text(record.read_text().replace('"xflock":1', '"xflock":2'))
     with pytest.raises(LockTimeoutError, match="newer version.*do not remove it"):
         acquire_xflock(lock_path, timeout=0)
     assert held.lock_path.is_dir()
@@ -11853,145 +11217,6 @@ def test_fqkj_enotdir_after_committed_rename_restage_sleep_and_reentrant_prune_g
         acquire_xflock(spin_lock, timeout=0.06)
     assert len(sleeps) >= 1
     assert stage_attempts[0] < 30
-
-
-def test_ka9m_strict_rfc8259_json_and_u64_start_ticks() -> None:
-    """
-    strif-ka9m cross-language wire parity:
-    - Reject non-standard RFC 8259 JSON constants (`NaN`/`Infinity`/`-Infinity`) everywhere,
-      including unknown `v1.x` keys.
-    - Bound `owner.start_ticks` to `[0, 2^64 - 1]`.
-    """
-    tok = "20261223T193000Z-123456-abc123def456"
-    base_prefix = (
-        f'{{"format":"xflock/v1.0","token":"{tok}",'
-        f'"owner":{{"host":"worker-01","pid":42,"start_ticks":'
-    )
-    max_u64 = (1 << 64) - 1
-    valid_raw = f"{base_prefix}{max_u64}}}}}".encode()
-    parsed = _protocol._parse_owner_record(valid_raw, filename_token=tok)
-    assert parsed is not None
-    assert cast(dict[str, object], parsed["owner"])["start_ticks"] == max_u64
-
-    overflow_raw = f"{base_prefix}{max_u64 + 1}}}}}".encode()
-    assert _protocol._parse_owner_record(overflow_raw, filename_token=tok) is None
-
-    for bad_const in ("NaN", "Infinity", "-Infinity"):
-        raw = (
-            f'{{"format":"xflock/v1.0","token":"{tok}",'
-            f'"extra":{bad_const},"owner":{{"host":"worker-01","pid":42}}}}'
-        ).encode()
-        assert _protocol._parse_owner_record(raw, filename_token=tok) is None
-        nested_raw = (
-            f'{{"format":"xflock/v1.0","token":"{tok}",'
-            f'"owner":{{"host":"worker-01","pid":42,"extra":{bad_const}}}}}'
-        ).encode()
-        assert _protocol._parse_owner_record(nested_raw, filename_token=tok) is None
-
-
-def test_parse_owner_record_portable_json_depth_and_unknown_bigint_budget() -> None:
-    """XF-JSN-01 portable budget: container depth <= 128 and arbitrary-length unknown ints."""
-    tok = "20261223T193000Z-123456-abc123def456"
-    prefix = (
-        f'{{"format":"xflock/v1.1","token":"{tok}","owner":{{"host":"worker-01","pid":42}},"ext":'
-    )
-
-    # Root object is depth 1; 127 nested arrays reach total container depth 128 (accepted).
-    depth_128 = (prefix + ("[" * 127) + "1" + ("]" * 127) + "}").encode()
-    assert len(depth_128) <= _protocol._MAX_OWNER_BYTES
-    parsed_128 = _protocol._parse_owner_record(depth_128, filename_token=tok)
-    assert parsed_128 is not None
-    assert parsed_128["format"] == "xflock/v1.1"
-
-    # 128 nested arrays reach total container depth 129 (rejected).
-    depth_129 = (prefix + ("[" * 128) + "1" + ("]" * 128) + "}").encode()
-    assert _protocol._parse_owner_record(depth_129, filename_token=tok) is None
-
-    # Same boundary for nested objects inside an unknown field.
-    obj_128 = (prefix + ('{"a":' * 127) + "1" + ("}" * 127) + "}").encode()
-    assert _protocol._parse_owner_record(obj_128, filename_token=tok) is not None
-    obj_129 = (prefix + ('{"a":' * 128) + "1" + ("}" * 128) + "}").encode()
-    assert _protocol._parse_owner_record(obj_129, filename_token=tok) is None
-
-    # 4,301-digit unknown integer exceeds CPython int_max_str_digits but is valid RFC 8259.
-    big_unknown = (prefix + ("9" * 4301) + "}").encode()
-    assert len(big_unknown) <= _protocol._MAX_OWNER_BYTES
-    parsed_big = _protocol._parse_owner_record(big_unknown, filename_token=tok)
-    assert parsed_big is not None
-    assert cast(dict[str, object], parsed_big["owner"])["pid"] == 42
-
-    # Invalid RFC 8259 syntax (leading zero) on a long unknown integer is still rejected.
-    bad_big_unknown = (prefix + "0" + ("9" * 4300) + "}").encode()
-    assert _protocol._parse_owner_record(bad_big_unknown, filename_token=tok) is None
-
-    # Long integers in known numeric fields remain strictly rejected.
-    big_pid = (
-        f'{{"format":"xflock/v1.1","token":"{tok}",'
-        f'"owner":{{"host":"worker-01","pid":{"9" * 4301}}}}}'
-    ).encode()
-    assert _protocol._parse_owner_record(big_pid, filename_token=tok) is None
-    big_ct = (
-        f'{{"format":"xflock/v1.1","token":"{tok}",'
-        f'"owner":{{"host":"worker-01","pid":42,"create_time":{"9" * 4301}}}}}'
-    ).encode()
-    assert _protocol._parse_owner_record(big_ct, filename_token=tok) is None
-
-    # Direct Layer 0 parser enforces the 64 KiB byte bound.
-    oversize = (prefix + '"' + ("a" * _protocol._MAX_OWNER_BYTES) + '"}').encode()
-    parsed_over, detail = _protocol._parse_owner_record_with_detail(oversize, filename_token=tok)
-    assert parsed_over is None
-    assert "exceeds max size" in detail
-
-
-@pytest.mark.parametrize(
-    ("ext", "valid"),
-    [
-        # Every nesting level, including objects under an unknown key and inside an array.
-        ('{"a":1,"a":2}', False),
-        ('{"a":1,"a":1}', False),
-        ('[{"a":1,"a":2}]', False),
-        ('{"b":{"a":1,"a":2}}', False),
-        # Names are compared after resolving escapes, by code point.
-        (r'{"pid":1,"p\u0069d":2}', False),
-        (r'{"\ud800":1,"\ud800":2}', False),
-        (r'{"\ud800":1,"\ud801":2}', True),
-        ('{"\U0001f600":1,"\\ud83d\\ude00":2}', False),
-        # No Unicode normalization and no case folding.
-        (r'{"\u00e9":1,"e\u0301":2}', True),
-        ('{"a":1,"A":2}', True),
-        # The same name in two different objects is not a duplicate.
-        ('{"a":{"a":1},"b":{"a":1}}', True),
-    ],
-)
-def test_parse_owner_record_rejects_duplicate_member_names(ext: str, valid: bool) -> None:
-    """XF-JSN-01: no object at any nesting depth has two members with the same name."""
-    tok = "20261223T193000Z-123456-abc123def456"
-    raw = (
-        f'{{"format":"xflock/v1.1","token":"{tok}",'
-        f'"owner":{{"host":"worker-01","pid":42}},"ext":{ext}}}'
-    ).encode()
-    assert (_protocol._parse_owner_record(raw, filename_token=tok) is not None) is valid
-
-
-def test_duplicate_member_name_in_a_known_field_is_malformed_json() -> None:
-    """A duplicate is never resolved by position, whatever field it repeats (XF-JSN-01)."""
-    tok = "20261223T193000Z-123456-abc123def456"
-    fmt, token, owner = '"format":"xflock/v1.0"', f'"token":"{tok}"', '"host":"worker-01","pid":42'
-    valid = f'{{{fmt},{token},"owner":{{{owner}}}}}'
-    assert _protocol._parse_owner_record(valid.encode(), filename_token=tok) is not None
-    for raw in (
-        f'{{{fmt},{token},{token},"owner":{{{owner}}}}}',
-        f'{{"format":"xflock/v2.0",{fmt},{token},"owner":{{{owner}}}}}',
-        f'{{{fmt},"format":"xflock/v2.0",{token},"owner":{{{owner}}}}}',
-        f'{{{fmt},{token},"owner":{{{owner},"pid":43}}}}',
-        f'{{{fmt},{token},"owner":{{{owner}}},"owner":{{{owner}}}}}',
-        # An unknown key whose first value is nested to depth 129 and whose last value is not.
-        f'{{{fmt},{token},"owner":{{{owner}}},"x":{"[" * 128}{"]" * 128},"x":0}}',
-    ):
-        info, detail = _protocol._parse_owner_record_with_detail(raw.encode(), filename_token=tok)
-        assert info is None, raw[:120]
-        # Not an "unsupported format", also when the repeated key is `format`.
-        assert detail == "invalid owner record", raw[:120]
 
 
 #

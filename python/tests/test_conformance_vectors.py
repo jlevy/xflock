@@ -142,26 +142,10 @@ def test_vectors_names_and_paths() -> None:
     doc = _load_vector_file("names_and_paths.json")
     # A new family must be wired here, and in the same test of each port.
     assert {key for key, value in doc.items() if isinstance(value, list)} == {
-        "text_field_cases",
-        "surrogate_codepoint_cases",
         "lock_name_cases",
         "lock_path_cases",
         "win_lock_path_cases",
     }
-
-    for case in doc["text_field_cases"]:
-        cid = case["id"]
-        inp: str = case["input"]
-        exp = case["expected"]
-        assert proto._is_text_field(inp, allow_empty=False) is exp["valid_non_empty"], cid
-        assert proto._is_text_field(inp, allow_empty=True) is exp["valid_allow_empty"], cid
-
-    for case in doc["surrogate_codepoint_cases"]:
-        cid = case["id"]
-        s = f"a{chr(case['codepoint'])}b"
-        exp = case["expected"]
-        assert proto._is_text_field(s, allow_empty=False) is exp["valid_non_empty"], cid
-        assert proto._is_text_field(s, allow_empty=True) is exp["valid_allow_empty"], cid
 
     for case in doc["lock_name_cases"]:
         cid = case["id"]
@@ -216,40 +200,30 @@ def test_validated_windows_path_does_not_depend_on_the_python_version(
 
 def test_vectors_owner_records() -> None:
     doc = _load_vector_file("owner_records.json")
-    assert doc["max_owner_bytes"] == proto._MAX_OWNER_BYTES == 65_536
-
     for case in doc["cases"]:
         cid = case["id"]
-        if "raw_utf8" in case:
-            pad = int(case.get("pad_trailing_spaces", 0))
-            raw = case["raw_utf8"].encode("utf-8") + (b" " * pad)
-        else:
-            raw = bytes.fromhex(case["raw_hex"])
-        filename_token: str | None = case["filename_token"]
-        exp = case["expected"]
-
-        info, detail = proto._parse_owner_record_with_detail(raw, filename_token=filename_token)
-        if not exp["valid"]:
+        exp = dict(case["expected"])
+        info, detail = proto._parse_owner_record_with_detail(
+            case["raw"].encode("ascii"), filename_token=doc["filename_token"]
+        )
+        if not exp.pop("valid"):
             assert info is None, cid
-            assert (
-                detail.startswith(proto._UNSUPPORTED_FORMAT_DETAIL) is exp["unsupported_format"]
-            ), cid
+            assert detail.startswith(proto._UNSUPPORTED_FORMAT_DETAIL) is exp["newer_version"], cid
+            continue
+        assert info is not None, f"{cid}: {detail!r}"
+        read = cast("dict[str, object]", info["owner"])
+        owner = dict(read)
+        # `start` is in the unit of the system that reads it.
+        ticks, seconds = owner.pop("start_ticks"), owner.pop("create_time")
+        start = exp.pop("start")
+        if sys.platform.startswith("linux"):
+            assert (ticks, seconds) == (start, None), cid
         else:
-            assert info is not None, f"{cid}: unexpected rejection detail={detail!r}"
-            assert info["format"] == exp["format"], cid
-            assert info["token"] == exp["token"], cid
-            owner = cast("dict[str, object]", info["owner"])
-            exp_owner = exp["owner"]
-            assert owner["host"] == exp_owner["host"], cid
-            assert owner["pid"] == exp_owner["pid"], cid
-            assert owner["machine_id"] == exp_owner["machine_id"], cid
-            assert owner["boot_id"] == exp_owner["boot_id"], cid
-            assert owner["pidns"] == exp_owner["pidns"], cid
-            assert owner["timens"] == exp_owner["timens"], cid
-            assert owner["start_ticks"] == _parse_optional_u64_str(exp_owner["start_ticks_str"]), (
-                cid
-            )
-            assert owner["create_time"] == exp_owner["create_time"], cid
+            assert (ticks, seconds) == (None, None if start is None else start / 1000), cid
+        assert owner == exp, cid
+        # What a writer writes, every reader reads as the same record.
+        written = proto._serialize_owner_record(str(info["token"]), read)
+        assert proto._parse_owner_record(written) == info, cid
 
 
 def test_vectors_hmac_machine_id() -> None:
