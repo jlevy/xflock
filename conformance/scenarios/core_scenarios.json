@@ -564,7 +564,7 @@
       ]
     },
     {
-      "id": "boot-id-mismatch-non-local-unknown",
+      "id": "boot-id-non-uuid-mismatch-unknown",
       "description": "On POSIX hosts, a non-UUID differing boot_id (`boot:1`) is conservative unknown rather than dead.",
       "spec_ids": ["XF-LIV-01", "XF-LIV-02", "XF-LIV-03"],
       "requires_capabilities": ["posix_boot_id"],

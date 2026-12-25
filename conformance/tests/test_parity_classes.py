@@ -50,7 +50,7 @@ EXPECTED_SCENARIO_IDS = {
     "aba-evicted-holder-late-release",
     "refuse-symlink-file-and-foreign-dir",
     "live-process-reclaim-zombie-recycled-scope",
-    "boot-id-mismatch-non-local-unknown",
+    "boot-id-non-uuid-mismatch-unknown",
     "sidecar-retention-and-scaled-pruning",
     "pruner-preserves-foreign-and-live-locks",
     "fifo-owner-and-retire-nonblocking",
