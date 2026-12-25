@@ -219,6 +219,11 @@ aliases, and lengths.
 Users need none of that: a small set of ASCII characters is enough.
 Before a release, accept less when in doubt: accepting more later breaks nobody.
 
+**Compatibility goes one way.** Every released version reads what all earlier versions wrote.
+An older version does not have to understand what a newer one writes: it treats such a lock
+as held, and says that it needs an upgrade.
+Do not add rules or code for more than that.
+
 **Fix rounds are quick.** Resolve as many corner cases as possible, each with:
 
 - a test that fails without the fix;
