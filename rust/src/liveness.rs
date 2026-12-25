@@ -1726,9 +1726,11 @@ mod tests {
         };
         let token = "20000101T000000Z-000000-00000000000000000000";
         assert!(protocol::parse_token_timestamp_utc(token).is_some());
+        // Windows has no boot ID that proves an earlier boot, so there the PID decides: this process.
+        let verdict = cfg!(windows).then_some(true);
         assert_eq!(
             RealLiveness.probe_owner_liveness(&owner, None, Some(token)),
-            None
+            verdict
         );
     }
 
