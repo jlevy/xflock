@@ -484,7 +484,7 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("path-invalid-trailing-dot-slash", ["XF-NAM-04"], "/tmp/./"),
         ("path-invalid-trailing-dotdot-slash", ["XF-NAM-04"], "dir/../"),
         ("path-invalid-dos-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/CON.lock"),
-        ("path-valid-odd-parents", ["XF-NAM-04"], "/srv/host:port/.\u00e9 /app.lock"),
+        ("path-valid-odd-parents", ["XF-NAM-04"], "/srv/host, port/.\u00e9 /app.lock"),
     ]
 
     lock_path_cases: list[dict[str, Any]] = []

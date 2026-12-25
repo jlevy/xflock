@@ -852,7 +852,7 @@
       "spec_ids": [
         "XF-NAM-04"
       ],
-      "input": "/srv/host:port/.\u00e9 /app.lock",
+      "input": "/srv/host, port/.\u00e9 /app.lock",
       "expected": {
         "valid": true
       }

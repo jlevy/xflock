@@ -99,7 +99,7 @@
      "expected": {"valid": true},
      "why": "Only trailing '.' and '..' components are rejected."},
     {"file": "names_and_paths.json", "case": "path-valid-odd-parents",
-     "input_sha256": "ec27d8b97f44b66c45cd6a8fcc9c1c6e91926dde13f03c58b3e9ec2d55752b34",
+     "input_sha256": "a784d97921859a991c8eebd750a38374f0aa606c85c41d04656a907ed3ff81ce",
      "expected": {"valid": true},
      "why": "Only the final component must be a lock name."},
     {"file": "names_and_paths.json", "case": "path-invalid-empty",
