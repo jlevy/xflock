@@ -865,8 +865,8 @@ def _mountinfo_covers_path(mountinfo: str, target_posix: str) -> bool:
 def _parse_linux_fdinfo_mnt_id(fdinfo: str) -> str | None:
     """Extract `mnt_id` from `/proc/self/fdinfo/<fd>` text (strict LF-only split)."""
     for line in fdinfo.split("\n"):
-        key, _, value = line.partition(":")
-        if key == "mnt_id":
+        key, colon, value = line.partition(":")
+        if colon and key == "mnt_id":
             return value.strip(" \t") or None
     return None
 

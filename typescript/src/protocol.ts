@@ -1470,7 +1470,7 @@ export function isMacosLocalFs(fFlags: number, rawFstype: Uint8Array): boolean {
   if (nulIdx < 0) {
     nulIdx = rawFstype.byteLength;
   }
-  const fstype = Buffer.from(rawFstype.subarray(0, nulIdx)).toString("ascii").toLowerCase();
+  const fstype = Buffer.from(rawFstype.subarray(0, nulIdx)).toString("latin1").toLowerCase();
   return MACOS_LOCAL_FS_TYPES.has(fstype);
 }
 

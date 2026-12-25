@@ -845,6 +845,14 @@
       "expected": "42"
     },
     {
+      "id": "fdinfo-name-without-colon",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "fdinfo": "mnt_id\nmnt_id:\t42\n",
+      "expected": "42"
+    },
+    {
       "id": "fdinfo-cr-in-value",
       "spec_ids": [
         "XF-LIV-02"

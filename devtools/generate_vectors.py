@@ -1884,6 +1884,7 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
         ("fdinfo-missing-mnt-id", ["XF-LIV-02", "XF-LIV-03"], "pos:\t0\nflags:\t010000000\n"),
         ("fdinfo-empty-mnt-id", ["XF-LIV-02", "XF-LIV-03"], "mnt_id:\t   \n"),
         ("fdinfo-space-and-tab-around-value", ["XF-LIV-02"], "mnt_id: \t42\t \n"),
+        ("fdinfo-name-without-colon", ["XF-LIV-02"], "mnt_id\nmnt_id:\t42\n"),
         ("fdinfo-cr-in-value", ["XF-LIV-02"], "mnt_id:\t42\r\n"),
         ("fdinfo-nbsp-in-value", ["XF-LIV-02"], "mnt_id:\t42\u00a0\n"),
         ("fdinfo-cr-spoof-ignored", ["XF-LIV-03"], "pos:\t0\rmnt_id:\t99\nmnt_id:\t42\n"),
