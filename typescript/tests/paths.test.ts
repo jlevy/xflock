@@ -264,6 +264,7 @@ if (process.platform === "win32") {
       await expect(acquireXflock(other, options)).rejects.toMatchObject(notADirectory);
 
       expect(fs.readdirSync(tmpDir).sort()).toEqual([
+        ".junction.lock.locktmp",
         ".other.lock.locktmp",
         "junction.lock",
         "target",
