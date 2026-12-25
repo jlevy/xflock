@@ -10769,7 +10769,7 @@ def test_commit_rename_transient_enoent_revalidates_and_retries(
     parent still raises `FileNotFoundError`.
     """
     real_rename = os.rename
-    real_exists = Path.exists
+    real_stat = os.stat
 
     # 1. Transient ENOENT (2x) while parent and stage exist -> retries and acquires cleanly.
     lock_path = tmp_path / "ninep.lock"
@@ -10799,16 +10799,16 @@ def test_commit_rename_transient_enoent_revalidates_and_retries(
             raise FileNotFoundError(errno.ENOENT, "lost reply", str(src))
         real_rename(src, dst, *args, **kwargs)
 
-    def stale_cached_exists(self: Path) -> bool:
-        if stale_stage[0] is not None and self == stale_stage[0]:
-            return True
-        return real_exists(self)
+    def stale_cached_stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if stale_stage[0] is not None and path == stale_stage[0]:
+            path = lost_lock
+        return real_stat(path, *args, **kwargs)
 
     monkeypatch.setattr("os.rename", lost_reply_rename)
-    monkeypatch.setattr(Path, "exists", stale_cached_exists)
+    monkeypatch.setattr("os.stat", stale_cached_stat)
     lease2 = acquire_xflock(lost_lock, timeout=2.0)
     monkeypatch.setattr("os.rename", real_rename)
-    monkeypatch.setattr(Path, "exists", real_exists)
+    monkeypatch.setattr("os.stat", real_stat)
     assert lease2.release() is True
     assert list(tmp_path.iterdir()) == []
 
@@ -11153,12 +11153,14 @@ def test_acquire_never_leaves_its_own_lock_behind_after_a_lost_reply(
             raise FileNotFoundError(errno.ENOENT, "No such file", str(path))
         return real_lstat(path, *args, **kwargs)
 
-    def is_dir(path: Path) -> bool:
-        return not (wrong_parent and looks_missing(path)) and stat.S_ISDIR(real_stat(path).st_mode)
+    def stat_call(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if wrong_parent and looks_missing(path):
+            raise FileNotFoundError(errno.ENOENT, "No such file", str(path))
+        return real_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "rename", rename)
     monkeypatch.setattr(os, "lstat", lstat)
-    monkeypatch.setattr(Path, "is_dir", is_dir)
+    monkeypatch.setattr(os, "stat", stat_call)
     expect = FileNotFoundError if wrong_parent else LockTimeoutError if timeout == 0 else None
     if expect is None:
         held = acquire_xflock(lock_path, timeout=timeout)
@@ -11545,3 +11547,309 @@ def test_duplicate_member_name_in_a_known_field_is_malformed_json() -> None:
         assert info is None, raw[:120]
         # Not an "unsupported format", also when the repeated key is `format`.
         assert detail == "invalid owner record", raw[:120]
+
+
+#
+# ---- Interrupted system calls (`EINTR`, Layer 1 policy) ----
+
+
+def _interrupted() -> InterruptedError:
+    return InterruptedError(errno.EINTR, os.strerror(errno.EINTR))
+
+
+def _is_owner_name(path: Any) -> bool:
+    return Path(path).name.startswith(LOCK_OWNER_FILE_PREFIX)
+
+
+# For each case: the phase in which one call fails, the `os` function, and which of its calls.
+_EINTR_CASES: dict[
+    str, tuple[Literal["acquire", "release"], str, Callable[[tuple[Any, ...]], bool]]
+] = {
+    "publish-rename": ("acquire", "rename", lambda args: Path(args[1]).name == "x.lock"),
+    "retire-rename": ("release", "rename", lambda args: _is_owner_name(args[0])),
+    "mkdir": ("acquire", "mkdir", lambda args: Path(args[0]).name.startswith("stage-")),
+    "rmdir": ("release", "rmdir", lambda args: Path(args[0]).name == "x.lock"),
+    "unlink": ("release", "unlink", lambda args: Path(args[0]).name.startswith("retire-")),
+    "lstat": ("release", "lstat", lambda args: Path(args[0]).name == "x.lock"),
+    "open": ("acquire", "open", lambda args: _is_owner_name(args[0])),
+    "read": ("release", "read", lambda args: True),
+    "fsync": ("acquire", "fsync", lambda args: True),
+    "utime": ("release", "utime", lambda args: _is_owner_name(args[0])),
+}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no EINTR")
+@pytest.mark.parametrize("case", sorted(_EINTR_CASES))
+def test_eintr_layer1_calls_are_reissued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A call that fails once with `EINTR` and no effect is issued again at once, unchanged."""
+    phase, name, selects = _EINTR_CASES[case]
+    lock_path = tmp_path / "x.lock"
+    real_call: Callable[..., Any] = getattr(os, name)
+    real_mkdir = os.mkdir
+    calls: list[tuple[object, ...]] = []
+    stages: list[str] = []
+    interrupted_at: list[int] = []
+
+    def interrupted_once(*args: Any, **kwargs: Any) -> Any:
+        calls.append((*args, *sorted(kwargs.items())))
+        if not interrupted_at and selects(args):
+            interrupted_at.append(len(calls) - 1)
+            raise _interrupted()
+        return real_call(*args, **kwargs)
+
+    def count_stages(path: Any, *args: Any, **kwargs: Any) -> None:
+        (interrupted_once if name == "mkdir" else real_mkdir)(path, *args, **kwargs)
+        if Path(path).name.startswith("stage-"):
+            stages.append(Path(path).name)
+
+    def inject() -> None:
+        monkeypatch.setattr(os, name, interrupted_once)
+        if name == "utime":
+            monkeypatch.setattr(
+                os, "supports_follow_symlinks", os.supports_follow_symlinks | {interrupted_once}
+            )
+
+    if phase == "acquire" and name != "mkdir":
+        inject()
+    monkeypatch.setattr(os, "mkdir", count_stages)
+    held = acquire_xflock(lock_path, timeout=0)
+    if phase == "release":
+        inject()
+    assert held.release() is True
+
+    assert len(interrupted_at) == 1
+    at = interrupted_at[0]
+    assert calls[at + 1] == calls[at]
+    assert stages == [f"stage-{held.token}"]
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no EINTR")
+def test_eintr_after_applied_publish_rename_reconciles_by_own_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The publish rename is applied, then interrupted: its repeat finds the stage gone."""
+    lock_path = tmp_path / "x.lock"
+    real_mkdir, real_rename = os.mkdir, os.rename
+    stages: list[str] = []
+    errors: list[int | None] = []
+
+    def mkdir(path: Any, *args: Any, **kwargs: Any) -> None:
+        real_mkdir(path, *args, **kwargs)
+        if Path(path).name.startswith("stage-"):
+            stages.append(Path(path).name)
+
+    def rename(src: Any, dst: Any, **kwargs: Any) -> None:
+        try:
+            real_rename(src, dst, **kwargs)
+        except OSError as exc:
+            errors.append(exc.errno)
+            raise
+        errors.append(errno.EINTR)
+        raise _interrupted()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "mkdir", mkdir)
+        patched.setattr(os, "rename", rename)
+        held = acquire_xflock(lock_path, timeout=0)
+    assert errors == [errno.EINTR, errno.ENOENT]
+    assert stages == [f"stage-{held.token}"]
+    assert _only_owner_file(lock_path) == _owner_file(lock_path, held.token)
+    assert held.release() is True
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no EINTR")
+def test_eintr_after_applied_retire_rename_reconciles_by_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retire rename is applied, then interrupted: its repeat finds the owner file gone."""
+    lock_path = tmp_path / "x.lock"
+    held = acquire_xflock(lock_path)
+    real_rename = os.rename
+    errors: list[int | None] = []
+    receipts: set[str] = set()
+
+    def rename(src: Any, dst: Any, **kwargs: Any) -> None:
+        receipts.add(Path(dst).name)
+        try:
+            real_rename(src, dst, **kwargs)
+        except OSError as exc:
+            errors.append(exc.errno)
+            raise
+        errors.append(errno.EINTR)
+        raise _interrupted()
+
+    monkeypatch.setattr(os, "rename", rename)
+    assert held.release() is True
+    assert errors == [errno.EINTR, errno.ENOENT]
+    assert len(receipts) == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no EINTR")
+def test_eintr_from_close_is_success_and_close_is_issued_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`EINTR` from `close` means closed. A second `close` could hit another thread's file."""
+    lock_path = tmp_path / "x.lock"
+    real_open, real_close = os.open, os.close
+    open_fds: set[int] = set()
+    closed_twice: list[int] = []
+    interrupted = [0]
+
+    def track_open(path: Any, *args: Any, **kwargs: Any) -> int:
+        fd = real_open(path, *args, **kwargs)
+        open_fds.add(fd)
+        return fd
+
+    def close(fd: int) -> None:
+        if fd not in open_fds:
+            closed_twice.append(fd)
+        open_fds.discard(fd)
+        real_close(fd)
+        interrupted[0] += 1
+        raise _interrupted()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", track_open)
+        patched.setattr(os, "close", close)
+        held = acquire_xflock(lock_path, timeout=0)
+        assert interrupted[0] >= 1
+        # The `finally` that closes the owner record must not replace the bytes that it read.
+        assert held.release() is True
+    assert closed_twice == []
+    assert open_fds == set()
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no EINTR")
+def test_path_predicates_repeat_on_eintr_and_raise_what_they_cannot_decide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only an errno that answers the question gives `False`, in every Python version."""
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path)
+    for predicate, call, yes in (
+        (_fs._is_dir, "stat", tmp_path),
+        (_fs._exists, "stat", tmp_path),
+        (_fs._is_symlink, "lstat", link),
+    ):
+        assert predicate(yes) is True
+        assert predicate(tmp_path / "missing") is False
+        real_call: Callable[..., Any] = getattr(os, call)
+        for reported in (errno.EINTR, errno.EACCES):
+            seen: list[object] = []
+
+            def once(
+                path: Any,
+                *args: Any,
+                _real: Callable[..., Any] = real_call,
+                _seen: list[object] = seen,
+                _reported: int = reported,
+                **kwargs: Any,
+            ) -> Any:
+                _seen.append(path)
+                if len(_seen) == 1:
+                    raise OSError(_reported, os.strerror(_reported), str(path))
+                return _real(path, *args, **kwargs)
+
+            with monkeypatch.context() as patched:
+                patched.setattr(os, call, once)
+                if reported == errno.EINTR:
+                    assert predicate(yes) is True
+                    assert seen == [yes, yes]
+                else:
+                    with pytest.raises(PermissionError):
+                        predicate(yes)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX errno")
+def test_acquire_reports_why_the_parent_cannot_be_examined(tmp_path: Path) -> None:
+    """An error about the parent is not reported as a missing parent."""
+    with pytest.raises(OSError) as failed:
+        acquire_xflock(tmp_path / ("a" * 300) / "x.lock", timeout=0)
+    assert failed.value.errno == errno.ENAMETOOLONG
+    with pytest.raises(FileNotFoundError, match="lock parent directory does not exist"):
+        acquire_xflock(tmp_path / "missing" / "x.lock", timeout=0)
+
+
+_EINTR_OS_CALLS = frozenset(
+    """
+    rename replace mkdir makedirs rmdir unlink remove lstat stat fstat listdir scandir utime
+    readlink access listxattr open read write fsync
+    """.split()
+)
+_EINTR_PATH_METHODS = frozenset(
+    """
+    is_dir exists is_symlink is_file lstat stat unlink rmdir mkdir rename replace touch iterdir
+    open
+    """.split()
+)
+
+
+def _calls_outside_eintr_helpers(source: str) -> list[str]:
+    """Return `<function>: <call or reference>` for each Layer 1 call that bypasses the helpers."""
+    found: list[str] = []
+
+    def is_os(node: ast.expr) -> bool:
+        return isinstance(node, ast.Name) and node.id == "os"
+
+    def visit(node: ast.AST, function: str, *, allowed: bool, compared: bool = False) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+            # The one helper whose loop repeats a nested function, and the Windows-only read.
+            allowed = allowed or function in {"_scan_dir_names", "_win_read_regular_file"}
+        if isinstance(node, ast.Attribute) and is_os(node.value):
+            if node.attr == "close" and function != "_close":
+                found.append(f"{function}: os.close")
+            if node.attr in _EINTR_OS_CALLS and not (allowed or compared):
+                found.append(f"{function}: os.{node.attr}")
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else ""
+            if isinstance(func, ast.Name):
+                name = func.id
+                if name in _EINTR_OS_CALLS and not allowed:  # Such as `open(...)`.
+                    found.append(f"{function}: {name}")
+            elif isinstance(func, ast.Attribute) and not is_os(func.value) and not allowed:
+                if name in _EINTR_PATH_METHODS:
+                    found.append(f"{function}: {ast.unparse(func)}")
+            visit(func, function, allowed=allowed)
+            repeated = allowed or name in {"_retry_eintr", "_retry_win_permission"}
+            for argument in (*node.args, *node.keywords):
+                visit(argument, function, allowed=repeated)
+            return
+        # `os.utime in os.supports_follow_symlinks` and `os.open is _ORIG_OS_OPEN` call nothing.
+        is_operand = isinstance(node, ast.Compare)
+        for child in ast.iter_child_nodes(node):
+            visit(child, function, allowed=allowed, compared=is_operand)
+
+    visit(ast.parse(source), "<module>", allowed=False)
+    return found
+
+
+def test_layer1_calls_use_eintr_helpers() -> None:
+    """Every Layer 1 system call goes through `_retry_eintr`, and every `close` through `_close`."""
+    for source, expected in {
+        "def f(p):\n    os.lstat(p)": ["f: os.lstat"],
+        "def f(p):\n    _retry_eintr(os.lstat, p)": [],
+        "def f(p):\n    _retry_win_permission(functools.partial(os.unlink, p))": [],
+        "def f(p):\n    _retry_eintr(g, 1).add(os.stat(p))": ["f: os.stat"],
+        "def f(p):\n    return p.parent.is_dir()": ["f: p.parent.is_dir"],
+        "def f(p):\n    with open(p): pass": ["f: open"],
+        "def f(fd):\n    _retry_eintr(os.close, fd)": ["f: os.close"],
+        "def f(p):\n    return os.stat(p) == 1": ["f: os.stat"],
+    }.items():
+        assert _calls_outside_eintr_helpers(source) == expected, source
+
+    sources = _xflock_package_sources()
+    found = {
+        filename: _calls_outside_eintr_helpers(sources[filename].read_text(encoding="utf-8"))
+        for filename in ("locking.py", "_fs.py", "_liveness.py")
+    }
+    # The unpatched `os` functions, kept only to compare them with the current ones.
+    kept = ["<module>: os.open", "<module>: os.readlink"]
+    assert found == {"locking.py": [], "_fs.py": [], "_liveness.py": kept}

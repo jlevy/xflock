@@ -365,14 +365,14 @@ def _ensure_locktmp_dir(lock_path: Path, *, deadline: float | None = None) -> Pa
                         or _fs._is_linux_smb_transient_error(exc, lock_path)
                     )
                     and _may_retry_locktmp(attempt, deadline)
-                    and lock_path.parent.is_dir()
+                    and _fs._is_dir(lock_path.parent)
                 ):
                     if exc.errno == errno.ESTALE:
                         # Force wire revalidation of a stuck stale NFSv4 positive dentry:
                         # `rmdir` cannot remove a non-empty dir or non-dir, and drops stale
                         # dcache entries immediately when the server reports ENOENT/empty.
                         with contextlib.suppress(OSError):
-                            os.rmdir(locktmp)
+                            _fs._retry_eintr(os.rmdir, locktmp)
                     _fs._revalidate_parent_dir(lock_path.parent)
                     _locktmp_retry_backoff(attempt)
                     continue
@@ -386,7 +386,7 @@ def _ensure_locktmp_dir(lock_path: Path, *, deadline: float | None = None) -> Pa
             if (
                 _fs._is_linux_smb_transient_error(exc, lock_path)
                 and _may_retry_locktmp(attempt, deadline)
-                and lock_path.parent.is_dir()
+                and _fs._is_dir(lock_path.parent)
             ):
                 _fs._revalidate_parent_dir(lock_path.parent)
                 _locktmp_retry_backoff(attempt)
@@ -410,9 +410,9 @@ def _replace_phantom_locktmp(lock_path: Path) -> bool:
         return False
     locktmp = _protocol._locktmp_dir(lock_path)
     try:
-        if not stat.S_ISDIR(os.lstat(locktmp).st_mode):
+        if not stat.S_ISDIR(_fs._retry_eintr(os.lstat, locktmp).st_mode):
             return False
-        os.utime(locktmp, None, follow_symlinks=False)
+        _fs._retry_eintr(os.utime, locktmp, None, follow_symlinks=False)
         return False
     except FileNotFoundError:
         pass
@@ -421,12 +421,12 @@ def _replace_phantom_locktmp(lock_path: Path) -> bool:
     # Without the lock name, so that a long one cannot make this name too long.
     fresh = locktmp.with_name(f".locktmp-{_protocol._new_lock_token()}")
     with contextlib.suppress(OSError):
-        os.mkdir(fresh, _LOCK_DIR_MODE)
+        _fs._retry_eintr(os.mkdir, fresh, _LOCK_DIR_MODE)
         try:
-            os.rename(fresh, locktmp)
+            _fs._retry_eintr(os.rename, fresh, locktmp)
             return True
         except OSError:
-            os.rmdir(fresh)
+            _fs._retry_eintr(os.rmdir, fresh)
     return False
 
 
@@ -434,19 +434,19 @@ def _try_remove_empty_locktmp(lock_path: Path) -> None:
     """Best-effort atomic removal of `<parent>/.<name>.locktmp` when empty."""
     locktmp = _protocol._locktmp_dir(lock_path)
     try:
-        st = os.lstat(locktmp)
+        st = _fs._retry_eintr(os.lstat, locktmp)
     except OSError:
         return
     if _fs._is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
         return
     with contextlib.suppress(OSError):
-        os.rmdir(locktmp)
+        _fs._retry_eintr(os.rmdir, locktmp)
 
 
 def _try_rmdir_empty_lock(path: Path, *, retry_win_deadline: float | None = None) -> bool:
     """Remove an unlocked empty lock directory after verifying it is not a symlink/reparse point."""
     try:
-        st = os.lstat(path)
+        st = _fs._retry_eintr(os.lstat, path)
     except FileNotFoundError:
         return True
     except OSError:
@@ -459,7 +459,7 @@ def _try_rmdir_empty_lock(path: Path, *, retry_win_deadline: float | None = None
                 functools.partial(os.rmdir, path), deadline=retry_win_deadline
             )
         else:
-            os.rmdir(path)
+            _fs._retry_eintr(os.rmdir, path)
         return True
     except FileNotFoundError:
         return True
@@ -468,8 +468,7 @@ def _try_rmdir_empty_lock(path: Path, *, retry_win_deadline: float | None = None
 
 
 def _create_empty_exclusive_file(path: Path) -> None:
-    with path.open("x", encoding="utf-8"):
-        pass
+    _fs._close(_fs._retry_eintr(os.open, path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
 
 
 def _probe_fs_now(lock_path: Path) -> float:
@@ -483,12 +482,12 @@ def _probe_fs_now(lock_path: Path) -> float:
                 _ensure_locktmp_dir(lock_path)
                 _fs._retry_win_permission(create_op)
                 probe = candidate
-                return os.lstat(candidate).st_mtime
+                return _fs._retry_eintr(os.lstat, candidate).st_mtime
             except OSError as exc:
                 if (
                     _is_locktmp_race_error(exc)
                     and attempt + 1 < _LOCKTMP_RACE_RETRIES
-                    and lock_path.parent.is_dir()
+                    and _fs._is_dir(lock_path.parent)
                 ):
                     _fs._drop_stale_dir_cache(lock_path.parent, _protocol._locktmp_dir(lock_path))
                     _locktmp_retry_backoff(attempt)
@@ -500,7 +499,7 @@ def _probe_fs_now(lock_path: Path) -> float:
     finally:
         if probe is not None:
             with contextlib.suppress(OSError):
-                probe.unlink()
+                _fs._retry_eintr(os.unlink, probe)
         _try_remove_empty_locktmp(lock_path)
 
 
@@ -554,7 +553,7 @@ def _remove_flat_dir(detached: Path, *, owner_file: str | None = None) -> None:
     ):
         expected_name = _protocol._owner_filename(m.group(1))
     try:
-        st = os.lstat(detached)
+        st = _fs._retry_eintr(os.lstat, detached)
     except FileNotFoundError:
         return
     if _fs._is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
@@ -562,11 +561,11 @@ def _remove_flat_dir(detached: Path, *, owner_file: str | None = None) -> None:
     target_name = expected_name
     if target_name is None:
         with contextlib.suppress(FileNotFoundError):
-            target_name = _find_single_owner_file_name(os.listdir(detached), None)
+            target_name = _find_single_owner_file_name(_fs._retry_eintr(os.listdir, detached), None)
     if target_name is not None:
         file_path = detached / target_name
         with contextlib.suppress(FileNotFoundError):
-            fst = os.lstat(file_path)
+            fst = _fs._retry_eintr(os.lstat, file_path)
             if _fs._is_symlink_or_reparse_point(fst) or not stat.S_ISREG(fst.st_mode):
                 raise OSError(f"refusing to remove non-regular {target_name!r} in {detached}")
             _fs._retry_win_permission(functools.partial(os.unlink, file_path))
@@ -588,13 +587,13 @@ def _verify_sidecar_dir(
     suffix_token: str | None,
 ) -> tuple[_SidecarVerdict, str | None]:
     try:
-        st = os.lstat(dir_path)
+        st = _fs._retry_eintr(os.lstat, dir_path)
     except OSError:
         return "skip", None
     if _fs._is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
         return "skip", None
     try:
-        entries = os.listdir(dir_path)
+        entries = _fs._retry_eintr(os.listdir, dir_path)
     except OSError:
         return "skip", None
     if not entries:
@@ -614,7 +613,7 @@ def _verify_sidecar_dir(
         read_status, raw = _fs._read_regular_file(dir_path / entry, _protocol._MAX_OWNER_BYTES)
         if read_status != "ok" or raw is None:
             return "skip", None
-        live = os.lstat(dir_path)
+        live = _fs._retry_eintr(os.lstat, dir_path)
     except OSError:
         return "skip", None
     if (
@@ -639,7 +638,7 @@ def _remove_verified_cleanup_dir(cleanup_path: Path, *, suffix_token: str | None
     if verdict in {"valid", "abandoned"} and owner_entry is not None:
         file_path = cleanup_path / owner_entry
         with contextlib.suppress(FileNotFoundError):
-            fst = os.lstat(file_path)
+            fst = _fs._retry_eintr(os.lstat, file_path)
             if _fs._is_symlink_or_reparse_point(fst) or not stat.S_ISREG(fst.st_mode):
                 return False
             _fs._retry_win_permission(functools.partial(os.unlink, file_path))
@@ -658,7 +657,7 @@ def _prune_verified_sidecar_dir(
     now_s: float,
 ) -> bool:
     try:
-        st = os.lstat(entry_path)
+        st = _fs._retry_eintr(os.lstat, entry_path)
     except FileNotFoundError:
         return False
     if (
@@ -703,7 +702,7 @@ def _prune_verified_retire_file(
 ) -> bool:
     file_path = locktmp / name
     try:
-        st = os.lstat(file_path)
+        st = _fs._retry_eintr(os.lstat, file_path)
     except OSError:
         return False
     if (
@@ -722,7 +721,7 @@ def _prune_verified_retire_file(
     if raw and _protocol._parse_owner_record(raw) is None:
         return False
     try:
-        cur = os.lstat(file_path)
+        cur = _fs._retry_eintr(os.lstat, file_path)
     except OSError:
         return False
     if (
@@ -752,13 +751,13 @@ def _prune_expired_sidecars(
     (aged via `max(st_mtime, st_ctime)` on POSIX), and `clean-<id>/`. Non-matching names
     (including NFS `.nfs*`) are ignored and never touched. Never infers liveness.
 
-    Streams `os.scandir()` without pre-statting the full directory and caps per-call work
-    (`max_entries`, default 64 pruned entries) while advancing past unprunable entries so
+    Lists a bounded number of names without pre-statting the full directory and caps per-call
+    work (`max_entries`, default 64 pruned entries) while advancing past unprunable entries so
     head-of-line leftovers cannot starve later expired sidecars.
     """
     locktmp = _protocol._locktmp_dir(lock_path)
     try:
-        st_lt = os.lstat(locktmp)
+        st_lt = _fs._retry_eintr(os.lstat, locktmp)
     except FileNotFoundError:
         return False
     except OSError:
@@ -771,7 +770,6 @@ def _prune_expired_sidecars(
     pruned_any = False
     pruned_count = 0
     expired_attempts = 0
-    scanned = 0
     max_expired_attempts = (
         None if max_entries is None else max_entries * _MAX_PRUNE_EXPIRED_ATTEMPT_MULTIPLIER
     )
@@ -781,66 +779,59 @@ def _prune_expired_sidecars(
     resolved_now: float | None = now_s
 
     try:
-        with os.scandir(locktmp) as entries:
-            for dir_entry in entries:
-                if max_scanned is not None and scanned >= max_scanned:
-                    break
-                if max_entries is not None and pruned_count >= max_entries:
-                    break
-                if max_expired_attempts is not None and expired_attempts >= max_expired_attempts:
-                    break
-                scanned += 1
-                name = dir_entry.name
-                if name in exclude_names:
+        for name in _fs._scan_dir_names(locktmp, max_scanned):
+            if max_entries is not None and pruned_count >= max_entries:
+                break
+            if max_expired_attempts is not None and expired_attempts >= max_expired_attempts:
+                break
+            if name in exclude_names:
+                continue
+            m_stage = _protocol._STAGE_ENTRY_RE.fullmatch(name)
+            m_retire = None if m_stage else _protocol._RETIRE_ENTRY_RE.fullmatch(name)
+            m_clean = None if (m_stage or m_retire) else _protocol._CLEAN_ENTRY_RE.fullmatch(name)
+            if not (m_stage or m_retire or m_clean):
+                continue
+            entry_path = locktmp / name
+            try:
+                est = _fs._retry_eintr(os.lstat, entry_path)
+            except OSError:
+                continue
+            if _fs._is_symlink_or_reparse_point(est):
+                continue
+            if stat.S_ISDIR(est.st_mode) and (m_stage is not None or m_clean is not None):
+                if resolved_now is None:
+                    resolved_now = _probe_fs_now(lock_path)
+                if (resolved_now - est.st_mtime) <= retention_s:
                     continue
-                m_stage = _protocol._STAGE_ENTRY_RE.fullmatch(name)
-                m_retire = None if m_stage else _protocol._RETIRE_ENTRY_RE.fullmatch(name)
-                m_clean = (
-                    None if (m_stage or m_retire) else _protocol._CLEAN_ENTRY_RE.fullmatch(name)
-                )
-                if not (m_stage or m_retire or m_clean):
+                expired_attempts += 1
+                kind: Literal["stage", "clean"] = "stage" if m_stage is not None else "clean"
+                suffix_tok = m_stage.group(1) if m_stage is not None else None
+                with contextlib.suppress(OSError):
+                    if _prune_verified_sidecar_dir(
+                        locktmp,
+                        entry_path,
+                        kind=kind,
+                        suffix_token=suffix_tok,
+                        retention_s=retention_s,
+                        now_s=resolved_now,
+                    ):
+                        pruned_any = True
+                        pruned_count += 1
+            elif m_retire is not None and stat.S_ISREG(est.st_mode):
+                if resolved_now is None:
+                    resolved_now = _probe_fs_now(lock_path)
+                if _retire_receipt_age_s(est, resolved_now) <= retention_s:
                     continue
-                entry_path = locktmp / name
-                try:
-                    est = os.lstat(entry_path)
-                except OSError:
-                    continue
-                if _fs._is_symlink_or_reparse_point(est):
-                    continue
-                if stat.S_ISDIR(est.st_mode) and (m_stage is not None or m_clean is not None):
-                    if resolved_now is None:
-                        resolved_now = _probe_fs_now(lock_path)
-                    if (resolved_now - est.st_mtime) <= retention_s:
-                        continue
-                    expired_attempts += 1
-                    kind: Literal["stage", "clean"] = "stage" if m_stage is not None else "clean"
-                    suffix_tok = m_stage.group(1) if m_stage is not None else None
-                    with contextlib.suppress(OSError):
-                        if _prune_verified_sidecar_dir(
-                            locktmp,
-                            entry_path,
-                            kind=kind,
-                            suffix_token=suffix_tok,
-                            retention_s=retention_s,
-                            now_s=resolved_now,
-                        ):
-                            pruned_any = True
-                            pruned_count += 1
-                elif m_retire is not None and stat.S_ISREG(est.st_mode):
-                    if resolved_now is None:
-                        resolved_now = _probe_fs_now(lock_path)
-                    if _retire_receipt_age_s(est, resolved_now) <= retention_s:
-                        continue
-                    expired_attempts += 1
-                    with contextlib.suppress(OSError):
-                        if _prune_verified_retire_file(
-                            locktmp,
-                            name,
-                            retention_s=retention_s,
-                            now_s=resolved_now,
-                        ):
-                            pruned_any = True
-                            pruned_count += 1
+                expired_attempts += 1
+                with contextlib.suppress(OSError):
+                    if _prune_verified_retire_file(
+                        locktmp,
+                        name,
+                        retention_s=retention_s,
+                        now_s=resolved_now,
+                    ):
+                        pruned_any = True
+                        pruned_count += 1
     except FileNotFoundError:
         return pruned_any
     except OSError:
@@ -879,7 +870,7 @@ def _maybe_prune_expired_sidecars(state: _AcquireState) -> bool:
 
     now_s: float | None = None
     with contextlib.suppress(OSError):
-        now_s = os.lstat(state.path).st_mtime
+        now_s = _fs._retry_eintr(os.lstat, state.path).st_mtime
     try:
         return _prune_expired_sidecars(state.path, state.retention_s, now_s=now_s)
     except BaseException:
@@ -918,7 +909,6 @@ def _prepare_stage_dir(
     ).encode("utf-8")
     owner_name = _protocol._owner_filename(token)
     candidate = _protocol._locktmp_dir(lock_path) / f"stage-{token}"
-    mkdir_op = functools.partial(os.mkdir, candidate, _LOCK_DIR_MODE)
     stage_dir: Path | None = None
     fd = -1
     replaced_phantom = False
@@ -927,18 +917,18 @@ def _prepare_stage_dir(
             try:
                 _ensure_locktmp_dir(lock_path, deadline=deadline)
             except OSError as exc:
-                if _is_locktmp_race_error(exc) and lock_path.parent.is_dir():
+                if _is_locktmp_race_error(exc) and _fs._is_dir(lock_path.parent):
                     # Do not nest 64x64 retries here; let `acquire_xflock` check deadline.
                     raise _StageVanishedError(exc) from exc
                 raise
             try:
-                _fs._retry_win_permission(mkdir_op)
+                _fs._retry_win_permission(functools.partial(os.mkdir, candidate, _LOCK_DIR_MODE))
                 stage_dir = candidate
                 break
             except FileExistsError as exc:
                 # Retransmitted NFS MKDIR whose first reply was lost; clean empty dir & restage.
                 with contextlib.suppress(OSError):
-                    os.rmdir(candidate)
+                    _fs._retry_eintr(os.rmdir, candidate)
                 raise _StageVanishedError(exc) from exc
             except OSError as exc:
                 if (
@@ -947,7 +937,7 @@ def _prepare_stage_dir(
                         or _fs._is_linux_smb_transient_error(exc, lock_path)
                     )
                     and _may_retry_locktmp(attempt, deadline)
-                    and lock_path.parent.is_dir()
+                    and _fs._is_dir(lock_path.parent)
                 ):
                     _fs._drop_stale_dir_cache(lock_path.parent, _protocol._locktmp_dir(lock_path))
                     if attempt >= _SMB_PHANTOM_AFTER_RETRIES:
@@ -971,33 +961,33 @@ def _prepare_stage_dir(
         )
         try:
             # Mode 0o664 (umask-masked) allows shared-group reclaimers under umask 002 to utime.
-            fd = os.open(stage_dir / owner_name, flags, 0o664)
+            fd = _fs._retry_eintr(os.open, stage_dir / owner_name, flags, 0o664)
         except (FileNotFoundError, FileExistsError) as exc:
             raise _StageVanishedError(exc) from exc
         written = 0
         while written < len(encoded):
-            n = os.write(fd, encoded[written:])
+            n = _fs._retry_eintr(os.write, fd, encoded[written:])
             if n <= 0:
                 raise OSError("short write while staging lock owner record")
             written += n
         if fsync:
             _fs._fsync_if_supported(fd)
-        # Detach fd before os.close() so NFS close-time flush errors are never double-closed.
+        # Detach fd before closing it so NFS close-time flush errors are never double-closed.
         fd_to_close = fd
         fd = -1
-        os.close(fd_to_close)
+        _fs._close(fd_to_close)
         if fsync and not _fs._fsync_dir_if_supported(stage_dir):
             raise _StageVanishedError(
                 FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(stage_dir))
             )
         try:
-            return stage_dir, os.lstat(stage_dir)
+            return stage_dir, _fs._retry_eintr(os.lstat, stage_dir)
         except FileNotFoundError as exc:
             raise _StageVanishedError(exc) from exc
     except BaseException:
         if fd >= 0:
             with contextlib.suppress(OSError):
-                os.close(fd)
+                _fs._close(fd)
         if stage_dir is not None:
             with contextlib.suppress(OSError):
                 _remove_flat_dir(stage_dir, owner_file=owner_name)
@@ -1124,7 +1114,7 @@ def _inspect_lock_path(
         entries: list[str] | None = None
         for dp_attempt in range(_WIN_DELETE_PENDING_RETRIES):
             try:
-                entries = os.listdir(lock_path)
+                entries = _fs._retry_eintr(os.listdir, lock_path)
                 break
             except FileNotFoundError:
                 return _protocol._LockInspection(kind="absent")
@@ -1252,7 +1242,7 @@ def _inspect_lock_path(
                 if raise_on_error:
                     still_listed = False
                     with contextlib.suppress(OSError):
-                        still_listed = entry in os.listdir(lock_path)
+                        still_listed = entry in _fs._retry_eintr(os.listdir, lock_path)
                     if still_listed:
                         if _try_rmdir_empty_lock(lock_path) or not _still_same_dir():
                             return _protocol._LockInspection(kind="absent")
@@ -1335,7 +1325,7 @@ def _locktmp_shuts_out_holder(lock_path: Path, insp: _protocol._LockInspection) 
         return False
     locktmp = _protocol._locktmp_dir(lock_path)
     try:
-        st = os.lstat(locktmp)
+        st = _fs._retry_eintr(os.lstat, locktmp)
     except OSError:
         return False
     if st.st_uid == insp.uid:
@@ -1349,7 +1339,7 @@ def _locktmp_shuts_out_holder(lock_path: Path, insp: _protocol._LockInspection) 
     listxattr = getattr(os, "listxattr", None)
     if listxattr is not None:
         with contextlib.suppress(OSError):
-            xattrs = listxattr(locktmp, follow_symlinks=False)
+            xattrs = _fs._retry_eintr(listxattr, locktmp, follow_symlinks=False)
             if any(attr in _ACL_XATTR_NAMES for attr in xattrs):
                 return False
     return True
@@ -1557,7 +1547,7 @@ def _finalize_lock_dir_after_retire(
     if `<lock>` cannot be removed solely because unexpected foreign entries remain inside it.
     """
     try:
-        st = os.lstat(path)
+        st = _fs._retry_eintr(os.lstat, path)
     except (FileNotFoundError, OSError):
         return
     if _fs._is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
@@ -1569,7 +1559,7 @@ def _finalize_lock_dir_after_retire(
                 deadline=min(effective_deadline, time.monotonic() + 0.1),
             )
         else:
-            os.rmdir(path)
+            _fs._retry_eintr(os.rmdir, path)
         return
     except FileNotFoundError:
         return
@@ -1581,12 +1571,12 @@ def _finalize_lock_dir_after_retire(
         if not is_not_empty:
             return
         try:
-            entries = os.listdir(path)
+            entries = _fs._retry_eintr(os.listdir, path)
         except OSError:
             return
         if not entries:
             with contextlib.suppress(OSError):
-                os.rmdir(path)
+                _fs._retry_eintr(os.rmdir, path)
             return
         foreign = [name for name in entries if not _fs._is_linux_smb_silly_rename(name, path)]
         if not foreign:
@@ -1598,7 +1588,7 @@ def _finalize_lock_dir_after_retire(
                     return
                 time.sleep(min(_fs._WIN_RETRY_POLL_S, remaining))
                 try:
-                    os.rmdir(path)
+                    _fs._retry_eintr(os.rmdir, path)
                     return
                 except FileNotFoundError:
                     return
@@ -1681,7 +1671,7 @@ def _retire_via_direct_unlink(
                 if smb_unlink_eio_attempted:
                     _fs._revalidate_parent_dir(path)
                     try:
-                        os.lstat(target)
+                        _fs._retry_eintr(os.lstat, target)
                     except FileNotFoundError:
                         break
                     except OSError:
@@ -1844,7 +1834,7 @@ def _retire_lock(
 
                 try:
                     rename_tried = True
-                    os.rename(path / owner_name, locktmp / retire_name)
+                    _fs._retry_eintr(os.rename, path / owner_name, locktmp / retire_name)
                 except OSError as exc:
                     # No errno proves that the rename did not run, but this attempt's receipt
                     # proves that it did, so look for that before anything else. A failed rename
@@ -1882,8 +1872,8 @@ def _retire_lock(
                         if (
                             sys.platform != "win32"
                             and exc.errno in _LOCKTMP_FALLBACK_ERRNOS
-                            and locktmp.exists()
-                            and not os.access(locktmp, os.W_OK | os.X_OK)
+                            and _fs._exists(locktmp)
+                            and not _fs._retry_eintr(os.access, locktmp, os.W_OK | os.X_OK)
                         ):
                             return release_in_place()
                         if (remaining := effective_deadline - time.monotonic()) <= 0:
@@ -2090,7 +2080,7 @@ def _stage_for_acquire(state: _AcquireState) -> tuple[str, Path, os.stat_result]
             path, stage_token, fsync=state.fsync, deadline=state.deadline
         )
     except _StageVanishedError as vanished:
-        if not path.parent.is_dir():
+        if not _fs._is_dir(path.parent):
             raise vanished.error from None
         state.stage_error = vanished.error
         return None
@@ -2271,19 +2261,19 @@ def _recheck_smb_not_a_dir(
     if (
         insp.kind != "not_a_dir"
         or not _fs._is_linux_smb_filesystem(state.path)
-        or state.path.is_symlink()
+        or _fs._is_symlink(state.path)
     ):
         return insp
     give_up = min(state.deadline, time.monotonic() + _SMB_NOT_A_DIR_RECHECK_S)
     while (
         insp.kind == "not_a_dir"
-        and not state.path.is_symlink()
+        and not _fs._is_symlink(state.path)
         and (remaining := give_up - time.monotonic()) > 0
     ):
         time.sleep(min(5 * _fs._WIN_RETRY_POLL_S, remaining))
         _fs._revalidate_parent_dir(state.path.parent)
         insp = _inspect_as_waiter(state)
-    if insp.kind == "not_a_dir" and not state.path.is_symlink() and give_up == state.deadline:
+    if insp.kind == "not_a_dir" and not _fs._is_symlink(state.path) and give_up == state.deadline:
         return _protocol._LockInspection(
             kind="io_error",
             detail=f"{insp.detail}, but an SMB mount can say so wrongly for up to "
@@ -2302,15 +2292,15 @@ def _try_commit_stage(
     assert state.stage_dir is not None and state.stage_stat is not None
     try:
         state.rename_attempted = True
-        os.rename(state.stage_dir, state.path)
+        _fs._retry_eintr(os.rename, state.stage_dir, state.path)
     except FileNotFoundError:
         _fs._drop_stale_dir_cache(state.path.parent, _protocol._locktmp_dir(state.path))
-        if not state.path.parent.is_dir():
+        if not _fs._is_dir(state.path.parent):
             raise  # The rename may have run, so the outer cleanup checks.
         committed = _reconcile_lost_rename(state.path, state.token, state.stage_stat)
         if committed is not None:
             return "committed", committed
-        if not state.stage_dir.exists():
+        if not _fs._exists(state.stage_dir):
             _abandon_vanished_stage(state)
             return "restage", None
         if state.rename_enoent_retries < 3:
@@ -2337,7 +2327,7 @@ def _try_commit_stage(
                 state.rename_attempted = False
                 state.last_denied = exc
                 return "contended", insp
-        if state.stage_dir.exists():
+        if _fs._exists(state.stage_dir):
             state.rename_attempted = False
         raise
     except OSError as exc:
@@ -2571,14 +2561,14 @@ def acquire_xflock(
     """
     path = _protocol._validate_lock_path(lock_path)
     _protocol._validate_timing(timeout, poll_interval)
-    if not path.parent.is_dir():
+    if not _fs._is_dir(path.parent):
         if not make_parents:
             raise FileNotFoundError(
                 errno.ENOENT,
                 "lock parent directory does not exist (pass make_parents=True to create it)",
                 str(path.parent),
             )
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _fs._retry_eintr(path.parent.mkdir, parents=True, exist_ok=True)
 
     state = _AcquireState(
         path=path,

@@ -110,8 +110,11 @@ def _linux_boot_id_is_authentic(boot_id_path: Path) -> bool:
     covered by a mount point in `/proc/self/mountinfo`.
     """
     try:
-        st = os.lstat(boot_id_path)
-        if not stat.S_ISREG(st.st_mode) or st.st_dev != os.stat(_LINUX_PROC_PATH).st_dev:
+        st = _fs._retry_eintr(os.lstat, boot_id_path)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_dev != _fs._retry_eintr(os.stat, _LINUX_PROC_PATH).st_dev
+        ):
             return False
         mountinfo = _fs._LINUX_MOUNTINFO_PATH.read_text(encoding="utf-8", errors="surrogateescape")
     except OSError:
@@ -297,13 +300,13 @@ def _procfs_is_own_pidns() -> bool:
     """Return `True` if `/proc` belongs to this process's own PID namespace."""
     pid = os.getpid()
     try:
-        fd = os.open("/proc/self/status", os.O_RDONLY | _fs._O_CLOEXEC)
+        fd = _fs._retry_eintr(os.open, "/proc/self/status", os.O_RDONLY | _fs._O_CLOEXEC)
         try:
-            status = os.read(fd, 1 << 16).decode("utf-8", errors="replace")
+            status = _fs._retry_eintr(os.read, fd, 1 << 16).decode("utf-8", errors="replace")
         finally:
-            os.close(fd)
+            _fs._close(fd)
         own = _nstgid_names_only(status, pid)
-        return own if own is not None else os.readlink("/proc/self") == str(pid)
+        return own if own is not None else _fs._retry_eintr(os.readlink, "/proc/self") == str(pid)
     except OSError:
         return False
 
@@ -314,7 +317,7 @@ def _local_pidns(*, procfs_known_own: bool = False) -> str | None:
         with contextlib.suppress(OSError):
             if not procfs_known_own and not _procfs_is_own_pidns():
                 return None
-            return os.readlink("/proc/self/ns/pid") or None
+            return _fs._retry_eintr(os.readlink, "/proc/self/ns/pid") or None
     return None
 
 
@@ -328,7 +331,7 @@ def _local_timens() -> str | None:
         return None
     for ns_path in ("/proc/thread-self/ns/time", "/proc/self/ns/time"):
         try:
-            return os.readlink(ns_path) or None
+            return _fs._retry_eintr(os.readlink, ns_path) or None
         except FileNotFoundError:
             continue
         except OSError:

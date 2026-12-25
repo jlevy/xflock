@@ -35,6 +35,34 @@ implementations of [`xflock/v1.0`](../docs/xflock-spec.md).
 | 18 | Linux `/proc` own-PID-namespace, `pidns`, and `timens` (`_procfs_is_own_pidns`, `_local_pidns`, `_local_timens`) | `/proc/self/status` `NStgid:` (strict `\n` split, fallback `readlink("/proc/self")`); `readlink("/proc/self/ns/pid")`; `readlink("/proc/thread-self/ns/time")` falling back to `/proc/self/ns/time` **only on `ENOENT`** (both `ENOENT` → `_TIMENS_UNSUPPORTED`, `EACCES` → `None`) | `None` | `ENOENT` vs `EACCES` distinction on `timens` is normative (`XF-LIV-01`) | Linux: `libc::open`, `read`, and `fs::read_link` checking `ErrorKind::NotFound` | Linux: `fs.openSync`/`readSync` and `fs.readlinkSync` checking `err.code === "ENOENT"` (100% parity in pure Node) |
 | 19 | Lazy PID probe (`_platform_pid_info`, `_pid_identity`) | **Linux:** own `/proc` → `/proc/<pid>/stat` (skip `SC_CLK_TCK` and `btime` when `need_create_time=False`); `ENOENT` falls through to `kill(pid, 0)` (`hidepid=2` safe). **macOS:** `proc_pidinfo(pid, PROC_PIDTBSDINFO)` (`SZOMB` → dead, else `pbi_start_tvsec/tvusec`; fallback `kill(pid, 0)`). Calls Layer 0 `_evaluate_pid_probe` | **Never `kill(pid, 0)`:** `OpenProcess(QUERY_LIMITED_INFO \| SYNCHRONIZE)` (retry `QUERY_LIMITED_INFO` on `ACCESS_DENIED`), `WaitForSingleObject(h, 0) == WAIT_OBJECT_0` (`STILL_ACTIVE=259` safe), `GetExitCodeProcess != 259`, `GetProcessTimes`, `CloseHandle` | `ERROR_INVALID_PARAMETER (87)` → `dead`; `EPERM` or `ERROR_ACCESS_DENIED` → `alive`/`unverified`; ambiguous errors → `None` (`unknown`) | Linux: `/proc/<pid>/stat`, `libc::sysconf(_SC_CLK_TCK)`, `libc::kill`. macOS: `libc::proc_pidinfo` (`libc::proc_bsdinfo`), `libc::kill`. Windows: Win32 process handle APIs | Linux: `fs.readFileSync` and `process.kill(pid, 0)` (minor gap: no `SC_CLK_TCK`, only affects legacy `start_ticks: null` records). **macOS gap:** no `proc_pidinfo` (misses `SZOMB` and `create_time` PID-reuse). **Windows gap:** no `OpenProcess`/`WaitForSingleObject`/`GetProcessTimes` (fails closed to `unknown` on Windows in pure Node; full parity via optional `napi-rs`) |
 
+## Interrupted System Calls (`EINTR`)
+
+One rule covers every Layer 1 system call in every implementation.
+
+- A call other than `close` that fails with `EINTR` is issued again at once with the same
+  arguments, without a limit, until it returns anything else.
+  Only that final result is classified.
+- `close` is issued exactly once.
+  `EINTR` from `close` means the descriptor is closed and the call succeeded.
+  It is never issued again and never reported.
+- An interrupted call may already have taken effect.
+  The repeat then fails with a different error (`ENOENT` for `rename`, `rmdir`, and
+  `unlink`; `EEXIST` for `mkdir` and an exclusive `open`), and that error takes the normal
+  path: the publish lost-reply check [`XF-PUB-02`], the retire receipt check (spec section
+  3.3 step 6), re-staging after `EEXIST`, or the suppressed `ENOENT` of cleanup.
+  Both protocol renames are safe to repeat because their source name exists once: after the
+  rename has been applied the source is gone, so a repeat changes nothing.
+- One case cannot be told apart.
+  In the degraded direct-`unlink` release [`XF-RET-02`], an `unlink` that was applied and
+  then interrupted reports the lock as already retired (`false`).
+  The lock is released either way.
+
+| Language | Where the rule lives |
+| --- | --- |
+| Python | `_fs._retry_eintr` around every Layer 1 call and `_fs._close` for `close` |
+| Rust | `EintrRetry` around the `FsOps` in use, `retry_eintr` at the raw `open` and `fsync` calls, and the `close` rule in `checked_close_guard` |
+| TypeScript | `withEintrRetry` around `FsOps` (libuv already repeats every request except `read` and `close`) |
+
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
 -->

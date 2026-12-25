@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import functools
+import itertools
 import os
 import platform
 import stat
@@ -18,7 +19,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, ParamSpec, TypeVar
 
 import xflock._protocol as _protocol
 
@@ -41,13 +42,17 @@ __all__ = (
     "_WIN_ERROR_INVALID_PARAMETER",
     "_WIN_RETRY_POLL_S",
     "_WIN_RETRY_S",
+    "_close",
     "_drop_stale_dir_cache",
+    "_exists",
     "_fsync_dir_if_supported",
     "_fsync_if_supported",
     "_import_ctypes",
+    "_is_dir",
     "_is_linux_smb_filesystem",
     "_is_linux_smb_silly_rename",
     "_is_linux_smb_transient_error",
+    "_is_symlink",
     "_is_symlink_or_reparse_point",
     "_is_verified_local_filesystem",
     "_linux_overflow_uid",
@@ -56,8 +61,10 @@ __all__ = (
     "_parent_is_sticky",
     "_read_regular_file",
     "_require_real_dir",
+    "_retry_eintr",
     "_retry_win_permission",
     "_revalidate_parent_dir",
+    "_scan_dir_names",
     "_touch_dir_nofollow",
     "_touch_owner_file_best_effort",
     "_unescape_mountinfo_path",
@@ -118,7 +125,34 @@ _FSYNC_UNSUPPORTED_ERRNOS = frozenset(
 _DIR_OPEN_UNSUPPORTED_ERRNOS = _FSYNC_UNSUPPORTED_ERRNOS | frozenset({errno.EISDIR})
 _WIN_FLUSH_UNSUPPORTED_ERRORS = frozenset({_WIN_ERROR_INVALID_FUNCTION, _WIN_ERROR_NOT_SUPPORTED})
 
+_P = ParamSpec("_P")
 _T = TypeVar("_T")
+
+
+#
+# ---- Interrupted System Calls (`EINTR`) ----
+
+
+def _retry_eintr(op: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwargs) -> _T:
+    """
+    Return `op(*args, **kwargs)`, issuing the call again at once while it fails with `EINTR`.
+
+    Every call on a lock path goes through here, except `close`. An interrupted call may have
+    taken effect. Its repeat then fails with another error (such as `ENOENT` for `rename`), and
+    that error takes the caller's normal path. A Python signal handler that raises still ends the
+    loop, because Python runs it before it raises `InterruptedError`.
+    """
+    while True:
+        try:
+            return op(*args, **kwargs)
+        except InterruptedError:
+            continue
+
+
+def _close(fd: int) -> None:
+    """Close `fd` once. `EINTR` means that it is closed, and its number may be in use again."""
+    with contextlib.suppress(InterruptedError):
+        os.close(fd)
 
 
 #
@@ -325,7 +359,7 @@ def _win_read_regular_file(
             finally:
                 k32.CloseHandle(handle)
 
-    rst = os.lstat(path)
+    rst = _retry_eintr(os.lstat, path)
     if _is_symlink_or_reparse_point(rst) or not stat.S_ISREG(rst.st_mode):
         return "invalid", None
     if rst.st_size > max_bytes:
@@ -350,7 +384,7 @@ def _read_regular_file(
     if sys.platform == "win32":
         return _win_read_regular_file(path, max_bytes)
     try:
-        fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC | _O_NONBLOCK)
+        fd = _retry_eintr(os.open, path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC | _O_NONBLOCK)
     except FileNotFoundError:
         raise
     except OSError as exc:
@@ -358,19 +392,21 @@ def _read_regular_file(
             return "invalid", None
         raise
     try:
-        st = os.fstat(fd)
+        st = _retry_eintr(os.fstat, fd)
         if not stat.S_ISREG(st.st_mode):
             return "invalid", None
         if st.st_size > max_bytes:
             return "oversized", None
         raw = bytearray()
-        while len(raw) <= max_bytes and (chunk := os.read(fd, max_bytes + 1 - len(raw))):
+        while len(raw) <= max_bytes and (
+            chunk := _retry_eintr(os.read, fd, max_bytes + 1 - len(raw))
+        ):
             raw.extend(chunk)
         if len(raw) > max_bytes:
             return "oversized", None
         return "ok", bytes(raw)
     finally:
-        os.close(fd)
+        _close(fd)
 
 
 #
@@ -457,7 +493,7 @@ def _read_proc_mountinfo() -> str | None:
 def _linux_mount_id(path: Path) -> str | None:
     """Return the ID of the mount holding `path`, from `/proc/self/fdinfo`, or `None`."""
     try:
-        fd = os.open(path, getattr(os, "O_PATH", os.O_RDONLY) | _O_CLOEXEC)
+        fd = _retry_eintr(os.open, path, getattr(os, "O_PATH", os.O_RDONLY) | _O_CLOEXEC)
     except OSError:
         return None
     try:
@@ -465,7 +501,7 @@ def _linux_mount_id(path: Path) -> str | None:
     except OSError:
         return None
     finally:
-        os.close(fd)
+        _close(fd)
     return _protocol._parse_linux_fdinfo_mnt_id(info)
 
 
@@ -559,11 +595,57 @@ def _is_symlink_or_reparse_point(st: os.stat_result) -> bool:
     )
 
 
+# The errors that `pathlib` before Python 3.14 takes as "no such path". It raises any other one,
+# while later versions hide all of them. On Windows: not ready, invalid name, unresolvable name.
+_PATH_ABSENT_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP})
+_PATH_ABSENT_WIN_ERRORS = frozenset({21, 123, 1921})
+
+
+def _path_mode(path: Path, *, follow_symlinks: bool = True) -> int | None:
+    """Return `st_mode` of `path`, or `None` if there is no such path. Raises any other error."""
+    try:
+        if follow_symlinks:
+            return _retry_eintr(os.stat, path).st_mode
+        return _retry_eintr(os.lstat, path).st_mode
+    except OSError as exc:
+        if (
+            exc.errno in _PATH_ABSENT_ERRNOS
+            or getattr(exc, "winerror", None) in _PATH_ABSENT_WIN_ERRORS
+        ):
+            return None
+        raise
+    except ValueError:  # An embedded null character.
+        return None
+
+
+def _exists(path: Path) -> bool:
+    return _path_mode(path) is not None
+
+
+def _is_dir(path: Path) -> bool:
+    return stat.S_ISDIR(_path_mode(path) or 0)
+
+
+def _is_symlink(path: Path) -> bool:
+    return stat.S_ISLNK(_path_mode(path, follow_symlinks=False) or 0)
+
+
+def _scan_dir_names(path: Path, limit: int | None) -> list[str]:
+    """Return at most `limit` entry names of `path`. An interrupted scan starts over."""
+
+    def scan() -> list[str]:
+        with os.scandir(path) as entries:
+            return [entry.name for entry in itertools.islice(entries, limit)]
+
+    return _retry_eintr(scan)
+
+
 def _retry_win_permission(op: Callable[[], _T], *, deadline: float | None = None) -> _T:
+    """Run `op` until it does not fail with a transient Windows denial, each time past `EINTR`."""
     effective_deadline = deadline
     while True:
         try:
-            return op()
+            return _retry_eintr(op)
         except PermissionError:
             if sys.platform != "win32":
                 raise
@@ -593,9 +675,9 @@ def _revalidate_parent_dir(parent: Path) -> None:
         return  # Always current, and listing a large directory is slow.
     if sys.platform.startswith("linux"):
         with contextlib.suppress(OSError):
-            os.utime(parent)
+            _retry_eintr(os.utime, parent)
     with contextlib.suppress(OSError):
-        os.listdir(parent)
+        _retry_eintr(os.listdir, parent)
 
 
 def _drop_stale_dir_cache(parent: Path, *children: Path) -> None:
@@ -625,7 +707,7 @@ def _lstat_dir_or_recheck_smb(path: Path) -> os.stat_result:
     """
     for attempt in range(4):
         try:
-            st = os.lstat(path)
+            st = _retry_eintr(os.lstat, path)
         except NotADirectoryError:
             if attempt < 3 and _is_linux_smb_filesystem(path):
                 time.sleep(_WIN_RETRY_POLL_S)
@@ -651,13 +733,13 @@ def _require_real_dir(path: Path, message: str) -> None:
 
 def _touch_dir_nofollow(path: Path) -> bool:
     try:
-        st = os.lstat(path)
+        st = _retry_eintr(os.lstat, path)
         if _is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
             return False
         if os.utime in os.supports_follow_symlinks:
-            os.utime(path, None, follow_symlinks=False)
+            _retry_eintr(os.utime, path, None, follow_symlinks=False)
         else:
-            os.utime(path, None)
+            _retry_eintr(os.utime, path, None)
         return True
     except (FileNotFoundError, NotADirectoryError):
         return False
@@ -665,7 +747,7 @@ def _touch_dir_nofollow(path: Path) -> bool:
         if exc.errno in _NOFOLLOW_ERRNOS:
             return False
         try:
-            st = os.lstat(path)
+            st = _retry_eintr(os.lstat, path)
         except OSError:
             return False
         return stat.S_ISDIR(st.st_mode) and not _is_symlink_or_reparse_point(st)
@@ -675,9 +757,9 @@ def _touch_owner_file_best_effort(path: Path, owner_name: str) -> None:
     """Refresh `owner-<token>.json`'s timestamp best-effort before retirement."""
     with contextlib.suppress(OSError):
         if os.utime in os.supports_follow_symlinks:
-            os.utime(path / owner_name, None, follow_symlinks=False)
+            _retry_eintr(os.utime, path / owner_name, None, follow_symlinks=False)
         else:
-            os.utime(path / owner_name, None)
+            _retry_eintr(os.utime, path / owner_name, None)
 
 
 def _win_flush_file_buffers(fd: int) -> bool:
@@ -705,7 +787,7 @@ def _fsync_if_supported(fd: int) -> None:
     if sys.platform == "win32" and _win_flush_file_buffers(fd):
         return
     try:
-        os.fsync(fd)
+        _retry_eintr(os.fsync, fd)
     except OSError as exc:
         if exc.errno not in _FSYNC_UNSUPPORTED_ERRNOS:
             raise
@@ -724,7 +806,7 @@ def _fsync_dir_if_supported(path: Path) -> bool:
     if not _O_DIRECTORY:
         return True
     try:
-        dir_fd = os.open(path, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC)
+        dir_fd = _retry_eintr(os.open, path, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC)
     except FileNotFoundError:
         return False
     except OSError as exc:
@@ -734,14 +816,14 @@ def _fsync_dir_if_supported(path: Path) -> bool:
     try:
         _fsync_if_supported(dir_fd)
     finally:
-        os.close(dir_fd)
+        _close(dir_fd)
     return True
 
 
 def _parent_is_sticky(lock_path: Path) -> bool:
     """Return `True` if `lock_path.parent` has the POSIX sticky bit (`S_ISVTX`) set."""
     try:
-        return bool(os.stat(lock_path.parent).st_mode & stat.S_ISVTX)
+        return bool(_retry_eintr(os.stat, lock_path.parent).st_mode & stat.S_ISVTX)
     except OSError:
         return False
 
