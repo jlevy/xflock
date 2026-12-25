@@ -5,7 +5,7 @@ title: "xflock in Python, TypeScript and Rust: PR stack #8 to #15 (START HERE fo
 kind: epic
 status: open
 priority: 1
-version: 28
+version: 30
 labels: []
 dependencies: []
 child_order_hints:
@@ -29,12 +29,12 @@ child_order_hints:
   - is-01maphksv3kezm4majwhfax965
   - is-01maphkt4bhbg3p8sn2cqqhca8
 created_at: 2026-12-24T10:39:51.767Z
-updated_at: 2026-12-25T13:32:51.790Z
+updated_at: 2026-12-25T13:33:07.519Z
 ---
 
 ## Notes
 
-START HERE. State on 2026-12-25, 13:32 UTC. The PR descriptions carry the same status.
+START HERE. State on 2026-12-25, 13:33 UTC. The PR descriptions carry the same status.
 
 The work: GitHub stack 10, merged in this order: #8 specification and Python, #9 conformance suite, #11 TypeScript, #12 Rust, #13 fuzzer, release workflow and docs. #15 (draft) sits on top of #13 and answers Review D. #14 is separate and small: install lines in python/README.md on main.
 
@@ -42,9 +42,10 @@ Reviews: every finding of Reviews A, B and C has a disposition in a marked reply
 
 Next, in order:
 1. xf-e8e4: finish #15, which also takes the beads in progress under xf-kw0u.
-2. xf-jg9u: merge. Only the owner's own message authorizes that.
-3. xf-elsm: rehearse release.yml on main. It has never run.
-4. xf-gk07: owner's settings, before the first v* tag.
+2. xf-ntc6: an acquire on Linux SMB failed with a false ENOENT in CI of #15. Find out whether #15 caused it. Wait with the merge of #8 to #13 until then.
+3. xf-jg9u: merge. Only the owner's own message authorizes that.
+4. xf-elsm: rehearse release.yml on main. It has never run.
+5. xf-gk07: owner's settings, before the first v* tag.
 
 Waiting for the owner: merging (#14, then the stack), xf-zdkt, xf-x4ze, xf-qci8. The code implements the proposed answer to each.
 
