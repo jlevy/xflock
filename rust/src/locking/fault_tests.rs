@@ -1575,7 +1575,10 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     if at == path && seen.fetch_add(1, Ordering::AcqRel) == gone_after {
                         std::fs::remove_file(&silly).unwrap();
                     }
-                    None
+                    // macOS takes `.__smb*` for its own `._*` metadata and removes it with the
+                    // directory, so do not leave the refusal to the real call.
+                    (at == path && silly.exists())
+                        .then(|| Err(io::Error::from(ErrorKind::DirectoryNotEmpty)))
                 }));
                 assert!(retire_lock(&lock, &token, None, &fs, &clock).unwrap());
                 assert_eq!(tried.load(Ordering::Acquire), removals);
