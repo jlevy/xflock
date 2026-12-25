@@ -5,12 +5,14 @@ title: "Correctness review of #15 and #16 before the merge"
 kind: task
 status: open
 priority: 1
-version: 1
+version: 2
 labels: []
 dependencies: []
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
+child_order_hints:
+  - is-01maqbbgvab3has0aj12xqry44
 created_at: 2026-12-25T18:38:16.469Z
-updated_at: 2026-12-25T18:38:16.469Z
+updated_at: 2026-12-25T19:37:57.354Z
 ---
 Both are drafts and have had no review yet. Two reviews are wanted: correctness of the lock logic, and simplicity (docs/development.md, "Stability Without Overengineering"). Post them as reviews on the PRs, answer every finding, then take the PRs out of draft.
 
