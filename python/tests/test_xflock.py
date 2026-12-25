@@ -4876,6 +4876,17 @@ def test_plain_timeout_checks_only_its_stage(
     assert sorted(p.name for p in tmp_path.iterdir()) == [lock_path.name]
 
 
+@pytest.mark.parametrize(
+    "raw",
+    ["1:", "1:app.lock", "1:\\app.lock", "\u00e9:app.lock", "\u0131:\\app.lock", "::app.lock"]
+    + ["\\\\server", "//server", "\\\\server\\"],
+)
+def test_windows_path_without_a_usable_drive_is_refused_by_every_python(raw: str) -> None:
+    """Python 3.11 takes these for names below the working directory, unlike later versions."""
+    with pytest.raises(ValueError, match="invalid lock path name|unsupported lock path"):
+        _protocol._anchor_lock_path(raw, cwd=lambda: "C:\\work", win=True)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX errno injection")
 def test_scoped_release_error_names_lock_and_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

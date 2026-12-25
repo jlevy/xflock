@@ -525,6 +525,14 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePat
         raise ValueError(f"invalid lock path name: {raw!r}")
     flavour = PureWindowsPath if win else PurePosixPath
     path = flavour(raw)
+    if win:
+        # Python 3.11 takes these for names below the working directory, later versions do not.
+        if raw[1:2] == ":" and not (raw[0].isascii() and raw[0].isalpha()):
+            raise ValueError(
+                f"unsupported lock path: {raw!r} (its drive is not a letter from A to Z)"
+            )
+        if raw[0] in seps and raw[1] in seps and not path.drive:
+            raise ValueError(f"invalid lock path name: {raw!r} (it names a server but no share)")
     if not _is_valid_lock_name(path.name):
         raise ValueError(
             f"invalid lock path name: {raw!r} (the final component must be at most "
