@@ -241,7 +241,7 @@ DECLINED_SCENARIOS: dict[str, dict[str, int | None]] = {
     # Pure Node cannot judge a holder on Windows, so it never reclaims a lock there.
     "typescript@win32": {
         "live-process-reclaim-zombie-recycled-scope": 8,
-        "lock-name-informational-renamed-lock-valid": 7,
+        "lock-name-informational-renamed-lock-valid": 9,
         "mixed-case-volume-alias-interop": 5,
         "start-time-malformed-future-and-recycled": 11,
         "v1x-minor-forward-compat-and-v2-fail-closed": 4,

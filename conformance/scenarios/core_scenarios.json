@@ -2577,6 +2577,23 @@
           "dst": "dead_b.lock"
         },
         {
+          "op": "write_owner",
+          "dir": "no_name.lock",
+          "omit_lock_name": true,
+          "owner_preset": "local_dead"
+        },
+        {
+          "op": "acquire",
+          "lock": "no_name.lock",
+          "timeout": 0.0,
+          "reclaim_dead": false,
+          "expect": {
+            "ok": false,
+            "error_kind": "timeout",
+            "holder_state": "dead"
+          }
+        },
+        {
           "op": "acquire",
           "lock": "dead_b.lock",
           "timeout": 0.0,
@@ -2586,12 +2603,6 @@
             "ok": true,
             "released": true
           }
-        },
-        {
-          "op": "write_owner",
-          "dir": "no_name.lock",
-          "omit_lock_name": true,
-          "owner_preset": "local_dead"
         },
         {
           "op": "acquire",
