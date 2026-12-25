@@ -7505,7 +7505,7 @@ def test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pendin
       empty destinations (NTFS/SMB), even with `timeout=0.0`.
     - An unremovable empty `<lock>/` reports `holder_state == "contended"`.
     - Windows `PermissionError` (`STATUS_DELETE_PENDING`) retries boundedly during inspection
-      and direct Windows `os.rename` inspects immediately on `PermissionError`.
+      and publish, and direct Windows `os.rename` inspects immediately on `PermissionError`.
     """
     # 1. Empty <lock> + os.rename refusing empty dir -> rmdir + retry succeeds at timeout=0!
     lock_a = tmp_path / "smb_empty.lock"
@@ -7545,25 +7545,80 @@ def test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pendin
     assert exc_info.value.holder_state == "contended"
     lock_b.rmdir()
 
-    # 3. Windows STATUS_DELETE_PENDING bounded retry in _inspect_lock_path_win & direct rename.
+    # 3. Windows STATUS_DELETE_PENDING bounded retry in _inspect_lock_path.
     lock_c = tmp_path / "win_dp.lock"
-    lock_c.mkdir()
-    real_lstat = os.lstat
-    dp_hits = [0]
 
-    def delete_pending_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
-        if Path(path) == lock_c and dp_hits[0] < 2:
-            dp_hits[0] += 1
-            raise PermissionError(errno.EACCES, "STATUS_DELETE_PENDING")
-        return real_lstat(path, *args, **kwargs)
+    def inspect_denied(
+        call: str, denials: float, *, deleted_at: int | None = None, raise_on_error: bool = False
+    ) -> tuple[str, int, int]:
+        """
+        Inspect an empty `<lock>` while the first `denials` runs of `os.<call>` on it are denied.
+        The deletion ends before run `deleted_at`. Returns the kind, and the runs and sleeps.
+        """
+        lock_c.mkdir(exist_ok=True)
+        runs = 0
+        sleeps: list[float] = []
+        real_call = getattr(os, call)
 
+        def denied(path: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal runs
+            if Path(path) == lock_c:
+                if runs == deleted_at:
+                    lock_c.rmdir()
+                runs += 1
+                if runs <= denials:
+                    raise PermissionError(errno.EACCES, "STATUS_DELETE_PENDING")
+            return real_call(path, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(os, call, denied)
+            patched.setattr(ml.time, "sleep", sleeps.append)
+            insp = ml._inspect_lock_path(lock_c, raise_on_error=raise_on_error)
+        return insp.kind, runs, len(sleeps)
+
+    forever = float("inf")
+    if sys.platform != "win32":
+        # Elsewhere a denial does not end by itself.
+        for call in ("lstat", "listdir"):
+            assert inspect_denied(call, forever) == ("io_error", 1, 0)
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(_fs, "_WIN_RETRY_POLL_S", 0.0)
-    monkeypatch.setattr("os.lstat", delete_pending_lstat)
-    insp = ml._inspect_lock_path(lock_c)
-    assert dp_hits == [2]
-    assert insp.kind == "empty"
-    monkeypatch.setattr("os.lstat", real_lstat)
+    for call in ("lstat", "listdir"):
+        # A short denial hides neither the directory nor, after the deletion, that it is gone.
+        kind, _, slept = inspect_denied(call, 2, raise_on_error=True)
+        assert (kind, slept) == ("empty", 2)
+        assert inspect_denied(call, 2, deleted_at=1, raise_on_error=True)[0] == "absent"
+        # A lasting one ends after a fixed number of runs, and does not say that the lock is free.
+        retries = ml._WIN_DELETE_PENDING_RETRIES
+        assert inspect_denied(call, forever) == ("io_error", retries, retries - 1)
+        with pytest.raises(PermissionError):
+            inspect_denied(call, forever, raise_on_error=True)
+    lock_c.rmdir()
+
+    # Windows also refuses to publish over that lock, although it shows no lock.
+    def acquire_denied(denials: float, *, timeout: float) -> tuple[XfLock | None, int]:
+        """Acquire while the first `denials` publish renames are denied. Returns their number too."""
+        publishes = 0
+
+        def deny_publish(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+            nonlocal publishes
+            if Path(dst) == lock_c:
+                publishes += 1
+                if publishes <= denials:
+                    raise PermissionError(errno.EACCES, "STATUS_DELETE_PENDING")
+            real_rename(src, dst, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "rename", deny_publish)
+            try:
+                return acquire_xflock(lock_c, timeout=timeout), publishes
+            except LockTimeoutError:
+                return None, publishes
+
+    held, publishes = acquire_denied(3, timeout=5.0)
+    assert held is not None and publishes == 4
+    assert held.release() is True
+    held, publishes = acquire_denied(forever, timeout=0.2)
+    assert held is None and 1 < publishes < 50
 
     # Direct Windows os.rename PermissionError onto a regular file raises NotADirectoryError at once.
     reg_file = tmp_path / "win_reg.lock"
@@ -7579,7 +7634,6 @@ def test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pendin
         acquire_xflock(reg_file, timeout=5.0)
     monkeypatch.undo()
     reg_file.unlink()
-    lock_c.rmdir()
     assert list(tmp_path.iterdir()) == []
 
 
