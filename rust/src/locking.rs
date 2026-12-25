@@ -271,6 +271,7 @@ impl XfLock {
             let cur_pid = liveness.current_pid();
             return Err(LockError::WrongProcess {
                 lock_path: self.lock_path.clone(),
+                token: self.token.clone(),
                 owner_pid: self.owner_pid,
                 current_pid: cur_pid,
                 message: format!(
@@ -1905,7 +1906,7 @@ fn unlink_retire_receipt(locktmp: &Path, retire_name: &str, fs: &dyn FsOps, cloc
 
 fn finalize_lock_dir_after_retire(
     path: &Path,
-    owner_name: &str,
+    token: &str,
     effective_deadline: f64,
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
@@ -1976,13 +1977,15 @@ fn finalize_lock_dir_after_retire(
         let _ = write!(listed, " (+{} more)", shown.len() - 10);
     }
     let message = format!(
-        "released lock {} (retired {owner_name}), but could not remove {} \
+        "released lock {} (retired {}), but could not remove {} \
          because unexpected foreign entries remain: {listed}",
         path.display(),
+        protocol::owner_filename(token),
         path.display()
     );
     Err(LockError::ForeignEntriesLeftover {
         lock_path: path.to_path_buf(),
+        token: token.to_owned(),
         entries: shown,
         source: err,
         message,
@@ -1991,7 +1994,7 @@ fn finalize_lock_dir_after_retire(
 
 fn retire_via_direct_unlink<F>(
     path: &Path,
-    owner_name: &str,
+    token: &str,
     effective_deadline: f64,
     mut has_receipt: F,
     fs: &dyn FsOps,
@@ -2000,7 +2003,7 @@ fn retire_via_direct_unlink<F>(
 where
     F: FnMut() -> bool,
 {
-    let target = path.join(owner_name);
+    let target = path.join(protocol::owner_filename(token));
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
     let mut smb_unlink_eio_attempted = false;
     let mut absence_rechecks = 0usize;
@@ -2072,7 +2075,7 @@ where
         }
     }
 
-    finalize_lock_dir_after_retire(path, owner_name, effective_deadline, fs, clock)?;
+    finalize_lock_dir_after_retire(path, token, effective_deadline, fs, clock)?;
     try_remove_empty_locktmp(path, fs);
     Ok(true)
 }
@@ -2211,7 +2214,7 @@ pub(crate) fn retire_lock(
                         let lt_ref = locktmp.clone();
                         let released = retire_via_direct_unlink(
                             path,
-                            &owner_name,
+                            token,
                             effective_deadline,
                             || check_has_receipt(rename_tried, &lt_ref),
                             fs,
@@ -2239,7 +2242,7 @@ pub(crate) fn retire_lock(
                         let lt_ref = locktmp.clone();
                         let released = retire_via_direct_unlink(
                             path,
-                            &owner_name,
+                            token,
                             effective_deadline,
                             || check_has_receipt(rename_tried, &lt_ref),
                             fs,
@@ -2271,7 +2274,7 @@ pub(crate) fn retire_lock(
                         let lt_ref = locktmp.clone();
                         let released = retire_via_direct_unlink(
                             path,
-                            &owner_name,
+                            token,
                             effective_deadline,
                             || check_has_receipt(rename_tried, &lt_ref),
                             fs,
@@ -2317,7 +2320,7 @@ pub(crate) fn retire_lock(
                             let lt_ref = locktmp.clone();
                             let released = retire_via_direct_unlink(
                                 path,
-                                &owner_name,
+                                token,
                                 effective_deadline,
                                 || check_has_receipt(rename_tried, &lt_ref),
                                 fs,
@@ -2380,17 +2383,12 @@ pub(crate) fn retire_lock(
             }
         }
 
-        let leftover_err = match finalize_lock_dir_after_retire(
-            path,
-            &owner_name,
-            effective_deadline,
-            fs,
-            clock,
-        ) {
-            Ok(()) => None,
-            Err(err @ LockError::ForeignEntriesLeftover { .. }) => Some(err),
-            Err(err) => return Err(err),
-        };
+        let leftover_err =
+            match finalize_lock_dir_after_retire(path, token, effective_deadline, fs, clock) {
+                Ok(()) => None,
+                Err(err @ LockError::ForeignEntriesLeftover { .. }) => Some(err),
+                Err(err) => return Err(err),
+            };
         unlink_retire_receipt(&locktmp, &retire_name, fs, clock);
         try_remove_empty_locktmp(path, fs);
         if let Some(err) = leftover_err {
@@ -3282,11 +3280,13 @@ pub(crate) fn acquire_xflock_with_ops(
             });
         }
         fs.mkdir_all(parent).map_err(|err| {
-            if is_enotdir_error(&err) {
+            let err = if is_enotdir_error(&err) {
                 let message = format!("{err}: {}", parent.display());
-                return LockError::not_a_directory(parent.to_path_buf(), message);
-            }
-            LockError::io(err).with_lock_context(&path, None)
+                LockError::not_a_directory(parent.to_path_buf(), message)
+            } else {
+                LockError::io(err)
+            };
+            err.with_lock_context(&path, None)
         })?;
     }
 

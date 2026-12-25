@@ -217,7 +217,8 @@ impl LockOptions {
 ///
 /// After an error from a release call the lock is still held and the call may be repeated,
 /// except after [`LockError::ForeignEntriesLeftover`]. [`LockError::lock_path`] and
-/// [`LockError::token`] give the arguments for [`crate::release_xflock`].
+/// [`LockError::token`] give the arguments for [`crate::release_xflock`]. Only
+/// [`LockError::InvalidInput`], which refuses such arguments, has neither.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum LockError {
@@ -263,6 +264,10 @@ pub enum LockError {
     NotADirectory {
         /// Path that failed the real-directory check, or the parent that could not be created.
         path: PathBuf,
+        /// Absolute lock path of the call that failed.
+        lock_path: Option<PathBuf>,
+        /// Token of the acquisition that a failed release left on disk.
+        token: Option<String>,
         /// Human-readable diagnostic message.
         message: String,
     },
@@ -272,6 +277,8 @@ pub enum LockError {
     WrongProcess {
         /// Lock path owned by the parent process.
         lock_path: PathBuf,
+        /// Token of the parent's acquisition.
+        token: String,
         /// PID of the process that acquired the lock.
         owner_pid: u32,
         /// Current PID attempting release.
@@ -287,6 +294,8 @@ pub enum LockError {
     ForeignEntriesLeftover {
         /// Lock directory where foreign entries remain.
         lock_path: PathBuf,
+        /// Token of the acquisition that was released.
+        token: String,
         /// Sorted names of the leftover foreign entries observed.
         entries: Vec<String>,
         /// Underlying `rmdir` I/O error.
@@ -318,6 +327,8 @@ impl LockError {
     pub(crate) fn not_a_directory(path: PathBuf, message: impl Into<String>) -> Self {
         Self::NotADirectory {
             path,
+            lock_path: None,
+            token: None,
             message: message.into(),
         }
     }
@@ -336,9 +347,12 @@ impl LockError {
         }
     }
 
-    /// Fill the lock path and token of an [`LockError::Io`] that does not name them yet.
+    /// Fill the lock path and token of an error that does not name them yet.
     pub(crate) fn with_lock_context(mut self, path: &Path, own_token: Option<&str>) -> Self {
         if let Self::Io {
+            lock_path, token, ..
+        }
+        | Self::NotADirectory {
             lock_path, token, ..
         } = &mut self
         {
@@ -357,25 +371,22 @@ impl LockError {
             | Self::Lost { lock_path, .. }
             | Self::WrongProcess { lock_path, .. }
             | Self::ForeignEntriesLeftover { lock_path, .. } => Some(lock_path),
-            Self::Io { lock_path, .. } => lock_path.as_deref(),
-            Self::InvalidInput { .. }
-            | Self::ParentNotFound { .. }
-            | Self::NotADirectory { .. } => None,
+            Self::Io { lock_path, .. } | Self::NotADirectory { lock_path, .. } => {
+                lock_path.as_deref()
+            }
+            Self::InvalidInput { .. } | Self::ParentNotFound { .. } => None,
         }
     }
 
-    /// The token of this acquisition, for [`LockError::Lost`] and for a release that failed
-    /// with [`LockError::Io`].
+    /// The token of the acquisition that a call failed to release, or released with
+    /// [`LockError::ForeignEntriesLeftover`]. An error of acquire has none.
     pub fn token(&self) -> Option<&str> {
         match self {
-            Self::Lost { token, .. } => Some(token),
-            Self::Io { token, .. } => token.as_deref(),
-            Self::Timeout { .. }
-            | Self::InvalidInput { .. }
-            | Self::ParentNotFound { .. }
-            | Self::NotADirectory { .. }
-            | Self::WrongProcess { .. }
-            | Self::ForeignEntriesLeftover { .. } => None,
+            Self::Lost { token, .. }
+            | Self::WrongProcess { token, .. }
+            | Self::ForeignEntriesLeftover { token, .. } => Some(token),
+            Self::Io { token, .. } | Self::NotADirectory { token, .. } => token.as_deref(),
+            Self::Timeout { .. } | Self::InvalidInput { .. } | Self::ParentNotFound { .. } => None,
         }
     }
 }
@@ -387,10 +398,15 @@ impl fmt::Display for LockError {
             | Self::Lost { message, .. }
             | Self::InvalidInput { message }
             | Self::ParentNotFound { message, .. }
-            | Self::NotADirectory { message, .. }
             | Self::WrongProcess { message, .. }
             | Self::ForeignEntriesLeftover { message, .. } => f.write_str(message),
             Self::Io {
+                message,
+                lock_path,
+                token,
+                ..
+            }
+            | Self::NotADirectory {
                 message,
                 lock_path,
                 token,

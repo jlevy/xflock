@@ -3363,10 +3363,10 @@ fn native_fork_pid_collision_never_releases_parents_lock() {
     // Simulate child forked into nested PID namespace where child ALSO has PID == 1,
     // distinguished solely by rotated fork_generation!
     live.fork_gen.fetch_add(1, Ordering::AcqRel);
-    assert!(matches!(
-        lease.release_with_ops(&fs, &live, &clock),
-        Err(LockError::WrongProcess { .. })
-    ));
+    let err = lease.release_with_ops(&fs, &live, &clock).unwrap_err();
+    assert!(matches!(err, LockError::WrongProcess { .. }));
+    assert_eq!(err.lock_path(), Some(lock.as_path()));
+    assert_eq!(err.token(), Some(lease.token()));
     // Context exit in forked child is a safe no-op leaving parent's lock intact.
     assert!(
         lease
@@ -4248,6 +4248,8 @@ fn make_parents_below_a_regular_file_is_refused() {
             matches!(&err, LockError::NotADirectory { path, .. } if *path == below),
             "{err:?}"
         );
+        assert_eq!(err.lock_path(), Some(below.join("x.lock").as_path()));
+        assert_eq!(err.token(), None);
     }
 }
 
@@ -4309,28 +4311,72 @@ fn acquire_error_names_lock_path() {
     assert_eq!(err.token(), None);
 }
 
+/// Every way to release, and every error it can return for a lock that it was given.
 #[test]
 fn with_xflock_release_error_names_lock_and_token() {
-    let fs = FaultFs::new(PlatformOs::Linux);
-    let live = FakeLiveness::new();
-    let clock = FakeClock::new();
-    let dir = tempfile::tempdir().unwrap();
-    let lock = dir.path().join("x.lock");
-    let mut token = String::new();
-    let result: Result<(), WithLockError<()>> =
-        with_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock, |held| {
-            held.token().clone_into(&mut token);
-            fail_renames(&fs);
-            Ok(())
-        });
-    let Err(WithLockError::Release(err @ LockError::Io { .. })) = result else {
-        panic!("{result:?}");
-    };
-    assert_eq!(err.lock_path(), Some(lock.as_path()));
-    assert_eq!(err.token(), Some(token.as_str()));
-    heal_renames(&fs);
-    assert!(release_xflock_with_ops(&lock, &token, &fs, &clock).unwrap());
-    assert_dir_empty(dir.path());
+    type Break = fn(&FaultFs, &Path);
+    // What breaks the release, the expected error, and whether the lock is still held.
+    let cases: [(Break, &str, bool); 4] = [
+        (|fs, _| fail_renames(fs), "Io", true),
+        (
+            |_, lock| std::fs::write(protocol::locktmp_dir(lock), b"").unwrap(),
+            "NotADirectory",
+            true,
+        ),
+        (
+            |_, lock| {
+                std::fs::remove_dir_all(lock).unwrap();
+                std::fs::write(lock, b"").unwrap();
+            },
+            "NotADirectory",
+            false,
+        ),
+        (
+            |_, lock| std::fs::write(lock.join("foreign"), b"").unwrap(),
+            "ForeignEntriesLeftover",
+            false,
+        ),
+    ];
+    for (break_release, kind, still_held) in cases {
+        for way in ["with_xflock", "release", "release_xflock"] {
+            let fs = FaultFs::new(PlatformOs::Linux);
+            let live = FakeLiveness::new();
+            let clock = FakeClock::new();
+            let dir = tempfile::tempdir().unwrap();
+            let lock = dir.path().join("x.lock");
+            let mut token = String::new();
+            let mut direct = None;
+            let scoped: Result<(), WithLockError<()>> =
+                with_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock, |held| {
+                    held.token().clone_into(&mut token);
+                    break_release(&fs, &lock);
+                    direct = match way {
+                        "release" => Some(held.release_with_ops(&fs, &live, &clock)),
+                        "release_xflock" => {
+                            Some(release_xflock_with_ops(&lock, held.token(), &fs, &clock))
+                        }
+                        _ => None,
+                    };
+                    Ok(())
+                });
+            let err = match (direct, scoped) {
+                (Some(result), _) => result.unwrap_err(),
+                (None, Err(WithLockError::Release(err))) => err,
+                (None, other) => panic!("{kind}: {other:?}"),
+            };
+            assert!(format!("{err:?}").starts_with(kind), "{way}: {err:?}");
+            assert_eq!(err.lock_path(), Some(lock.as_path()), "{way}: {err:?}");
+            assert_eq!(err.token(), Some(token.as_str()), "{way}: {err:?}");
+            assert!(err.to_string().contains(&token), "{way}: {err}");
+            if still_held {
+                heal_renames(&fs);
+                let _ = std::fs::remove_file(protocol::locktmp_dir(&lock));
+                let (path, token) = (err.lock_path().unwrap(), err.token().unwrap());
+                assert!(release_xflock_with_ops(path, token, &fs, &clock).unwrap());
+                assert_dir_empty(dir.path());
+            }
+        }
+    }
 }
 
 #[test]
