@@ -20,6 +20,7 @@ on:
       - "typescript/src/**"
       - "typescript/tests/conformance_driver.mjs"
       - "conformance/**"
+      - "!conformance/test-mapping/**"
       - "devtools/verify_network_fs.py"
       - "devtools/netfs/**"
       - ".github/workflows/verify-network-fs.yml"

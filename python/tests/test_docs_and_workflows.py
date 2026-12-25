@@ -478,7 +478,7 @@ def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_
         '"python/src/xflock/**"',
         '"rust/src/**"',
         '"typescript/src/**"',
-        '"conformance/**"',
+        '"conformance/**"\n      - "!conformance/test-mapping/**"',
         '"devtools/netfs/**"',
     ):
         assert required_path in netfs_text, (
