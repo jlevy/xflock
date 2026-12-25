@@ -540,3 +540,17 @@ def test_only_tokens_that_a_tree_shows_are_numbered(
     tree = run_conformance.capture_normalized_tree(tmp_path, normalizer)
     assert list(tree) == ["owner-<TOKEN_1>.json"]
     assert normalizer.norm_message(f"held by {second}") == "held by <TOKEN_1>"
+
+
+def test_the_owner_schema_check_holds_a_record_to_4096_bytes(tmp_path: Path) -> None:
+    token = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n"
+    record = (
+        f'{{"xflock":1,"token":"{token}","host":"worker-01","pid":1,"machine_id":null,'
+        f'"boot_id":null,"pidns":null,"timens":null,"start":null}}'
+    )
+    owner_file = tmp_path / f"owner-{token}.json"
+    owner_file.write_text(record.ljust(4096), encoding="ascii")
+    run_conformance._assert_owner_schema(tmp_path, token)  # pyright: ignore[reportPrivateUsage]
+    owner_file.write_text(record.ljust(4097), encoding="ascii")
+    with pytest.raises(AssertionError, match="exceeds 4096 bytes: 4097"):
+        run_conformance._assert_owner_schema(tmp_path, token)  # pyright: ignore[reportPrivateUsage]

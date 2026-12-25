@@ -958,11 +958,17 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
       });
       const ownerPath = path.join(lockPath, ownerFilename(tok));
 
-      // Oversized (>64 KiB) fails closed as unexpected/invalid.
-      fs.writeFileSync(ownerPath, Buffer.alloc(MAX_OWNER_BYTES + 1, 0x20));
-      expect(inspectLockPathGen(rt.ops, lockPath).next().value).toMatchObject({
-        kind: "unexpected",
-      });
+      // A record of 4096 bytes is read. One byte more fails closed as unexpected.
+      const record = fs.readFileSync(ownerPath, "latin1");
+      for (const [size, kind] of [
+        [4096, "valid"],
+        [4097, "unexpected"],
+      ] as const) {
+        fs.writeFileSync(ownerPath, record.padEnd(size, " "), "latin1");
+        expect(inspectLockPathGen(rt.ops, lockPath).next().value, `${size}`).toMatchObject({
+          kind,
+        });
+      }
 
       // Transient error when lock vanishes returns absent (never unexpected).
       const validTok = writeOwnerFile(lockPath, {

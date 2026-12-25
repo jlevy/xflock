@@ -1181,8 +1181,8 @@ def _build_lock_cli_args(
 def _assert_owner_schema(lock_path: Path, token: str) -> None:
     owner_file = lock_path / f"owner-{token}.json"
     raw = owner_file.read_bytes()
-    if len(raw) > 65_536:
-        raise AssertionError(f"owner record exceeds 64 KiB: {len(raw)}")
+    if len(raw) > 4096:
+        raise AssertionError(f"owner record exceeds 4096 bytes: {len(raw)}")
     rec: dict[str, Any] = json.loads(raw.decode("utf-8"))
     expected = "xflock token host pid machine_id boot_id pidns timens start"
     if set(rec) != set(expected.split()):

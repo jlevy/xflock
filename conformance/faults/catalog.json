@@ -71,8 +71,8 @@
       "category": "windows_compat",
       "spec_ids": ["XF-JSN-01", "XF-INS-03"],
       "syscall_boundary": "read_regular_file / lstat",
-      "injected_fault": "Windows inspection encounters transient OSError during owner read and encounters an oversized (>64 KiB) owner record.",
-      "expected_outcome": "Transient race re-lstats cleanly without false invalid classification; >65536-byte owner file fails closed as invalid.",
+      "injected_fault": "Windows inspection encounters transient OSError during owner read and encounters an owner record of more than 4096 bytes.",
+      "expected_outcome": "Transient race re-lstats cleanly without false invalid classification; an owner file of more than 4096 bytes fails closed as invalid.",
       "python_test": "test_windows_inspect_transient_oserror_race_and_owner_size_cap"
     },
     {
@@ -512,7 +512,7 @@
       "category": "windows_compat",
       "spec_ids": ["XF-PUB-03", "XF-JSN-01", "XF-INS-01"],
       "syscall_boundary": "read_regular_file classification (invalid reparse/dir, oversized, EACCES/sharing errors); native Win32 handle checks live in Layer 1 on Windows-capable ports",
-      "injected_fault": "Owner read returns classified reparse/directory invalid, oversized (>64 KiB), ERROR_ACCESS_DENIED, or ERROR_SHARING_VIOLATION; ports claiming full Windows v1 support also test CreateFileW/GetFileInformationByHandle/ReadFile/CloseHandle in Layer 1.",
+      "injected_fault": "Owner read returns classified reparse/directory invalid, oversized (>4096 bytes), ERROR_ACCESS_DENIED, or ERROR_SHARING_VIOLATION; ports claiming full Windows v1 support also test CreateFileW/GetFileInformationByHandle/ReadFile/CloseHandle in Layer 1.",
       "expected_outcome": "Layer 3 inspection fails closed on invalid/oversized reads without evicting and propagates Win32 permission/sharing I/O errors; Layer 1 Win32 handle tests prove reparse/directory/oversized classification and guaranteed CloseHandle.",
       "python_test": "test_win_read_regular_file_kernel32_handle_verification_and_error_mapping"
     },

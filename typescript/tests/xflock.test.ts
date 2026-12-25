@@ -728,7 +728,7 @@ describe("xflock native mapped tests", () => {
   it("win_read_regular_file_live_and_bounded", () => {
     const tmpDir = makeTempDir("xflock-readreg-");
     try {
-      // 1. Live valid, exact boundary (64 KiB), oversized (64 KiB + 1), directory, symlink.
+      // 1. Live valid, exact boundary (4096 bytes), oversized (4097 bytes), directory, symlink.
       const small = path.join(tmpDir, "small.json");
       fs.writeFileSync(small, '{"ok":true}', "utf8");
       const rSmall = readRegularFile(defaultRuntimeOps, small, MAX_OWNER_BYTES);
@@ -762,7 +762,7 @@ describe("xflock native mapped tests", () => {
         }
       }
 
-      // 2. Simulated win32 readRegularFile refuses reparse points and enforces 64 KiB bound.
+      // 2. Simulated win32 readRegularFile refuses reparse points.
       const rtWin = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
       try {
         const winRec = path.join(rtWin.rootDir, "win.json");

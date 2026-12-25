@@ -3761,15 +3761,19 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let insp_gone = inspect_lock_path(&lock, false, None, &fs, &clock).unwrap();
             assert_eq!(insp_gone.kind, InspectionKind::Absent);
             fs.hooks.lock().unwrap().read_regular = None;
-            // 3. Oversized owner file fails closed as Unexpected.
+            // 3. A record of 4096 bytes is read. One byte more fails closed as Unexpected.
             let tok2 = plant_lock(&lock, &live.build_owner_identity());
-            std::fs::write(
-                lock.join(protocol::owner_filename(&tok2)),
-                vec![b' '; 65_537],
-            )
-            .unwrap();
-            let insp = inspect_lock_path(&lock, false, None, &fs, &clock).unwrap();
-            assert_eq!(insp.kind, InspectionKind::Unexpected);
+            let owner_path = lock.join(protocol::owner_filename(&tok2));
+            let mut raw = std::fs::read(&owner_path).unwrap();
+            for (len, kind) in [
+                (4096, InspectionKind::Valid),
+                (4097, InspectionKind::Unexpected),
+            ] {
+                raw.resize(len, b' ');
+                std::fs::write(&owner_path, &raw).unwrap();
+                let insp = inspect_lock_path(&lock, false, None, &fs, &clock).unwrap();
+                assert_eq!(insp.kind, kind, "{len} bytes");
+            }
         }),
         ("win-transient-permission-error-retries", |lock| {
             let fs = FaultFs::windows();
