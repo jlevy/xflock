@@ -3818,6 +3818,37 @@ fn native_rollback_unsettled_token_preserves_notes() {
     let _ = std::fs::remove_dir_all(&lock);
 }
 
+#[cfg(unix)]
+#[test]
+fn native_tables_keep_byte_different_paths_apart() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = |raw: &'static [u8]| Path::new(OsStr::from_bytes(raw));
+    let (one, other) = (path(b"/srv/\xfe/x.lock"), path(b"/srv/\xff/x.lock"));
+    assert_eq!(one.to_string_lossy(), other.to_string_lossy());
+    assert_ne!(
+        normcase_key(one, PlatformOs::Linux),
+        normcase_key(other, PlatformOs::Linux)
+    );
+    assert_eq!(
+        normcase_key(Path::new("/A/x.LOCK"), PlatformOs::Win32),
+        "/a/x.lock"
+    );
+
+    let fs = FaultFs::new(PlatformOs::Linux);
+    fs.linux_smb.store(true, Ordering::Release);
+    remember_smb_record(one, "t", b"record", &fs);
+    assert_eq!(
+        get_remembered_smb_record(one, "t").as_deref(),
+        Some(&b"record"[..])
+    );
+    assert_eq!(get_remembered_smb_record(other, "t"), None);
+    forget_smb_record(other, "t");
+    assert!(get_remembered_smb_record(one, "t").is_some());
+    forget_smb_record(one, "t");
+    assert_eq!(get_remembered_smb_record(one, "t"), None);
+}
+
 // ---- Handle State After a Failed Release ----
 
 fn fail_renames(fs: &FaultFs) {

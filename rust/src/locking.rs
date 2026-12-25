@@ -9,6 +9,7 @@
 //! Imports [`crate::protocol`], [`crate::fs`], and [`crate::liveness`].
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,35 +61,35 @@ const ACL_XATTR_NAMES: &[&str] = &[
 
 #[derive(Default)]
 struct ReleaseLockTable {
-    map: Mutex<HashMap<String, (Arc<ReentrantLock>, usize)>>,
+    map: Mutex<HashMap<OsString, (Arc<ReentrantLock>, usize)>>,
 }
 
 #[derive(Default)]
 struct PruneThrottleTable {
     guard: ReentrantLock,
-    map: Mutex<HashMap<String, f64>>,
+    map: Mutex<HashMap<OsString, f64>>,
 }
 
 #[derive(Default)]
 struct SmbRecordCache {
-    map: Mutex<HashMap<(String, String), Vec<u8>>>,
+    map: Mutex<HashMap<(OsString, String), Vec<u8>>>,
 }
 
 static RELEASE_LOCKS: ForkSafe<ReleaseLockTable> = ForkSafe::new();
 static LAST_PRUNE_MONO: ForkSafe<PruneThrottleTable> = ForkSafe::new();
 static SMB_RECORDS: ForkSafe<SmbRecordCache> = ForkSafe::new();
 
-fn normcase_key(path: &Path, platform: PlatformOs) -> String {
-    let raw = path.to_string_lossy();
+/// Key of the process-local tables. It keeps every byte, so that no two paths share an entry.
+fn normcase_key(path: &Path, platform: PlatformOs) -> OsString {
     if platform == PlatformOs::Win32 {
-        raw.to_ascii_lowercase()
+        path.as_os_str().to_ascii_lowercase()
     } else {
-        raw.into_owned()
+        path.as_os_str().to_owned()
     }
 }
 
 struct ReleaseLockCleanup {
-    key: String,
+    key: OsString,
     lock: Arc<ReentrantLock>,
 }
 
@@ -908,7 +909,7 @@ pub(crate) fn prune_expired_sidecars(
 }
 
 struct PruneRollback<'a> {
-    key: &'a str,
+    key: &'a OsStr,
     now_mono: f64,
     completed: bool,
 }
@@ -1129,7 +1130,7 @@ fn prepare_stage_dir(
 // ---- Lock Path Inspection (Rule 2) ----
 
 fn remember_smb_record(lock_path: &Path, token: &str, raw: &[u8], fs: &dyn FsOps) {
-    let key = (lock_path.to_string_lossy().into_owned(), token.to_owned());
+    let key = (lock_path.as_os_str().to_owned(), token.to_owned());
     let cache = SMB_RECORDS.get();
     {
         let map = cache
@@ -1154,7 +1155,7 @@ fn remember_smb_record(lock_path: &Path, token: &str, raw: &[u8], fs: &dyn FsOps
 }
 
 fn get_remembered_smb_record(lock_path: &Path, token: &str) -> Option<Vec<u8>> {
-    let key = (lock_path.to_string_lossy().into_owned(), token.to_owned());
+    let key = (lock_path.as_os_str().to_owned(), token.to_owned());
     let cache = SMB_RECORDS.get();
     let map = cache
         .map
@@ -1164,7 +1165,7 @@ fn get_remembered_smb_record(lock_path: &Path, token: &str) -> Option<Vec<u8>> {
 }
 
 fn forget_smb_record(lock_path: &Path, token: &str) {
-    let key = (lock_path.to_string_lossy().into_owned(), token.to_owned());
+    let key = (lock_path.as_os_str().to_owned(), token.to_owned());
     let cache = SMB_RECORDS.get();
     let mut map = cache
         .map

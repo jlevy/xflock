@@ -101,6 +101,7 @@ const GENERIC_HOST_NAMES: &[&str] = &[
 
 const BASE36_CHARS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 const MAX_TIMEOUT_SECS: f64 = 9_223_372_036.0;
+const MAX_DIAGNOSTIC_PATH_CHARS: usize = 4096;
 
 // ---- Public Types ----
 
@@ -971,7 +972,7 @@ pub(crate) fn is_valid_lock_name(raw: &str) -> bool {
 
 /// Strip a bare Windows drive prefix (e.g. `C:foo.lock` -> `foo.lock`) when extracting the final
 /// component from a drive-relative path with no path separator.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(not(unix))]
 fn strip_win_drive_relative_prefix(segment: &str) -> &str {
     let bytes = segment.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
@@ -981,58 +982,55 @@ fn strip_win_drive_relative_prefix(segment: &str) -> &str {
     }
 }
 
+/// Return `lock_path` without trailing separators and its final name, or `None` if it has a NUL
+/// or no final name that is text. The parent may have any other bytes (`XF-NAM-01`).
+#[cfg(unix)]
+fn split_lock_path(lock_path: &Path) -> Option<(PathBuf, &str)> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let raw = lock_path.as_os_str().as_bytes();
+    let end = raw.iter().rposition(|&byte| byte != b'/')? + 1;
+    let trimmed = &raw[..end];
+    let name_start = trimmed.iter().rposition(|&byte| byte == b'/');
+    let name = std::str::from_utf8(&trimmed[name_start.map_or(0, |at| at + 1)..]).ok()?;
+    (!trimmed.contains(&0)).then(|| (std::ffi::OsStr::from_bytes(trimmed).into(), name))
+}
+
+/// Return `lock_path` without trailing separators and its final name, or `None` if it has a NUL,
+/// an unpaired surrogate or no final name.
+#[cfg(not(unix))]
+fn split_lock_path(lock_path: &Path) -> Option<(PathBuf, &str)> {
+    let raw = lock_path.to_str()?;
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    let name = match trimmed.rsplit_once(['/', '\\']) {
+        Some((_, tail)) => tail,
+        None => strip_win_drive_relative_prefix(trimmed),
+    };
+    let path = if trimmed.starts_with(r"\\?\") || trimmed.starts_with(r"\\.\") {
+        PathBuf::from(trimmed.replace('/', r"\"))
+    } else {
+        PathBuf::from(trimmed)
+    };
+    // The last part of a share root such as `\\server\share` is not a file name.
+    let is_name = path.file_name().is_some_and(|last| last == name);
+    (is_name && !raw.contains('\0')).then_some((path, name))
+}
+
 /// Validate and anchor a lock path against the current working directory without resolving a final
 /// symlink (`XF-NAM-04`).
 pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError> {
-    let Some(raw) = lock_path.as_os_str().to_str() else {
-        return Err(LockError::invalid_input(
-            "invalid lock path name: path is not valid UTF-8 / contains unpaired surrogates",
-        ));
+    let split = split_lock_path(lock_path).filter(|(_, name)| is_valid_lock_name(name));
+    let Some((path, _)) = split else {
+        return Err(LockError::invalid_input(format!(
+            "invalid lock path name: {} (the path must not contain a NUL character, and its final \
+             component must be Unicode text of at most {MAX_TEXT_FIELD_CHARS} characters with no \
+             control, line or paragraph separator, bidirectional formatting, '/', or '\\' \
+             characters, no trailing '.' or ' ', no Windows reserved device name, and must not \
+             match the reserved '.<name>{LOCKTMP_SUFFIX}' administration-directory pattern in any \
+             letter case)",
+            escape_diagnostic_str(&lock_path.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
+        )));
     };
-    if raw.is_empty() || raw.contains('\0') {
-        return Err(LockError::invalid_input(format!(
-            "invalid lock path name: {raw:?}"
-        )));
-    }
-    let trimmed = if cfg!(windows) {
-        raw.trim_end_matches(['/', '\\'])
-    } else {
-        raw.trim_end_matches('/')
-    };
-    if trimmed.is_empty() {
-        return Err(LockError::invalid_input(format!(
-            "invalid lock path name: {raw:?}"
-        )));
-    }
-    let raw_tail = if cfg!(windows) {
-        match trimmed.rsplit_once(['/', '\\']) {
-            Some((_, tail)) => tail,
-            None => strip_win_drive_relative_prefix(trimmed),
-        }
-    } else {
-        trimmed.rsplit_once('/').map_or(trimmed, |(_, tail)| tail)
-    };
-    if raw_tail.is_empty() || raw_tail == "." || raw_tail == ".." {
-        return Err(LockError::invalid_input(format!(
-            "invalid lock path name: {raw:?}"
-        )));
-    }
-    let path =
-        if cfg!(windows) && (trimmed.starts_with("\\\\?\\") || trimmed.starts_with("\\\\.\\")) {
-            PathBuf::from(trimmed.replace('/', "\\"))
-        } else {
-            PathBuf::from(trimmed)
-        };
-    let final_name = path.file_name().and_then(std::ffi::OsStr::to_str);
-    if final_name != Some(raw_tail) || !is_valid_lock_name(raw_tail) {
-        return Err(LockError::invalid_input(format!(
-            "invalid lock path name: {raw:?} (the final component must be at most \
-             {MAX_TEXT_FIELD_CHARS} characters with no control, line or paragraph separator, \
-             bidirectional formatting, '/', or '\\' characters, no trailing '.' or ' ', no \
-             Windows reserved device name, and must not match the reserved \
-             '.<name>{LOCKTMP_SUFFIX}' administration-directory pattern in any letter case)"
-        )));
-    }
     #[cfg(windows)]
     {
         // `std::path::absolute` calls `GetFullPathNameW` on Windows: anchors `C:foo.lock`,
@@ -3233,10 +3231,54 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unix_lock_path_needs_text_only_in_its_final_name() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = |raw: &'static [u8]| Path::new(std::ffi::OsStr::from_bytes(raw));
+        let anchored = validate_lock_path(path(b"/srv/parent_\xff_dir/valid.lock/")).unwrap();
+        assert_eq!(
+            anchored.as_os_str().as_bytes(),
+            b"/srv/parent_\xff_dir/valid.lock"
+        );
+        let relative = validate_lock_path(path(b"parent_\xff_dir/valid.lock")).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(relative, cwd.join(path(b"parent_\xff_dir/valid.lock")));
+
+        let err = validate_lock_path(path(b"/srv/ok/bad_\xff.lock")).unwrap_err();
+        assert!(matches!(err, LockError::InvalidInput { .. }), "{err:?}");
+        assert!(
+            err.to_string().contains("'/srv/ok/bad_\u{fffd}.lock'"),
+            "{err}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_relative_forms_are_anchored_like_the_working_directory() {
+        use std::path::Component;
+
+        let cwd = std::env::current_dir().unwrap();
+        let Some(Component::Prefix(prefix)) = cwd.components().next() else {
+            panic!("{cwd:?} has no prefix");
+        };
+        let prefix = prefix.as_os_str().to_str().unwrap();
+        let anchored = |raw: &str| validate_lock_path(Path::new(raw)).unwrap();
+        assert_eq!(anchored("x.lock"), cwd.join("x.lock"));
+        let rooted = PathBuf::from(format!(r"{prefix}\x.lock"));
+        assert_eq!(anchored(r"\x.lock"), rooted);
+        if prefix.ends_with(':') {
+            assert_eq!(anchored(&format!("{prefix}x.lock")), cwd.join("x.lock"));
+        }
+    }
+
     #[test]
     fn protocol_edge_cases_paths_tokens_and_linux_parsers() {
-        // Interior NUL is always rejected.
-        assert!(validate_lock_path(Path::new("/tmp/bad\0name.lock")).is_err());
+        // A NUL is rejected everywhere, and so is a path without a final name.
+        for bad in ["/tmp/bad\0name.lock", "/tmp/bad\0dir/x.lock", "", "/", "//"] {
+            assert!(validate_lock_path(Path::new(bad)).is_err(), "{bad:?}");
+        }
         // Drive/UNC roots and drive-relative reserved names must be rejected on Windows.
         #[cfg(windows)]
         {

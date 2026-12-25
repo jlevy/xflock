@@ -288,6 +288,34 @@ fn test_relative_lock_path_anchored_across_chdir() {
     std::env::set_current_dir(orig_cwd).unwrap();
 }
 
+// macOS file systems refuse such a name.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_parent_directory_name_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"parent_\xff_dir"));
+    fs::create_dir(&parent).unwrap();
+    let lock = parent.join("x.lock");
+    let opts = LockOptions::new().timeout(Duration::ZERO).fsync(false);
+    let held = acquire_xflock(&lock, &opts).unwrap();
+    assert_eq!(held.lock_path(), lock);
+    assert!(lock.join(format!("owner-{}.json", held.token())).is_file());
+    assert!(matches!(
+        acquire_xflock(&lock, &opts),
+        Err(LockError::Timeout {
+            holder_state: LockHolderState::Running,
+            ..
+        })
+    ));
+    assert!(held.release().unwrap());
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 #[cfg(unix)]
 #[expect(
     unsafe_code,
