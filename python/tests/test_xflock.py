@@ -4716,6 +4716,163 @@ def test_ambiguous_commit_recovery_matrix(
 # ---- Review I: pickling, namespaces, re-entry, crash leftovers, transient denials ----
 
 
+_MAY_HOLD_NOTE = "may still hold this process's record"
+_RENAME_REFUSALS = [errno.EEXIST, errno.ENOTEMPTY, errno.EACCES, errno.EPERM, errno.EBUSY]
+
+
+def _publish_applies_then_reports(
+    monkeypatch: pytest.MonkeyPatch, lock_path: Path, code: int, *, failed_listings: float
+) -> dict[str, Any]:
+    """The first rename onto `lock_path` runs and raises `code`; then listings of it fail."""
+    seen: dict[str, Any] = {"renames": 0, "left": 0.0, "token": None}
+    real_rename, real_listdir = os.rename, os.listdir
+
+    def rename(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        real_rename(src, dst, *args, **kwargs)
+        if Path(dst) == lock_path and seen["renames"] == 0:
+            seen["renames"] = 1
+            seen["left"] = failed_listings
+            seen["token"] = Path(src).name.removeprefix("stage-")
+            raise OSError(code, os.strerror(code), str(dst))
+
+    def listdir(path: Any = ".") -> list[str]:
+        if Path(path) == lock_path and seen["left"] > 0:
+            seen["left"] -= 1
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return cast("list[str]", real_listdir(path))
+
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(os, "listdir", listdir)
+    return seen
+
+
+@pytest.mark.parametrize("code", _RENAME_REFUSALS)
+def test_applied_publish_that_reported_a_refusal_is_rolled_back_at_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    lock_path = tmp_path / "refused.lock"
+    seen = _publish_applies_then_reports(monkeypatch, lock_path, code, failed_listings=1)
+    with pytest.raises(LockTimeoutError) as exc_info:
+        acquire_xflock(lock_path, timeout=0.0)
+    monkeypatch.undo()
+    assert seen["renames"] == 1 and seen["left"] == 0
+    assert not getattr(exc_info.value, "__notes__", [])
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("code", [errno.ENOTEMPTY, errno.EACCES])
+def test_applied_publish_that_stays_unreadable_names_its_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    lock_path = tmp_path / "unreadable.lock"
+    seen = _publish_applies_then_reports(monkeypatch, lock_path, code, failed_listings=float("inf"))
+    monkeypatch.setattr(ml, "_RECONCILE_POLL_S", 0.0)
+    with pytest.raises(LockTimeoutError) as exc_info:
+        acquire_xflock(lock_path, timeout=0.0)
+    monkeypatch.undo()
+    token = seen["token"]
+    notes = getattr(exc_info.value, "__notes__", [])
+    assert any(_MAY_HOLD_NOTE in note and token in note for note in notes)
+    assert os.listdir(lock_path) == [f"owner-{token}.json"]
+    assert release_xflock(lock_path, token=token) is True
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("code", [errno.ENOTEMPTY, errno.EACCES])
+def test_applied_publish_that_reported_a_refusal_is_rolled_back_on_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    lock_path = tmp_path / "interrupted.lock"
+    seen = _publish_applies_then_reports(monkeypatch, lock_path, code, failed_listings=1)
+
+    def interrupted_sleep(_seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ml.time, "sleep", interrupted_sleep)
+    with pytest.raises(KeyboardInterrupt) as exc_info:
+        acquire_xflock(lock_path, timeout=5.0)
+    monkeypatch.undo()
+    assert seen["renames"] == 1 and seen["left"] == 0
+    assert not getattr(exc_info.value, "__notes__", [])
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
+@pytest.mark.parametrize("code", [errno.EIO, errno.ENOTDIR])
+@pytest.mark.parametrize("ending", ["timeout", "interrupt"])
+def test_linux_smb_applied_publish_that_reported_eio_is_rolled_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, ending: str
+) -> None:
+    lock_path = tmp_path / "smb.lock"
+
+    def yes(_path: Path) -> bool:
+        return True
+
+    def no(_path: Path) -> bool:
+        return False
+
+    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", yes)
+    monkeypatch.setattr(_fs, "_is_verified_local_filesystem", no)
+    seen = _publish_applies_then_reports(monkeypatch, lock_path, code, failed_listings=1)
+
+    def interrupted_sleep(_seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    if ending == "interrupt":
+        monkeypatch.setattr(ml.time, "sleep", interrupted_sleep)
+    expected: type[BaseException] = LockTimeoutError if ending == "timeout" else KeyboardInterrupt
+    with pytest.raises(expected) as exc_info:
+        acquire_xflock(lock_path, timeout=0.0 if ending == "timeout" else 5.0)
+    monkeypatch.undo()
+    assert seen["renames"] == 1 and seen["left"] == 0
+    assert not getattr(exc_info.value, "__notes__", [])
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("holder_state", ["valid", "unreadable", "invalid"])
+def test_plain_timeout_checks_only_its_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, holder_state: str
+) -> None:
+    """No release attempt, no delay, and no note."""
+    lock_path = tmp_path / "held.lock"
+    holder: XfLock = acquire_xflock(lock_path)
+    record = lock_path / f"owner-{holder.token}.json"
+    if holder_state == "invalid":
+        record.write_text("{", encoding="utf-8")
+    before = (record.read_bytes(), os.lstat(lock_path).st_mtime_ns)
+    calls: dict[str, list[Any]] = {"retire": [], "sleep": [], "listdir": [], "rename": []}
+    real_retire, real_listdir, real_rename = ml._retire_lock, os.listdir, os.rename
+
+    def retire(*args: Any, **kwargs: Any) -> bool:
+        calls["retire"].append(args)
+        return real_retire(*args, **kwargs)
+
+    def listdir(path: Any = ".") -> list[str]:
+        if Path(path) == lock_path:
+            calls["listdir"].append(path)
+            if holder_state == "unreadable":
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        return cast("list[str]", real_listdir(path))
+
+    def rename(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        calls["rename"].append((Path(src).name, Path(dst).name))
+        real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(ml, "_retire_lock", retire)
+    monkeypatch.setattr(ml.time, "sleep", calls["sleep"].append)
+    monkeypatch.setattr(os, "listdir", listdir)
+    monkeypatch.setattr(os, "rename", rename)
+    with pytest.raises(LockTimeoutError) as exc_info:
+        acquire_xflock(lock_path, timeout=0.0)
+    monkeypatch.undo()
+    assert not getattr(exc_info.value, "__notes__", [])
+    assert calls["retire"] == [] and calls["sleep"] == []
+    assert len(calls["listdir"]) == 1
+    assert [dst for _src, dst in calls["rename"]] == [lock_path.name]
+    assert (record.read_bytes(), os.lstat(lock_path).st_mtime_ns) == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == [lock_path.name]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX errno injection")
 def test_scoped_release_error_names_lock_and_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

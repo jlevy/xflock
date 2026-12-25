@@ -2051,6 +2051,7 @@ class _AcquireState:
     stage_dir: Path | None = None
     stage_stat: os.stat_result | None = None
     stage_consumed: bool = False
+    # False means that a failed acquire asks its stage directory whether the rename ran.
     rename_attempted: bool = False
     # Tokens of abandoned stages that may have been published although their rename failed.
     unsettled_tokens: list[str] = field(default_factory=list)
@@ -2157,12 +2158,31 @@ def _finish_acquisition(state: _AcquireState) -> XfLock:
     return lease
 
 
+def _stage_is_still_staged(state: _AcquireState) -> bool:
+    """
+    Whether `stage-<token>` is still in `.locktmp`, which proves that no rename has published it.
+
+    Both calls set a timestamp, so that a network client asks the server instead of its cache:
+    the change to `.locktmp` makes an NFS client look the stage up again, and an SMB client sends
+    the change to the stage by path.
+    """
+    return (
+        state.stage_dir is not None
+        and _fs._touch_dir_nofollow(_protocol._locktmp_dir(state.path))
+        and _fs._touch_dir_nofollow(state.stage_dir)
+    )
+
+
 def _rollback_failed_acquire(state: _AcquireState, exc: BaseException) -> None:
     """Release `<lock>` if it holds, or may hold, a token of this call."""
     # All attempts share one limit, so that a refused rename on SMB cannot delay the caller's
     # exception by several times 60 s.
     give_up_at = time.monotonic() + _SMB_LEAKED_HANDLE_WAIT_S
-    if state.rename_attempted and state.stage_stat is not None:
+    # A publish rename can run and still report contention or a denial, and the inspection that
+    # follows can fail. Only a stage that is still in place proves that it did not run.
+    if state.stage_stat is not None and (
+        state.rename_attempted or not _stage_is_still_staged(state)
+    ):
         if _rollback_token(state.path, state.token, exc, give_up_at=give_up_at):
             return
     if (token := _find_unsettled_token(state)) is not None:
