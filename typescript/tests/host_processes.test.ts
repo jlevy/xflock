@@ -1,16 +1,43 @@
 /** Real processes of this machine, as the code of `src/` sees them. Nothing here is faked. */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 
 import { describe, expect, it } from "vitest";
 
 import { defaultRuntimeOps } from "../src/fs.js";
-import { buildOwnerIdentity, parseMacosPs, pidIdentity } from "../src/liveness.js";
+import {
+  buildOwnerIdentity,
+  parseMacosPs,
+  pidIdentity,
+  probeOwnerLiveness,
+} from "../src/liveness.js";
 
 /** What `/bin/ps` prints for `pid`, asked as `src/liveness.ts` asks, but with this `TZ`. */
 function ps(pid: number, timeZone: string): string | null {
   const env = { ...process.env, TZ: timeZone, LC_ALL: "C" };
   return defaultRuntimeOps.fs.execText("/bin/ps", ["-p", String(pid), "-o", "state=,lstart="], env);
+}
+
+describe("the process that asks (XF-LIV-06)", () => {
+  it("is never dead", () => {
+    const own = buildOwnerIdentity(defaultRuntimeOps);
+    expect(own.pid).toBe(process.pid);
+    expect(pidIdentity(defaultRuntimeOps, process.pid)).not.toBe("dead");
+    expect(probeOwnerLiveness(defaultRuntimeOps, own)).not.toBe(false);
+  });
+});
+
+if (process.platform === "win32") {
+  describe("a real process that exited on Windows (XF-LIV-06)", () => {
+    // Pure Node has no process handles there, so it must not take a missing process for a dead one.
+    it("is unknown, never dead", () => {
+      const child = spawnSync(process.execPath, ["-e", ""], { stdio: "ignore" });
+      expect(child.status).toBe(0);
+      expect(pidIdentity(defaultRuntimeOps, child.pid)).toBeNull();
+      const owner = { ...buildOwnerIdentity(defaultRuntimeOps), pid: child.pid };
+      expect(probeOwnerLiveness(defaultRuntimeOps, owner)).toBeNull();
+    });
+  });
 }
 
 if (process.platform !== "win32") {
