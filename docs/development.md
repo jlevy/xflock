@@ -225,8 +225,9 @@ both are true: many people really use it for shared work, and it is reliable und
 concurrent use in the first place, without any lock.
 Every other one is explicitly not supported, and the documentation says so.
 xflock has no code, options, or tests to make an unreliable or rare file system work.
-A stable first release comes before a wide one: a file system that passes this rule but would
-need code of its own is excluded from v0.1 and listed as planned.
+A stable first release comes before a wide one: a file system that passes this rule but
+still needs much work is excluded from v0.1 and listed as planned.
+Support that already works stays, unless a serious problem is shown.
 
 **Read the source code first.** Go to it early and without hesitation: the server, the
 kernel, the language runtime, the library, in the version that failed.
