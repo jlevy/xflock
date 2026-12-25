@@ -3,9 +3,9 @@ type: is
 id: is-01manyxemyygxe5fffnnxjrt83
 title: "Address PR #13 review B: interop, release and docs"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 23
+version: 24
 delegate: claude-code@vm
 labels: []
 dependencies: []
@@ -34,7 +34,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-25T06:41:19.006Z
-updated_at: 2026-12-25T06:41:33.809Z
+updated_at: 2026-12-25T12:09:35.940Z
 started_at: 2026-12-25T06:41:33.809Z
+closed_at: 2026-12-25T12:09:35.940Z
+close_reason: Every finding of this review has a disposition in a marked reply on its PR. Deferred ones are children of xf-kw0u; the commits after Review C are under Review D (xf-1yb8).
+resolution: null
+duplicate_of: null
 ---
 Track all 21 findings of Review B on PR #13. https://github.com/jlevy/xflock/pull/13#pullrequestreview-6503041648

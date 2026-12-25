@@ -3,14 +3,18 @@ type: is
 id: is-01manbb0dffa5cj36ty7jtjh43
 title: "PR #12 A1: One pruning throttle needs one shared monotonic clock origin"
 kind: bug
-status: open
+status: closed
 priority: 2
-version: 1
+version: 2
 labels: []
 dependencies: []
 parent_id: is-01manbazw460p9an5et1ag105d
 created_at: 2026-12-25T00:59:11.661Z
-updated_at: 2026-12-25T00:59:11.661Z
+updated_at: 2026-12-25T12:09:34.406Z
+closed_at: 2026-12-25T12:09:34.406Z
+close_reason: "Done on the PR branch of the stack #8 to #13; it reaches main when the stack merges. What changed, the commits and the tests are in the disposition reply on the PR that raised the finding."
+resolution: null
+duplicate_of: null
 ---
 Medium | rust/src/locking.rs:963, rust/src/fs.rs:68 | PR #12 Review A
 Review URL: https://github.com/jlevy/xflock/pull/12#pullrequestreview-6502630152
