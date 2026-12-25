@@ -1068,9 +1068,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
               if (path.basename(p) === "x.lock") {
                 listings += 1;
                 if (holderState === "unreadable") {
-                  // On Windows, the inspection itself waits for a listing that reports `EACCES`.
-                  const code = config.platform === "win32" ? "EIO" : "EACCES";
-                  throw makeErrnoError(code, "listing failed", p);
+                  throw makeErrnoError("EACCES", "listing refused", p);
                 }
               }
               return inner.readdir(p);
@@ -1094,9 +1092,11 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
           }
           expect(err).toBeInstanceOf(LockTimeoutError);
           expect((err as Error).message).not.toContain(MAY_HOLD_NOTE);
-          expect(rt.clock.sleeps).toEqual([]);
           expect(renames).toEqual(["x.lock"]);
-          expect(listings).toBe(1);
+          // On Windows, the one inspection repeats a refused listing: a deletion may be pending.
+          const repeats = holderState === "unreadable" && config.platform === "win32" ? 4 : 0;
+          expect(listings).toBe(1 + repeats);
+          expect(rt.clock.sleeps).toHaveLength(repeats);
           expect([fs.readFileSync(record), fs.lstatSync(lockPath).mtimeMs]).toEqual(before);
           expect(fs.readdirSync(rt.rootDir)).toEqual(["x.lock"]);
         } finally {
