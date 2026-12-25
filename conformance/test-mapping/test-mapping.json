@@ -68,6 +68,13 @@
     "test_windows_ctypes_ffi_signatures_64bit_handles_and_last_error": {
       "excluded": "CPython ctypes argtypes, restype, and use_last_error. Rust binds Win32 with compile-time types, and Node.js has no ctypes."
     },
+    "test_windows_path_without_a_usable_drive_is_refused_by_every_python": {
+      "covered_by": [
+        "vector:names_and_paths:win-path-invalid-server",
+        "vector:names_and_paths:win-path-invalid-digit-drive",
+        "vector:names_and_paths:win-path-invalid-non-ascii-drive"
+      ]
+    },
     "test_pruner_preserves_unrelated_dirs_and_independent_live_locks": {
       "covered_by": [
         "scenario:pruner-preserves-foreign-and-live-locks"

@@ -248,6 +248,7 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | bool], ...] = (
     # A share, a drive or a root names no lock.
     ("invalid-share", r"\\server\share", r"C:\work", False),
     ("invalid-share-root", "\\\\server\\share\\", r"C:\work", False),
+    ("invalid-server", r"\\server", r"C:\work", False),
     ("invalid-digit-drive", "1:", r"C:\work", False),
     ("invalid-non-ascii-drive", "é:", r"C:\work", False),
     ("invalid-verbatim-drive", r"\\?\C:", r"C:\work", False),
