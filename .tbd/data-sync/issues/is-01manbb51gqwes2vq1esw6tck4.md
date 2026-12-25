@@ -1,0 +1,16 @@
+---
+type: is
+id: is-01manbb51gqwes2vq1esw6tck4
+title: "PR #13 A3: Align root and supporting docs with verified Windows TypeScript capabilities"
+kind: bug
+status: open
+priority: 1
+version: 1
+labels: []
+dependencies: []
+parent_id: is-01manbb3e206ds9q2qv5xz13rk
+created_at: 2026-12-25T00:59:16.399Z
+updated_at: 2026-12-25T00:59:16.399Z
+---
+Blocker for full Windows TS claim | README.md:39, .github/workflows/ci.yml:536 | PR #13 Review A
+Review URL: https://github.com/jlevy/xflock/pull/13#pullrequestreview-6502630614
