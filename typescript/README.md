@@ -104,7 +104,7 @@ Top-level `xflock` exports:
   remove the listed entries, which `xflock` did not create.
 - **Types and constants:** `LockOptions`, `ReleaseOptions`, `LockHolderState`,
   `DEFAULT_LOCK_TIMEOUT_MS`, `DEFAULT_LOCK_POLL_INTERVAL_MS`, `LOCK_FORMAT_VERSION`,
-  `LOCK_OWNER_FILE_PREFIX`, `VERSION`
+  `LOCK_OWNER_FILE_PREFIX`
 
 ### Options
 

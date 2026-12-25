@@ -3,7 +3,7 @@
  * Thin black-box conformance CLI adapter for the TypeScript `xflock` package.
  *
  * Imports ONLY `xflock`'s public API (`withXflock`, `acquireXflock`, `releaseXflock`,
- * `LockTimeoutError`, `LockLostError`, `XfLock`, `VERSION`) — never private source modules.
+ * `LockTimeoutError`, `LockLostError`, `XfLock`) — never private source modules.
  *
  * Pass `--module <path>` (or set `XFLOCK_TS_MODULE`) to point at a packed/installed
  * `dist/index.mjs` artifact, or omit to resolve the installed `xflock` package from
@@ -173,10 +173,11 @@ function lockOptionsFromArgs(opts, defaultTimeoutS) {
   };
 }
 
-function cmdMeta(api, artifact) {
+function cmdMeta(artifact) {
+  const packageJson = path.join(path.dirname(artifact), "..", "package.json");
   emit({
     surface: "typescript",
-    version: api.VERSION ?? "0.1.0",
+    version: JSON.parse(fs.readFileSync(packageJson, "utf8")).version,
     artifact,
     pid: process.pid,
     capabilities: {
@@ -496,7 +497,7 @@ async function main() {
 
   switch (subcommand) {
     case "meta":
-      return cmdMeta(api, artifact);
+      return cmdMeta(artifact);
     case "identity":
       return await cmdIdentity(api, opts);
     case "acquire":

@@ -25,5 +25,3 @@ export {
   type LockOptions,
   type ReleaseOptions,
 } from "./locking.js";
-
-export const VERSION = "0.1.0";
