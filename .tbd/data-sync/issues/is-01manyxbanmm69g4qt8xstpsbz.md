@@ -1,0 +1,15 @@
+---
+type: is
+id: is-01manyxbanmm69g4qt8xstpsbz
+title: "PR #12 B4: Test gap: real fsync, close-error and sticky-bit code sits below the fault seam"
+kind: bug
+status: open
+priority: 2
+version: 1
+labels: []
+dependencies: []
+parent_id: is-01manyxafemnfv7gsqbabm0yj8
+created_at: 2026-12-25T06:41:15.605Z
+updated_at: 2026-12-25T06:41:15.605Z
+---
+Severity: Medium. Where: `rust/src/fs.rs:1131`. PR #12, review https://github.com/jlevy/xflock/pull/12#pullrequestreview-6503014763
