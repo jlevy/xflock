@@ -596,22 +596,21 @@ accounting explicitly for two concrete constraints in the existing scripts:
   `hold`, `try`, and `release` invoke the requested language’s Tier 2 conformance driver
   (and `info` determines `is_verified_local_fs` via the behavioral `identity` probe),
   preserving the existing TCP witness protocol (`--witness`, `--die-holding`).
-- **`stale_cache_fuzz.py`:** Its `die-acquiring` and `die-releasing` steps currently
-  monkeypatch `os.rename = die` and `os.unlink = die` inside `os.fork()` children
-  (`stale_cache_fuzz.py:59–70`), which a black-box packaged driver cannot inject. Run
-  `cycle`, `live`, `die`, and `look` steps across all languages and `mixed`, while
-  retaining Python’s `die-acquiring`/`die-releasing` fault steps (and optionally adding
-  a test-only crash-point flag on the Rust/TS test drivers if needed).
-- **`multihost_lab.py` VM image sizing and runtimes:** `multihost_lab.py build`
-  currently installs only `python3-minimal` (Ubuntu `noble` apt ships Node 18.19, not
-  20+) and `snapshot_clone` builds a `32M` `code.img`. Extend `multihost_lab.py` to:
-  1. Bundle a statically linked Linux Rust test driver (`x86_64-unknown-linux-musl` or
-     matching Ubuntu 24.04 glibc) in `/mnt/ctl/code/`.
-  2. Install pinned Node 20+/24 (from SHA-256-verified official Linux tarball during
-     `build`) in the VM rootfs rather than `code.img`, and size `code.img` cleanly for
-     the bundled Python/Rust/TS drivers.
-  3. Run cross-host, cross-language scenarios (e.g., Rust on `c1` vs. Python on `c2`;
-     TypeScript on `c1` vs. Rust on `c2`) across NFSv4.2, NFSv4.1, NFSv3, and 9p.
+- **`stale_cache_fuzz.py` and `smb_client_bugs.py` (Python-specific):** `stale_cache_fuzz.py`'s
+  `die-acquiring` and `die-releasing` steps monkeypatch `os.rename = die` and
+  `os.unlink = die` inside `os.fork()` children (`stale_cache_fuzz.py:59–70`), which a
+  black-box packaged driver cannot inject, and `smb_client_bugs.py` probes Linux kernel
+  SMB anomalies directly against Python `xflock`. Both remain Python-specific probes in
+  `loopback.sh` while overlap, `SIGKILL`, and mount invariant checks run across
+  `XFLOCK_IMPL=python|rust|ts|mixed`.
+- **`multihost_lab.py` (Python and independent TCP witness; cross-language VM images
+  deferred):** `multihost_lab.py` boots separate QEMU VMs deploying the Python
+  implementation and independent witness (`lock_witness.py`, including its negative
+  control) across NFSv4.2, NFSv4.1, NFSv3, and 9p. Live simultaneous 3-language kernel
+  testing runs in the dual-mount loopback NFS, SMB 3.0, and disk-format suites
+  (`XFLOCK_IMPL=mixed`); bundling Rust and Node 20+/24 runtimes into the QEMU VM rootfs
+  is deferred outside the initial v0.1.0 release contract unless a concrete multi-host
+  target requires it.
 - **`loopback.sh` (`nfs`, `smb`, `disks`):** Run dual-mount NFSv4.2/4.1/3, dual-mount
   SMB 3.0 (`nosharesock` and `noserverino` plus `smb_client_bugs.py`), and local disk
   formats (`btrfs`, `xfs`, `vfat`, `exfat`, `tmpfs`, `overlayfs`) across each active
@@ -933,11 +932,13 @@ remaining Tier 5 outer-tier proofs.
     `pnpm pack`, `publint`, full 3-way conformance and interop, and
     `verify-network-fs.yml`.
   - **Publish mode (`push` tag `v*` on `main`, or `workflow_dispatch` with
-    `publish=true` and `channels=all|pypi|crates|npm|github`):** Promotes exact verified
-    artifact bytes for PyPI (OIDC), npm (OIDC provenance), and GitHub Releases; executes
+    `publish=true` on a verified `v*` tag on `main`):** Promotes exact verified artifact
+    bytes for PyPI (OIDC), npm (OIDC provenance), and GitHub Releases; executes
     checkout-pinned `cargo publish --locked` for crates.io (documenting that Cargo
-    repackages from the verified commit per `rust-release-rules`); supports independent
-    per-channel recovery on partial failure.
+    repackages from the verified commit per `rust-release-rules`); recovers transient
+    single-channel failures via GitHub Actions’ **Re-run failed jobs** against the
+    original 7-day retained `release-dist` artifact and manifest digest (never
+    rebuilding a fresh artifact identity).
 - [x] Add Tier 5 outer-tier tests: Windows native NTFS junction (`mklink /J`) and `\\?\`
   >260-char CI tests, AppleDouble `._*` foreign-sibling matrix, and optional Linux
   `dm-flakey` simulated power-cut durability probe in `docs/network-fs-qa.md`.

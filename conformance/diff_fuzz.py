@@ -456,6 +456,51 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             + b"}",
             _SAMPLE_TOKEN,
         ),
+        # Portable XF-JSN-01 reader budget inside otherwise VALID v1.1 owner envelopes:
+        # depth 128 (root + 127 containers) accepted, depth 129 rejected, 4,301-digit
+        # unknown RFC 8259 integer accepted, and malformed leading-zero big integer rejected.
+        (
+            _make_record_bytes(
+                fmt='"xflock/v1.1"',
+                extra_top=',"ext":' + ("[" * 127) + "1" + ("]" * 127),
+            ),
+            _SAMPLE_TOKEN,
+        ),
+        (
+            _make_record_bytes(
+                fmt='"xflock/v1.1"',
+                extra_top=',"ext":' + ("[" * 128) + "1" + ("]" * 128),
+            ),
+            _SAMPLE_TOKEN,
+        ),
+        (
+            _make_record_bytes(
+                fmt='"xflock/v1.1"',
+                extra_top=',"ext":' + ('{"a":' * 127) + "1" + ("}" * 127),
+            ),
+            _SAMPLE_TOKEN,
+        ),
+        (
+            _make_record_bytes(
+                fmt='"xflock/v1.1"',
+                extra_top=',"ext":' + ('{"a":' * 128) + "1" + ("}" * 128),
+            ),
+            _SAMPLE_TOKEN,
+        ),
+        (
+            _make_record_bytes(
+                fmt='"xflock/v1.1"',
+                extra_top=',"big":' + ("9" * 4301),
+            ),
+            _SAMPLE_TOKEN,
+        ),
+        (
+            _make_record_bytes(
+                fmt='"xflock/v1.1"',
+                extra_top=',"big":0' + ("9" * 4300),
+            ),
+            _SAMPLE_TOKEN,
+        ),
     ]
     out: list[dict[str, Any]] = []
     if n >= len(curated):

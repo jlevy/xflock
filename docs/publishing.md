@@ -51,32 +51,35 @@ UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
 ## Workflow Modes (`.github/workflows/release.yml`)
 
 The workflow runs with top-level read-only permissions and `cache-mode: none`, gating
-every publish job on verified artifacts, 3-way conformance/interop, and the live
-network-filesystem suite
-([`.github/workflows/verify-network-fs.yml`](../.github/workflows/verify-network-fs.yml)):
+every publish job on verified artifacts, 3-way Linux/macOS conformance and interop, and
+the live network-filesystem suite
+([`.github/workflows/verify-network-fs.yml`](../.github/workflows/verify-network-fs.yml):
+simultaneous 3-language `XFLOCK_IMPL=mixed` loopback NFSv4.2/4.1/3, SMB 3.0, and local
+disk-format runs, plus Python-specific stale-cache, SMB client anomaly, and
+separate-host QEMU VM checks):
 
 - **Rehearsal mode (`workflow_dispatch`, default `publish=false`):** Read-only full
   rehearsal that runs `verify_release_plan.py`, builds and verifies the Python wheel and
-  sdist (`verify_package.py`), Rust `.crate` (`verify_rust_package.py` and
-  `cargo-semver-checks` gated on an existing crates.io baseline), and npm `.tgz`
-  (`verify_ts_package.py` and `publint`), writes and verifies the SHA-256 artifact
-  manifest, executes 3-way conformance and interop, and runs `verify-network-fs.yml`
-  without publishing to any registry.
-- **Publish mode (`push` tag `v*` on `main`, or `workflow_dispatch` with
-  `publish=true` and `channels=all|pypi|crates|npm|github`):** Runs the same
-  verification gates and then executes the selected publication channel(s):
+  sdist (`verify_package.py`), Rust `.crate` (`verify_rust_package.py --out-dir
+  release-dist/rust` and `cargo-semver-checks` gated on an existing crates.io baseline),
+  and npm `.tgz` (`verify_ts_package.py` and `publint`), writes and verifies the SHA-256
+  artifact manifest, executes 3-way conformance and interop against the exact built
+  artifacts, and runs `verify-network-fs.yml` without publishing to any registry.
+- **Publish mode (`push` tag `v*` on `main`, or `workflow_dispatch` with `publish=true`
+  on a verified `v*` tag on `main`):** Runs the same verification gates and then
+  executes all publication channels from that single verified `release-dist` artifact
+  set:
   - **`pypi`:** Promotes the exact verified wheel and sdist bytes in a checkout-free job
     via OIDC Trusted Publishing.
   - **`crates`:** Runs checkout-pinned `cargo publish --locked` on the verified commit
-    (Cargo repackages from the verified tree) via crates.io Trusted Publishing.
+    (Cargo repackages from the verified tree, distinct from wheel and npm byte
+    promotion) via crates.io Trusted Publishing.
   - **`npm`:** Promotes the exact verified `.tgz` bytes in a checkout-free job via npm
     OIDC Trusted Publishing with provenance.
-  - **`github`:** Creates the GitHub Release attaching the verified artifacts and
-    extracted `CHANGELOG.md` notes.
-
-Selecting a single channel (`channels=pypi`, `channels=crates`, `channels=npm`, or
-`channels=github`) under `workflow_dispatch` with `publish=true` enables independent
-per-channel recovery if one registry experiences a transient failure.
+  - **`github`:** Always waits for `build-and-verify`, `verify-network-fs`, and all
+    three registry publish jobs to succeed, then creates the GitHub Release attaching
+    the verified artifacts, immutable `release-manifest.json`, and extracted
+    `CHANGELOG.md` notes.
 
 ## Pre-`v0.1.0` Trusted-Publisher Bootstrap Checklist
 
@@ -175,10 +178,14 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
   `main` and cut a new commit. Delete and recreate a tag only when zero channels have
   published.
 - **Transient single-channel or GitHub Release failure:** Never move or delete a tag
-  after any channel publishes. Re-run only the failed channel by invoking `release.yml`
-  via `workflow_dispatch` on the release tag with `publish=true` and
-  `channels=pypi|crates|npm|github` (or use **Re-run failed jobs** while verified
-  workflow artifacts remain retained).
+  after any channel publishes, and do not trigger a fresh rebuild run (which would mint
+  a new artifact identity). Use GitHub Actions’ **Re-run failed jobs**
+  (`gh run rerun <run-id> --failed`) within the 7-day artifact retention window so only
+  the failed publish job(s) and downstream `github-release` re-execute against the exact
+  original verified `release-dist` artifact ID and `release-manifest.json` SHA-256
+  digest. If the 7-day artifact window expires before recovery completes, verify which
+  registries already received `vX.Y.Z`, cut a new patch release if needed, or verify
+  registry publication evidence explicitly before manually creating the GitHub Release.
 - **Defective artifact already published:** Yank the defective version on PyPI and
   crates.io, deprecate it on npm, note it in the GitHub Release, fix on `main`, bump
   `VERSION` and `CHANGELOG.md`, and cut a patch release (`vX.Y.(Z+1)`).

@@ -17,6 +17,7 @@ xflock/
 │   ├── test-mapping/        # Auto-discovered cross-language residual test map
 │   ├── fs-policy-matrix.md  # Layer 1 and Layer 2 OS syscall policy matrix
 │   ├── run_conformance.py   # Tier 2 packaged-artifact scenario and parity runner
+│   ├── run_packaged_suite.py # Build packaged drivers once for parity, interop, and broken-lock
 │   ├── parity_classes.py    # Mechanical cross-language deviation classifier
 │   ├── interop.py           # Live 6-pair and 3-way cross-language interop oracle
 │   ├── diff_fuzz.py         # Seeded 3-way Layer 0 differential fuzzer
@@ -92,8 +93,12 @@ dependencies in Python and TypeScript and OS-binding-only dependencies (`libc`,
   `typescript/package.json` each own their ecosystem lockfile, cool-off policy, and
   packaged distribution metadata cleanly without escaping `..`.
 - **One normative wire contract:** [xflock-spec.md](xflock-spec.md) is the single
-  language-neutral specification. Any Python, Rust, or TypeScript process conforming to
-  it safely shares lock paths on Linux, macOS, Windows, NFS, and SMB.
+  language-neutral specification. Python and Rust verify full `xflock/v1.0` conformance
+  across Linux, macOS, Windows, NFS, and SMB; pure-Node TypeScript verifies full
+  `xflock/v1.0` conformance and 3-way interop on Linux, macOS, NFS, and SMB and
+  documents explicit non-full-v1 limits on Windows (see
+  [conformance/fs-policy-matrix.md](../conformance/fs-policy-matrix.md) and
+  [typescript/README.md](../typescript/README.md#platform-and-implementation-notes)).
 - **One unified local gate:** Root `Makefile` exposes `make check`, `make lint`,
   `make lint-check`, `make test`, `make conformance`, `make diff-fuzz`, `make build`,
   and `make verify-package`, delegating to `python-*`, `rust-*`, and `ts-*` targets.

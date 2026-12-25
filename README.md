@@ -33,18 +33,24 @@ language-neutral `xflock/v1.0` wire specification, see
 | --- | --- | --- | --- | --- |
 | Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock/v1.0`) | ~5.3k (~14.1k tests) | 0 (stdlib only) |
 | Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock/v1.0`) | ~8.8k (~6.4k tests) | OS bindings only (`libc`, `windows-sys`) |
-| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock/v1.0`) | ~6.9k (~9.5k tests) | 0 (Node.js built-ins only) |
+| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock/v1.0` on Linux and macOS; limited on Windows) | ~6.9k (~9.5k tests) | 0 (Node.js built-ins only) |
 | Conformance Suite | [conformance/](conformance/) | Active (Tiers 1–3) | ~5.3k harness (~16.8k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification
 ([docs/xflock-spec.md](docs/xflock-spec.md)) and pass the shared
 [conformance/](conformance/) vector, parity, differential-fuzzing, and live
-cross-language interoperability suite so Python, Rust, and TypeScript processes safely
-share the same lock paths.
-See [python/README.md](python/README.md), [rust/README.md](rust/README.md),
+cross-language interoperability suite: **Python and Rust** verify full `xflock/v1.0`
+conformance and 2-way parity/interop across **Linux, macOS, and Windows**, while
+pure-Node **TypeScript** verifies full `xflock/v1.0` conformance and 3-way
+parity/interop on **Linux and macOS** and is currently limited (non-full-v1) on
+**Windows** (fail-closed `"unknown"` liveness, non-exclusive libuv `MoveFileExW`
+rename, and no Win32 non-symlink reparse-tag or no-follow handle checks; Windows CI
+runs TypeScript packaging smoke tests).
+See [conformance/fs-policy-matrix.md](conformance/fs-policy-matrix.md),
+[python/README.md](python/README.md), [rust/README.md](rust/README.md),
 [typescript/README.md](typescript/README.md), and
-[docs/development.md](docs/development.md#repository-layout) for package usage and
-repository layout.
+[docs/development.md](docs/development.md#repository-layout) for the exact platform
+capability matrix, package usage, and repository layout.
 
 ## Python Quick Start
 
@@ -86,7 +92,7 @@ Recommended `.gitignore` entries (for locks named `*.lock`):
 
 | Feature | `xflock` | `filelock.FileLock` | `filelock.SoftFileLock` | `filelock.StrictSoftFileLock` | SQLite WAL |
 | --- | --- | --- | --- | --- | --- |
-| Safe on local Linux, macOS, Windows | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Safe on local Linux, macOS, Windows | ✅ (Python and Rust full v1; TypeScript Linux/macOS full v1, Windows limited) | ✅ | ✅ | ✅ | ✅ |
 | Safe on default-option NFS (v3/v4) | ✅ | ❌ | ❌ | ⚠️ (`noac` only) | ❌ |
 | Safe on SMB and FAT/exFAT | ✅ | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |

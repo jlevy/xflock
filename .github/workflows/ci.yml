@@ -537,17 +537,15 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          uv run --project python --locked python conformance/run_conformance.py --build-python-wheel --build-rust-crate --build-ts-package \
+          uv run --project python --locked python conformance/run_packaged_suite.py \
+            --build-python-wheel --build-rust-crate --build-ts-package \
             --require-capabilities "${{ matrix.capabilities }}"
-          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-rust-crate --build-ts-package
-          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-rust-crate --build-ts-package --self-test-broken-lock
 
       - name: Run 2-way Python+Rust Tier 2 parity/interop and TypeScript smoke test (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          uv run --project python --locked python conformance/run_conformance.py --build-python-wheel --build-rust-crate \
+          uv run --project python --locked python conformance/run_packaged_suite.py \
+            --build-python-wheel --build-rust-crate \
             --require-capabilities "${{ matrix.capabilities }}"
-          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-rust-crate
-          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-rust-crate --self-test-broken-lock
           uv run --project python --locked python devtools/verify_ts_package.py

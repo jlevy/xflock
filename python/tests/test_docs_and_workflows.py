@@ -21,24 +21,14 @@ EXPECTED_PUBLISH_BASE_GUARD = (
     "&& startsWith(github.ref, 'refs/tags/v')))"
 )
 
-
-def _expected_channel_guard(channel: str) -> str:
-    return (
-        f"{EXPECTED_PUBLISH_BASE_GUARD} "
-        f"&& (github.event_name == 'push' || inputs.channels == 'all' "
-        f"|| inputs.channels == '{channel}')"
-    )
-
-
 EXPECTED_GITHUB_RELEASE_GUARD = (
     "${{ !cancelled() && !failure() "
     "&& needs.build-and-verify.result == 'success' "
     "&& needs.verify-network-fs.result == 'success' "
-    "&& ((github.event_name == 'workflow_dispatch' && inputs.channels == 'github') "
-    "|| (needs.publish-pypi.result == 'success' "
+    "&& needs.publish-pypi.result == 'success' "
     "&& needs.publish-npm.result == 'success' "
-    "&& needs.publish-crates.result == 'success')) "
-    f"&& {_expected_channel_guard('github')} }}}}"
+    "&& needs.publish-crates.result == 'success' "
+    f"&& {EXPECTED_PUBLISH_BASE_GUARD} }}}}"
 )
 
 _WRITE_PERMISSION_RE = re.compile(
@@ -243,15 +233,16 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
     assert "cancel-in-progress: false" in concurrency
     assert "queue: max" in concurrency
 
-    # Triggers: tag pushes + workflow_dispatch with safe publish=false default and channel selector.
+    # Triggers: tag pushes + workflow_dispatch with safe publish=false default (no rebuild channel bypass).
     on_section = sections.get("on", "")
     assert 'tags:\n      - "v*"' in on_section
     assert "workflow_dispatch:" in on_section
     assert "publish:" in on_section
     assert "default: false" in on_section
-    assert "channels:" in on_section
-    for channel_opt in ("all", "pypi", "crates", "npm", "github"):
-        assert f"- {channel_opt}" in on_section
+    assert "channels:" not in on_section, (
+        "release.yml must recover failed channels via Re-run failed jobs on retained artifacts, "
+        "not a rebuild-inducing channels dispatch input"
+    )
 
     jobs = _parse_workflow_jobs(text)
     expected_jobs = {
@@ -265,9 +256,9 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
     assert set(jobs) == expected_jobs
 
     expected_privileged_guards = {
-        "publish-pypi": _expected_channel_guard("pypi"),
-        "publish-npm": _expected_channel_guard("npm"),
-        "publish-crates": _expected_channel_guard("crates"),
+        "publish-pypi": EXPECTED_PUBLISH_BASE_GUARD,
+        "publish-npm": EXPECTED_PUBLISH_BASE_GUARD,
+        "publish-crates": EXPECTED_PUBLISH_BASE_GUARD,
         "github-release": EXPECTED_GITHUB_RELEASE_GUARD,
     }
 
@@ -305,7 +296,7 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
     assert "devtools/check_test_mapping.py --check --active-langs rust,typescript" in build_job
     assert "conformance/diff_fuzz.py" in build_job
     assert "devtools/verify_package.py --dist-dir release-dist/python" in build_job
-    assert "devtools/verify_rust_package.py" in build_job
+    assert "devtools/verify_rust_package.py --out-dir release-dist/rust" in build_job
     assert "cargo semver-checks --manifest-path rust/Cargo.toml" in build_job
     assert "devtools/verify_ts_package.py --pack-dir release-dist/typescript" in build_job
     assert "conformance/run_conformance.py" in build_job

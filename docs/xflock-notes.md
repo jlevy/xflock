@@ -487,15 +487,15 @@ Full per-operation parity and boundaries are tracked in
   process start time. libuv routes `fs.fsyncSync` through `fcntl(F_FULLFSYNC)`
   (~10–40 ms per call) and `fs.lutimesSync` passes explicit client timestamps rather
   than `UTIME_NOW`.
-- **Windows:** Reads cached `MachineGuid` via `%SystemRoot%\System32\reg.exe`
-  (`/reg:64`), `os.hostname()`, and `Date.now()/1000 - os.uptime()` boot time, with
-  explicit fail-closed boundaries where pure Node cannot call Win32 handle APIs:
-  liveness probes return `"unknown"` (never calling `process.kill(pid, 0)` per
-  `XF-LIV-06`), `isVerifiedLocalFilesystem` returns `false`, `fs.Stats` omits
-  non-symlink reparse tags, and `fs.renameSync` delegates to libuv `MoveFileExW`
-  (leaving strict Win32 single-winner `FileRenameInfo` and
-  `CreateFileW(FILE_FLAG_OPEN_REPARSE_POINT)` pluggable under `FsOps` if an optional
-  native backend is added later).
+- **Windows (limited, non-full-v1):** Reads cached `MachineGuid` via
+  `%SystemRoot%\System32\reg.exe` (`/reg:64`), `os.hostname()`, and
+  `Date.now()/1000 - os.uptime()` boot time, with explicit fail-closed boundaries where
+  pure Node cannot call Win32 handle APIs: liveness probes return `"unknown"` (never
+  calling `process.kill(pid, 0)` per `XF-LIV-06`), `isVerifiedLocalFilesystem` returns
+  `false`, `fs.Stats` omits non-symlink reparse tags, and `fs.renameSync` delegates to
+  libuv `MoveFileExW`. Full Windows `xflock/v1.0` conformance is explicitly gated on a
+  native Win32 Layer 1 adapter (`xf-zdkt`) plus synchronized NTFS evidence; Windows CI
+  runs 2-way Python+Rust parity/interop and TypeScript packaging smoke tests.
 
 See [`typescript/README.md`](../typescript/README.md) for the TypeScript public API and
 usage examples.

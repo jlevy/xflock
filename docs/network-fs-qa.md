@@ -12,14 +12,20 @@ For what the lock guarantees, see the [lock reference](xflock-reference.md) and
 | Command | What it covers | Needs |
 | --- | --- | --- |
 | `devtools/verify_network_fs.py DIR` | One host, any mounted directory (`--impl python\|rust\|ts\|mixed`) | Python and the mounted drive (plus explicit driver paths for `rust`, `ts`, or `mixed`) |
-| `devtools/netfs/loopback.sh nfs` or `smb` | Real kernel NFS or SMB, one host, separate client caches (`XFLOCK_IMPL=python\|rust\|ts\|mixed`) | Linux with sudo and NFS or CIFS support |
+| `devtools/netfs/loopback.sh nfs` or `smb` | Real kernel NFS or SMB, one host, separate client caches (`XFLOCK_IMPL=python\|rust\|ts\|mixed` for overlap, `SIGKILL`, and invariants; stale-cache and SMB client-bug probes run Python) | Linux with sudo and NFS or CIFS support |
 | `devtools/netfs/loopback.sh disks` | btrfs, xfs, vfat, exfat, tmpfs, and overlayfs on this machine (`XFLOCK_IMPL=python\|rust\|ts\|mixed`) | Linux with sudo |
-| `devtools/netfs/stale_cache_fuzz.py A B` | One process at a time on two mounts of one directory, to find stale-cache stalls; part of `loopback.sh nfs` | Two mounts with separate caches |
-| `devtools/netfs/multihost_lab.py run all` | Separate machines: remote holders, crashes, reboots, clones, server restarts, partitions | Linux with root and QEMU |
-| `devtools/netfs/lock_witness.py` | Your own machines sharing a real network drive | Two or more hosts and the drive |
+| `devtools/netfs/stale_cache_fuzz.py A B` | Python-specific stale-cache fuzzer (one process at a time on two mounts with crash-point hooks); part of `loopback.sh nfs` | Two mounts with separate caches |
+| `devtools/netfs/multihost_lab.py run all` | Separate machines (Python implementation and independent TCP witness): remote holders, crashes, reboots, clones, server restarts, partitions | Linux with root and QEMU |
+| `devtools/netfs/lock_witness.py` | Your own machines sharing a real network drive (`--impl python\|rust\|ts\|mixed`) | Two or more hosts and the drive |
 
 A single host cannot show how one machine treats another machine’s lock, so run a
 multi-host test before a release and for any change to liveness or reclaim rules.
+In CI (`.github/workflows/verify-network-fs.yml`), loopback NFS, SMB, and disk-format
+jobs run simultaneous 3-language `XFLOCK_IMPL=mixed` coverage (Python, Rust, and
+TypeScript), while `stale_cache_fuzz.py`, `smb_client_bugs.py`, and the separate-host
+QEMU VM lab (`multihost_lab.py`) exercise the Python implementation and independent
+witness (cross-language QEMU VM matrices are deferred outside the current release
+contract).
 
 ## Select Language Implementation (`--impl` and `XFLOCK_IMPL`)
 
@@ -106,6 +112,11 @@ To keep the mounts for manual work, run the steps separately: `up`, `test`, `dow
 
 The lab boots an NFS server and two clients, `c1` and `c2`. Each has its own kernel,
 clock, process table, and boot ID.
+`multihost_lab.py` currently deploys the Python `xflock` package and the independent
+TCP witness (`lock_witness.py`, including its negative broken-lock control); live
+3-language mixed-implementation kernel evidence comes from the loopback NFS, SMB, and
+disk-format suites (`XFLOCK_IMPL=mixed`), and cross-language VM images remain deferred
+until a separate-host multi-runtime target is needed.
 
 ```bash
 sudo apt-get install -y --no-install-recommends qemu-system-x86 debootstrap e2fsprogs

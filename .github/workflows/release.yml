@@ -9,7 +9,10 @@ name: Release (PyPI, crates.io, npm, GitHub)
 #   Release with CHANGELOG.md notes and the immutable SHA-256 artifact manifest.
 # - Manual `workflow_dispatch` defaults to `publish: false` (read-only rehearsal across all 3
 #   ecosystems and verify-network-fs.yml without publishing). Setting `publish: true` on a
-#   verified `vX.Y.Z` tag on `main` enables independent channel recovery via `channels`.
+#   verified `vX.Y.Z` tag on `main` runs the full verification and publish pipeline.
+# - To recover from a transient single-channel publish failure without rebuilding artifacts,
+#   use GitHub Actions' "Re-run failed jobs" (`gh run rerun <run-id> --failed`) while the
+#   7-day verified `release-dist` artifact remains retained.
 
 on:
   push:
@@ -22,17 +25,6 @@ on:
         required: false
         type: boolean
         default: false
-      channels:
-        description: "Channel selection for independent recovery on partial publish failure."
-        required: false
-        type: choice
-        default: all
-        options:
-          - all
-          - pypi
-          - crates
-          - npm
-          - github
 
 # Deny all default permissions; grant each job only the minimum scopes it needs.
 permissions: {}
@@ -77,7 +69,6 @@ jobs:
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
           INPUT_PUBLISH: ${{ inputs.publish }}
-          INPUT_CHANNELS: ${{ inputs.channels }}
         run: |
           set -euo pipefail
           is_tag=false
@@ -97,7 +88,7 @@ jobs:
 
           echo "is-tag=$is_tag" >> "$GITHUB_OUTPUT"
           echo "is-publish=$is_publish" >> "$GITHUB_OUTPUT"
-          echo "Release mode: event=$EVENT_NAME ref=$GITHUB_REF is_tag=$is_tag is_publish=$is_publish channels=${INPUT_CHANNELS:-all}"
+          echo "Release mode: event=$EVENT_NAME ref=$GITHUB_REF is_tag=$is_tag is_publish=$is_publish"
 
           if [[ "$is_tag" == "true" || "$is_publish" == "true" ]]; then
             git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
@@ -226,13 +217,12 @@ jobs:
           set -euo pipefail
           mkdir -p release-dist/rust
           if [[ "$IS_TAG" == "true" ]]; then
-            uv run --project python --locked python devtools/verify_rust_package.py --expect-tag "$GITHUB_REF_NAME"
+            uv run --project python --locked python devtools/verify_rust_package.py --out-dir release-dist/rust --expect-tag "$GITHUB_REF_NAME"
           else
-            uv run --project python --locked python devtools/verify_rust_package.py
+            uv run --project python --locked python devtools/verify_rust_package.py --out-dir release-dist/rust
           fi
-          crates=(rust/target/package/xflock-*.crate)
+          crates=(release-dist/rust/xflock-*.crate)
           test "${#crates[@]}" -eq 1 || { echo "Expected 1 Rust .crate archive, found ${#crates[@]}"; exit 1; }
-          cp "${crates[0]}" release-dist/rust/
           sha256sum release-dist/rust/*
           status="$(curl -sS -o /dev/null -w '%{http_code}' -A 'xflock-release-ci (https://github.com/jlevy/xflock)' https://crates.io/api/v1/crates/xflock)"
           if [[ "$status" == "200" ]]; then
@@ -360,8 +350,8 @@ jobs:
 
       - name: Upload verified release artifacts
         id: upload
-        # Keep 7 days so a transient publish failure can be retried via independent channel recovery
-        # or "Re-run failed jobs" without rebuilding.
+        # Keep 7 days so any transient single-channel publish failure can be recovered via
+        # GitHub Actions "Re-run failed jobs" against this exact verified artifact set.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dist
@@ -381,7 +371,7 @@ jobs:
     name: Publish to PyPI
     # Isolate the PyPI OIDC credential in a checkout-free job with no GitHub write token scopes.
     needs: [build-and-verify, verify-network-fs]
-    if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(github.ref, 'refs/tags/v'))) && (github.event_name == 'push' || inputs.channels == 'all' || inputs.channels == 'pypi')
+    if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(github.ref, 'refs/tags/v')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Uncomment `environment: release` once the `release` GitHub Environment and Trusted
@@ -465,7 +455,7 @@ jobs:
     name: Publish to npm
     # Isolate the npm OIDC credential in a checkout-free job with no GitHub write token scopes.
     needs: [build-and-verify, verify-network-fs]
-    if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(github.ref, 'refs/tags/v'))) && (github.event_name == 'push' || inputs.channels == 'all' || inputs.channels == 'npm')
+    if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(github.ref, 'refs/tags/v')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Uncomment `environment: release` once the `release` GitHub Environment and Trusted
@@ -571,7 +561,7 @@ jobs:
     # and runs `cargo publish --locked` via OIDC Trusted Publishing (or a short-lived bootstrap
     # CARGO_REGISTRY_TOKEN for initial v0.1.0 creation).
     needs: [build-and-verify, verify-network-fs]
-    if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(github.ref, 'refs/tags/v'))) && (github.event_name == 'push' || inputs.channels == 'all' || inputs.channels == 'crates')
+    if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(github.ref, 'refs/tags/v')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Uncomment `environment: release` once the `release` GitHub Environment and Trusted
@@ -714,13 +704,12 @@ jobs:
 
   github-release:
     name: Create GitHub Release
-    # Checkout-free release publication job. Direct dependencies on build-and-verify and
-    # verify-network-fs require both verification gates to succeed; when publishing `all`
-    # channels (or on a tag push), all 3 registry publish jobs must succeed first. When
-    # recovering `channels == 'github'` via workflow_dispatch, skipped registry jobs do not
-    # block creating the GitHub Release.
+    # Checkout-free release publication job. Always requires both verification gates and all
+    # 3 registry publish jobs to succeed on the same immutable verified artifact set; recover
+    # any failed channel via GitHub Actions "Re-run failed jobs" so this job consumes the
+    # original retained release-dist artifact.
     needs: [build-and-verify, verify-network-fs, publish-pypi, publish-npm, publish-crates]
-    if: ${{ !cancelled() && !failure() && needs.build-and-verify.result == 'success' && needs.verify-network-fs.result == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.channels == 'github') || (needs.publish-pypi.result == 'success' && needs.publish-npm.result == 'success' && needs.publish-crates.result == 'success')) && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(github.ref, 'refs/tags/v'))) && (github.event_name == 'push' || inputs.channels == 'all' || inputs.channels == 'github') }}
+    if: ${{ !cancelled() && !failure() && needs.build-and-verify.result == 'success' && needs.verify-network-fs.result == 'success' && needs.publish-pypi.result == 'success' && needs.publish-npm.result == 'success' && needs.publish-crates.result == 'success' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(github.ref, 'refs/tags/v'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Uncomment `environment: release` once the `release` GitHub Environment is configured (xf-gk07).
