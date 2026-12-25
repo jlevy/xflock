@@ -5,10 +5,12 @@ disks, VM/container volumes, SMB, FAT/exFAT, and default-option NFSv3/v4.
 
 ## Installation
 
+There is no published release yet. Until the first release, install from source:
+
 ```shell
-uv add xflock
+uv add "git+https://github.com/jlevy/xflock#subdirectory=python"
 # or:
-pip install xflock
+pip install "git+https://github.com/jlevy/xflock#subdirectory=python"
 ```
 
 Requires Python 3.11 or newer.
