@@ -35,6 +35,7 @@ _WRITE_PERMISSION_RE = re.compile(
     r"^\s+[A-Za-z0-9_-]+:\s*write(?:\s*(?:#.*))?$",
     re.MULTILINE,
 )
+_DISABLED_STEP_RE = re.compile(r"^\s+(?:- )?if:\s*(?:\$\{\{\s*)?false\b", re.MULTILINE)
 _FENCE_OPEN_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,})python(?:\s.*)?$")
 _BLOCK_SCALAR_HEADER_RE = re.compile(r":\s*[|>][+-]?\d*(?:\s+#.*)?$")
 _USES_RE = re.compile(
@@ -69,6 +70,11 @@ def _extract_python_blocks(markdown: str, source_name: str) -> list[tuple[int, s
         blocks.append((start_line, textwrap.dedent("\n".join(body))))
         i += 1
     return blocks
+
+
+def _without_comment_lines(yaml_text: str) -> str:
+    """Drop YAML and shell comment lines, so that a check cannot match a disabled line."""
+    return "\n".join(line for line in yaml_text.splitlines() if not line.lstrip().startswith("#"))
 
 
 def _split_workflow_top_level_sections(yaml_text: str) -> dict[str, str]:
@@ -211,10 +217,20 @@ def test_all_workflows_pin_every_action_to_full_commit_sha():
     assert total_refs >= 10
 
 
-def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry():
-    assert not LEGACY_PUBLISH_WORKFLOW_PATH.exists()
-    text = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+def _check_release_workflow(workflow_text: str) -> None:
+    text = _without_comment_lines(workflow_text)
+    assert not _DISABLED_STEP_RE.search(text), "release.yml must not contain a disabled step"
     sections = _split_workflow_top_level_sections(text)
+
+    # The rehearsal and the release must run on the same image and the same Node.js version.
+    runners = set(re.findall(r"^\s+runs-on:\s*(.+)$", text, re.MULTILINE))
+    assert len(runners) == 1 and re.fullmatch(r"ubuntu-\d\d\.\d\d", min(runners)), (
+        f"every release.yml job must run on one explicit Ubuntu image, got {sorted(runners)}"
+    )
+    node_versions = set(re.findall(r"^\s+node-version:\s*(.+)$", text, re.MULTILINE))
+    assert len(node_versions) == 1 and re.fullmatch(r'"\d+\.\d+\.\d+"', min(node_versions)), (
+        f"release.yml must use one exact Node.js version, got {sorted(node_versions)}"
+    )
 
     # Top-level permissions must be strictly deny-all (`permissions: {}`).
     top_permissions = "\n".join(
@@ -274,6 +290,9 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
             )
             assert "timeout-minutes:" in block, (
                 f"Privileged job {job_id!r} must set timeout-minutes"
+            )
+            assert "\n    environment: release\n" in block, (
+                f"Privileged job {job_id!r} must run in the protected `release` environment"
             )
 
     assert set(privileged_jobs) == set(expected_privileged_guards)
@@ -351,9 +370,21 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
     assert '--expect-commit "$EXPECTED_COMMIT_SHA"' in publish_crates
     assert '--expect-version "$EXPECTED_VERSION"' in publish_crates
     assert "--manifest-only" in publish_crates
-    assert "cargo publish" in publish_crates
-    assert "--locked" in publish_crates
     assert "-name '*.crate'" in publish_crates
+    # Cargo uploads what it packages itself, so the job first proves that it gets the verified
+    # bytes. That happens before any step can read a registry token, and with `--no-verify`
+    # everywhere no dependency code is compiled in the job.
+    package_at = publish_crates.index(
+        "cargo package --manifest-path rust/Cargo.toml --locked --no-verify\n"
+    )
+    compare_at = publish_crates.index(
+        'cmp "rust/target/package/$crate" "$RELEASE_DIST/rust/$crate"\n'
+    )
+    assert package_at < compare_at < publish_crates.index("CARGO_REGISTRY_TOKEN")
+    cargo_publishes = re.findall(r'cargo[", ]+publish.*', publish_crates)
+    assert len(cargo_publishes) == 2
+    for command in cargo_publishes:
+        assert "--locked" in command and "--no-verify" in command, command
 
     # github-release is checkout-free, depends on build-and-verify, verify-network-fs, and all 3 channels.
     release_job = jobs["github-release"]
@@ -384,6 +415,42 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
                 f"Job {job_id!r} reads outputs from {dep!r}, which is not in its direct needs "
                 f"{sorted(direct_needs)}"
             )
+
+
+def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry():
+    assert not LEGACY_PUBLISH_WORKFLOW_PATH.exists()
+    _check_release_workflow(RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("git merge-base --is-ancestor", "# git merge-base --is-ancestor"),
+        (
+            "- name: Verify Python distributions against frozen artifact manifest\n",
+            "- name: Verify Python distributions against frozen artifact manifest\n"
+            "        if: false\n",
+        ),
+        (
+            "- name: Verify npm tarball against frozen artifact manifest\n",
+            "- if: ${{ false }}\n"
+            "        name: Verify npm tarball against frozen artifact manifest\n",
+        ),
+        ("    environment: release\n", "    # environment: release\n"),
+        ("    environment: release\n", ""),
+        ("    runs-on: ubuntu-", "    runs-on: ubuntu-latest # "),
+        ('node-version: "24.', 'node-version: "24" # '),
+        ("cargo package --manifest-path", "true --manifest-path"),
+        ('          cmp "rust/target', '          # cmp "rust/target'),
+        ('"--locked", "--no-verify"', '"--locked"'),
+        ("cache-mode: none", "# cache-mode: none"),
+    ],
+)
+def test_release_workflow_check_detects_a_disabled_protection(old: str, new: str):
+    text = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert old in text
+    with pytest.raises((AssertionError, ValueError)):
+        _check_release_workflow(text.replace(old, new, 1))
 
 
 def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_build():

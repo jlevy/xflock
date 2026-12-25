@@ -13,6 +13,11 @@ name: Release (PyPI, crates.io, npm, GitHub)
 # - To recover from a transient single-channel publish failure without rebuilding artifacts,
 #   use GitHub Actions' "Re-run failed jobs" (`gh run rerun <run-id> --failed`) while the
 #   7-day verified `release-dist` artifact remains retained.
+# - Every job that can write runs in the `release` environment, whose reviewers and tag rule
+#   are repository settings: a tagged commit brings its own copy of this file and of the checks
+#   in it, but not of those settings (docs/publishing.md).
+# - The runner image and the Node.js version are exact, so that a rehearsal and the release
+#   build the same bytes.
 
 on:
   push:
@@ -41,7 +46,7 @@ cache-mode: none
 jobs:
   build-and-verify:
     name: Build and verify Python, Rust, and TypeScript release artifacts
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Provisional bound for uncached 3-language build, lint, tests, 3-way conformance, and packaging.
     timeout-minutes: 25
     permissions:
@@ -135,7 +140,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "24.24.0"
 
       - name: Install TypeScript dependencies (frozen)
         working-directory: typescript
@@ -368,11 +373,9 @@ jobs:
     # Isolate the PyPI OIDC credential in a checkout-free job with no GitHub write token scopes.
     needs: [build-and-verify, verify-network-fs]
     if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(github.ref, 'refs/tags/v')))
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
-    # Uncomment `environment: release` once the `release` GitHub Environment and Trusted
-    # Publishers are configured for jlevy/xflock (xf-gk07).
-    # environment: release
+    environment: release
     permissions:
       id-token: write # Mandatory for OIDC (PyPI trusted publishing).
     env:
@@ -452,11 +455,9 @@ jobs:
     # Isolate the npm OIDC credential in a checkout-free job with no GitHub write token scopes.
     needs: [build-and-verify, verify-network-fs]
     if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(github.ref, 'refs/tags/v')))
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
-    # Uncomment `environment: release` once the `release` GitHub Environment and Trusted
-    # Publishers are configured for jlevy/xflock (xf-gk07).
-    # environment: release
+    environment: release
     permissions:
       id-token: write # Mandatory for OIDC Trusted Publishing and npm provenance attestations.
     steps:
@@ -520,7 +521,7 @@ jobs:
         # line that conflicts with tokenless npm OIDC Trusted Publishing on npm 11.5+.
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "24.24.0"
 
       - name: Publish exact validated tarball to npm with provenance
         env:
@@ -551,18 +552,16 @@ jobs:
 
   publish-crates:
     name: Publish to crates.io
-    # Per rust-release-rules, Cargo repackages from source rather than uploading a prebuilt
-    # `.crate` archive directly. This job checks out the exact verified commit SHA from
-    # build-and-verify, validates the downloaded `.crate` against the frozen artifact manifest,
-    # and runs `cargo publish --locked` via OIDC Trusted Publishing (or a short-lived bootstrap
-    # CARGO_REGISTRY_TOKEN for initial v0.1.0 creation).
+    # Cargo cannot upload a prebuilt `.crate`; it packages the source again. This job checks out
+    # the exact verified commit SHA from build-and-verify, validates the downloaded `.crate`
+    # against the frozen artifact manifest, requires that packaging the checkout gives the same
+    # bytes, and runs `cargo publish --locked --no-verify` via OIDC Trusted Publishing (or a
+    # short-lived bootstrap CARGO_REGISTRY_TOKEN for initial v0.1.0 creation).
     needs: [build-and-verify, verify-network-fs]
     if: ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(github.ref, 'refs/tags/v')))
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
-    # Uncomment `environment: release` once the `release` GitHub Environment and Trusted
-    # Publishers are configured for jlevy/xflock (xf-gk07).
-    # environment: release
+    environment: release
     permissions:
       contents: read
       id-token: write # Mandatory for crates.io OIDC Trusted Publishing.
@@ -623,6 +622,19 @@ jobs:
         with:
           toolchain: "1.100.0"
 
+      - name: Package the crate and compare it with the verified archive
+        # `--no-verify`, here and in `cargo publish`: build-and-verify has compiled and tested
+        # this crate, and no dependency code may run in a job that can get a registry token.
+        env:
+          EXPECTED_VERSION: ${{ needs.build-and-verify.outputs.version }}
+          RELEASE_DIST: ${{ runner.temp }}/release-dist
+        run: |
+          set -euo pipefail
+          crate="xflock-$EXPECTED_VERSION.crate"
+          cargo package --manifest-path rust/Cargo.toml --locked --no-verify
+          sha256sum "rust/target/package/$crate"
+          cmp "rust/target/package/$crate" "$RELEASE_DIST/rust/$crate"
+
       - name: Publish crate to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -630,7 +642,7 @@ jobs:
           set -euo pipefail
           if [[ -n "${CARGO_REGISTRY_TOKEN:-}" ]]; then
             echo "Using bootstrap CARGO_REGISTRY_TOKEN for crates.io publish."
-            cargo publish --manifest-path rust/Cargo.toml --locked
+            cargo publish --manifest-path rust/Cargo.toml --locked --no-verify
           else
             python3 - <<'PY'
           import json
@@ -678,7 +690,7 @@ jobs:
               env = dict(os.environ)
               env["CARGO_REGISTRY_TOKEN"] = token
               subprocess.run(
-                  ["cargo", "publish", "--manifest-path", "rust/Cargo.toml", "--locked"],
+                  ["cargo", "publish", "--manifest-path", "rust/Cargo.toml", "--locked", "--no-verify"],
                   env=env,
                   check=True,
               )
@@ -704,10 +716,9 @@ jobs:
     # original retained release-dist artifact.
     needs: [build-and-verify, verify-network-fs, publish-pypi, publish-npm, publish-crates]
     if: ${{ !cancelled() && !failure() && needs.build-and-verify.result == 'success' && needs.verify-network-fs.result == 'success' && needs.publish-pypi.result == 'success' && needs.publish-npm.result == 'success' && needs.publish-crates.result == 'success' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(github.ref, 'refs/tags/v'))) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
-    # Uncomment `environment: release` once the `release` GitHub Environment is configured (xf-gk07).
-    # environment: release
+    environment: release
     permissions:
       contents: write
     steps:

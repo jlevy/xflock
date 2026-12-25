@@ -29,10 +29,12 @@ python3 devtools/set_version.py X.Y.Z   # then write "## [X.Y.Z]" in CHANGELOG.m
 ```
 
 [`devtools/verify_release_plan.py`](../devtools/verify_release_plan.py) enforces this
-contract (also in `make check`) and cleanly separates **immutable build-and-validation artifact manifests**
-(`xflock-artifact-manifest/v1`, recording exact SHA-256 digests and sizes of every
-`.whl`, `.tar.gz`, `.crate`, and `.tgz` artifact, and rejecting any publication-status
-fields) from **per-channel publication evidence**:
+contract (also in `make check`) and cleanly separates **immutable build-and-validation
+artifact manifests** (`xflock-artifact-manifest/v1`, recording exact SHA-256 digests and
+sizes of every `.whl`, `.tar.gz`, `.crate`, and `.tgz` artifact, and rejecting any
+publication-status fields) from **per-channel publication evidence**.
+With `--artifacts-dir` it also requires exactly those four files under their exact names,
+and rejects an archive that contains anything but the known files of the package:
 
 ```shell
 # Verify version agreement, tag, main ancestry, Rust manifest, and CHANGELOG.md:
@@ -82,9 +84,10 @@ separate-host QEMU VM checks):
   set:
   - **`pypi`:** Promotes the exact verified wheel and sdist bytes in a checkout-free job
     via OIDC Trusted Publishing.
-  - **`crates`:** Runs checkout-pinned `cargo publish --locked` on the verified commit
-    (Cargo repackages from the verified tree, distinct from wheel and npm byte
-    promotion) via crates.io Trusted Publishing.
+  - **`crates`:** Cargo cannot upload a prebuilt archive, so the job packages the
+    verified commit again, requires the same bytes as the verified `.crate`, and only
+    then gets a registry token and runs `cargo publish --locked --no-verify` via
+    crates.io Trusted Publishing. No dependency code is compiled in this job.
   - **`npm`:** Promotes the exact verified `.tgz` bytes in a checkout-free job via npm
     OIDC Trusted Publishing with provenance.
   - **`github`:** Always waits for `build-and-verify`, `verify-network-fs`, and all
@@ -98,10 +101,14 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
 `v0.1.0` release:
 
 1. **GitHub `release` Environment and PyPI (`xf-gk07`):**
-   - Configure the `release` GitHub Environment on `jlevy/xflock` (with required
-     reviewers and deployment-branch/tag protection) and uncomment `environment: release`
-     on the four privileged publish jobs in `.github/workflows/release.yml` before
-     tagging `v0.1.0`.
+   - The repository owner configures the `release` GitHub Environment on `jlevy/xflock`
+     (Settings → Environments): add required reviewers, and under *Deployment branches
+     and tags* choose *Selected branches and tags* with one tag rule, `v*`. The four
+     publishing jobs in `release.yml` run in this environment, so each release waits for
+     a reviewer. The environment is the release gate, not the checks inside
+     `release.yml`: a tag runs the workflow file of the commit it points to.
+   - Name the environment `release` in the Trusted Publisher of every registry below, so
+     that a registry accepts only jobs that passed this gate.
    - Sign in to [pypi.org](https://pypi.org/) and register `jlevy/xflock` under
      [PyPI Trusted Publisher Management](https://pypi.org/manage/account/publishing/)
      (Pending Publisher for project `xflock`, owner `jlevy`, repository `xflock`,
@@ -146,9 +153,17 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
    git diff --exit-code
    ```
 
-3. Run the network-filesystem release checks in
-   [network-fs-qa.md](network-fs-qa.md#before-a-release) (or trigger a `release.yml`
-   rehearsal via `workflow_dispatch` with `publish=false` on `main`).
+3. Rehearse the release on `main` and wait for the run to pass. This is required before
+   the first tag and after every change to `release.yml`, because the tests of that file
+   check its text and only a run executes it:
+
+   ```shell
+   gh workflow run release.yml --ref main -f publish=false
+   ```
+
+   The rehearsal includes the network-filesystem checks. When it is not required,
+   running those checks alone, as in
+   [network-fs-qa.md](network-fs-qa.md#before-a-release), is enough.
 4. Confirm CI is green on `main`:
 
    ```shell
@@ -164,8 +179,9 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
    git push origin "${NEW_TAG}"
    ```
 
-6. Watch `release.yml` and verify all three published packages in clean isolated
-   environments:
+6. Watch `release.yml`, approve its deployments to the `release` environment (first the
+   three registry jobs, then the GitHub Release), and verify all three published
+   packages in clean isolated environments:
 
    ```shell
    gh run list --workflow=release.yml --limit 1
@@ -197,6 +213,9 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
   digest. If the 7-day artifact window expires before recovery completes, verify which
   registries already received `vX.Y.Z`, cut a new patch release if needed, or verify
   registry publication evidence explicitly before manually creating the GitHub Release.
+- **One registry refuses the upload because of its publisher settings:** The three
+  registry jobs run in parallel, so the other two can already have published.
+  Correct the setting at that registry, then re-run the failed job as above.
 - **Defective artifact already published:** Yank the defective version on PyPI and
   crates.io, deprecate it on npm, note it in the GitHub Release, fix on `main`, bump
   the version with `devtools/set_version.py`, and cut a patch release (`vX.Y.(Z+1)`).
