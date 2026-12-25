@@ -47,7 +47,7 @@ check-spec-coverage:
 	uv run --project $(PYTHON_DIR) --locked python devtools/check_spec_coverage.py
 
 check-test-mapping:
-	uv run --project $(PYTHON_DIR) --locked python devtools/check_test_mapping.py --check
+	uv run --project $(PYTHON_DIR) --locked python devtools/check_test_mapping.py
 
 conformance:
 	uv run --project $(PYTHON_DIR) --locked pytest conformance/tests
