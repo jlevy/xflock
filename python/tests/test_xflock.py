@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import ctypes
 import dataclasses
 import errno
@@ -4784,6 +4785,7 @@ def test_lock_errors_survive_pickling() -> None:
     left_exc = ForeignEntriesLeftoverError(
         errno.ENOTEMPTY, "left", lock_path=Path("/z/c.lock"), entries=[".DS_Store"]
     )
+    left_exc.add_note("a note")
     copy3 = pickle.loads(pickle.dumps(left_exc))
     assert type(copy3) is ForeignEntriesLeftoverError
     assert (copy3.errno, copy3.strerror, copy3.filename) == (
@@ -4792,6 +4794,7 @@ def test_lock_errors_survive_pickling() -> None:
         str(Path("/z/c.lock")),
     )
     assert (copy3.lock_path, copy3.entries) == (Path("/z/c.lock"), (".DS_Store",))
+    assert getattr(copy3, "__notes__", []) == ["a note"]
 
 
 def test_lock_timeout_in_a_process_pool_worker_does_not_break_the_pool(tmp_path: Path) -> None:
@@ -8722,6 +8725,30 @@ def test_prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes(
     # Pass 2 drains the remaining 16 and removes the now-empty `.locktmp/` directory.
     assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=now_s) is True
     assert not locktmp.exists()
+
+
+def test_prune_reads_a_bounded_number_of_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A huge `.locktmp/` of names that xflock ignores does not slow down every acquire."""
+    lock_path = tmp_path / "x.lock"
+    locktmp = _locktmp(lock_path)
+    locktmp.mkdir()
+    limit = ml._MAX_PRUNE_CANDIDATES_PER_ACQUIRE * ml._MAX_PRUNE_SCAN_MULTIPLIER
+    names_read = [0]
+
+    def ignored_entries() -> Iterator[SimpleNamespace]:
+        for i in range(2 * limit):
+            names_read[0] += 1
+            yield SimpleNamespace(name=f".nfs{i:08x}")
+
+    def scandir(path: Any) -> contextlib.AbstractContextManager[Iterator[SimpleNamespace]]:
+        assert path == locktmp
+        return contextlib.nullcontext(ignored_entries())
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=time.time()) is False
+    assert names_read == [limit]
 
 
 def test_serialize_in_process_release_resets_after_native_c_fork(
