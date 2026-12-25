@@ -94,6 +94,7 @@ const SMB_NOT_A_DIR_RECHECK_MS = 2000.0;
 const LOSS_RECHECKS = 2;
 const SMB_DENIED_GRACE_MS = 2000.0;
 const SMB_READ_DELAY_MS = 2000.0;
+const MACOS_PROBE_INTERVAL_MS = 1000.0;
 const SMB_MAX_REMEMBERED_RECORDS = 256;
 const SMB_PHANTOM_AFTER_RETRIES = 4;
 const SMB_LEAKED_HANDLE_WAIT_MS = 60_000.0;
@@ -2518,6 +2519,8 @@ interface AcquireState {
   onLinuxSmb: boolean | null;
   smbHolder: string | null;
   smbHolderSeenMonoMs: number;
+  probedToken: string | null;
+  probedMonoMs: number;
 }
 
 function* stageForAcquireGen(
@@ -2897,6 +2900,26 @@ function* tryCommitStageGen(
   }
 }
 
+/**
+ * Whether this poll probes the process that holds the lock.
+ *
+ * On macOS a probe starts subprocesses. Probe a new holder at once, and then again after each
+ * second and at the deadline. To skip a probe only delays a reclaim.
+ */
+function isHolderProbeDue(ops: RuntimeOps, state: AcquireState, token: string | null): boolean {
+  if (ops.fs.platform !== "darwin") {
+    return true;
+  }
+  const now = ops.clock.monotonicMs();
+  const dueMonoMs = Math.min(state.probedMonoMs + MACOS_PROBE_INTERVAL_MS, state.deadlineMonoMs);
+  if (token === state.probedToken && now < dueMonoMs) {
+    return false;
+  }
+  state.probedToken = token;
+  state.probedMonoMs = now;
+  return true;
+}
+
 type ContentionAction = "committed" | "retry_now" | "sleep";
 
 function* handleContentionGen(
@@ -2988,10 +3011,12 @@ function* handleContentionGen(
   }
 
   const owner = inspectionOwner(insp);
+  const holderToken = inspectionToken(insp);
   if (
     state.reclaimDead &&
     owner !== null &&
-    probeOwnerLiveness(ops, owner, { lockPath: state.path, token: inspectionToken(insp) }) === false
+    isHolderProbeDue(ops, state, holderToken) &&
+    probeOwnerLiveness(ops, owner, { lockPath: state.path, token: holderToken }) === false
   ) {
     const outcome = yield* reclaimDeadLockGen(
       ops,
@@ -3001,7 +3026,7 @@ function* handleContentionGen(
       state.deadlineMonoMs,
     );
     if (outcome === "denied") {
-      state.reclaimDeniedToken = inspectionToken(insp);
+      state.reclaimDeniedToken = holderToken;
     } else if (outcome === "reclaimed") {
       if (ops.clock.monotonicMs() < state.deadlineMonoMs) {
         return { action: "retry_now", insp };
@@ -3073,6 +3098,8 @@ function* acquireXflockGen(
     onLinuxSmb: null,
     smbHolder: null,
     smbHolderSeenMonoMs: 0,
+    probedToken: null,
+    probedMonoMs: 0,
   };
 
   try {
