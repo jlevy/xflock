@@ -705,6 +705,37 @@ impl ClockOps for InterruptingClock {
 
 const MAY_HOLD_NOTE: &str = "may still hold this process's record";
 
+/// The call that [`fail_calls`] makes fail.
+#[derive(Clone, Copy, Debug)]
+enum Call {
+    Lstat,
+    Listdir,
+    Rmdir,
+    Rename,
+}
+
+/// `call` on `path` fails with `err`, without an effect, each time that `nth` selects its number,
+/// which starts at 0. A rename is one onto `path`. Returns how often `call` ran.
+fn fail_calls(
+    fs: &FaultFs,
+    call: Call,
+    path: &Path,
+    nth: impl Fn(usize) -> bool + Send + 'static,
+    err: fn() -> io::Error,
+) -> Arc<AtomicUsize> {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (path, seen) = (path.to_path_buf(), Arc::clone(&calls));
+    let fails = move |at: &Path| (at == path && nth(seen.fetch_add(1, Ordering::AcqRel))).then(err);
+    let mut hooks = fs.hooks.lock().unwrap();
+    match call {
+        Call::Lstat => hooks.lstat = Some(Box::new(move |at, _| fails(at).map(Err))),
+        Call::Listdir => hooks.listdir = Some(Box::new(move |at, _| fails(at).map(Err))),
+        Call::Rmdir => hooks.rmdir = Some(Box::new(move |at, _| fails(at).map(Err))),
+        Call::Rename => hooks.rename = Some(Box::new(move |_, to, _| fails(to).map(Err))),
+    }
+    calls
+}
+
 /// The first rename onto `lock` runs and then reports `err`. After it, `failures` listings of
 /// `lock` fail. Returns how many of them are left.
 fn publish_applies_then_reports(
@@ -768,6 +799,73 @@ fn show_stage_from_client_cache(fs: &FaultFs, lock: &Path, smb: bool) {
         }
         (is_stage(path) && stage.is_some()).then_some(Ok(()))
     }));
+}
+
+/// Windows denies `call` on a lock while its deletion is pending.
+fn windows_delete_pending_is_retried_boundedly(lock: &Path, call: Call) {
+    let live = FakeLiveness::new();
+    let token = plant_lock(lock, &live.build_owner_identity());
+    let inspect = |fs: &FaultFs, clock: &FakeClock, raise| {
+        inspect_lock_path(lock, raise, None, None, fs, clock)
+    };
+
+    // A short denial hides neither the holder nor, after the deletion, that the lock is gone.
+    let (fs, clock) = (FaultFs::windows(), FakeClock::new());
+    fail_calls(&fs, call, lock, |nth| nth < 2, err_eacces);
+    assert_eq!(
+        inspect(&fs, &clock, true).unwrap().token(),
+        Some(token.as_str())
+    );
+    assert_eq!(clock.sleeps().len(), 2, "{call:?}");
+
+    // A lasting one ends after a fixed number of calls, and does not say that the lock is free.
+    let calls = fail_calls(&fs, call, lock, |_| true, err_eacces);
+    let clock = FakeClock::new();
+    let seen = inspect(&fs, &clock, false).unwrap();
+    assert_eq!(seen.kind, InspectionKind::IoError, "{call:?}");
+    assert_eq!(calls.load(Ordering::Acquire), WIN_DELETE_PENDING_RETRIES);
+    assert_eq!(clock.sleeps().len(), WIN_DELETE_PENDING_RETRIES - 1);
+    let err = inspect(&fs, &clock, true).unwrap_err();
+    assert!(is_permission_error(&err), "{call:?}: {err}");
+
+    // Elsewhere a denial does not end by itself.
+    let (fs, clock) = (FaultFs::new(PlatformOs::Linux), FakeClock::new());
+    let calls = fail_calls(&fs, call, lock, |_| true, err_eacces);
+    let seen = inspect(&fs, &clock, false).unwrap();
+    assert_eq!(seen.kind, InspectionKind::IoError, "{call:?}");
+    assert_eq!(calls.load(Ordering::Acquire), 1);
+    assert!(clock.sleeps().is_empty(), "{call:?}");
+
+    // The deletion ends between two of the calls.
+    let (fs, clock) = (FaultFs::windows(), FakeClock::new());
+    let gone = lock.to_path_buf();
+    let deletes = move |nth| {
+        if nth == 1 {
+            std::fs::remove_dir_all(&gone).unwrap();
+        }
+        nth < 2
+    };
+    fail_calls(&fs, call, lock, deletes, err_eacces);
+    let seen = inspect(&fs, &clock, true).unwrap();
+    assert_eq!(seen.kind, InspectionKind::Absent, "{call:?}");
+}
+
+/// Windows refuses to publish over a lock whose deletion is pending, although it shows no lock.
+fn windows_publish_waits_until_a_pending_delete_ends(lock: &Path) {
+    let live = FakeLiveness::new();
+    let (fs, clock) = (FaultFs::windows(), FakeClock::new());
+    fail_calls(&fs, Call::Rename, lock, |nth| nth < 3, err_eacces);
+    let held = acquire_xflock_with_ops(lock, &opts_fast(5_000), &fs, &live, &clock).unwrap();
+    assert!(clock.total_slept() < 1.0, "{:?}", clock.sleeps());
+    assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+
+    let clock = FakeClock::new();
+    let calls = fail_calls(&fs, Call::Rename, lock, |_| true, err_eacces);
+    let failure = acquire_xflock_with_ops(lock, &opts_fast(200), &fs, &live, &clock).unwrap_err();
+    assert!(matches!(failure, LockError::Timeout { .. }), "{failure:?}");
+    assert!(clock.total_slept() < 0.3, "{:?}", clock.sleeps());
+    assert!(calls.load(Ordering::Acquire) < 50, "{calls:?}");
+    assert_dir_empty(lock.parent().unwrap());
 }
 
 /// The call ends at its timeout and leaves neither a lock nor a note.
@@ -2166,6 +2264,25 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
                 assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
                 std::mem::forget(lease);
+
+                // An empty <lock> that cannot be removed is a lock that is changing hands.
+                std::fs::create_dir(&lock).unwrap();
+                let fs = FaultFs::windows();
+                fail_calls(&fs, Call::Rename, &lock, |_| true, err_eexist);
+                fail_calls(&fs, Call::Rmdir, &lock, |_| true, err_ebusy);
+                let failure =
+                    acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
+                let LockError::Timeout { holder_state, .. } = &failure else {
+                    panic!("{failure:?}");
+                };
+                assert_eq!(*holder_state, LockHolderState::Contended, "{failure}");
+                std::fs::remove_dir(&lock).unwrap();
+                assert_dir_empty(lock.parent().unwrap());
+
+                for call in [Call::Lstat, Call::Listdir] {
+                    windows_delete_pending_is_retried_boundedly(&lock, call);
+                }
+                windows_publish_waits_until_a_pending_delete_ends(&lock);
             },
         ),
         ("commit-posix-ebusy-consecutive-absent-backoff", |lock| {
