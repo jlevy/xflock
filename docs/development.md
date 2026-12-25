@@ -220,6 +220,12 @@ They could once be almost any text, which led to rules for Unicode, reserved cha
 aliases, and lengths. A small set of ASCII characters is enough.
 Before a release, accept less when in doubt: accepting more later breaks nobody.
 
+**Support only common and reliable file systems.** xflock supports a file system only if
+both are true: many people really use it for shared work, and it is reliable under heavy
+concurrent use in the first place, without any lock.
+Every other one is explicitly not supported, and the documentation says so.
+xflock has no code, options, or tests to make an unreliable or rare file system work.
+
 **Read the source code first.** Go to it early and without hesitation: the server, the
 kernel, the language runtime, the library, in the version that failed.
 It is the first step for a failure that is not obvious, not the last resort after

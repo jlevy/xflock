@@ -85,6 +85,8 @@ Iterate until every real corner case is handled, and do not overengineer.
 Complexity that is inherent to the problem is acceptable. Complexity that comes from a
 decision in the specification is not: fix the specification, and refuse the input, option,
 or mode instead of supporting it.
+Support only file systems that are commonly used and reliable under heavy concurrent use;
+say explicitly that all others are not supported.
 When a failure is not obvious, read the source code of what failed first (server, kernel,
 runtime, library), before guessing or running more tests.
 Fix in quick, small rounds. After each batch, have the strongest model available, not the
