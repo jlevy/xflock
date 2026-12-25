@@ -87,12 +87,10 @@ impl ClockOps for RealClock {
         // SAFETY: `now` is valid writable memory for one `timespec`.
         let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
         debug_assert_eq!(rc, 0, "CLOCK_MONOTONIC is always supported");
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "Seconds since boot and nanoseconds fit in f64"
-        )]
-        let seconds = now.tv_sec as f64 + now.tv_nsec as f64 / 1e9;
-        seconds
+        // The fields have 32 or 64 bits, depending on the target. This clock is never negative.
+        let seconds = u64::try_from(now.tv_sec).unwrap_or_default();
+        let nanos = u32::try_from(now.tv_nsec).unwrap_or_default();
+        Duration::new(seconds, nanos).as_secs_f64()
     }
 
     #[cfg(not(unix))]
