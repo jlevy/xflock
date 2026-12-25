@@ -3770,6 +3770,344 @@ fn native_tables_keep_byte_different_paths_apart() {
     assert_eq!(get_remembered_smb_record(one, "t"), None);
 }
 
+// ---- Owner Records and Lock Names ----
+
+const RECORD_TOKEN: &str = "20261219T143012Z-000001-record000001";
+
+/// Put `raw` where the owner record of [`RECORD_TOKEN`] belongs, and return its path.
+fn plant_record(lock_path: &Path, raw: &str) -> PathBuf {
+    std::fs::create_dir(lock_path).unwrap();
+    let record = lock_path.join(protocol::owner_filename(RECORD_TOKEN));
+    std::fs::write(&record, raw).unwrap();
+    record
+}
+
+/// Each record names a dead owner, but not in a form that proves it. So nobody may reclaim,
+/// release, or prune it, and the timeout says what is wrong.
+#[test]
+fn malformed_owner_records_are_kept_and_reported() {
+    let record = |format: &str, token: &str, owner: &str| {
+        format!(r#"{{"format":"{format}","token":"{token}","owner":{owner}}}"#)
+    };
+    let good = "xflock/v1.0";
+    let dead = r#"{"host":"worker-01.test","pid":99999}"#;
+    let with_owner = |owner: &str| record(good, RECORD_TOKEN, owner);
+    let digits = "9".repeat(5000);
+    let nested = format!("{}{}", "[".repeat(5000), "]".repeat(5000));
+    let bad_format = "unsupported lock format";
+    let bad_owner = "invalid owner in owner-";
+    let bad_json = "invalid owner-";
+    let cases = [
+        (record("xflock/v2.0", RECORD_TOKEN, dead), bad_format),
+        (
+            record(&format!("xflock/v{digits}.0"), RECORD_TOKEN, dead),
+            bad_format,
+        ),
+        (
+            record(&format!("xflock/v1.{digits}"), RECORD_TOKEN, dead),
+            bad_format,
+        ),
+        (record(good, "abc_DEF-123", dead), "invalid token in owner-"),
+        (
+            with_owner(dead).replacen('{', &format!(r#"{{"x":{nested},"#), 1),
+            bad_json,
+        ),
+        (nested, bad_json),
+        (
+            format!(r#"{{"format":"{good}","token":"{RECORD_TOKEN}","pid":99999,"host":"h"}}"#),
+            bad_owner,
+        ),
+        (with_owner(r#""not an object""#), bad_owner),
+        (with_owner(r#"{"host":"worker-01.test"}"#), bad_owner),
+        (with_owner(r#"{"pid":99999}"#), bad_owner),
+        (with_owner(r#"{"host":"","pid":99999}"#), bad_owner),
+        (with_owner(r#"{"host":123,"pid":99999}"#), bad_owner),
+        (
+            with_owner(r#"{"host":"worker-01.test","pid":true}"#),
+            bad_owner,
+        ),
+        (with_owner(&dead.replace("99999", &digits)), bad_owner),
+        (
+            with_owner(&dead.replace(
+                "99999",
+                &format!("99999,\"create_time\":1{}", "0".repeat(400)),
+            )),
+            bad_owner,
+        ),
+        (
+            with_owner(&dead.replace("99999", r#"99999,"create_time":"1.0""#)),
+            bad_owner,
+        ),
+        (
+            with_owner(&dead.replace("99999", r#"99999,"start_ticks":-1"#)),
+            bad_owner,
+        ),
+        (
+            with_owner(&dead.replace("99999", r#"99999,"machine_id":123"#)),
+            bad_owner,
+        ),
+    ];
+    // The same record in good form is reclaimed.
+    let cases = cases.into_iter().map(|(raw, detail)| (raw, Some(detail)));
+    for (raw, detail) in cases.chain([(with_owner(dead), None)]) {
+        let shown = &raw[..raw.len().min(120)];
+        let fs = FaultFs::new(PlatformOs::Linux);
+        let live = FakeLiveness::new();
+        let clock = FakeClock::new();
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("x.lock");
+        let path = plant_record(&lock, &raw);
+        let acquired = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock);
+        let Some(detail) = detail else {
+            assert!(acquired.is_ok(), "{acquired:?}");
+            continue;
+        };
+        let err = acquired.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                LockError::Timeout {
+                    holder_state: LockHolderState::Invalid,
+                    ..
+                }
+            ),
+            "{shown}: {err:?}"
+        );
+        assert!(err.to_string().contains(detail), "{shown}: {err}");
+        let insp = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
+        assert_eq!(insp.kind, InspectionKind::Unexpected, "{shown}");
+        assert!(insp.detail.len() < 200, "{shown}: {}", insp.detail);
+        let released = release_xflock_with_ops(&lock, RECORD_TOKEN, &fs, &clock);
+        assert!(released.is_err(), "{shown}: {released:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "{shown}");
+
+        let locktmp = protocol::locktmp_dir(&lock);
+        std::fs::create_dir_all(&locktmp).unwrap();
+        let receipt = locktmp.join(format!("retire-{RECORD_TOKEN}.json"));
+        std::fs::write(&receipt, &raw).unwrap();
+        let later = Some(RealFs.lstat(&receipt).unwrap().mtime_s + 10_000.0);
+        let none = HashSet::new();
+        let pruned = prune_expired_sidecars(&lock, 300.0, later, &none, None, &fs, &clock);
+        assert!(!pruned && receipt.is_file(), "{shown}");
+    }
+}
+
+#[test]
+fn minimal_and_newer_v1_records_are_valid() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let minimal = r#"{"host":"remote.example","pid":4242}"#;
+    let raw = format!(r#"{{"format":"xflock/v1.0","token":"{RECORD_TOKEN}","owner":{minimal}}}"#);
+    plant_record(&lock, &raw);
+    let insp = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
+    assert_eq!(insp.kind, InspectionKind::Valid);
+    let expected = OwnerIdentity {
+        host: String::from("remote.example"),
+        pid: 4242,
+        machine_id: None,
+        boot_id: None,
+        pidns: None,
+        timens: None,
+        start_ticks: None,
+        create_time: None,
+    };
+    assert_eq!(insp.owner(), Some(&expected));
+    assert!(release_xflock_with_ops(&lock, RECORD_TOKEN, &fs, &clock).unwrap());
+
+    // A dead owner that a later 1.x wrote, with members that this version does not know.
+    let owner = r#"{"host":"worker-01.test","pid":99999,"container_name":"w","flag":true}"#;
+    let raw = format!(
+        r#"{{"format":"xflock/v1.1","token":"{RECORD_TOKEN}","meta":{{"tier":2}},"owner":{owner}}}"#
+    );
+    plant_record(&lock, &raw);
+    let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+    assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+    assert_dir_empty(dir.path());
+}
+
+#[test]
+fn written_record_has_exactly_the_schema_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("schema.lock");
+    let held = acquire_xflock(&lock, &opts_fast(0)).unwrap();
+    let raw = std::fs::read(lock.join(protocol::owner_filename(held.token()))).unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    let members = |value: &serde_json::Value| -> BTreeSet<String> {
+        value.as_object().unwrap().keys().cloned().collect()
+    };
+    let expected = |names: &[&str]| names.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        members(&record),
+        expected(&["format", "lock_name", "token", "owner"])
+    );
+    assert_eq!(
+        members(&record["owner"]),
+        expected(&[
+            "pid",
+            "host",
+            "machine_id",
+            "boot_id",
+            "pidns",
+            "timens",
+            "create_time",
+            "start_ticks",
+        ])
+    );
+    assert_eq!(record["format"], "xflock/v1.0");
+    assert_eq!(record["lock_name"], "schema.lock");
+    assert_eq!(record["token"], held.token());
+    assert_eq!(record["owner"]["pid"], std::process::id());
+    assert!(held.release().unwrap());
+}
+
+#[test]
+fn recorded_lock_name_never_rejects_a_record() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let names = [
+        "",
+        r#""lock_name":"","#,
+        r#""lock_name":"a\u0000b.lock","#,
+        r#""lock_name":"a/b.lock","#,
+        r#""lock_name":"a\\b.lock","#,
+        r#""lock_name":"..","#,
+        r#""lock_name":".x.lock.locktmp","#,
+        r#""lock_name":"trailing ","#,
+        r#""lock_name":"nul.lock","#,
+        r#""lock_name":"\ud800","#,
+        r#""lock_name":17,"#,
+    ];
+    for name in names {
+        let owner = r#"{"host":"worker-01.test","pid":99999}"#;
+        let raw =
+            format!(r#"{{"format":"xflock/v1.0",{name}"token":"{RECORD_TOKEN}","owner":{owner}}}"#);
+        plant_record(&lock, &raw);
+        let insp = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
+        assert_eq!(insp.kind, InspectionKind::Valid, "{name}");
+        let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+        assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+        assert_dir_empty(dir.path());
+    }
+}
+
+#[test]
+fn owner_file_without_a_generated_token_is_unexpected() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    std::fs::create_dir(&lock).unwrap();
+    let entry = lock.join("owner-abc_DEF-123.json");
+    let owner = FakeLiveness::new().make_dead_owner();
+    let raw = protocol::serialize_owner_record("x.lock", "abc_DEF-123", &owner);
+    std::fs::write(&entry, raw).unwrap();
+    let err = acquire_xflock(&lock, &opts_fast(0)).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            LockError::Timeout {
+                holder_state: LockHolderState::Invalid,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("unexpected entry"), "{err}");
+    assert!(entry.is_file());
+    assert!(!protocol::locktmp_dir(&lock).exists());
+}
+
+#[test]
+fn unusable_lock_names_are_rejected_before_any_file_system_call() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let too_long = "x".repeat(256);
+    let names: [std::ffi::OsString; 19] = [
+        ".a.lock.locktmp",
+        ".locktmp",
+        ".x.LOCKTMP",
+        ".a.lock.LockTmp",
+        ".x.loc\u{212a}tmp",
+        "tab\t.lock",
+        &too_long,
+        "trailing.",
+        "trailing ",
+        "CON",
+        "con.lock",
+        "CON .lock",
+        "PRN",
+        "AUX",
+        "nul  .lock",
+        "COM1",
+        "com9.lock",
+        "LPT1",
+        "lpt9.lock",
+    ]
+    .map(Into::into);
+    #[cfg(unix)]
+    let names = {
+        use std::os::unix::ffi::OsStringExt;
+        let not_text = std::ffi::OsString::from_vec(b"bad\xff.lock".to_vec());
+        names
+            .into_iter()
+            .chain(["back\\slash.lock".into(), not_text])
+    };
+    for name in names {
+        let lock = dir.path().join(&name);
+        let acquired = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock);
+        let released = release_xflock_with_ops(&lock, RECORD_TOKEN, &fs, &clock);
+        for err in [acquired.unwrap_err(), released.unwrap_err()] {
+            assert!(matches!(err, LockError::InvalidInput { .. }), "{err:?}");
+            let shown = err.to_string();
+            assert!(shown.contains("invalid lock path name"), "{shown}");
+            assert!(shown.contains("at most 255 characters"), "{shown}");
+        }
+    }
+    assert_eq!(fs.events(), Vec::<String>::new());
+
+    for name in [".hidden.lock", "CON1.lock", "COM0.lock", "LPT0.lock"] {
+        let held = acquire_xflock(dir.path().join(name), &opts_fast(0)).unwrap();
+        assert!(held.release().unwrap(), "{name}");
+    }
+    assert_dir_empty(dir.path());
+}
+
+/// Windows has only an estimate of the boot time, which a clock step changes too.
+#[cfg(windows)]
+#[test]
+fn windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let own = RealLiveness.build_owner_identity();
+    assert!(own.machine_id.is_some());
+    let dead = OwnerIdentity {
+        boot_id: Some(String::from("boot:1")),
+        pid: 2_147_483_647,
+        create_time: Some(100.0),
+        ..own.clone()
+    };
+    plant_lock(&lock, &dead);
+    let held = acquire_xflock(&lock, &opts_fast(0)).unwrap();
+    assert!(held.release().unwrap());
+
+    // A live PID without a recorded creation time is never reclaimed.
+    let alive = OwnerIdentity {
+        boot_id: Some(String::from("boot:1")),
+        create_time: None,
+        ..own
+    };
+    let token = plant_lock(&lock, &alive);
+    let err = acquire_xflock(&lock, &opts_fast(0)).unwrap_err();
+    assert!(matches!(err, LockError::Timeout { .. }), "{err:?}");
+    assert!(release_xflock(&lock, &token).unwrap());
+}
+
 // ---- Errors About the Lock's Parent Directory ----
 
 #[cfg(unix)]

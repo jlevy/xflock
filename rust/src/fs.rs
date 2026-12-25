@@ -1048,8 +1048,13 @@ fn linux_mount_id(path: &Path) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn linux_mount_fstype(path: &Path) -> Option<String> {
+    linux_mount_fstype_at(Path::new("/proc/self/mountinfo"), path)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_mount_fstype_at(mountinfo: &Path, path: &Path) -> Option<String> {
     let mount_id = linux_mount_id(path)?;
-    let raw = std::fs::read("/proc/self/mountinfo").ok()?;
+    let raw = std::fs::read(mountinfo).ok()?;
     let text = String::from_utf8_lossy(&raw);
     protocol::parse_linux_mountinfo_fstype(&text, &mount_id)
 }
@@ -2066,6 +2071,22 @@ mod tests {
         let fcntl_rc = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         assert_eq!(fcntl_rc, -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
+    }
+
+    /// The kernel does not escape `\r` in mount paths, so it must not start a new line.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mountinfo_carriage_return_cannot_forge_a_mount() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = linux_mount_id(dir.path()).unwrap();
+        let mountinfo = dir.path().join("mountinfo");
+        let mut lines =
+            format!("7 1 0:7 / /evil\r{id} 1 0:9 / /x rw - ext4 forged rw\n").into_bytes();
+        lines.extend(format!("{id} 1 0:9 / /mnt/").bytes());
+        lines.extend(b"\xff rw,relatime shared:1 - 9p host rw\n");
+        std::fs::write(&mountinfo, lines).unwrap();
+        let fstype = linux_mount_fstype_at(&mountinfo, dir.path());
+        assert_eq!(fstype.as_deref(), Some("9p"));
     }
 
     #[test]

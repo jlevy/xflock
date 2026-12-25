@@ -320,18 +320,26 @@ impl Drop for ProcHandleGuard {
     }
 }
 
+/// The first of `paths` that holds a valid machine ID.
+#[cfg(target_os = "linux")]
+fn linux_machine_id_from(paths: &[&Path]) -> Option<Vec<u8>> {
+    paths
+        .iter()
+        .filter_map(|path| std::fs::read(path).ok())
+        .find_map(|raw| protocol::normalize_linux_machine_id(&raw))
+}
+
+/// A `MachineGuid` that is not Unicode text gives no machine ID.
+#[cfg(any(windows, test))]
+fn machine_id_from_guid(units: &[u16]) -> Option<Vec<u8>> {
+    protocol::normalize_windows_machine_id(&String::from_utf16(units).ok()?)
+}
+
 /// Read the raw platform machine identifier live (never cached).
 pub(crate) fn platform_machine_id() -> Option<Vec<u8>> {
     #[cfg(target_os = "linux")]
     {
-        for raw_path in ["/etc/machine-id", "/var/lib/dbus/machine-id"] {
-            if let Ok(bytes) = std::fs::read(raw_path) {
-                if let Some(norm) = protocol::normalize_linux_machine_id(&bytes) {
-                    return Some(norm);
-                }
-            }
-        }
-        None
+        linux_machine_id_from(&["/etc/machine-id", "/var/lib/dbus/machine-id"].map(Path::new))
     }
     #[cfg(target_os = "macos")]
     {
@@ -436,8 +444,7 @@ pub(crate) fn platform_machine_id() -> Option<Vec<u8>> {
             return None;
         }
         buf.truncate((actual_bytes as usize) / 2);
-        let decoded = String::from_utf16(&buf).ok()?;
-        protocol::normalize_windows_machine_id(&decoded)
+        machine_id_from_guid(&buf)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -1065,11 +1072,6 @@ fn compute_local_process_identity(pid: u32) -> LocalProcessIdentity {
     };
     let boot_id = local_boot_id();
     let timens = local_timens();
-    let mut valid_ct = create_time.filter(|&ct| protocol::is_valid_create_time(ct));
-    if linux && start_ticks.is_none() {
-        // XF-JSN-04: Never emit create_time alone on Linux without start_ticks.
-        valid_ct = None;
-    }
     LocalProcessIdentity {
         pid,
         boot_id_field: protocol::optional_text_or_none(boot_id.clone()),
@@ -1080,8 +1082,18 @@ fn compute_local_process_identity(pid: u32) -> LocalProcessIdentity {
         timens_field: protocol::optional_text_or_none(timens.clone()),
         timens,
         start_ticks,
-        create_time: valid_ct,
+        create_time: recorded_create_time(linux, create_time, start_ticks),
     }
+}
+
+/// XF-JSN-04: On Linux, never record `create_time` without `start_ticks`.
+fn recorded_create_time(
+    linux: bool,
+    create_time: Option<f64>,
+    start_ticks: Option<u64>,
+) -> Option<f64> {
+    create_time
+        .filter(|&ct| protocol::is_valid_create_time(ct) && (!linux || start_ticks.is_some()))
 }
 
 pub(crate) fn get_local_process_identity() -> LocalProcessIdentity {
@@ -1385,6 +1397,324 @@ mod tests {
                 || verdict,
             );
             assert_eq!(alive, expected, "{verdict:?}");
+        }
+    }
+
+    const THIS_BOOT: &str = "1a2b3c4d-1111-4222-8333-abcdefabcdef";
+    const EARLIER_BOOT: &str = "9f8e7d6c-0000-4000-8000-0123456789ab";
+    const CONTAINER_PIDNS: &str = "pid:[4026532201]";
+
+    /// What a machine of this platform would record for a process of this boot.
+    fn owner_here(platform: PlatformOs) -> OwnerIdentity {
+        let linux = platform == PlatformOs::Linux;
+        OwnerIdentity {
+            host: String::from("worker-01.example"),
+            pid: 4242,
+            machine_id: Some("a".repeat(32)),
+            boot_id: Some(String::from(THIS_BOOT)),
+            pidns: linux.then(|| String::from(protocol::INITIAL_PIDNS)),
+            timens: None,
+            start_ticks: None,
+            create_time: None,
+        }
+    }
+
+    /// Rule 6 for `owner`, whose token precedes this boot, on a local file system of the machine
+    /// that would record `here`. Returns the verdict and whether the PID was looked at.
+    fn judge(
+        platform: PlatformOs,
+        here: &OwnerIdentity,
+        owner: &OwnerIdentity,
+        pid_identity: PidIdentityVerdict,
+    ) -> (Option<bool>, bool) {
+        const BOOT_TIME: f64 = 1_700_000_000.0;
+        let scope = LocalLivenessScope {
+            platform,
+            host: &here.host,
+            machine_id: here.machine_id.as_deref(),
+            pidns: here.pidns.as_deref(),
+            boot_id: here.boot_id.as_deref(),
+            timens: here
+                .timens
+                .as_deref()
+                .or(Some(protocol::TIMENS_UNSUPPORTED)),
+        };
+        let mut probed = false;
+        let verdict = probe_owner_liveness_with(
+            owner,
+            &scope,
+            Some(BOOT_TIME - 3600.0),
+            || true,
+            || Some(BOOT_TIME),
+            || {
+                probed = true;
+                pid_identity
+            },
+        );
+        (verdict, probed)
+    }
+
+    #[test]
+    fn earlier_boot_needs_pid_namespaces_that_mean_the_same_across_boots() {
+        use PlatformOs::{Darwin, Linux};
+        let initial = Some(protocol::INITIAL_PIDNS);
+        // An equal number of a container's namespace on another boot is a coincidence.
+        let container = Some(CONTAINER_PIDNS);
+        for (platform, local, recorded, expected) in [
+            (Linux, initial, initial, Some(false)),
+            (Linux, container, container, None),
+            (Linux, initial, container, None),
+            (Linux, container, initial, None),
+            (Linux, None, initial, None),
+            (Linux, initial, None, None),
+            (Darwin, None, None, Some(false)),
+        ] {
+            let here = OwnerIdentity {
+                pidns: local.map(str::to_owned),
+                ..owner_here(platform)
+            };
+            let owner = OwnerIdentity {
+                pidns: recorded.map(str::to_owned),
+                boot_id: Some(String::from(EARLIER_BOOT)),
+                ..here.clone()
+            };
+            assert_eq!(
+                judge(platform, &here, &owner, PidIdentityVerdict::Dead),
+                (expected, false),
+                "{platform:?} {local:?} {recorded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn earlier_boot_takes_only_rfc4122_boot_uuids() {
+        let dead = (Some(false), false);
+        let unknown = (None, false);
+        let looked_at = (Some(true), true);
+        for platform in [PlatformOs::Linux, PlatformOs::Darwin] {
+            for (local, recorded, expected) in [
+                (THIS_BOOT, EARLIER_BOOT, dead),
+                (THIS_BOOT, &EARLIER_BOOT.to_uppercase(), dead),
+                (&THIS_BOOT.to_uppercase(), EARLIER_BOOT, dead),
+                (THIS_BOOT, &THIS_BOOT.to_uppercase(), looked_at),
+                (&THIS_BOOT.to_uppercase(), THIS_BOOT, looked_at),
+                (THIS_BOOT, &THIS_BOOT.replace('-', ""), unknown),
+                (THIS_BOOT, &format!("{{{THIS_BOOT}}}"), unknown),
+                (THIS_BOOT, "btime:1766150796", unknown),
+                (THIS_BOOT, "boot:1766150796", unknown),
+            ] {
+                let here = OwnerIdentity {
+                    boot_id: Some(String::from(local)),
+                    ..owner_here(platform)
+                };
+                let owner = OwnerIdentity {
+                    boot_id: Some(String::from(recorded)),
+                    ..here.clone()
+                };
+                assert_eq!(
+                    judge(platform, &here, &owner, PidIdentityVerdict::Verified),
+                    expected,
+                    "{platform:?} {local:?} {recorded:?}"
+                );
+            }
+        }
+    }
+
+    /// The PID is this process's own, so "dead" would let another waiter in beside it.
+    #[cfg(unix)]
+    #[test]
+    fn this_boot_written_another_way_never_proves_a_live_owner_dead() {
+        let platform = PlatformOs::current();
+        let here = OwnerIdentity {
+            pid: std::process::id(),
+            ..owner_here(platform)
+        };
+        let judge_boot = |boot_id: &str| {
+            let owner = OwnerIdentity {
+                boot_id: Some(String::from(boot_id)),
+                ..here.clone()
+            };
+            judge(platform, &here, &owner, RealLiveness.pid_identity(&owner)).0
+        };
+        assert_eq!(judge_boot(THIS_BOOT), Some(true));
+        assert_eq!(judge_boot(&THIS_BOOT.to_uppercase()), Some(true));
+        assert_eq!(judge_boot(&THIS_BOOT.replace('-', "")), None);
+        assert_eq!(judge_boot(&format!("{{{THIS_BOOT}}}")), None);
+        assert_eq!(judge_boot("btime:1766150796"), None);
+        assert_eq!(judge_boot(EARLIER_BOOT), Some(false));
+    }
+
+    #[test]
+    fn earlier_boot_needs_a_specific_host_name() {
+        for (host, expected) in [
+            ("worker-01.example", Some(false)),
+            ("", None),
+            ("localhost", None),
+            ("LOCALHOST.localdomain", None),
+            ("localhost6.localdomain6", None),
+            ("(none)", None),
+            ("(NONE)", None),
+        ] {
+            let here = OwnerIdentity {
+                host: String::from(host),
+                ..owner_here(PlatformOs::Linux)
+            };
+            let owner = OwnerIdentity {
+                boot_id: Some(String::from(EARLIER_BOOT)),
+                ..here.clone()
+            };
+            assert_eq!(
+                judge(PlatformOs::Linux, &here, &owner, PidIdentityVerdict::Dead),
+                (expected, false),
+                "{host:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn container_still_finds_a_dead_owner_of_its_own_boot() {
+        let here = OwnerIdentity {
+            pidns: Some(String::from(CONTAINER_PIDNS)),
+            timens: Some(String::from("time:[4026531834]")),
+            ..owner_here(PlatformOs::Linux)
+        };
+        assert_eq!(
+            judge(PlatformOs::Linux, &here, &here, PidIdentityVerdict::Dead),
+            (Some(false), true)
+        );
+    }
+
+    #[test]
+    fn unknown_pid_namespace_or_boot_is_never_probed() {
+        let without = |platform, field: fn(&mut OwnerIdentity)| {
+            let mut here = owner_here(platform);
+            field(&mut here);
+            judge(platform, &here, &here, PidIdentityVerdict::Dead)
+        };
+        let no_pidns: fn(&mut OwnerIdentity) = |owner| owner.pidns = None;
+        let no_boot: fn(&mut OwnerIdentity) = |owner| owner.boot_id = None;
+        assert_eq!(without(PlatformOs::Linux, no_pidns), (None, false));
+        assert_eq!(without(PlatformOs::Linux, no_boot), (None, false));
+        assert_eq!(without(PlatformOs::Darwin, no_boot), (None, false));
+        // macOS has no PID namespaces.
+        assert_eq!(without(PlatformOs::Darwin, no_pidns), (Some(false), true));
+    }
+
+    #[test]
+    fn windows_scopes_pids_by_machine_id_and_not_by_boot() {
+        let machine = |machine_id: Option<&str>, boot_id: &str| OwnerIdentity {
+            machine_id: machine_id.map(str::to_owned),
+            boot_id: Some(String::from(boot_id)),
+            ..owner_here(PlatformOs::Win32)
+        };
+        let judge_dead =
+            |here, owner| judge(PlatformOs::Win32, &here, &owner, PidIdentityVerdict::Dead);
+        let here = || machine(Some("a"), "boot:2000000000");
+        // An earlier boot, or this one before a clock step.
+        let same_machine = judge_dead(here(), machine(Some("a"), "boot:1000"));
+        assert_eq!(same_machine, (Some(false), true));
+        let other_machine = judge_dead(here(), machine(Some("b"), "boot:1000"));
+        assert_eq!(other_machine, (None, false));
+        assert_eq!(
+            judge_dead(here(), machine(None, "boot:1000")),
+            (None, false)
+        );
+        let unknown = judge_dead(machine(None, "boot:1000"), machine(None, "boot:1000"));
+        assert_eq!(unknown, (None, false));
+    }
+
+    #[test]
+    fn record_of_another_host_or_machine_is_unknown() {
+        let own = OwnerIdentity {
+            pid: 2_147_483_647,
+            ..RealLiveness.build_owner_identity()
+        };
+        let other_host = OwnerIdentity {
+            host: format!("{}-other", own.host),
+            ..own.clone()
+        };
+        let other_machine = OwnerIdentity {
+            machine_id: Some("0".repeat(32)),
+            ..own
+        };
+        for owner in [other_host, other_machine] {
+            assert_eq!(RealLiveness.probe_owner_liveness(&owner, None, None), None);
+        }
+    }
+
+    /// `btime` moves when the clock is stepped, and with it every `create_time`.
+    #[test]
+    fn linux_create_time_alone_never_proves_a_live_owner_dead() {
+        let stat = format!("4242 (worker) S{} 500 0 0", " 0".repeat(18));
+        let judge_at = |btime| {
+            let info = protocol::parse_linux_proc_stat(&stat, 100, Some(btime));
+            let no_kill = || unreachable!("procfs has answered");
+            pid_identity_from(PlatformOs::Linux, Some(1_005.0), None, info, no_kill)
+        };
+        assert_eq!(judge_at(1_000), PidIdentityVerdict::Verified);
+        assert_eq!(judge_at(1_002), PidIdentityVerdict::Unknown);
+
+        // So the Linux writer never records it alone.
+        assert_eq!(recorded_create_time(true, Some(1_005.0), None), None);
+        assert_eq!(
+            recorded_create_time(true, Some(1_005.0), Some(500)),
+            Some(1_005.0)
+        );
+        assert_eq!(
+            recorded_create_time(false, Some(1_005.0), None),
+            Some(1_005.0)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn zombie_leader_with_live_threads_is_alive() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("42")).unwrap();
+        let info = |state: &str, threads: u32| {
+            let stat = format!("42 (x) {state}{} {threads} 0 777 0 0", " 0".repeat(16));
+            std::fs::write(root.path().join("42/stat"), stat).unwrap();
+            platform_pid_info_at(root.path(), 42, true, false)
+        };
+        assert_eq!(info("Z", 2), Some((true, None, Some(777))));
+        assert_eq!(info("Z", 1), Some((false, None, None)));
+        assert_eq!(info("Z", 0), Some((false, None, None)));
+        assert_eq!(info("X", 3), Some((false, None, None)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_machine_id_falls_back_to_the_dbus_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let etc = dir.path().join("etc");
+        let dbus = dir.path().join("dbus");
+        let read = || linux_machine_id_from(&[&etc, &dbus]);
+        std::fs::write(&etc, "uninitialized\n").unwrap();
+        assert_eq!(read(), None);
+        std::fs::write(&dbus, "0123456789abcdef0123456789abcdef\n").unwrap();
+        assert_eq!(read().unwrap(), b"0123456789abcdef0123456789abcdef");
+        std::fs::write(&etc, "fedcba9876543210fedcba9876543210\n").unwrap();
+        assert_eq!(read().unwrap(), b"fedcba9876543210fedcba9876543210");
+    }
+
+    #[test]
+    fn record_holds_the_keyed_hash_and_never_the_platform_machine_id() {
+        let raw = platform_machine_id();
+        assert!(raw.is_some() || cfg!(target_os = "linux"));
+        let recorded = RealLiveness.build_owner_identity().machine_id;
+        assert_eq!(recorded, raw.as_deref().map(protocol::hash_machine_id));
+        if let (Some(raw), Some(recorded)) = (raw, recorded) {
+            assert_ne!(recorded.as_bytes(), raw);
+        }
+    }
+
+    #[test]
+    fn machine_guid_that_is_not_unicode_text_is_unavailable() {
+        let guid: Vec<u16> = " 1a2b-3c\0".encode_utf16().collect();
+        assert_eq!(machine_id_from_guid(&guid).unwrap(), b"1a2b-3c");
+        let cut_pair = [u16::from(b'1'), 0xD800];
+        for unavailable in [&[][..], &[0], &cut_pair, &[0xDC00], &[0xDC00, 0xD800]] {
+            assert_eq!(machine_id_from_guid(unavailable), None, "{unavailable:?}");
         }
     }
 
