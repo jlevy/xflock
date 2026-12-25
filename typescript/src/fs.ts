@@ -30,6 +30,12 @@ import {
 export const LINUX_MOUNTINFO_PATH = "/proc/self/mountinfo";
 
 export const NOFOLLOW_CODES: ReadonlySet<string> = new Set(["ELOOP", "EMLINK", "EFTYPE"]);
+const RECORD_UNREACHABLE_CODES: ReadonlySet<string> = new Set([
+  ...NOFOLLOW_CODES,
+  "ENOENT",
+  "ENOTDIR",
+  "ESTALE",
+]);
 export const NOFOLLOW_OR_NONREG_CODES: ReadonlySet<string> = new Set([
   "ELOOP",
   "EMLINK",
@@ -819,7 +825,10 @@ export function touchDirNofollow(ops: RuntimeOps, targetPath: string): boolean {
   }
 }
 
-/** Sets the timestamp of `owner-<token>.json`. Returns `false` only if it does not exist. */
+/**
+ * Sets the timestamp of `owner-<token>.json`. Returns `false` if the error says that no record can
+ * be reached at its path, and `true` after any other error, such as a refusal.
+ */
 export function touchOwnerFileBestEffort(
   ops: RuntimeOps,
   lockDir: string,
@@ -832,7 +841,7 @@ export function touchOwnerFileBestEffort(
     if (!isErrnoError(err)) {
       throw err;
     }
-    return getErrnoCode(err) !== "ENOENT";
+    return !RECORD_UNREACHABLE_CODES.has(getErrnoCode(err) ?? "");
   }
   return true;
 }

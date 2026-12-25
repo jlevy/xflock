@@ -2377,6 +2377,57 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             }
             assert_eq!(lost.load(Ordering::Acquire), 2);
         }),
+        ("publish-ok-but-record-unreachable", |lock| {
+            let live = FakeLiveness::new();
+            let clock = FakeClock::new();
+            let fs = FaultFs::nfs();
+            let lock_c = lock.clone();
+            fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
+                if dst != lock_c {
+                    return None;
+                }
+                let renamed = real.rename(src, dst);
+                if renamed.is_ok() {
+                    std::fs::remove_dir_all(dst).unwrap();
+                    std::fs::write(dst, "not a lock").unwrap();
+                }
+                Some(renamed)
+            }));
+            let got = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock);
+            let err = got.expect_err("the record cannot be reached");
+            assert!(matches!(err, LockError::Timeout { .. }), "{err:?}");
+            assert!(err.to_string().contains("lock path is not a directory"));
+            assert_eq!(std::fs::read_to_string(&lock).unwrap(), "not a lock");
+            std::fs::remove_file(&lock).unwrap();
+
+            #[cfg(unix)]
+            let eloop = || io::Error::from_raw_os_error(libc::ELOOP);
+            #[cfg(not(unix))]
+            let eloop = err_enotdir;
+            let errors: [fn() -> io::Error; 3] = [err_enotdir, eloop, err_estale];
+            for (err, timeout_ms) in errors.iter().flat_map(|&err| [(err, 0), (err, 500)]) {
+                let fs = FaultFs::nfs();
+                let lock_c = lock.clone();
+                let first = Arc::new(Mutex::new(None));
+                let first_c = Arc::clone(&first);
+                fs.hooks.lock().unwrap().utime = Some(Box::new(move |p, _, _| {
+                    let mut first = first_c.lock().unwrap();
+                    if p.parent() != Some(&lock_c) || first.is_some() {
+                        return None;
+                    }
+                    *first = Some(p.to_path_buf());
+                    Some(Err(err()))
+                }));
+                let lease =
+                    acquire_xflock_with_ops(&lock, &opts_fast(timeout_ms), &fs, &live, &clock)
+                        .unwrap();
+                let record = lock.join(protocol::owner_filename(lease.token()));
+                assert!(record.is_file());
+                assert_eq!(first.lock().unwrap().as_ref(), Some(&record));
+                assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+                std::mem::forget(lease);
+            }
+        }),
         ("post-commit-base-exception-and-lazy-fs-probe", |lock| {
             // Uncontended acquire with timeout=0 performs zero probe_fs_now writes and refreshes commit mtime.
             let fs = FaultFs::new(PlatformOs::Linux);

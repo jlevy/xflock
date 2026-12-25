@@ -223,8 +223,9 @@ make up a new inode number for each answer.
 2. **Commit [`XF-PUB-01`]:** Atomically execute `rename(stage-<token>, <lock>)`.
    - **Success [`XF-PUB-05`]:** After a rename that reported success, the caller MUST set
      the timestamp of `<lock>/owner-<token>.json`, by path and without following a link.
-     If that file does not exist, the caller has not acquired the lock: it removes
-     `<lock>/` if it is empty, and continues with step 1 until its deadline.
+     If the error says that no such file can be reached at that path (`ENOENT`, `ENOTDIR`,
+     `ELOOP`, `ESTALE`), the caller has not acquired the lock: it removes `<lock>/` if it
+     is empty, and continues with step 1 until its deadline.
      In every other case, also after another error of this call, it holds `<lock>` with
      `<token>`.
      The reason is that a server can hold the rename back while a holder prunes the stage

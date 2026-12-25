@@ -94,6 +94,15 @@
       "python_test": "test_publish_that_left_an_empty_lock_is_no_acquisition"
     },
     {
+      "id": "publish-ok-but-record-unreachable",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-05"],
+      "syscall_boundary": "rename(stage, lock) / utime(owner-<token>.json)",
+      "injected_fault": "The publish rename reports success, but then <lock> is a regular file; or the first timestamp call on the record reports ENOTDIR, ELOOP, or ESTALE although the record is there.",
+      "expected_outcome": "The acquire does not report success for a record that it cannot reach. With the regular file and a timeout of 0 it reports a timeout that says that the lock path is not a directory, and leaves the file alone. In the other cases it finds its own record in <lock> and holds the lock with that token.",
+      "python_test": "test_publish_whose_record_cannot_be_reached_is_no_acquisition"
+    },
+    {
       "id": "pruned-stage-dir-refresh-and-recovery",
       "category": "pruning",
       "spec_ids": ["XF-PRN-02", "XF-LAY-02", "XF-PUB-01"],

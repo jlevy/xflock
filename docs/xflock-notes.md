@@ -454,8 +454,8 @@ The seam supplies raw facts: system calls, the output of a system utility, and c
 Everything that decides, such as the parsers and the liveness rules, is above it and runs
 in the tests as it runs in production.
 
-- **Owner records (`protocol.ts`):** `JSON.parse()` reads the record, and one check per
-  member follows. Every integer of a record is below 2^53, so a JavaScript number holds it
+- **Owner records (`protocol.ts`):** One regular expression checks the grammar of the
+  record, `JSON.parse()` reads it, and one check per member follows. Every integer of a record is below 2^53, so a JavaScript number holds it
   exactly.
 
 ### Shared Generator Step Machine, Aborts, and What Blocks the Thread

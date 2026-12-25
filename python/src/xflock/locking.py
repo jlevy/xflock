@@ -1603,6 +1603,7 @@ def _is_own_committed_inspection(state: _AcquireState, insp: _protocol._LockInsp
     if insp.kind != "valid" or insp.token is None:
         return False
     if insp.token == state.token:
+        state.rename_attempted = True
         return True
     if insp.token not in state.unsettled_tokens:
         return False
@@ -1611,6 +1612,7 @@ def _is_own_committed_inspection(state: _AcquireState, insp: _protocol._LockInsp
             _remove_flat_dir(state.stage_dir, owner_file=_protocol._owner_filename(state.token))
     state.unsettled_tokens.remove(insp.token)
     state.token = insp.token
+    state.rename_attempted = True
     return True
 
 
@@ -1703,7 +1705,6 @@ def _handle_contention(
 
     if _is_own_committed_inspection(state, insp):
         # Lost-reply `EEXIST`/`ENOTEMPTY`: our staged rename already committed at `state.path`.
-        state.rename_attempted = True
         return "committed", insp
 
     if insp.kind == "not_a_dir":
@@ -1865,7 +1866,10 @@ def acquire_xflock(
             remaining = state.deadline - time.monotonic()
             if outcome == "restage":
                 if remaining <= 0:
-                    raise _build_timeout_error(state, _inspect_as_waiter(state)) from None
+                    insp = _inspect_as_waiter(state)
+                    if insp is not None and _is_own_committed_inspection(state, insp):
+                        return _finish_acquisition(state)
+                    raise _build_timeout_error(state, insp) from None
                 if state.restage_retries > 0:
                     time.sleep(min(_fs._WIN_RETRY_POLL_S, remaining))
                 state.restage_retries += 1

@@ -10,6 +10,7 @@ import errno
 import importlib
 import inspect
 import io
+import itertools
 import json
 import logging
 import os
@@ -1172,6 +1173,48 @@ def test_publish_that_left_an_empty_lock_is_no_acquisition(
     assert [entry.name for entry in lock_path.iterdir()] == [f"owner-{lock.token}.json"]
     assert lock.release() is True
     assert _entries(tmp_path) == []
+
+
+def test_publish_whose_record_cannot_be_reached_is_no_acquisition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the publish, an error that says that the record is not at its path is no success."""
+    lock_path = tmp_path / "x.lock"
+    real_rename = os.rename
+
+    def rename(src: Any, dst: Any, **kwargs: Any) -> None:
+        real_rename(src, dst, **kwargs)
+        if Path(dst) == lock_path:
+            shutil.rmtree(lock_path)
+            lock_path.write_text("not a lock", encoding="utf-8")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("os.rename", rename)
+        with pytest.raises(LockTimeoutError, match="lock path is not a directory"):
+            acquire_xflock(lock_path, timeout=0)
+    assert lock_path.read_text(encoding="utf-8") == "not a lock"
+    lock_path.unlink()
+
+    real_utime = os.utime
+    codes = (errno.ENOTDIR, errno.ELOOP, errno.ESTALE)
+    for code, timeout in itertools.product(codes, (0, 10)):
+        touched: list[str] = []
+
+        def utime(path: Any, *args: Any, _code: int = code, **kwargs: Any) -> None:
+            if Path(path).parent == lock_path:
+                touched.append(Path(path).name)  # noqa: B023
+                if len(touched) == 1:  # noqa: B023
+                    raise OSError(_code, os.strerror(_code), str(path))
+            real_utime(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr("os.utime", utime)
+            lock = acquire_xflock(lock_path, timeout=timeout)
+        # The record was there after all, so the caller holds the lock that it published first.
+        assert touched[0] == f"owner-{lock.token}.json"
+        assert [entry.name for entry in lock_path.iterdir()] == touched[:1]
+        assert lock.release() is True
+        assert _entries(tmp_path) == []
 
 
 def test_pruned_stage_dir_refreshes_and_recovers(
@@ -9276,18 +9319,13 @@ def test_acquire_never_leaves_its_own_lock_behind_after_a_lost_reply(
     monkeypatch.setattr(os, "rename", rename)
     monkeypatch.setattr(os, "lstat", lstat)
     monkeypatch.setattr(os, "stat", stat_call)
-    # On a file system that is not known to be local, Linux refreshes its view of `<lock>` first.
-    # That uses up the wrong answer, and acquire finds its lock at once.
-    refreshes = sys.platform.startswith("linux") and not _fs._is_verified_local_filesystem(tmp_path)
-    at_once = LockTimeoutError if timeout == 0 and not refreshes else None
-    expect = FileNotFoundError if wrong_parent else at_once
-    if expect is None:
+    if wrong_parent:
+        with pytest.raises(FileNotFoundError):
+            acquire_xflock(lock_path, timeout=timeout)
+    else:
         held = acquire_xflock(lock_path, timeout=timeout)
         assert [held.token] == published, "acquire did not adopt the lock that it had published"
         assert held.release() is True
-    else:
-        with pytest.raises(expect):
-            acquire_xflock(lock_path, timeout=timeout)
     assert wrong == [1]
     assert _entries(tmp_path) == []
 

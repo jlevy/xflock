@@ -323,6 +323,58 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
+  "publish-ok-but-record-unreachable": () => {
+    const rt = createFaultRuntime({ verifiedLocal: false });
+    try {
+      const lockPath = path.join(rt.rootDir, "unreachable.lock");
+      const replaced = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          rename(src: string, dst: string) {
+            rt.baseFs.rename(src, dst);
+            if (dst === lockPath) {
+              fs.rmSync(lockPath, { recursive: true });
+              fs.writeFileSync(lockPath, "not a lock");
+            }
+          },
+        },
+      };
+      expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, replaced)).toThrow(
+        /lock path is not a directory/,
+      );
+      expect(fs.readFileSync(lockPath, "utf8")).toBe("not a lock");
+      fs.unlinkSync(lockPath);
+
+      for (const [code, timeoutMs] of ["ENOTDIR", "ELOOP", "ESTALE"].flatMap((code) => [
+        [code, 0] as const,
+        [code, 10_000] as const,
+      ])) {
+        let touched: string | undefined;
+        const ops = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            lutimes(p: string, a: number, m: number) {
+              if (path.dirname(p) === lockPath && touched === undefined) {
+                touched = path.basename(p);
+                throw makeErrnoError(code, "record not reachable", p);
+              }
+              rt.baseFs.lutimes(p, a, m);
+            },
+          },
+        };
+        const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs }, ops);
+        expect(touched).toBe(ownerFilename(lease.token));
+        expect(fs.readdirSync(lockPath)).toEqual([touched]);
+        expect(lease.releaseSync()).toBe(true);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
+      }
+    } finally {
+      rt.cleanup();
+    }
+  },
+
   "post-commit-base-exception-and-lazy-fs-probe": () => {
     let openProbeCount = 0;
     const rt = createFaultRuntime();

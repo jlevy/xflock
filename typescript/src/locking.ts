@@ -2009,6 +2009,7 @@ function* isOwnCommittedInspectionGen(
     return false;
   }
   if (tok === state.token) {
+    state.renameAttempted = true;
     return true;
   }
   const idx = state.unsettledTokens.indexOf(tok);
@@ -2025,6 +2026,7 @@ function* isOwnCommittedInspectionGen(
   }
   state.unsettledTokens.splice(idx, 1);
   state.token = tok;
+  state.renameAttempted = true;
   return true;
 }
 
@@ -2154,7 +2156,6 @@ function* handleContentionGen(
   }
 
   if (yield* isOwnCommittedInspectionGen(ops, state, insp)) {
-    state.renameAttempted = true;
     return { action: "committed", insp };
   }
 
@@ -2306,7 +2307,11 @@ function* acquireXflockGen(
       if (outcome === "restage") {
         const remaining = state.deadlineMonoMs - ops.clock.monotonicMs();
         if (remaining <= 0) {
-          throw buildTimeoutError(ops, state, yield* inspectAsWaiterGen(ops, state));
+          const insp = yield* inspectAsWaiterGen(ops, state);
+          if (insp !== null && (yield* isOwnCommittedInspectionGen(ops, state, insp))) {
+            return yield* finishAcquisitionGen(ops, state);
+          }
+          throw buildTimeoutError(ops, state, insp);
         }
         // The first restage does not wait, but here an abort that came during the cleanup of the
         // vanished stage takes effect, before the next stage is published.

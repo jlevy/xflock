@@ -83,6 +83,11 @@ _O_BINARY = getattr(os, "O_BINARY", 0)
 _NOFOLLOW_ERRNOS: frozenset[int] = frozenset(
     e for e in (errno.ELOOP, errno.EMLINK, getattr(errno, "EFTYPE", None)) if e is not None
 )
+_RECORD_UNREACHABLE_ERRNOS: frozenset[int] = _NOFOLLOW_ERRNOS | {
+    errno.ENOENT,
+    errno.ENOTDIR,
+    errno.ESTALE,
+}
 _NOFOLLOW_OR_NONREG_ERRNOS: frozenset[int] = _NOFOLLOW_ERRNOS | frozenset(
     {errno.ENOTDIR, errno.EISDIR}
 )
@@ -854,16 +859,17 @@ def _touch_dir_nofollow(path: Path) -> bool:
 
 
 def _touch_owner_file_best_effort(path: Path, owner_name: str) -> bool:
-    """Set the timestamp of `owner-<token>.json`. Returns `False` only if it does not exist."""
+    """
+    Set the timestamp of `owner-<token>.json`. Return `False` if the error says that no record can
+    be reached at its path, and `True` after any other error, such as a refusal.
+    """
     try:
         if os.utime in os.supports_follow_symlinks:
             _retry_eintr(os.utime, path / owner_name, None, follow_symlinks=False)
         else:
             _retry_eintr(os.utime, path / owner_name, None)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        pass
+    except OSError as exc:
+        return exc.errno not in _RECORD_UNREACHABLE_ERRNOS
     return True
 
 

@@ -2008,6 +2008,7 @@ fn is_own_committed_inspection(
         return false;
     };
     if tok == state.token {
+        state.rename_attempted = true;
         return true;
     }
     let Some(pos) = state.unsettled_tokens.iter().position(|u| u == tok) else {
@@ -2019,6 +2020,7 @@ fn is_own_committed_inspection(
     }
     state.unsettled_tokens.remove(pos);
     tok.clone_into(&mut state.token);
+    state.rename_attempted = true;
     true
 }
 
@@ -2165,7 +2167,6 @@ fn handle_contention(
     };
 
     if is_own_committed_inspection(state, &insp, fs, clock) {
-        state.rename_attempted = true;
         return Ok(ContentionAction::Committed);
     }
 
@@ -2326,6 +2327,12 @@ pub(crate) fn acquire_xflock_with_ops(
                     let remaining = state.deadline - clock.monotonic_s();
                     if remaining <= 0.0 {
                         let insp = inspect_as_waiter(state, fs, clock);
+                        if insp
+                            .as_ref()
+                            .is_some_and(|insp| is_own_committed_inspection(state, insp, fs, clock))
+                        {
+                            return Ok(finish_acquisition(state, fs, liveness, clock));
+                        }
                         return Err(build_timeout_error(state, insp, liveness, clock));
                     }
                     if state.restage_retries > 0 {
