@@ -162,6 +162,8 @@ export interface FsOps {
   flushFileBuffers?(fd: number): boolean;
   listxattr?(targetPath: string): string[];
   getCwd(): string;
+  /** `<dev>:<ino>`, exact. Two paths with the same value name the same directory. */
+  statIdentity(targetPath: string): string;
   getPid(): number;
   getUid(): number | null;
   hostname(): string;
@@ -749,6 +751,10 @@ export function createDefaultFsOps(): FsOps {
     getCwd(): string {
       return process.cwd();
     },
+    statIdentity(targetPath: string): string {
+      const st = fs.statSync(targetPath, { bigint: true });
+      return `${st.dev}:${st.ino}`;
+    },
     getPid(): number {
       return process.pid;
     },
@@ -1024,6 +1030,29 @@ export function linuxStatfsMagic(ops: RuntimeOps, targetPath: string): number | 
     return null;
   }
   return ops.fs.statfsMagic(targetPath);
+}
+
+/**
+ * Return the working directory that a relative lock path is joined to.
+ *
+ * Node replaces each byte of its name that is not valid UTF-8, and it caches the name. Such text
+ * can name another directory, where a lock would exclude nobody, so check that it names this one.
+ */
+export function anchoringCwd(ops: RuntimeOps): string {
+  let cause: unknown;
+  try {
+    const cwd = ops.fs.getCwd();
+    if (ops.fs.statIdentity(cwd) === ops.fs.statIdentity(".")) {
+      return cwd;
+    }
+  } catch (err) {
+    cause = err;
+  }
+  throw new RangeError(
+    "cannot anchor a relative lock path: the working directory cannot be named as text (its path " +
+      "is not valid UTF-8, or it was moved or removed); pass an absolute lock path",
+    cause !== undefined ? { cause } : undefined,
+  );
 }
 
 export function isLinuxSmbFilesystem(ops: RuntimeOps, targetPath: string): boolean {

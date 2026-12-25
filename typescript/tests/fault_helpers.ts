@@ -232,6 +232,7 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
       O_DIRECTORY: syntheticODir,
     },
     getCwd: () => rootDir,
+    statIdentity: (p) => baseFs.statIdentity(p === "." ? rootDir : p),
     getPid: () => pid,
     getUid: () => uid,
     hostname: () => host,

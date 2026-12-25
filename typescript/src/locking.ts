@@ -16,6 +16,7 @@ import {
   WIN_RETRY_MS,
   WIN_RETRY_POLL_MS,
   type XflockErrnoError,
+  anchoringCwd,
   defaultRuntimeOps,
   dropStaleDirCache,
   fsyncDirIfSupported,
@@ -3016,7 +3017,7 @@ function* acquireXflockGen(
   const makeParents = options?.makeParents ?? false;
   const fsync = options?.fsync ?? true;
 
-  const validatedPath = validateLockPath(lockPath, ops.fs.getCwd());
+  const validatedPath = validateLockPath(lockPath, () => anchoringCwd(ops));
   validateTiming(timeoutMs, pollIntervalMs);
 
   const parentDir = parentDirPath(validatedPath);
@@ -3370,7 +3371,7 @@ export async function releaseXflockWithOps(
   ops: RuntimeOps,
 ): Promise<boolean> {
   const token = options.token;
-  const validatedPath = validateLockPath(lockPath, ops.fs.getCwd());
+  const validatedPath = validateLockPath(lockPath, () => anchoringCwd(ops));
   if (!isValidToken(token)) {
     throw new RangeError(`invalid lock token: ${reprString(String(token))}`);
   }
@@ -3385,7 +3386,7 @@ export function releaseXflockSyncWithOps(
   ops: RuntimeOps,
 ): boolean {
   const token = options.token;
-  const validatedPath = validateLockPath(lockPath, ops.fs.getCwd());
+  const validatedPath = validateLockPath(lockPath, () => anchoringCwd(ops));
   if (!isValidToken(token)) {
     throw new RangeError(`invalid lock token: ${reprString(String(token))}`);
   }

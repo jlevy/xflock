@@ -287,6 +287,88 @@ describe("xflock native mapped tests", () => {
     }
   });
 
+  it("refuses a relative lock path if the working directory has no name in valid UTF-8", () => {
+    if (process.platform !== "linux") {
+      return; // Other systems have no such directory names.
+    }
+    const tmpDir = makeTempDir("xflock-latin1-");
+    try {
+      const latin1Name = Buffer.from("caf\xe9", "latin1");
+      fs.mkdirSync(Buffer.concat([Buffer.from(`${tmpDir}/`), latin1Name]));
+      const script = path.join(tmpDir, "child.mjs");
+      fs.writeFileSync(
+        script,
+        `const { acquireXflockSync, releaseXflockSync } = await import(${JSON.stringify(builtModuleUrl)});
+         const refusals = [
+           () => acquireXflockSync("app.lock", { timeoutMs: 0, makeParents: true }),
+           () => releaseXflockSync("app.lock", { token: "20261225T000000Z-000000-a" }),
+         ].map((call) => {
+           try {
+             return String(call());
+           } catch (err) {
+             return err.name + ": " + err.message;
+           }
+         });
+         const held = acquireXflockSync(${JSON.stringify(path.join(tmpDir, "absolute.lock"))}, { timeoutMs: 0 });
+         console.log(JSON.stringify({ refusals, absolute: held.releaseSync() }));`,
+      );
+      const stdout = execFileSync(
+        "sh",
+        [
+          "-c",
+          'cd "$1"/caf$(printf "\\351") && exec "$2" "$3"',
+          "sh",
+          tmpDir,
+          process.execPath,
+          script,
+        ],
+        { encoding: "utf8" },
+      );
+      const refused = expect.stringMatching(
+        /^RangeError: cannot anchor a relative lock path.*pass an absolute lock path/,
+      ) as unknown;
+      expect(JSON.parse(stdout)).toEqual({ refusals: [refused, refused], absolute: true });
+      const left = fs.readdirSync(tmpDir, { encoding: "buffer" }).map((n) => n.toString("latin1"));
+      expect(left.sort()).toEqual(["caf\xe9", "child.mjs"]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("needs a usable working directory only for a relative lock path", async () => {
+    const rt = createFaultRuntime();
+    try {
+      const failing = (member: "getCwd" | "statIdentity"): RuntimeOps => ({
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          [member]: () => {
+            throw makeErrnoError("ENOENT", "no such file or directory");
+          },
+        },
+      });
+      const moved: RuntimeOps = {
+        ...rt.ops,
+        fs: { ...rt.ops.fs, statIdentity: (p: string) => (p === "." ? "1:2" : "1:3") },
+      };
+      const absolute = path.join(rt.rootDir, "x.lock");
+      for (const ops of [failing("getCwd"), failing("statIdentity"), moved]) {
+        const refused = /cannot anchor a relative lock path/;
+        expect(() => acquireXflockSyncWithOps("x.lock", { timeoutMs: 0 }, ops)).toThrow(refused);
+        const held = acquireXflockSyncWithOps(absolute, { timeoutMs: 0 }, ops);
+        const token = held.token;
+        expect(() => releaseXflockSyncWithOps("x.lock", { token }, ops)).toThrow(refused);
+        await expect(releaseXflockWithOps("x.lock", { token }, ops)).rejects.toThrow(refused);
+        expect(await releaseXflockWithOps(absolute, { token }, ops)).toBe(true);
+      }
+      const held = acquireXflockSyncWithOps("x.lock", { timeoutMs: 0 }, rt.ops);
+      expect(held.lockPath).toBe(absolute);
+      expect(held.releaseSync()).toBe(true);
+    } finally {
+      rt.cleanup();
+    }
+  });
+
   it("contention_polling_is_jittered", () => {
     const samples: number[] = [];
     for (let i = 0; i < 200; i += 1) {
