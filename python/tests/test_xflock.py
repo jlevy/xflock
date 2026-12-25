@@ -4772,11 +4772,57 @@ def _publish_applies_then_reports(
     return seen
 
 
+def _client_still_shows_the_published_stage(
+    monkeypatch: pytest.MonkeyPatch, lock_path: Path, client: str
+) -> dict[str, bool]:
+    """
+    After the rename onto `lock_path`, a network client answers from its cache that the stage is
+    still there. An NFS client also sets its timestamp, through the file handle, until `.locktmp`
+    changes. An SMB client finds out when it sends the server a change to the stage by path.
+    """
+    cache = {"stale": False}
+    stage = ""
+    real_rename, real_utime = os.rename, os.utime
+
+    def rename(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        nonlocal stage
+        if Path(dst) == lock_path:
+            stage, cache["stale"] = str(src), True
+        real_rename(src, dst, *args, **kwargs)
+
+    def cached(real: Callable[..., os.stat_result]) -> Callable[..., os.stat_result]:
+        def call(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            shown = cache["stale"] and str(path) == stage
+            return real(lock_path if shown else path, *args, **kwargs)
+
+        return call
+
+    def utime(path: Any, *args: Any, **kwargs: Any) -> None:
+        if cache["stale"] and str(path) == stage:
+            if client == "nfs":
+                path = lock_path
+            else:
+                cache["stale"] = False
+        elif client == "nfs" and str(path) == str(_locktmp(lock_path)):
+            cache["stale"] = False
+        real_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(os, "stat", cached(os.stat))
+    monkeypatch.setattr(os, "lstat", cached(os.lstat))
+    monkeypatch.setattr(os, "utime", utime)
+    return cache
+
+
+@pytest.mark.parametrize("client", ["local", "nfs", "smb"])
 @pytest.mark.parametrize("code", _RENAME_REFUSALS)
 def test_applied_publish_that_reported_a_refusal_is_rolled_back_at_timeout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, client: str
 ) -> None:
     lock_path = tmp_path / "refused.lock"
+    cache = {"stale": False}
+    if client != "local":
+        cache = _client_still_shows_the_published_stage(monkeypatch, lock_path, client)
     seen = _publish_applies_then_reports(monkeypatch, lock_path, code, failed_listings=1)
     with pytest.raises(LockTimeoutError) as exc_info:
         acquire_xflock(lock_path, timeout=0.0)
@@ -4784,6 +4830,7 @@ def test_applied_publish_that_reported_a_refusal_is_rolled_back_at_timeout(
     assert seen["renames"] == 1 and seen["left"] == 0
     assert not getattr(exc_info.value, "__notes__", [])
     assert list(tmp_path.iterdir()) == []
+    assert cache["stale"] is False
 
 
 @pytest.mark.parametrize("code", [errno.ENOTEMPTY, errno.EACCES])
