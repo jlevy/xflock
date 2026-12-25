@@ -5,15 +5,15 @@ title: Pruning an old stage may move a live lock on SMB and Windows
 kind: bug
 status: open
 priority: 1
-version: 3
+version: 4
 labels: []
 dependencies: []
 parent_id: is-01mapwevp3wa2j41yfq9tfwt9y
 created_at: 2026-12-25T15:44:09.406Z
-updated_at: 2026-12-25T16:40:31.403Z
+updated_at: 2026-12-25T17:03:48.470Z
 ---
 Suspected from reading, not shown by a run. A waiter renames a stage that was not refreshed for 300 s to clean-X. On SMB and Windows a rename acts on the opened directory and not on its path. If the stage's owner was only suspended and publishes in the same instant, the prune could move the directory after it has become <lock>, and a second process could acquire. The SMB study tests this. The new design must exclude it.
 
 ## Notes
 
-Confirmed on Windows by CI job 160191217011: on NTFS and on a share to localhost, two renames of one directory started together both succeed in 91 to 99 % of 2000 rounds, and the published lock is gone in 30 to 44 %. With a pruner that opens the stage without delete sharing: 0 double successes, and the two exclude each other in both orders. Still rare in xflock, because a live waiter must have left its stage without a refresh for 300 s. Fix: (a) as tested, in all three languages; (b) no publish of a stage that was not refreshed in time, by a clock that runs while the computer sleeps. To check: every other rename of the protocol in which two processes can name the same source. When the fix has its own Windows test, remove verify-windows-rename.yml and its script. Blocks v0.1.
+Decided. The study went through every rename and delete of the protocol in all three languages: only one place can lose a lock, the rename of an expired stage by a pruner against the publish by its owner. Fix, with the writer now, for PR #16: (a) Python and Rust on Windows open the stage without delete sharing for this rename, as the retire rename does (exclusion shown on NTFS, on a Windows share and on Samba); TypeScript on Windows cannot do this and leaves the stages of other processes alone; (b) no publish of a stage that was not touched for half the retention time, by the monotonic and by the wall clock; retention 1 h, fixed. What remains: a Linux or macOS client that prunes on a Windows server, clocks more than 30 minutes apart, and a gap of one request.
