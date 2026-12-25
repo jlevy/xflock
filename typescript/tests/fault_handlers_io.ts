@@ -148,7 +148,7 @@ export async function expectRefusedPublishRollsBack(
       err = e;
     }
     expect(seen.token).not.toBe("");
-    expect(seen.listingsLeft).toBe(config.linuxSmb === true ? 1 : 0); // SMB lists it later.
+    expect(seen.listingsLeft).toBe(config.linuxSmb === true ? 1 : 0); // SMB never lists it.
     if (ending === "timeout") {
       expect(err).toBeInstanceOf(LockTimeoutError);
       expect((err as Error).message).not.toContain(MAY_HOLD_NOTE);

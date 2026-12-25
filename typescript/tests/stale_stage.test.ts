@@ -68,7 +68,7 @@ describe("a stage directory that only the cache of the client still has", () => 
           const err = thrownBy(acquire);
           expect(err).toBeInstanceOf(LockTimeoutError);
           expect((err as Error).message).not.toContain("may still hold this process's record");
-          expect(failedListings).toBe(client === "SMB" ? 0 : 1); // SMB is not listed at once.
+          expect(failedListings).toBe(client === "SMB" ? 0 : 1); // SMB is never listed.
         }
         expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {

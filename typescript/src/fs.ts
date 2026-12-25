@@ -687,10 +687,6 @@ export function isLinuxSmbTransientError(
   return getErrnoCode(err) === "EIO" && isLinuxSmbFilesystem(ops, targetPath);
 }
 
-export function isLinuxSmbSillyRename(ops: RuntimeOps, name: string, targetPath: string): boolean {
-  return name.startsWith(".__smb") && isLinuxSmbFilesystem(ops, targetPath);
-}
-
 /** Return the device and the mount point in the output of `df -P -l -- <path>`. */
 export function parseMacosDf(
   dfOut: string,

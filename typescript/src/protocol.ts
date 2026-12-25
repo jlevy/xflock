@@ -146,7 +146,9 @@ interface ParseOwnerRecordResult {
   readonly detail: string;
 }
 
-type LockInspectionKind = "absent" | "empty" | "valid" | "not_a_dir" | "unexpected" | "io_error";
+/** `"unlisted"` is a directory on a Linux SMB mount, whose content is not known. */
+type LockInspectionKind =
+  "absent" | "empty" | "valid" | "unlisted" | "not_a_dir" | "unexpected" | "io_error";
 
 export interface LockInspection {
   readonly kind: LockInspectionKind;
@@ -169,8 +171,9 @@ export function makeLockInspection(
   };
 }
 
+/** The token in the name of the record that was found. */
 export function inspectionToken(insp: LockInspection): string | null {
-  return insp.info?.token ?? null;
+  return OWNER_FILE_RE.exec(insp.ownerFile ?? "")?.[1] ?? null;
 }
 
 export function inspectionOwner(insp: LockInspection): OwnerIdentity | null {
@@ -183,6 +186,7 @@ export function inspectionOwner(insp: LockInspection): OwnerIdentity | null {
 export class LockTimeoutError extends Error {
   override readonly name = "LockTimeoutError";
   readonly lockPath: string;
+  /** Always `null` on a Linux SMB mount. */
   readonly holderToken: string | null;
   readonly holderState: LockHolderState;
 

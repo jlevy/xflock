@@ -471,10 +471,24 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
   const overrides =
     typeof config.fsOverrides === "function" ? config.fsOverrides(baseFs) : config.fsOverrides;
 
+  const members = { ...baseFs, ...overrides };
+  if (linuxSmb) {
+    // On Linux SMB, no call may list `<lock>`, or open it or a file in it (XF-INS-05).
+    const refuseLookInto = (p: string): void => {
+      if (p.split(/[\\/]/).some((part) => part.endsWith(".lock"))) {
+        throw new Error(`a call looks into the lock: ${p}`);
+      }
+    };
+    const { readdir, scanDir, open } = members;
+    members.readdir = (p) => (refuseLookInto(p), readdir(p));
+    members.scanDir = (p) => (refuseLookInto(p), scanDir(p));
+    members.open = (p, flags, mode) => (refuseLookInto(p), open(p, flags, mode));
+  }
+
   return {
     // Like production. A test that spreads over `ops.fs` replaces wrapped members, so a test that
     // injects `EINTR` must pass its fault through `fsOverrides`.
-    ops: { fs: withEintrRetry({ ...baseFs, ...overrides }), clock },
+    ops: { fs: withEintrRetry(members), clock },
     clock,
     baseFs,
     rootDir,
@@ -528,7 +542,7 @@ export function okReadResult(data: Uint8Array): ReadRegularFileResult {
 
 /**
  * A machine on which the first `count` renames onto `x.lock` fail with `code`, before or after they
- * take effect. `state` counts listings of `x.lock`, and opened files in it.
+ * take effect. `state` counts listings of `x.lock`.
  */
 export function createFailingPublishRuntime(
   code: string,
@@ -538,9 +552,9 @@ export function createFailingPublishRuntime(
 ): {
   readonly rt: FaultRuntime;
   readonly lockPath: string;
-  readonly state: { left: number; lists: number; reads: number };
+  readonly state: { left: number; lists: number };
 } {
-  const state = { left: count, lists: 0, reads: 0 };
+  const state = { left: count, lists: 0 };
   const rt = createFaultRuntime({
     ...config,
     fsOverrides: (inner) => {
@@ -561,10 +575,6 @@ export function createFailingPublishRuntime(
         readdir(p) {
           state.lists += path.basename(p) === "x.lock" ? 1 : 0;
           return (more?.readdir ?? inner.readdir)(p);
-        },
-        open(p, flags, mode) {
-          state.reads += path.basename(path.dirname(p)) === "x.lock" ? 1 : 0;
-          return inner.open(p, flags, mode);
         },
       };
     },

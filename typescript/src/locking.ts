@@ -28,7 +28,6 @@ import {
   isExistsError,
   isLinuxFuseMount,
   isLinuxSmbFilesystem,
-  isLinuxSmbSillyRename,
   isLinuxSmbTransientError,
   isNotDirError,
   isNotFoundError,
@@ -92,7 +91,6 @@ const OWNER_FILE_MODE = 0o664;
 const SIDECAR_INTERVAL_MS = (SIDECAR_RETENTION_S / 4.0) * 1000.0;
 const SMB_NOT_A_DIR_RECHECK_MS = 2000.0;
 const LOSS_RECHECKS = 2;
-const SMB_LOOK_AFTER_MS = 1000.0;
 const MACOS_PROBE_INTERVAL_MS = 1000.0;
 const SMB_LEAKED_HANDLE_WAIT_MS = 60_000.0;
 const WIN_DELETE_PENDING_MS = 50.0;
@@ -108,6 +106,7 @@ const EMPTY_NAMES: ReadonlySet<string> = new Set();
 export interface LockOptions {
   readonly timeoutMs?: number;
   readonly pollIntervalMs?: number;
+  /** Has no effect on a Linux SMB mount, where no lock is reclaimed. */
   readonly reclaimDead?: boolean;
   readonly makeParents?: boolean;
   readonly fsync?: boolean;
@@ -1169,14 +1168,17 @@ function isRecordInPlace(ops: RuntimeOps, lockPath: string, ownerName: string): 
   }
 }
 
-/** Inspects `<lock>`. With `raiseOnError`, an I/O error is thrown as such and not a kind. */
+/**
+ * Inspects `<lock>`. `tokens` are those whose records the caller looks for. With `raiseOnError`, an
+ * I/O error is thrown as such and not a kind.
+ */
 export function* inspectLockPathGen(
   ops: RuntimeOps,
   lockPath: string,
-  options?: { readonly raiseOnError?: boolean; readonly targetToken?: string | null },
+  options?: { readonly raiseOnError?: boolean; readonly tokens?: readonly string[] },
 ): StepGen<LockInspection> {
   const raiseOnError = options?.raiseOnError ?? false;
-  const targetToken = options?.targetToken ?? null;
+  const wanted = (options?.tokens ?? []).map(ownerFilename);
   const got = yield* lstatLockDirGen(ops, lockPath, raiseOnError);
   if (got.st === null) {
     return got.insp;
@@ -1198,10 +1200,30 @@ export function* inspectLockPathGen(
     return makeLockInspection("io_error", { mtime, detail: errorMessage(err) });
   }
 
+  if (isLinuxSmbFilesystem(ops, lockPath)) {
+    // If one process lists `<lock>`, or opens a record in it, while others publish or release, the
+    // kernel of this client can block them all for good (XF-INS-05). So only look for records whose
+    // names are known. `lstat` can still show one that is gone, while setting its timestamp asks
+    // the server.
+    for (const entry of wanted) {
+      try {
+        const { isFile } = ops.fs.lstat(joinChildPath(lockPath, entry));
+        if (isFile && touchOwnerFileBestEffort(ops, lockPath, entry)) {
+          return makeLockInspection("valid", { mtime, ownerFile: entry });
+        }
+      } catch (err) {
+        if (!isMissingError(err)) {
+          return yield* failedGen(err);
+        }
+      }
+    }
+    return makeLockInspection("unlisted", { mtime });
+  }
+
   for (let attempt = 1; ; attempt += 1) {
-    let entries: string[];
+    let names: string[];
     try {
-      entries = yield* retryDeletePendingGen(ops, () => ops.fs.readdir(lockPath));
+      names = yield* retryDeletePendingGen(ops, () => ops.fs.readdir(lockPath));
     } catch (err) {
       if (isNotFoundError(err)) {
         return makeLockInspection("absent");
@@ -1211,20 +1233,15 @@ export function* inspectLockPathGen(
       }
       return yield* failedGen(err);
     }
-    const names = entries.filter((name) => !isLinuxSmbSillyRename(ops, name, lockPath));
-    if (names.length === 0) {
-      return makeLockInspection("empty", { mtime });
-    }
-    let entry = names[0]!;
-    if (names.length > 1) {
-      // A holder may release its lock although foreign entries are in it.
-      entry = targetToken === null ? "" : ownerFilename(targetToken);
-      if (!names.includes(entry)) {
-        if (targetToken !== null && names.some((name) => OWNER_FILE_RE.test(name))) {
-          return makeLockInspection("absent");
-        }
-        return bad(`lock directory contains ${names.length} entries`);
+    // A holder may release its lock although foreign entries are in it.
+    const entry = names.length > 1 ? names.find((name) => wanted.includes(name)) : names[0];
+    if (entry === undefined) {
+      if (names.length === 0) {
+        return makeLockInspection("empty", { mtime });
       }
+      return wanted.length > 0 && names.some((name) => OWNER_FILE_RE.test(name))
+        ? makeLockInspection("absent")
+        : bad(`lock directory contains ${names.length} entries`);
     }
     const filenameToken = OWNER_FILE_RE.exec(entry)?.[1];
     if (filenameToken === undefined) {
@@ -1393,6 +1410,11 @@ function formatTimeoutMessage(params: {
   } else {
     detail = "contended by another process";
     action = "retry, or pass a longer timeout";
+    if (insp.kind === "unlisted") {
+      action +=
+        `; xflock does not look for the holder on a Linux SMB mount, but the lock ` +
+        `directory shows it (see Operator Recovery in ${REFERENCE_URL})`;
+    }
   }
 
   let message = `could not acquire lock ${lockPath} within ${timeoutS}s (${detail}); ${action}`;
@@ -1588,7 +1610,7 @@ function* retireLockGen(
       lookFirst = false;
       let insp: LockInspection;
       try {
-        insp = yield* inspectLockPathGen(ops, lockPath, { raiseOnError: true, targetToken: token });
+        insp = yield* inspectLockPathGen(ops, lockPath, { raiseOnError: true, tokens: [token] });
       } catch (err) {
         const remaining = effectiveDeadline - ops.clock.monotonicMs();
         if (remaining > 0 && isLinuxSmbTransientError(ops, err, lockPath)) {
@@ -1774,13 +1796,6 @@ interface AcquireState {
   retriedAfterAbsent: boolean;
   retriedAfterEmpty: boolean;
   restageRetries: number;
-  onLinuxSmb: boolean | null;
-  /** The `mtime` of the `<lock>` that this waiter saw last (Linux SMB), and since when. */
-  seenDir: number | null;
-  seenSinceMonoMs: number;
-  /** Whether it has listed that directory, and what it found. */
-  listed: boolean;
-  look: LockInspection | null;
   probedToken: string | null;
   probedMonoMs: number;
   /** What the failed acquisition throws. */
@@ -1841,10 +1856,8 @@ function* ensureFreshStageGen(ops: RuntimeOps, state: AcquireState): StepGen<boo
 function buildTimeoutError(
   ops: RuntimeOps,
   state: AcquireState,
-  seen: LockInspection | null,
+  insp: LockInspection,
 ): LockTimeoutError {
-  // Without a look at `<lock>` (Linux SMB), nothing is known about a holder.
-  const insp = seen ?? makeLockInspection("absent");
   const verdict = judgeHolderAtTimeout(ops, insp, state.path);
   const tok = inspectionToken(insp);
   const msg = formatTimeoutMessage({
@@ -1905,11 +1918,11 @@ function* findUnsettledTokenGen(ops: RuntimeOps, state: AcquireState): StepGen<s
   if (state.unsettledTokens.length === 0) {
     return null;
   }
-  let insp = yield* inspectLockPathGen(ops, state.path);
+  let insp = yield* inspectAsWaiterGen(ops, state);
   for (let attempt = 0; attempt < 1 + LOSS_RECHECKS; attempt += 1) {
     if (attempt > 0) {
       dropStaleDirCache(ops, parentDirPath(state.path), state.path);
-      insp = yield* inspectLockPathGen(ops, state.path);
+      insp = yield* inspectAsWaiterGen(ops, state);
     }
     const tok = inspectionToken(insp);
     if (tok !== null && state.unsettledTokens.includes(tok)) {
@@ -1919,7 +1932,7 @@ function* findUnsettledTokenGen(ops: RuntimeOps, state: AcquireState): StepGen<s
       return null;
     }
   }
-  return insp.kind === "absent" || insp.kind === "empty"
+  return insp.kind === "absent" || insp.kind === "empty" || insp.kind === "unlisted"
     ? null
     : state.unsettledTokens[state.unsettledTokens.length - 1]!;
 }
@@ -1954,49 +1967,8 @@ function* rollbackFailedAcquireGen(ops: RuntimeOps, state: AcquireState): StepGe
   }
 }
 
-/** Looks at `<lock>` during acquire. Returns `null` if there is nothing to say yet (Linux SMB). */
-function* inspectAsWaiterGen(ops: RuntimeOps, state: AcquireState): StepGen<LockInspection | null> {
-  state.onLinuxSmb ??= isLinuxSmbFilesystem(ops, state.path);
-  return state.onLinuxSmb
-    ? yield* lookOnSmbGen(ops, state)
-    : yield* inspectLockPathGen(ops, state.path);
-}
-
-/**
- * Looks at `<lock>` on a Linux SMB mount, listing it at most once for each holder.
- *
- * A listing makes the client keep `<lock>` open with a lease, and the release and the next publish
- * then wait for that lease: for seconds, or for good if the listing and a publish of the same mount
- * meet. So `<lock>` is listed only once `lstat` has shown the same directory for
- * `SMB_LOOK_AFTER_MS`. After that, `lstat` of the record tells whether its holder still holds.
- *
- * A directory is a new one if its `mtime` is, or if the record found in the last one is gone,
- * because two that were staged at the same moment have the same `mtime`. Its file ID says nothing:
- * the client makes up its own IDs once it distrusts those of the server.
- */
-function* lookOnSmbGen(ops: RuntimeOps, state: AcquireState): StepGen<LockInspection | null> {
-  const known = state.look?.ownerFile ?? null;
-  if (known !== null) {
-    if (isRecordInPlace(ops, state.path, known)) {
-      return state.look;
-    }
-    state.seenDir = null;
-  }
-  const { st, insp } = yield* lstatLockDirGen(ops, state.path);
-  if (st === null) {
-    return insp;
-  }
-  const now = ops.clock.monotonicMs();
-  if (st.mtimeMs !== state.seenDir) {
-    state.seenDir = st.mtimeMs;
-    state.seenSinceMonoMs = now;
-    state.listed = false;
-    state.look = null;
-  } else if (!state.listed && now - state.seenSinceMonoMs >= SMB_LOOK_AFTER_MS) {
-    state.listed = true;
-    state.look = yield* inspectLockPathGen(ops, state.path);
-  }
-  return state.look;
+function* inspectAsWaiterGen(ops: RuntimeOps, state: AcquireState): StepGen<LockInspection> {
+  return yield* inspectLockPathGen(ops, state.path, { tokens: state.unsettledTokens });
 }
 
 function* isOwnCommittedInspectionGen(
@@ -2040,14 +2012,14 @@ function* isOwnCommittedInspectionGen(
 function* recheckSmbNotADirGen(
   ops: RuntimeOps,
   state: AcquireState,
-  initialInsp: LockInspection | null,
-): StepGen<LockInspection | null> {
+  initialInsp: LockInspection,
+): StepGen<LockInspection> {
   let insp = initialInsp;
   const giveUp = Math.min(state.deadlineMonoMs, ops.clock.monotonicMs() + SMB_NOT_A_DIR_RECHECK_MS);
   while (
-    state.onLinuxSmb === true &&
-    insp?.kind === "not_a_dir" &&
-    !isPathSymlink(ops, state.path)
+    insp.kind === "not_a_dir" &&
+    !isPathSymlink(ops, state.path) &&
+    isLinuxSmbFilesystem(ops, state.path)
   ) {
     const remaining = giveUp - ops.clock.monotonicMs();
     if (remaining <= 0) {
@@ -2146,15 +2118,10 @@ type ContentionAction = "committed" | "retry_now" | "sleep";
 function* handleContentionGen(
   ops: RuntimeOps,
   state: AcquireState,
-): StepGen<{ readonly action: ContentionAction; readonly insp: LockInspection | null }> {
+): StepGen<{ readonly action: ContentionAction; readonly insp: LockInspection }> {
   state.restageRetries = 0;
 
   const insp = yield* recheckSmbNotADirGen(ops, state, yield* inspectAsWaiterGen(ops, state));
-  if (insp === null) {
-    state.retriedAfterAbsent = false;
-    return { action: "sleep", insp };
-  }
-
   if (yield* isOwnCommittedInspectionGen(ops, state, insp)) {
     return { action: "committed", insp };
   }
@@ -2286,11 +2253,6 @@ function* acquireXflockGen(
     retriedAfterAbsent: false,
     retriedAfterEmpty: false,
     restageRetries: 0,
-    onLinuxSmb: null,
-    seenDir: null,
-    seenSinceMonoMs: 0,
-    listed: false,
-    look: null,
     probedToken: null,
     probedMonoMs: 0,
     error: undefined,
@@ -2308,7 +2270,7 @@ function* acquireXflockGen(
         const remaining = state.deadlineMonoMs - ops.clock.monotonicMs();
         if (remaining <= 0) {
           const insp = yield* inspectAsWaiterGen(ops, state);
-          if (insp !== null && (yield* isOwnCommittedInspectionGen(ops, state, insp))) {
+          if (yield* isOwnCommittedInspectionGen(ops, state, insp)) {
             return yield* finishAcquisitionGen(ops, state);
           }
           throw buildTimeoutError(ops, state, insp);

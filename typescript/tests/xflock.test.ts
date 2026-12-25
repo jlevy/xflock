@@ -63,7 +63,6 @@ import {
   TEST_SELF_START,
   TEST_TIMENS,
   createFaultRuntime,
-  entriesOf,
   patchStat,
   testOwner,
   writeOwnerFile,
@@ -1240,7 +1239,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     }
   });
 
-  it("handles foreign leftover entries on sync and async release (including >10 leftovers & SMB silly-rename)", async () => {
+  it("handles foreign leftover entries on sync and async release (including >10 leftovers)", async () => {
     const rt = createFaultRuntime();
     try {
       // 1. Sync release with 12 foreign files retires owner file, marks handle released, lists leftovers + (+2 more).
@@ -1269,39 +1268,6 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       fs.writeFileSync(path.join(lock3, "note.txt"), "keep");
       expect(releaseXflockSyncWithOps(lock3, { token: newLockToken() }, rt.ops)).toBe(false);
       expect(fs.existsSync(path.join(lock3, ownerFilename(h3.token)))).toBe(true);
-
-      // 4. Release leaves what the server still keeps in <lock> to the next acquire (Linux SMB).
-      const rtSmb = createFaultRuntime({
-        linuxSmb: true,
-        fsOverrides: (baseFs) => ({
-          // macOS takes `.__smb*` for its own `._*` metadata and removes it with the directory.
-          rmdir(p: string): void {
-            if (fs.existsSync(path.join(p, ".__smb00001"))) {
-              throw makeErrnoError("ENOTEMPTY", "directory not empty, rmdir", p);
-            }
-            baseFs.rmdir(p);
-          },
-        }),
-      });
-      try {
-        const lockSmb = path.join(rtSmb.rootDir, "smbsilly.lock");
-        const tok = writeOwnerFile(lockSmb);
-        const silly = path.join(lockSmb, ".__smb00001");
-        fs.writeFileSync(silly, "");
-        expect(releaseXflockSyncWithOps(lockSmb, { token: tok }, rtSmb.ops)).toBe(true);
-        expect(entriesOf(lockSmb)).toEqual([".__smb00001"]);
-        expect(rtSmb.clock.sleeps).toEqual([]);
-        fs.unlinkSync(silly);
-        // Where a rename does not replace an empty directory (Windows), acquire looks after 1 s.
-        const next = acquireXflockSyncWithOps(
-          lockSmb,
-          { timeoutMs: 5000, fsync: false },
-          rtSmb.ops,
-        );
-        expect(next.releaseSync()).toBe(true);
-      } finally {
-        rtSmb.cleanup();
-      }
     } finally {
       rt.cleanup();
     }
