@@ -312,21 +312,22 @@ def _check_release_workflow(workflow_text: str) -> None:
     assert "devtools/check_rust_cross_lint.py --strict" in build_job
     assert "devtools/generate_vectors.py --check" in build_job
     assert "devtools/check_spec_coverage.py" in build_job
-    assert "devtools/check_test_mapping.py --check --active-langs rust,typescript" in build_job
+    assert "devtools/check_test_mapping.py\n" in build_job
     assert "conformance/diff_fuzz.py" in build_job
     assert "devtools/verify_package.py --dist-dir release-dist/python" in build_job
     assert "devtools/verify_rust_package.py --out-dir release-dist/rust" in build_job
     assert "cargo semver-checks --manifest-path rust/Cargo.toml" in build_job
     assert "devtools/verify_ts_package.py --pack-dir release-dist/typescript" in build_job
-    assert "conformance/run_conformance.py" in build_job
-    assert "conformance/interop.py" in build_job
+    assert "conformance/run_packaged_suite.py" in build_job
+    ci_text = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    linux = re.search(r"os: ubuntu-latest\n +capabilities: (\S+)", ci_text)
+    assert linux and f"--require-capabilities {linux[1]}\n" in build_job
     assert '--driver "python=$py_driver"' in build_job
     assert '--driver "rust=$rs_driver"' in build_job
     assert '--driver "typescript=$ts_driver"' in build_job
     assert "--build-python-wheel" not in build_job, (
         "release.yml must test the exact built artifacts in release-dist/ rather than rebuilding"
     )
-    assert "--self-test-broken-lock" in build_job
     assert "devtools/verify_release_plan.py" in build_job
     assert "--artifacts-dir release-dist" in build_job
     assert "--write-manifest release-dist/release-manifest.json" in build_job
@@ -444,6 +445,7 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
         ('          cmp "rust/target', '          # cmp "rust/target'),
         ('"--locked", "--no-verify"', '"--locked"'),
         ("cache-mode: none", "# cache-mode: none"),
+        ("linux_hidepid_two_uid,", ""),
     ],
 )
 def test_release_workflow_check_detects_a_disabled_protection(old: str, new: str):

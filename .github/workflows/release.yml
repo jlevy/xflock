@@ -180,7 +180,7 @@ jobs:
           set -euo pipefail
           uv run --project python --locked python devtools/generate_vectors.py --check
           uv run --project python --locked python devtools/check_spec_coverage.py
-          uv run --project python --locked python devtools/check_test_mapping.py --check --active-langs rust,typescript
+          uv run --project python --locked python devtools/check_test_mapping.py
           uv run --project python --locked pytest conformance/tests
           uv run --project python --locked python conformance/diff_fuzz.py
 
@@ -291,19 +291,12 @@ jobs:
           test -f "$ts_entry"
           ts_driver="$(command -v node) $PWD/typescript/tests/conformance_driver.mjs --module $ts_entry"
 
-          uv run --project python --locked python conformance/run_conformance.py \
-            --driver "python=$py_driver" \
-            --driver "rust=$rs_driver" \
-            --driver "typescript=$ts_driver"
-          uv run --project python --locked python conformance/interop.py \
-            --driver "python=$py_driver" \
-            --driver "rust=$rs_driver" \
-            --driver "typescript=$ts_driver"
-          uv run --project python --locked python conformance/interop.py \
+          # The capabilities are those of the Linux leg of ci.yml, which has the same image.
+          uv run --project python --locked python conformance/run_packaged_suite.py \
             --driver "python=$py_driver" \
             --driver "rust=$rs_driver" \
             --driver "typescript=$ts_driver" \
-            --self-test-broken-lock
+            --require-capabilities backslash_in_names,fifo,linux_hidepid_two_uid,non_root,pathconf_name_max,posix_boot_id,posix_mode,symlink,verified_local_fs
 
       - name: Verify release plan, freeze artifact manifest, and extract release notes
         id: release-plan

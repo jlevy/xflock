@@ -26,7 +26,7 @@ REPO_ROOT = CONFORMANCE_DIR.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from conformance import parity_classes, run_conformance  # noqa: E402
+from conformance import parity_classes, run_conformance, run_packaged_suite  # noqa: E402
 
 DRIVER = subprocess.list2cmdline(
     [sys.executable, str(REPO_ROOT / "python" / "tests" / "conformance_driver.py")]
@@ -67,6 +67,14 @@ def no_symlinks(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_missing_required_capability_fails_the_run(argv: list[str]) -> None:
     with pytest.raises(RuntimeError, match=r"lacks required capabilities \['symlink'\]"):
         run_conformance.main([*argv, "--require-capabilities=symlink"])
+
+
+def test_the_packaged_suite_passes_required_capabilities_on(
+    argv: list[str], capfd: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(subprocess.CalledProcessError):
+        run_packaged_suite.main([argv[0], "--require-capabilities=time_travel"])
+    assert "names unknown capabilities ['time_travel']" in capfd.readouterr().err
 
 
 @pytest.mark.usefixtures("no_symlinks")
