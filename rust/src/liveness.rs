@@ -730,7 +730,9 @@ fn platform_pid_info_at(
         return None;
     }
     // An unreadable entry proves nothing: `hidepid` hides live processes of other users.
-    let raw = std::fs::read_to_string(proc_root.join(format!("{pid}/stat"))).ok()?;
+    let raw = std::fs::read(proc_root.join(format!("{pid}/stat"))).ok()?;
+    // The process may have chosen a `comm` that is not UTF-8.
+    let raw = String::from_utf8_lossy(&raw);
     if !need_create_time {
         return protocol::parse_linux_proc_stat(&raw, 0, None);
     }
@@ -1244,6 +1246,20 @@ mod tests {
         let fields = "S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777 0 0";
         std::fs::write(root.path().join("42/stat"), format!("42 (x) {fields}")).unwrap();
         assert_eq!(info(), Some((true, None, Some(777))));
+    }
+
+    /// A process chooses its own `comm`, in any bytes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proc_stat_with_a_comm_that_is_not_utf8_gives_start_ticks() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("42")).unwrap();
+        let stat = b"42 (caf\xe9) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 777 0 0";
+        std::fs::write(root.path().join("42/stat"), stat).unwrap();
+        assert_eq!(
+            platform_pid_info_at(root.path(), 42, true, false),
+            Some((true, None, Some(777)))
+        );
     }
 
     #[test]
