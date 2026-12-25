@@ -5,7 +5,7 @@ title: "After the stack merges: work that the reviews of #8 to #13 deferred"
 kind: task
 status: open
 priority: 2
-version: 21
+version: 22
 labels: []
 dependencies: []
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
@@ -30,7 +30,8 @@ child_order_hints:
   - is-01mapkfym6m7fw75zggxn9jg5t
   - is-01mapmw2q5d4j8axsbn6s60k94
   - is-01mapp52ptx06d02z4qtwbsfm0
+  - is-01mapp9x8g3fzsz6j055jy34fm
 created_at: 2026-12-25T12:08:04.524Z
-updated_at: 2026-12-25T13:27:26.169Z
+updated_at: 2026-12-25T13:30:04.432Z
 ---
 Everything the reviews found that is valid and was left for later. None of it blocks the merge of the stack. Each child names its finding; the PR replies say what was already done.
