@@ -18,11 +18,12 @@ import json
 import math
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, Literal, cast
 
 CONFORMANCE_DIR = Path(__file__).resolve().parent
@@ -1348,6 +1349,74 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     return out
 
 
+_BARE_SERVER_RE = re.compile(r"[\\/]{2,}[^\\/]*[\\/]*")
+
+
+def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
+    """
+    Lock paths with the path rules (`win`) and the working directory that apply to them.
+
+    Two forms with a known difference are left out: a path relative to another drive, which
+    TypeScript refuses, and a bare `\\\\server`, which Python 3.11 reads as a rooted name.
+    """
+    names = [
+        *["app.lock"] * 6,
+        "a",
+        "x y.lock",
+        "café.lock",
+        "\U0001f512",
+        "x" * 255,
+        # Not lock names.
+        "",
+        ".",
+        "..",
+        "app.lock.",
+        "app.lock ",
+        "NUL",
+        "com1.lock",
+        "a\u202eb",
+        "a\x00b",
+        ".app.lock.LOCKTMP",
+        "x" * 256,
+    ]
+    out: list[dict[str, Any]] = []
+    while len(out) < n:
+        win = rng.random() < 0.6
+        middle = rng.choices(["dir", "café", ".", "..", ""], k=rng.randint(0, 2))
+        if win:
+            prefix = rng.choice(
+                [
+                    "",
+                    ".\\",
+                    "\\",
+                    "C:",
+                    "C:\\",
+                    "\\\\server\\share\\",
+                    "\\\\?\\C:\\",
+                    "\\\\?\\UNC\\server\\share\\",
+                    "\\\\.\\C:\\",
+                ]
+            )
+            cwds = ["C:\\", "C:\\work", "C:\\work\\x"]
+            if prefix != "C:":
+                cwds += [
+                    "\\\\server\\share",
+                    "\\\\server\\share\\",
+                    "\\\\server\\share\\dir",
+                    "\\\\?\\C:\\work",
+                    "\\\\?\\UNC\\server\\share\\dir",
+                ]
+            sep = rng.choice("\\/")
+        else:
+            prefix = rng.choice(["", "./", "/", "//", "a\\b/", "C:\\", "/C:/"])
+            cwds = ["/", "/work", "/work/x", "/we\\ird"]
+            sep = "/"
+        raw = prefix + sep.join([*middle, rng.choice(names)]) + sep * rng.choice([0, 0, 0, 1, 2])
+        if not (win and _BARE_SERVER_RE.fullmatch(raw)):
+            out.append({"win": win, "cwd": rng.choice(cwds), "raw": raw})
+    return out
+
+
 def generate_cases(*, seed: int, count: int) -> list[dict[str, Any]]:
     """Generate `count` deterministic Layer 0 differential fuzz cases across all 6 families."""
     if count <= 0:
@@ -1363,6 +1432,7 @@ def generate_cases(*, seed: int, count: int) -> list[dict[str, Any]]:
         "hmac": _gen_hmac_inputs,
         "proc_mount": _gen_proc_mount_inputs,
         "rule6": _gen_rule6_inputs,
+        "lock_path": _gen_lock_path_inputs,  # Not in ALL_FAMILIES: no evaluator has it yet.
     }
 
     cases: list[dict[str, Any]] = []
@@ -1719,36 +1789,57 @@ def _values_equal(left: object, right: object) -> bool:
     return type(left) is type(right) and bool(left == right)
 
 
+def _langs_for_case(case: dict[str, Any], langs: list[str]) -> list[str]:
+    """
+    The languages that evaluate `case`: all of them, except that Rust lets the system it runs on
+    anchor a path, so it takes only the lock paths that are absolute by the rules of this host.
+    """
+    if case["family"] == "lock_path":
+        inp = case["input"]
+        if inp["win"] != (os.name == "nt") or not PurePath(inp["raw"]).is_absolute():
+            return [lang for lang in langs if lang != "rust"]
+    return langs
+
+
+def _comparable_output(case: dict[str, Any], output: object) -> Any:
+    out = normalize_output(output)
+    if case["family"] == "lock_path" and out.get("anchored") is not None:
+        # Python drops the `.` and empty components of a path; the other languages keep them.
+        flavour = PureWindowsPath if case["input"]["win"] else PurePosixPath
+        out["anchored"] = str(flavour(out["anchored"]))
+    return out
+
+
 def compare_batches(
     cases: list[dict[str, Any]],
     per_lang_records: dict[str, list[dict[str, Any]]],
     langs: list[str],
 ) -> list[Divergence]:
     """Compare normalized outputs across `langs` for every case, returning any divergences."""
+    case_langs = [_langs_for_case(case, langs) for case in cases]
     for lang in langs:
-        recs = per_lang_records[lang]
-        if len(recs) != len(cases):
-            raise RuntimeError(
-                f"Language {lang!r} returned {len(recs)} records, expected {len(cases)}"
-            )
+        found = len(per_lang_records[lang])
+        expected = sum(lang in evaluating for evaluating in case_langs)
+        if found != expected:
+            raise RuntimeError(f"Language {lang!r} returned {found} records, expected {expected}")
 
     divergences: list[Divergence] = []
-    ref_lang = langs[0]
-    for idx, case in enumerate(cases):
+    records = {lang: iter(per_lang_records[lang]) for lang in langs}
+    for case, evaluating in zip(cases, case_langs, strict=True):
         cid = str(case["id"])
         fam = str(case["family"])
         norm_by_lang: dict[str, Any] = {}
-        for lang in langs:
-            rec = per_lang_records[lang][idx]
+        for lang in evaluating:
+            rec = next(records[lang])
             if rec.get("id") != cid or rec.get("family") != fam:
                 raise RuntimeError(
-                    f"Record alignment mismatch for {lang!r} at index {idx}: "
+                    f"Record alignment mismatch for {lang!r}: "
                     f"got ({rec.get('id')!r}, {rec.get('family')!r}), expected ({cid!r}, {fam!r})"
                 )
-            norm_by_lang[lang] = normalize_output(rec["output"])
+            norm_by_lang[lang] = _comparable_output(case, rec["output"])
 
-        ref_val = norm_by_lang[ref_lang]
-        if any(not _values_equal(ref_val, norm_by_lang[other]) for other in langs[1:]):
+        outputs = list(norm_by_lang.values())
+        if any(not _values_equal(outputs[0], other) for other in outputs[1:]):
             divergences.append(
                 Divergence(
                     case_id=cid,
@@ -1770,10 +1861,8 @@ def format_divergence_report(
     for div in divergences[:10]:
         lines.append(f"  case_id: {div.case_id} (family={div.family})")
         lines.append(f"  input:   {json.dumps(div.case_input, sort_keys=True, ensure_ascii=False)}")
-        for lang in langs:
-            lines.append(
-                f"  {lang:>10}: {json.dumps(div.per_lang[lang], sort_keys=True, ensure_ascii=False)}"
-            )
+        for lang, output in div.per_lang.items():
+            lines.append(f"  {lang:>10}: {json.dumps(output, sort_keys=True, ensure_ascii=False)}")
     if len(divergences) > 10:
         lines.append(f"  ... ({len(divergences) - 10} more divergences omitted)")
     return "\n".join(lines)
@@ -1817,17 +1906,23 @@ def evaluate_languages(
     results: dict[str, list[dict[str, Any]]] = {}
     with tempfile.TemporaryDirectory(prefix="xflock-diff-fuzz-") as tmp_str:
         work_dir = Path(tmp_str)
-        input_jsonl = work_dir / "input.jsonl"
-        if "rust" in langs or "typescript" in langs:
-            lines = [json.dumps(c, separators=(",", ":"), ensure_ascii=True) for c in cases]
+
+        def write_input(lang: str) -> Path:
+            input_jsonl = work_dir / f"{lang}_input.jsonl"
+            lines = [
+                json.dumps(c, separators=(",", ":"), ensure_ascii=True)
+                for c in cases
+                if _langs_for_case(c, [lang])
+            ]
             input_jsonl.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return input_jsonl
 
         if "python" in langs:
             results["python"] = evaluate_python_batch(cases)
         if "rust" in langs:
-            results["rust"] = evaluate_rust_batch(input_jsonl, work_dir)
+            results["rust"] = evaluate_rust_batch(write_input("rust"), work_dir)
         if "typescript" in langs:
-            results["typescript"] = evaluate_typescript_batch(input_jsonl, work_dir)
+            results["typescript"] = evaluate_typescript_batch(write_input("typescript"), work_dir)
     return results
 
 

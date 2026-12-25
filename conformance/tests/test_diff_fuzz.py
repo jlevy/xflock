@@ -5,7 +5,7 @@ Verifies:
 1. Deterministic case generation across all 6 Layer 0 protocol families (`token`, `name`,
    `owner_json`, `hmac`, `proc_mount`, `rule6`) and seed sensitivity.
 2. Small-batch 3-way Python <-> Rust <-> TypeScript differential parity (`--count 120`).
-3. Exact comparison of floats.
+3. Exact comparison of floats, and of the languages that evaluate a case.
 4. Mandatory `--self-test-detect-divergence` negative probe and nonzero CLI exit on a
    synthetic 1-case divergence with exact `--seed`, `case_id`, and per-language outputs.
 """
@@ -14,10 +14,14 @@ from __future__ import annotations
 
 import copy
 import math
+import os
+import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
+
+import pytest
 
 CONFORMANCE_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = CONFORMANCE_DIR.parent
@@ -103,6 +107,76 @@ def test_proc_stat_arithmetic_stays_exact_in_every_language() -> None:
             if parsed["create_time"] is not None:
                 assert max(ticks, case["input"]["boot_time_s"], case["input"]["clk_tck"]) < 2**53
     assert max(ticks_seen) == 2**64 - 1, "large tick counts are still generated"
+
+
+def test_lock_path_generator_covers_every_form_of_both_path_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(diff_fuzz, "ALL_FAMILIES", ("lock_path",))
+    cases = diff_fuzz.generate_cases(seed=20261224, count=2000)
+    assert cases == diff_fuzz.generate_cases(seed=20261224, count=2000)
+    inputs = [case["input"] for case in cases]
+    assert {(type(i["win"]), type(i["cwd"]), type(i["raw"])) for i in inputs} == {(bool, str, str)}
+
+    win = [(i["raw"], i["cwd"], PureWindowsPath(i["raw"])) for i in inputs if i["win"]]
+    posix = [PurePosixPath(i["raw"]) for i in inputs if not i["win"]]
+    assert {p.is_absolute() for p in posix} == {True, False}
+    assert {(bool(p.drive), bool(p.root)) for _, _, p in win} == {
+        (True, True),
+        (True, False),
+        (False, True),
+        (False, False),
+    }
+    assert {r"\\server\share", r"\\?\C:", r"\\?\UNC\server\share", r"\\.\C:"} <= {
+        p.drive for _, _, p in win
+    }
+
+    # The two forms with a known difference.
+    for raw, cwd, path in win:
+        if re.match(r"[A-Z]:", path.drive) and not path.root:
+            assert PureWindowsPath(cwd).drive == path.drive, raw
+        components = [part for part in re.split(r"[\\/]", raw) if part]
+        assert not (re.match(r"[\\/]{2}", raw) and len(components) < 2), raw
+
+
+def test_rust_evaluates_the_lock_paths_that_are_absolute_on_this_host() -> None:
+    host_win = os.name == "nt"
+    root = "C:\\" if host_win else "/"
+    inputs = [
+        {"win": host_win, "cwd": root, "raw": f"{root}dir/app.lock"},
+        {"win": host_win, "cwd": root, "raw": "app.lock"},
+        {"win": not host_win, "cwd": "/" if host_win else "C:\\", "raw": "C:/app.lock"},
+    ]
+    cases = [
+        {"id": f"{idx:04d}:lock_path", "family": "lock_path", "input": inp}
+        for idx, inp in enumerate(inputs)
+    ]
+    everything = _records(cases, {"valid": True, "anchored": f"{root}dir/app.lock"})
+    langs = ["python", "rust", "typescript"]
+
+    def compare(rust: list[dict[str, Any]], typescript: list[dict[str, Any]]) -> list[Any]:
+        per_lang = {"python": everything, "rust": rust, "typescript": typescript}
+        return diff_fuzz.compare_batches(cases, per_lang, langs)
+
+    assert compare(everything[:1], everything) == []
+    for wrong_count in (everything[:0], everything):
+        with pytest.raises(RuntimeError, match=rf"'rust' returned {len(wrong_count)} .*expected 1"):
+            compare(wrong_count, everything)
+    with pytest.raises(RuntimeError, match="alignment"):
+        compare(everything[1:2], everything)
+
+    # Another spelling of the same path is no divergence; another path is, in every language.
+    respelled = _records(cases, {"valid": True, "anchored": f"{root}dir/.//app.lock"})
+    assert compare(respelled[:1], respelled) == []
+    elsewhere = _records(cases, {"valid": True, "anchored": f"{root}dir/../app.lock"})
+    assert [d.case_id for d in compare(elsewhere[:1], everything)] == ["0000:lock_path"]
+    found = compare(everything[:1], [*everything[:1], *elsewhere[1:]])
+    assert [(d.case_id, sorted(d.per_lang)) for d in found] == [
+        ("0001:lock_path", ["python", "typescript"]),
+        ("0002:lock_path", ["python", "typescript"]),
+    ]
+    report = diff_fuzz.format_divergence_report(seed=7, count=3, langs=langs, divergences=found)
+    assert "--seed 7" in report and "typescript:" in report and "rust:" not in report
 
 
 def test_three_way_small_batch_parity() -> None:
