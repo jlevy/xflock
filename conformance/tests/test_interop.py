@@ -13,7 +13,7 @@ REPO_ROOT = CONFORMANCE_DIR.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from conformance import interop  # noqa: E402
+from conformance import interop, parity_classes  # noqa: E402
 from conformance.run_conformance import DriverSpec  # noqa: E402
 
 
@@ -21,6 +21,27 @@ from conformance.run_conformance import DriverSpec  # noqa: E402
 def python_driver() -> DriverSpec:
     argv = (sys.executable, str(REPO_ROOT / "python" / "tests" / "conformance_driver.py"))
     return DriverSpec(name="python", argv=argv, raw=" ".join(argv))
+
+
+def test_a_surface_without_process_times_must_not_judge_a_holder(
+    python_driver: DriverSpec, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    here = f"python@{sys.platform}"
+    rust = DriverSpec(name="rust", argv=("rust",), raw="rust")
+    assert interop.state_of_live_holder(python_driver, rust) == "running"
+
+    lock = tmp_path / "crash.lock"
+    proc, event = interop._start_hold(python_driver, lock)  # pyright: ignore[reportPrivateUsage]
+    interop._kill_hold(proc, int(event["pid"]))  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(parity_classes, "_WITHOUT_PROCESS_TIMES", frozenset({here}))
+    assert interop.state_of_live_holder(python_driver, rust) == "unknown"
+    assert interop.state_of_live_holder(rust, python_driver) == "unknown"
+    with pytest.raises(AssertionError, match="'holder_state': 'dead'"):
+        interop.expect_dead_holder("python->python", python_driver, lock, str(event["token"]))
+
+    monkeypatch.undo()
+    interop.expect_dead_holder("python->python", python_driver, lock, str(event["token"]))
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_count_contended_counts_each_ordered_cross_language_pair() -> None:

@@ -18,6 +18,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -75,6 +76,61 @@ def test_the_packaged_suite_passes_required_capabilities_on(
     with pytest.raises(subprocess.CalledProcessError):
         run_packaged_suite.main([argv[0], "--require-capabilities=time_travel"])
     assert "names unknown capabilities ['time_travel']" in capfd.readouterr().err
+
+
+def _rewrite_scenario(argv: list[str], scenario_id: str, step: dict[str, Any]) -> None:
+    """Change the first step of one scenario in the file that `argv` names."""
+    path = Path(argv[1].removeprefix("--scenarios-file="))
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    (scenario,) = (item for item in doc["scenarios"] if item["id"] == scenario_id)
+    scenario["steps"][0] |= step
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+@pytest.mark.usefixtures("no_symlinks")
+def test_a_declined_scenario_must_fail(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    here = f"python@{sys.platform}"
+    monkeypatch.setitem(parity_classes.DECLINED_SCENARIOS, here, {UNGATED})
+    with pytest.raises(AssertionError, match=f"{UNGATED} passes, but python declines it on"):
+        run_conformance.main(argv)
+
+    _rewrite_scenario(argv, UNGATED, {"op": "acquire", "expect": {"ok": False}})
+    monkeypatch.setitem(parity_classes.DECLINED_SCENARIOS, here, {UNGATED, GATED})
+    argv += ["--scenario=early-release-inside-scoped-block"]
+    assert run_conformance.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "executed=1 declined=2" in out
+    assert f"declined {UNGATED}" in out
+
+
+def test_a_declined_race_is_not_run(argv: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    race = "two-operators-racing-release-at-most-one-wins"
+    monkeypatch.setitem(parity_classes.DECLINED_SCENARIOS, f"python@{sys.platform}", {race})
+    assert run_conformance.main([*argv, f"--scenario={race}"]) == 0
+
+
+def test_every_failing_scenario_is_reported(argv: list[str]) -> None:
+    other = "early-release-inside-scoped-block"
+    _rewrite_scenario(argv, UNGATED, {"op": "acquire", "expect": {"ok": False}})
+    _rewrite_scenario(argv, other, {"expect": {"ok": False}})
+    with pytest.raises(AssertionError) as exc_info:
+        run_conformance.main([*argv, f"--scenario={other}"])
+    assert UNGATED in str(exc_info.value) and other in str(exc_info.value)
+
+
+def test_boot_seconds_of_one_boot_may_differ_by_a_few_seconds() -> None:
+    def identity(boot_id: str | None) -> dict[str, Any]:
+        return {"owner": {"host": "h", "boot_id": boot_id}}
+
+    fields = run_conformance._stable_identity_fields  # pyright: ignore[reportPrivateUsage]
+    agree = run_conformance._boot_seconds_agree  # pyright: ignore[reportPrivateUsage]
+    uuid = "0b0e1a5c-7f3a-4a63-9f4e-0a4c9d3f2b11"
+    assert fields(identity("boot:100")) == fields(identity("boot:105"))
+    assert fields(identity("boot:100")) != fields(identity(uuid)) != fields(identity(None))
+    assert agree(identity("boot:100"), identity("boot:105"))
+    assert not agree(identity("boot:100"), identity("boot:106"))
 
 
 @pytest.mark.usefixtures("no_symlinks")

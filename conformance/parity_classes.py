@@ -13,6 +13,8 @@ Modeled on `fdu`'s deviation-class discipline:
 
 from __future__ import annotations
 
+import copy
+import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
@@ -27,8 +29,9 @@ __all__ = (
     "ParitySentinelError",
     "assert_parity",
     "classify_parity_diff",
-    "default_active_classes",
+    "declined_scenarios_of",
     "json_equal_strict",
+    "reads_process_times",
     "validate_declined_scenarios",
 )
 
@@ -160,6 +163,45 @@ def _match_diagnostic_message_text(hunk: ParityHunk) -> bool:
     )
 
 
+# Surfaces that cannot read when a process started: they record no `create_time`, and the state
+# of every holder is `unknown` to them. Pure Node has no process times on Windows.
+_WITHOUT_PROCESS_TIMES: frozenset[str] = frozenset({"typescript@win32"})
+
+
+def reads_process_times(surface: str) -> bool:
+    """Whether `surface` can judge, on this platform, that a holder is running or dead."""
+    return f"{surface}@{sys.platform}" not in _WITHOUT_PROCESS_TIMES
+
+
+def _match_unrecorded_create_time(hunk: ParityHunk) -> bool:
+    """
+    Match ONLY owner records whose `create_time` is null on the side of the one surface that
+    cannot read it, in otherwise identical trees. The message text may differ too.
+    """
+    if hunk.kind != "step" or hunk.changed_fields - {"message"} != frozenset({"tree"}):
+        return False
+    if "message" in hunk.changed_fields and not (
+        _is_nonempty_str(hunk.left_payload.get("message"))
+        and _is_nonempty_str(hunk.right_payload.get("message"))
+    ):
+        return False
+    without, other = hunk.left_payload["tree"], hunk.right_payload["tree"]
+    if reads_process_times(hunk.left_surface):
+        without, other = other, without
+        if reads_process_times(hunk.right_surface):
+            return False
+    filled: dict[str, dict[str, Any]] = copy.deepcopy(without)
+    for path, entry in filled.items():
+        if entry["type"] == "owner_file" and other.get(path, {}).get("type") == "owner_file":
+            owner, other_owner = entry["content"].get("owner"), other[path]["content"].get("owner")
+            if isinstance(owner, dict) and isinstance(other_owner, dict):
+                owner = cast("dict[str, Any]", owner)
+                recorded = cast("dict[str, Any]", other_owner).get("create_time")
+                if owner.get("create_time", "") is None and recorded == "<CREATE_TIME>":
+                    owner["create_time"] = recorded
+    return json_equal_strict(filled, other)
+
+
 DEVIATION_CLASSES: dict[str, DeviationClass] = {
     "meta-provenance-header": DeviationClass(
         name="meta-provenance-header",
@@ -171,14 +213,48 @@ DEVIATION_CLASSES: dict[str, DeviationClass] = {
         description="Host-language wording differences in non-empty `message` with identical semantics and tree.",
         matcher=_match_diagnostic_message_text,
     ),
+    "unrecorded-create-time": DeviationClass(
+        name="unrecorded-create-time",
+        description="Null `create_time` in records of a surface that cannot read process times.",
+        matcher=_match_unrecorded_create_time,
+    ),
 }
 
-# Explicit per-surface declined scenario registry (exact scenario IDs only).
+# Scenarios (exact IDs) that a surface cannot pass: everywhere, under `<surface>`, or on one
+# platform only, under `<surface>@<sys.platform>`. `run_conformance.py` fails if one of them passes.
 DECLINED_SCENARIOS: dict[str, set[str]] = {
     "python": set(),
     "rust": set(),
     "typescript": set(),
+    # Only scenarios whose result needs a holder state other than `unknown`, or needs concurrent
+    # releases to have a single winner. Pure Node can do neither on Windows.
+    "typescript@win32": {
+        # Expect `running` for a live holder.
+        "timeout-holder-diagnostics-matrix",
+        "timeout-running-requires-verified-start",
+        "aba-evicted-holder-late-release",
+        "mixed-case-volume-alias-interop",
+        "writer-output-validates-against-reader",
+        "lock-name-informational-renamed-lock-valid",
+        # Expect `dead`, or that the lock of a dead owner is reclaimed.
+        "live-process-reclaim-zombie-recycled-scope",
+        "v1x-minor-forward-compat-and-v2-fail-closed",
+        "start-time-malformed-future-and-recycled",
+        # Expects that one of two concurrent releases wins: NTFS can let both renames succeed.
+        "two-operators-racing-release-at-most-one-wins",
+    },
 }
+
+
+def declined_scenarios_of(
+    surface: str, declined: Mapping[str, set[str]] | None = None
+) -> frozenset[str]:
+    """Return the scenarios that `surface` declines on this platform."""
+    declined_map = DECLINED_SCENARIOS if declined is None else declined
+    everywhere, here = (
+        declined_map.get(key, set()) for key in (surface, f"{surface}@{sys.platform}")
+    )
+    return frozenset(everywhere | here)
 
 
 def validate_declined_scenarios(known_scenario_ids: Iterable[str]) -> None:
@@ -190,20 +266,6 @@ def validate_declined_scenarios(known_scenario_ids: Iterable[str]) -> None:
             raise ValueError(
                 f"DECLINED_SCENARIOS[{surface!r}] references unknown scenario ID(s): {unknown}"
             )
-
-
-def default_active_classes(
-    left_surface: str,
-    right_surface: str,
-    *,
-    include_diagnostic_text: bool = True,
-) -> tuple[str, ...]:
-    """Return the active deviation classes expected for comparing two surfaces."""
-    _ = (left_surface, right_surface)
-    classes = ["meta-provenance-header"]
-    if include_diagnostic_text:
-        classes.append("diagnostic-message-text")
-    return tuple(classes)
 
 
 def _extract_meta(leg: Mapping[str, Any], label: str) -> dict[str, Any]:
@@ -255,7 +317,7 @@ def classify_parity_diff(
     leg_a: Mapping[str, Any],
     leg_b: Mapping[str, Any],
     *,
-    active_classes: Sequence[str] | None = None,
+    active_classes: Sequence[str] = ("meta-provenance-header", "diagnostic-message-text"),
     declined_scenarios: Mapping[str, set[str]] | None = None,
 ) -> ParityReport:
     """
@@ -285,18 +347,13 @@ def classify_parity_diff(
             f"({surface_a}={len(exec_a)}, {surface_b}={len(exec_b)})"
         )
 
-    resolved_active = (
-        tuple(active_classes)
-        if active_classes is not None
-        else default_active_classes(surface_a, surface_b)
-    )
+    resolved_active = tuple(active_classes)
     for class_name in resolved_active:
         if class_name not in DEVIATION_CLASSES:
             raise KeyError(f"unknown deviation class: {class_name!r}")
 
-    declined_map = DECLINED_SCENARIOS if declined_scenarios is None else declined_scenarios
-    declined_a = set(declined_map.get(surface_a, set()))
-    declined_b = set(declined_map.get(surface_b, set()))
+    declined_a = declined_scenarios_of(surface_a, declined_scenarios)
+    declined_b = declined_scenarios_of(surface_b, declined_scenarios)
 
     rec_a = _index_records(leg_a, f"left({surface_a})")
     rec_b = _index_records(leg_b, f"right({surface_b})")
