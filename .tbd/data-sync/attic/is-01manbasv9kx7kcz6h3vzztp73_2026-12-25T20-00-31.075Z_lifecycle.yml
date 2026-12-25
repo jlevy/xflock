@@ -1,0 +1,11 @@
+entity_id: is-01manbasv9kx7kcz6h3vzztp73
+timestamp: 2026-12-25T20:00:31.075Z
+field: lifecycle
+lost_value: '{"status":"in_progress","review":null,"review_changed_at":null,"closed_at":null,"close_reason":null,"resolution":null,"duplicate_of":null,"approval":null,"notes":null}'
+winner_source: remote
+loser_source: local
+context:
+  local_version: 2
+  remote_version: 2
+  local_updated_at: 2026-12-25T01:12:54.230Z
+  remote_updated_at: 2026-12-25T12:09:34.442Z

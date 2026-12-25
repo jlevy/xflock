@@ -1,0 +1,11 @@
+entity_id: is-01manbarygy601zwg85qv8zakq
+timestamp: 2026-12-25T20:00:31.060Z
+field: delegate
+lost_value: '"antigravity-1138dfab@spud10.local"'
+winner_source: remote
+loser_source: local
+context:
+  local_version: 12
+  remote_version: 13
+  local_updated_at: 2026-12-25T01:12:54.205Z
+  remote_updated_at: 2026-12-25T12:09:35.925Z
