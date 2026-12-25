@@ -1378,7 +1378,7 @@ function formatTimeoutMessage(params: {
     const errText = errorMessage(params.stageError);
     detail = `could not prepare the lock in ${locktmpDir(lockPath)}: ${errText}`;
     action =
-      "other processes may be removing that directory at the same time, or this machine " +
+      "something may have removed that directory, or this machine " +
       "may see an outdated copy of it on a network drive: retry, or pass a longer timeout";
   } else {
     detail = "contended by another process";

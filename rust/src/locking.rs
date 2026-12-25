@@ -1251,7 +1251,7 @@ fn format_timeout_message(
                 protocol::locktmp_dir(lock_path).display()
             );
             let a = String::from(
-                "other processes may be removing that directory at the same time, or this machine \
+                "something may have removed that directory, or this machine \
                  may see an outdated copy of it on a network drive: retry, or pass a longer timeout",
             );
             (d, a)

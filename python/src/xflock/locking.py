@@ -341,7 +341,7 @@ def _try_rmdir_empty_lock(path: Path, *, retry_win_deadline: float | None = None
 
 
 def _create_empty_exclusive_file(path: Path) -> None:
-    _fs._close(_fs._retry_eintr(os.open, path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+    _fs._close(_fs._retry_eintr(os.open, path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o664))
 
 
 def _probe_fs_now(lock_path: Path) -> float:
