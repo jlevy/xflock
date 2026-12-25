@@ -3392,6 +3392,27 @@ mod tests {
         assert_eq!(name(r"\:x"), Some(":x"));
     }
 
+    /// The share after a verbatim prefix is no part of the name in any letter case, as in Python.
+    #[test]
+    fn windows_verbatim_share_prefix_matches_in_any_letter_case() {
+        fn name(raw: &str) -> Option<&str> {
+            split_win_lock_path(raw).map(|(_, name)| name)
+        }
+        for prefix in [r"\\?\UNC\", r"\\?\unc\", "//?/Unc/"] {
+            assert_eq!(name(&format!(r"{prefix}server")), None, "{prefix}");
+            assert_eq!(
+                name(&format!(r"{prefix}server\share")),
+                Some(""),
+                "{prefix}"
+            );
+            assert_eq!(
+                name(&format!(r"{prefix}server\share\x.lock")),
+                Some("x.lock"),
+                "{prefix}"
+            );
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_drive_that_is_not_a_letter_is_refused() {
