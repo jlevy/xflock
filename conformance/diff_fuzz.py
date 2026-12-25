@@ -774,6 +774,11 @@ def _gen_hmac_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     return out
 
 
+# From 2**53 on, a tick count has no exact float: Python rounds `ticks / clk_tck` once, the other
+# languages round `ticks` first. No kernel reports such a count (it is 285,000 years at 1000 Hz).
+_INEXACT_TICKS = ("9007199254740993", "18446744073709551615")
+
+
 def _make_proc_stat_line(
     comm: str, state: str, num_threads: str, ticks: str, *, trailing_fields: int = 2
 ) -> str:
@@ -878,6 +883,7 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     while len(out) < n:
         op = rng.choice(["proc_stat", "nstgid", "btime", "unescape", "covers"])
         if op == "proc_stat":
+            ticks = ""
             if rng.random() < 0.12:
                 raw = rng.choice(["42 (trunc) S 0 1 2", "missing_paren", "42 (eof)", "42 () "])
             else:
@@ -898,8 +904,7 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                         "0",
                         "1",
                         str(rng.randint(10, 10_000_000)),
-                        "9007199254740993",
-                        "18446744073709551615",
+                        *_INEXACT_TICKS,
                         "bad_ticks",
                         "12.34",
                     ]
@@ -911,6 +916,8 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             btime_s = rng.choice(
                 [None, 0, 1_700_000_000, rng.randint(1_500_000_000, 1_900_000_000)]
             )
+            if ticks in _INEXACT_TICKS:
+                btime_s = None  # No `create_time`, so only the exact tick count is compared.
             out.append({"op": "proc_stat", "raw": raw, "clk_tck": clk_tck, "boot_time_s": btime_s})
         elif op == "nstgid":
             pid = rng.choice([1, 42, 9999, rng.randint(1, 100_000)])
@@ -1694,9 +1701,7 @@ def _values_equal(left: object, right: object) -> bool:
     if isinstance(left, float) or isinstance(right, float):
         if not (isinstance(left, float) and isinstance(right, float)):
             return False
-        if not (math.isfinite(left) and math.isfinite(right)):
-            return False
-        return left == right or math.isclose(left, right, rel_tol=1e-14, abs_tol=1e-9)
+        return math.isfinite(left) and left == right
     if isinstance(left, dict) or isinstance(right, dict):
         if not (isinstance(left, dict) and isinstance(right, dict)):
             return False
