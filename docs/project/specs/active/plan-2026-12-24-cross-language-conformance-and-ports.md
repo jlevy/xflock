@@ -348,8 +348,11 @@ fails when:
 
 A new test in `python/tests/test_xflock.py` therefore fails CI until it gets a catalog
 fault or a row.
-Native tests are found by text search, so the tool proves that a test with that name
-exists, not that it checks the same behavior.
+Native tests are found by text search, with comments and the contents of strings left out.
+So the tool proves that a test with that name exists and is not switched off by one of the
+usual means, not that it checks the same behavior.
+It cannot see a test that returns early, for example on one platform; reviewers must.
+Handler tables are recognized by their type, which both ports name `FaultHandler`.
 
 ##### Preemptive Surface Enumeration and Pre-Port Coverage Strengthening
 
