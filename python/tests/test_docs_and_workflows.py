@@ -35,7 +35,30 @@ _WRITE_PERMISSION_RE = re.compile(
     r"^\s+[A-Za-z0-9_-]+:\s*write(?:\s*(?:#.*))?$",
     re.MULTILINE,
 )
-_DISABLED_STEP_RE = re.compile(r"^\s+(?:- )?if:\s*(?:\$\{\{\s*)?false\b", re.MULTILINE)
+# What release.yml must not contain anywhere: each can skip a check or hide its failure.
+_DISABLES_A_CHECK_RE = re.compile(
+    r"continue-on-error|\|\| *(?:true|:)|set \+e|--allow-dirty|pull_request_target|^ {5,}(?:- )?if:",
+    re.MULTILINE,
+)
+_MANIFEST_HASH_CHECK_RE = re.compile(
+    r"""^ +printf '%s  (?:release-dist|%s)/release-manifest\.json\\n' "\$EXPECTED_MANIFEST_SHA256\""""
+    r"""(?: "\$RELEASE_DIST")? \| sha256sum -c -$""",
+    re.MULTILINE,
+)
+_PACKAGE_AND_COMPARE = """
+        run: |
+          set -euo pipefail
+          crate="xflock-$EXPECTED_VERSION.crate"
+          cargo package --manifest-path rust/Cargo.toml --locked --no-verify
+          sha256sum "rust/target/package/$crate"
+          cmp "rust/target/package/$crate" "$RELEASE_DIST/rust/$crate"
+"""
+_PUBLISH_COMMANDS = [
+    "run: uv publish --trusted-publishing always release-dist/python/*",
+    'npm publish --provenance --access public "${extra_args[@]}" release-dist/typescript/*.tgz',
+    "cargo publish --manifest-path rust/Cargo.toml --locked --no-verify",
+    '["cargo", "publish", "--manifest-path", "rust/Cargo.toml", "--locked", "--no-verify"],',
+]
 _FENCE_OPEN_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,})python(?:\s.*)?$")
 _BLOCK_SCALAR_HEADER_RE = re.compile(r":\s*[|>][+-]?\d*(?:\s+#.*)?$")
 _USES_RE = re.compile(
@@ -219,7 +242,8 @@ def test_all_workflows_pin_every_action_to_full_commit_sha():
 
 def _check_release_workflow(workflow_text: str) -> None:
     text = _without_comment_lines(workflow_text)
-    assert not _DISABLED_STEP_RE.search(text), "release.yml must not contain a disabled step"
+    disabled = _DISABLES_A_CHECK_RE.findall(text)
+    assert not disabled, f"release.yml must not contain {disabled}"
     sections = _split_workflow_top_level_sections(text)
 
     # The rehearsal and the release must run on the same image and the same Node.js version.
@@ -304,7 +328,7 @@ def _check_release_workflow(workflow_text: str) -> None:
     assert "timeout-minutes:" in build_job
     assert "persist-credentials: false" in build_job
     assert "fetch-depth: 0" in build_job
-    assert "git merge-base --is-ancestor" in build_job
+    assert re.search(r'^ +git merge-base --is-ancestor "\$GITHUB_SHA" FETCH_HEAD$', build_job, re.M)
     assert "Refusing publish=true on non-tag ref" in build_job
     assert "require-checksums: true" in build_job
     assert "enable-cache: false" in build_job
@@ -350,7 +374,6 @@ def _check_release_workflow(workflow_text: str) -> None:
     assert 'UV_NO_CONFIG: "1"' in publish_pypi
     assert "require-checksums: true" in publish_pypi
     assert "enable-cache: false" in publish_pypi
-    assert "uv publish --trusted-publishing always release-dist/python/*" in publish_pypi
     assert "-name '*.whl'" in publish_pypi and "-name '*.tar.gz'" in publish_pypi
 
     publish_npm = jobs["publish-npm"]
@@ -359,7 +382,6 @@ def _check_release_workflow(workflow_text: str) -> None:
     assert not re.search(r"^\s+registry-url:", publish_npm, re.MULTILINE), (
         "publish-npm must not configure registry-url in setup-node (conflicts with OIDC)"
     )
-    assert "npm publish --provenance --access public" in publish_npm
     assert "-name '*.tgz'" in publish_npm
 
     # publish-crates checks out the exact verified commit SHA from build-and-verify.
@@ -375,17 +397,8 @@ def _check_release_workflow(workflow_text: str) -> None:
     # Cargo uploads what it packages itself, so the job first proves that it gets the verified
     # bytes. That happens before any step can read a registry token, and with `--no-verify`
     # everywhere no dependency code is compiled in the job.
-    package_at = publish_crates.index(
-        "cargo package --manifest-path rust/Cargo.toml --locked --no-verify\n"
-    )
-    compare_at = publish_crates.index(
-        'cmp "rust/target/package/$crate" "$RELEASE_DIST/rust/$crate"\n'
-    )
-    assert package_at < compare_at < publish_crates.index("CARGO_REGISTRY_TOKEN")
-    cargo_publishes = re.findall(r'cargo[", ]+publish.*', publish_crates)
-    assert len(cargo_publishes) == 2
-    for command in cargo_publishes:
-        assert "--locked" in command and "--no-verify" in command, command
+    before_token = publish_crates[: publish_crates.index("CARGO_REGISTRY_TOKEN")]
+    assert _PACKAGE_AND_COMPARE in before_token
 
     # github-release is checkout-free, depends on build-and-verify, verify-network-fs, and all 3 channels.
     release_job = jobs["github-release"]
@@ -406,7 +419,11 @@ def _check_release_workflow(workflow_text: str) -> None:
     for consumer in (publish_pypi, publish_npm, publish_crates, release_job):
         assert 'test -n "$ARTIFACT_ID"' in consumer
         assert 'test -n "$EXPECTED_MANIFEST_SHA256"' in consumer
-        assert "sha256sum" in consumer
+        assert "artifact-ids: ${{ needs.build-and-verify.outputs.artifact-id }}\n" in consumer
+        assert _MANIFEST_HASH_CHECK_RE.search(consumer)
+
+    publish_re = re.compile(r'^ *(.*\b(?:uv|p?npm|cargo)(?: |", ")publish\b.*)$', re.MULTILINE)
+    assert publish_re.findall(text) == _PUBLISH_COMMANDS
 
     # Every job referencing needs.<dep>.outputs.* must declare <dep> as a direct dependency.
     for job_id, block in jobs.items():
@@ -446,6 +463,37 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
         ('"--locked", "--no-verify"', '"--locked"'),
         ("cache-mode: none", "# cache-mode: none"),
         ("linux_hidepid_two_uid,", ""),
+        (
+            "- name: Package the crate and compare it with the verified archive\n",
+            "- name: Package the crate and compare it with the verified archive\n"
+            "        continue-on-error: true\n",
+        ),
+        (
+            "- name: Verify Python distributions against frozen artifact manifest\n",
+            "- name: Verify Python distributions against frozen artifact manifest\n"
+            "        if: ${{ 1 == 2 }}\n",
+        ),
+        ('"${extra_args[@]}" release-dist/typescript/*.tgz', '"${extra_args[@]}" other/*.tgz'),
+        ("          npm publish --provenance", "          echo npm publish --provenance"),
+        ("        run: uv publish", "        run: echo uv publish"),
+        (
+            "            cargo publish --manifest-path",
+            "            echo cargo publish --manifest-path",
+        ),
+        (
+            "--locked --no-verify\n          else",
+            "--locked --no-verify --allow-dirty\n          else",
+        ),
+        ('"--no-verify"],', '"--no-verify", "--allow-dirty"],'),
+        ("artifact-ids: ${{ needs.build-and-verify.outputs.artifact-id }}", "name: release-dist"),
+        ("  workflow_dispatch:\n", "  pull_request_target:\n  workflow_dispatch:\n"),
+        ('"$GITHUB_SHA" FETCH_HEAD', '"$GITHUB_SHA" FETCH_HEAD || true'),
+        ("git merge-base --is-ancestor", "echo git merge-base --is-ancestor"),
+        (
+            "- name: Run unit and integration test suites across all 3 languages\n",
+            "- name: Run unit and integration test suites across all 3 languages\n"
+            "        continue-on-error: true\n",
+        ),
     ],
 )
 def test_release_workflow_check_detects_a_disabled_protection(old: str, new: str):
@@ -453,6 +501,26 @@ def test_release_workflow_check_detects_a_disabled_protection(old: str, new: str
     assert old in text
     with pytest.raises((AssertionError, ValueError)):
         _check_release_workflow(text.replace(old, new, 1))
+
+
+@pytest.mark.parametrize(
+    "job_id", ["publish-pypi", "publish-npm", "publish-crates", "github-release"]
+)
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('" | sha256sum -c -\n', '"\n'),
+        ("          set -euo pipefail\n", "          set -uo pipefail\n          set +e\n"),
+        ("      - name: Verify ", "      - continue-on-error: true\n        name: Verify "),
+        ("artifact-ids: ${{ needs.build-and-verify.outputs.artifact-id }}", "name: release-dist"),
+    ],
+)
+def test_release_workflow_check_covers_every_job_that_can_write(job_id: str, old: str, new: str):
+    text = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+    block = _parse_workflow_jobs(text)[job_id]
+    assert old in block
+    with pytest.raises((AssertionError, ValueError)):
+        _check_release_workflow(text.replace(block, block.replace(old, new, 1), 1))
 
 
 def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_build():
