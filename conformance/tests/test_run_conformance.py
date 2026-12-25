@@ -331,3 +331,22 @@ os.execv(sys.executable, [*{shlex.split(DRIVER)!r}, *sys.argv[1:]])
     finally:
         runner.kill()
         runner.wait()
+
+
+def test_only_tokens_that_a_tree_shows_are_numbered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wording of a message, and an entry that is on its way out, may differ between ports."""
+    first, second = (f"20261219T143012Z-481920-anytok00000{n}" for n in range(2))
+    normalizer = run_conformance._Normalizer()  # pyright: ignore[reportPrivateUsage]
+    assert normalizer.norm_message(f"cannot rename stage-{first}") == "cannot rename stage-<TOKEN>"
+    (tmp_path / f"owner-{second}.json").touch()
+
+    def listdir(_path: Path) -> list[str]:
+        # Windows still lists an entry whose deletion is pending.
+        return [f"owner-{first}.json", f"owner-{second}.json"]
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    tree = run_conformance.capture_normalized_tree(tmp_path, normalizer)
+    assert list(tree) == ["owner-<TOKEN_1>.json"]
+    assert normalizer.norm_message(f"held by {second}") == "held by <TOKEN_1>"

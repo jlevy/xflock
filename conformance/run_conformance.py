@@ -527,6 +527,15 @@ class _Normalizer:
             self._tokens[tok] = f"<TOKEN_{len(self._tokens) + 1}>"
         return self._tokens[tok]
 
+    def norm_message(self, msg: str) -> str:
+        """
+        Name the known tokens in a message, whose wording may differ between languages.
+
+        A token that only a message names gets no number, which would shift the numbers of the
+        tokens after it in the trees.
+        """
+        return _ANY_TOKEN_RE.sub(lambda m: self._tokens.get(m.group(0), "<TOKEN>"), msg)
+
     def norm_pid(self, pid: int) -> str:
         if pid not in self._pids:
             self._pids[pid] = f"<PID_{len(self._pids) + 1}>"
@@ -588,12 +597,12 @@ def capture_normalized_tree(root: Path, normalizer: _Normalizer) -> dict[str, An
             return
         for name in names:
             full = cur_dir / name
-            norm_part = normalizer.norm_name(name)
-            rel_key = "/".join((*rel_parts, norm_part))
             try:
                 st = os.lstat(full)
             except OSError:
                 continue
+            norm_part = normalizer.norm_name(name)
+            rel_key = "/".join((*rel_parts, norm_part))
             mode = st.st_mode
             if stat.S_ISLNK(mode):
                 try:
@@ -1046,7 +1055,7 @@ def _normalize_step_payload(
         msg = raw["message"]
         for root_str in sorted({str(ctx.root), str(ctx.root.resolve())}, key=len, reverse=True):
             msg = msg.replace(root_str, "<ROOT>")
-        msg = _ANY_TOKEN_RE.sub(lambda m: ctx.normalizer.norm_token(m.group(0)), msg)
+        msg = ctx.normalizer.norm_message(msg)
         msg = _PID_IN_MSG_RE.sub("pid=<PID>", msg)
         msg = _AGE_IN_MSG_RE.sub("age=<AGE>s", msg)
         payload["message"] = msg
