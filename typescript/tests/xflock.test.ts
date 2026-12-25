@@ -45,6 +45,8 @@ import {
   acquireXflockWithOps,
   clearRuntimeState,
   pruneExpiredSidecarsSync,
+  releaseForContextExitAsync,
+  releaseForContextExitSync,
   releaseXflockSyncWithOps,
   releaseXflockWithOps,
   withXflockWithOps,
@@ -58,6 +60,7 @@ import {
   newLockToken,
   ownerFilename,
   serializeOwnerRecord,
+  validateLockPath,
 } from "../src/protocol.js";
 import {
   TEST_BOOT_UUID,
@@ -1435,8 +1438,8 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       curPid = 9999;
       expect(() => hPid.releaseSync()).toThrow(/refusing to release lock/);
       await expect(hPid.release()).rejects.toThrow(/refusing to release lock/);
-      expect(hPid._releaseForContextExitSync()).toBe(true);
-      expect(await hPid._releaseForContextExitAsync()).toBe(true);
+      expect(releaseForContextExitSync(hPid)).toBe(true);
+      expect(await releaseForContextExitAsync(hPid)).toBe(true);
       curPid = 4242;
       expect(hPid.releaseSync()).toBe(true);
 
@@ -2608,5 +2611,201 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     } finally {
       rtSmb.cleanup();
     }
+  });
+
+  it("snapshots releaseXflock options.token before entering the async release queue (A2)", async () => {
+    const tmpDir = makeTempDir("xflock-token-snap-");
+    try {
+      const lockPath = path.join(tmpDir, "snap.lock");
+      const firstLease = await acquireXflock(lockPath, { timeoutMs: 2000, fsync: false });
+      const firstTok = firstLease.token;
+
+      // Start an async release that occupies the per-path queue while we queue a second release
+      // with a mutable options object and immediately overwrite `opts.token` with a successor token.
+      const releaseOpts = { token: firstTok };
+      const firstRelPromise = releaseXflock(lockPath, { token: firstTok });
+      const queuedRelPromise = releaseXflock(lockPath, releaseOpts);
+
+      // Mutate `releaseOpts.token` before the queued release runs.
+      const fakeLaterTok = newLockToken();
+      releaseOpts.token = fakeLaterTok;
+
+      expect(await firstRelPromise).toBe(true);
+      // Acquire a successor lock, and confirm the queued release used the captured `firstTok`.
+      const secondLease = await acquireXflock(lockPath, { timeoutMs: 2000, fsync: false });
+      releaseOpts.token = secondLease.token;
+      expect(await queuedRelPromise).toBe(false);
+      // Successor lock must still be held and cleanly releasable!
+      expect(await secondLease.release()).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves POSIX symlinked-parent '..' traversal across stage, lock, and retire (A3)", async () => {
+    if (process.platform === "win32") {
+      return;
+    }
+    const tmpDir = makeTempDir("xflock-symparent-");
+    try {
+      const realParent = path.join(tmpDir, "real");
+      const realSub = path.join(realParent, "sub");
+      const otherDir = path.join(tmpDir, "other");
+      fs.mkdirSync(realSub, { recursive: true });
+      fs.mkdirSync(otherDir, { recursive: true });
+      const symPath = path.join(otherDir, "sym");
+      fs.symlinkSync(realSub, symPath);
+
+      // Kernel traversal of `other/sym/../app.lock` resolves to `real/app.lock`, NOT `other/app.lock`.
+      const traversedLock = `${symPath}/../app.lock`;
+      const lease = await acquireXflock(traversedLock, { timeoutMs: 2000, fsync: false });
+      expect(lease.lockPath).toBe(traversedLock);
+      expect(fs.existsSync(path.join(realParent, "app.lock", ownerFilename(lease.token)))).toBe(
+        true,
+      );
+      expect(fs.existsSync(path.join(otherDir, "app.lock"))).toBe(false);
+      expect(fs.existsSync(path.join(otherDir, ".app.lock.locktmp"))).toBe(false);
+
+      // Contended inspection via the same traversed path sees the exact holder token.
+      await expect(
+        acquireXflock(traversedLock, { timeoutMs: 0, reclaimDead: false, fsync: false }),
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof LockTimeoutError && err.holderToken === lease.token,
+      );
+
+      expect(await lease.release()).toBe(true);
+      expect(fs.existsSync(path.join(realParent, "app.lock"))).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("yields real event-loop turns under async contention when pollIntervalMs is 0 (A4)", async () => {
+    const tmpDir = makeTempDir("xflock-poll0-");
+    try {
+      const lockPath = path.join(tmpDir, "poll0.lock");
+
+      // 1. Scheduled holder release succeeds promptly instead of stalling until timeout.
+      const holder = await acquireXflock(lockPath, { timeoutMs: 2000, fsync: false });
+      setTimeout(() => {
+        void holder.release();
+      }, 25);
+      const started = Date.now();
+      const waiter = await acquireXflock(lockPath, {
+        timeoutMs: 3000,
+        pollIntervalMs: 0,
+        reclaimDead: false,
+        fsync: false,
+      });
+      expect(Date.now() - started).toBeLessThan(2000);
+      expect(await waiter.release()).toBe(true);
+
+      // 2. Scheduled AbortController abort cancels promptly while polling at 0ms.
+      const holder2 = await acquireXflock(lockPath, { timeoutMs: 2000, fsync: false });
+      const ac = new AbortController();
+      const cancelErr = new Error("abort-poll0");
+      setTimeout(() => {
+        ac.abort(cancelErr);
+      }, 25);
+      const abortStart = Date.now();
+      await expect(
+        acquireXflock(lockPath, {
+          timeoutMs: 3000,
+          pollIntervalMs: 0,
+          reclaimDead: false,
+          fsync: false,
+          signal: ac.signal,
+        }),
+      ).rejects.toBe(cancelErr);
+      expect(Date.now() - abortStart).toBeLessThan(2000);
+      expect(await holder2.release()).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects async functions and Promise/thenable returns in withXflockSync (A5)", () => {
+    const tmpDir = makeTempDir("xflock-sync-async-");
+    try {
+      const lockPath = path.join(tmpDir, "syncguard.lock");
+      let asyncBodyRan = false;
+
+      // Ordinary async function is rejected BEFORE acquiring the lock or invoking the callback.
+      expect(() =>
+        withXflockSync(lockPath, { timeoutMs: 1000, fsync: false }, (async () => {
+          await Promise.resolve();
+          asyncBodyRan = true;
+          return 1;
+        }) as unknown as () => number),
+      ).toThrow(TypeError);
+      expect(asyncBodyRan).toBe(false);
+      expect(fs.existsSync(lockPath)).toBe(false);
+
+      // Plain function returning a Promise/thenable is rejected and releases the lock cleanly.
+      expect(() =>
+        withXflockSync(lockPath, { timeoutMs: 1000, fsync: false }, (() =>
+          Promise.resolve(42)) as unknown as () => number),
+      ).toThrow(TypeError);
+      expect(fs.existsSync(lockPath)).toBe(false);
+
+      // Normal synchronous callback succeeds.
+      expect(withXflockSync(lockPath, { timeoutMs: 1000, fsync: false }, () => 99)).toBe(99);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("bounds retained memory on 1-byte short reads in readRegularFile (A6)", () => {
+    const rt = createFaultRuntime();
+    try {
+      const payload = Buffer.from("x".repeat(64), "ascii");
+      const target = path.join(rt.rootDir, "short.json");
+      fs.writeFileSync(target, payload);
+
+      let readCalls = 0;
+      let cursor = 0;
+      const shortOps: RuntimeOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          read(_fd: number, buffer: Uint8Array, offset: number, length: number): number {
+            readCalls += 1;
+            if (cursor >= payload.byteLength) {
+              return 0;
+            }
+            expect(length).toBeGreaterThanOrEqual(1);
+            buffer[offset] = payload[cursor]!;
+            cursor += 1;
+            return 1;
+          },
+        },
+      };
+      const okRes = readRegularFile(shortOps, target, 64);
+      expect(okRes.status).toBe("ok");
+      expect(okRes.data?.byteLength).toBe(64);
+      expect(okRes.data?.buffer.byteLength).toBe(64);
+      expect(readCalls).toBe(65);
+
+      cursor = 0;
+      const overRes = readRegularFile(shortOps, target, 63);
+      expect(overRes.status).toBe("oversized");
+      expect(overRes.data).toBeNull();
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("handles Windows drive-relative paths consistently and guards XfLock construction (A8, A10)", () => {
+    expect(validateLockPath("C:app.lock", "C:\\dir", "win32")).toBe("C:\\dir\\app.lock");
+    expect(validateLockPath("c:sub\\app.lock", "C:\\dir", "win32")).toBe("C:\\dir\\sub\\app.lock");
+    expect(validateLockPath("C:app.lock", "C:\\", "win32")).toBe("C:\\app.lock");
+    expect(() => validateLockPath("C:.", "C:\\dir", "win32")).toThrow(RangeError);
+    expect(() => validateLockPath("C:..", "C:\\dir", "win32")).toThrow(RangeError);
+    expect(() => validateLockPath("C:nul.lock", "C:\\dir", "win32")).toThrow(RangeError);
+    expect(() => validateLockPath("D:app.lock", "C:\\dir", "win32")).toThrow(RangeError);
+
+    expect(
+      () => new (XfLock as unknown as new (...a: unknown[]) => XfLock)(Symbol("bad"), "/x", "t"),
+    ).toThrow(TypeError);
   });
 });

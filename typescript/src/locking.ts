@@ -7,8 +7,6 @@
  * Imports only `./protocol.js`, `./fs.js`, `./liveness.js`, and Node.js built-ins.
  */
 
-import path from "node:path";
-
 import {
   NOFOLLOW_CODES,
   NOFOLLOW_OR_NONREG_CODES,
@@ -62,13 +60,16 @@ import {
   SIDECAR_RETENTION_S,
   STAGE_ENTRY_RE,
   UNSUPPORTED_FORMAT_DETAIL,
+  baseNamePath,
   inspectionOwner,
   inspectionToken,
   isValidToken,
+  joinChildPath,
   locktmpDir,
   makeLockInspection,
   newLockToken,
   ownerFilename,
+  parentDirPath,
   parseOwnerRecord,
   parseOwnerRecordWithDetail,
   reprString,
@@ -226,14 +227,14 @@ async function abortGenAsync<T>(gen: StepGen<T>, err: unknown, ops: RuntimeOps):
 }
 
 function canonicalReleaseKey(ops: RuntimeOps, lockPath: string): string {
-  const parent = path.dirname(lockPath);
+  const parent = parentDirPath(lockPath);
   let resolvedParent = parent;
   try {
     resolvedParent = ops.fs.realpath(parent);
   } catch {
     // Parent may not exist yet or may be transiently unavailable.
   }
-  const combined = path.join(resolvedParent, path.basename(lockPath));
+  const combined = joinChildPath(resolvedParent, baseNamePath(lockPath));
   return ops.fs.platform === "win32" ? combined.toLowerCase() : combined;
 }
 
@@ -359,7 +360,7 @@ function isLocktmpRaceError(err: unknown): boolean {
 
 function isParentDir(ops: RuntimeOps, lockPath: string): boolean {
   try {
-    return ops.fs.stat(path.dirname(lockPath)).isDirectory;
+    return ops.fs.stat(parentDirPath(lockPath)).isDirectory;
   } catch {
     return false;
   }
@@ -415,7 +416,7 @@ function* lstatDirOrRecheckSmbGen(ops: RuntimeOps, targetPath: string): StepGen<
     } catch (err) {
       if (isNotDirError(err) && attempt < 3 && isLinuxSmbFilesystem(ops, targetPath)) {
         yield { sleepMs: WIN_RETRY_POLL_MS };
-        revalidateParentDir(ops, path.dirname(targetPath));
+        revalidateParentDir(ops, parentDirPath(targetPath));
         continue;
       }
       throw err;
@@ -425,7 +426,7 @@ function* lstatDirOrRecheckSmbGen(ops: RuntimeOps, targetPath: string): StepGen<
     }
     if (attempt < 3 && isLinuxSmbFilesystem(ops, targetPath)) {
       yield { sleepMs: WIN_RETRY_POLL_MS };
-      revalidateParentDir(ops, path.dirname(targetPath));
+      revalidateParentDir(ops, parentDirPath(targetPath));
       continue;
     }
     return st;
@@ -493,7 +494,7 @@ function* ensureLocktmpDirGen(
                 mayRetryLocktmp(ops, attempt, deadlineMonoMs) &&
                 isParentDir(ops, lockPath)
               ) {
-                revalidateParentDir(ops, path.dirname(lockPath));
+                revalidateParentDir(ops, parentDirPath(lockPath));
                 yield* locktmpRetryBackoffGen(attempt);
                 continue;
               }
@@ -511,7 +512,7 @@ function* ensureLocktmpDirGen(
                 // Force wire revalidation of a stuck stale NFSv4 positive dentry.
               }
             }
-            revalidateParentDir(ops, path.dirname(lockPath));
+            revalidateParentDir(ops, parentDirPath(lockPath));
             yield* locktmpRetryBackoffGen(attempt);
             continue;
           } else {
@@ -535,7 +536,7 @@ function* ensureLocktmpDirGen(
         mayRetryLocktmp(ops, attempt, deadlineMonoMs) &&
         isParentDir(ops, lockPath)
       ) {
-        revalidateParentDir(ops, path.dirname(lockPath));
+        revalidateParentDir(ops, parentDirPath(lockPath));
         yield* locktmpRetryBackoffGen(attempt);
         continue;
       }
@@ -563,7 +564,7 @@ function replacePhantomLocktmp(ops: RuntimeOps, lockPath: string): boolean {
       return false;
     }
   }
-  const fresh = path.join(path.dirname(locktmp), `.locktmp-${newLockToken()}`);
+  const fresh = joinChildPath(parentDirPath(locktmp), `.locktmp-${newLockToken()}`);
   try {
     ops.fs.mkdir(fresh, LOCK_DIR_MODE);
     try {
@@ -617,7 +618,7 @@ function tryRmdirEmptyLock(ops: RuntimeOps, targetPath: string): boolean {
 
 function* probeFsNowGen(ops: RuntimeOps, lockPath: string): StepGen<number> {
   let probe: string | null = null;
-  const candidate = path.join(locktmpDir(lockPath), `retire-${newLockToken()}.json`);
+  const candidate = joinChildPath(locktmpDir(lockPath), `retire-${newLockToken()}.json`);
   const flags =
     ops.fs.osConstants.O_WRONLY |
     ops.fs.osConstants.O_CREAT |
@@ -640,7 +641,7 @@ function* probeFsNowGen(ops: RuntimeOps, lockPath: string): StepGen<number> {
           attempt + 1 < LOCKTMP_RACE_RETRIES &&
           isParentDir(ops, lockPath)
         ) {
-          dropStaleDirCache(ops, path.dirname(lockPath), locktmpDir(lockPath));
+          dropStaleDirCache(ops, parentDirPath(lockPath), locktmpDir(lockPath));
           yield* locktmpRetryBackoffGen(attempt);
           continue;
         }
@@ -680,7 +681,7 @@ function* removeFlatDirGen(
   if (isSymlinkOrReparsePoint(st) || !st.isDirectory) {
     throw makeErrnoError("ENOTDIR", `refusing to remove non-directory: ${detached}`, detached);
   }
-  const filePath = path.join(detached, expectedOwnerFile);
+  const filePath = joinChildPath(detached, expectedOwnerFile);
   try {
     const fst = ops.fs.lstat(filePath);
     if (isSymlinkOrReparsePoint(fst) || !fst.isFile) {
@@ -755,7 +756,7 @@ function verifySidecarDir(
   let raw: Uint8Array;
   let live: StatInfo;
   try {
-    const res = readRegularFile(ops, path.join(dirPath, entry), MAX_OWNER_BYTES);
+    const res = readRegularFile(ops, joinChildPath(dirPath, entry), MAX_OWNER_BYTES);
     if (res.status !== "ok" || res.data === null) {
       return { verdict: "skip", ownerEntry: null };
     }
@@ -790,7 +791,7 @@ function* removeVerifiedCleanupDirGen(
     return false;
   }
   if ((verdict === "valid" || verdict === "abandoned") && ownerEntry !== null) {
-    const filePath = path.join(cleanupPath, ownerEntry);
+    const filePath = joinChildPath(cleanupPath, ownerEntry);
     try {
       const fst = ops.fs.lstat(filePath);
       if (isSymlinkOrReparsePoint(fst) || !fst.isFile) {
@@ -859,7 +860,7 @@ function* pruneVerifiedSidecarDirGen(
     return yield* removeVerifiedCleanupDirGen(ops, entryPath, null);
   }
   // Detach expired `stage-<token>/` into `clean-<id>/` BEFORE unlinking `owner-<token>.json`.
-  const cleanupPath = path.join(locktmp, `clean-${newLockToken()}`);
+  const cleanupPath = joinChildPath(locktmp, `clean-${newLockToken()}`);
   try {
     yield* retryWinPermissionGen(ops, () => {
       ops.fs.rename(entryPath, cleanupPath);
@@ -888,7 +889,7 @@ function* pruneVerifiedRetireFileGen(
   retentionS: number,
   nowS: number,
 ): StepGen<boolean> {
-  const filePath = path.join(locktmp, name);
+  const filePath = joinChildPath(locktmp, name);
   let st: StatInfo;
   try {
     st = ops.fs.lstat(filePath);
@@ -1002,7 +1003,7 @@ export function* pruneExpiredSidecarsGen(
       if (mStage === null && mRetire === null && mClean === null) {
         continue;
       }
-      const entryPath = path.join(locktmp, name);
+      const entryPath = joinChildPath(locktmp, name);
       let est: StatInfo;
       try {
         est = ops.fs.lstat(entryPath);
@@ -1130,12 +1131,12 @@ function* prepareStageDirGen(
 ): StepGen<{ readonly stageDir: string; readonly stageStat: StatInfo }> {
   const encoded = serializeOwnerRecord({
     format: LOCK_FORMAT_VERSION,
-    lock_name: path.basename(lockPath),
+    lock_name: baseNamePath(lockPath),
     token,
     owner: buildOwnerIdentity(ops),
   });
   const ownerName = ownerFilename(token);
-  const candidate = path.join(locktmpDir(lockPath), `stage-${token}`);
+  const candidate = joinChildPath(locktmpDir(lockPath), `stage-${token}`);
   let stageDir: string | null = null;
   let fd = -1;
   let replacedPhantom = false;
@@ -1170,7 +1171,7 @@ function* prepareStageDirGen(
           mayRetryLocktmp(ops, attempt, deadlineMonoMs) &&
           isParentDir(ops, lockPath)
         ) {
-          dropStaleDirCache(ops, path.dirname(lockPath), locktmpDir(lockPath));
+          dropStaleDirCache(ops, parentDirPath(lockPath), locktmpDir(lockPath));
           if (attempt >= SMB_PHANTOM_AFTER_RETRIES) {
             replacePhantomLocktmp(ops, lockPath);
           }
@@ -1202,7 +1203,7 @@ function* prepareStageDirGen(
       ops.fs.osConstants.O_EXCL |
       ops.fs.osConstants.O_NOFOLLOW;
     try {
-      fd = ops.fs.open(path.join(stageDir, ownerName), flags, OWNER_FILE_MODE);
+      fd = ops.fs.open(joinChildPath(stageDir, ownerName), flags, OWNER_FILE_MODE);
     } catch (err) {
       if (isNotFoundError(err) || isExistsError(err)) {
         throw new StageVanishedError(err);
@@ -1483,7 +1484,7 @@ export function* inspectLockPathGen(
       return makeBad(`unexpected entry ${reprString(entry)} in lock directory`);
     }
     const filenameToken = m[1]!;
-    const recPath = path.join(lockPath, entry);
+    const recPath = joinChildPath(lockPath, entry);
 
     let raw: Uint8Array | null = null;
     let readError: unknown = null;
@@ -1879,7 +1880,7 @@ function* verifyRetireReceiptGen(
     } catch (err) {
       rethrowIfNonFsError(err);
       if (isLinuxSmbTransientError(ops, err, locktmp) && attempt < 2) {
-        revalidateParentDir(ops, path.dirname(locktmp));
+        revalidateParentDir(ops, parentDirPath(locktmp));
         yield { sleepMs: WIN_RETRY_POLL_MS };
         continue;
       }
@@ -1890,7 +1891,7 @@ function* verifyRetireReceiptGen(
     }
     let res;
     try {
-      res = readRegularFile(ops, path.join(locktmp, retireName), MAX_OWNER_BYTES);
+      res = readRegularFile(ops, joinChildPath(locktmp, retireName), MAX_OWNER_BYTES);
     } catch (err) {
       rethrowIfNonFsError(err);
       if (isLinuxSmbTransientError(ops, err, locktmp) && attempt < 2) {
@@ -1916,7 +1917,7 @@ function* unlinkRetireReceiptGen(
 ): StepGen<void> {
   try {
     yield* retryWinPermissionGen(ops, () => {
-      ops.fs.unlink(path.join(locktmp, retireName));
+      ops.fs.unlink(joinChildPath(locktmp, retireName));
     });
   } catch (err) {
     rethrowIfNonFsError(err);
@@ -2026,7 +2027,7 @@ function* retireViaDirectUnlinkGen(
   effectiveDeadlineMs: number,
   hasReceiptGen: () => StepGen<boolean>,
 ): StepGen<boolean> {
-  const target = path.join(lockPath, ownerName);
+  const target = joinChildPath(lockPath, ownerName);
   let smbUnlinkEioAttempted = false;
   let absenceRechecks = 0;
   for (;;) {
@@ -2056,7 +2057,7 @@ function* retireViaDirectUnlinkGen(
         }
         if (absenceRechecks < LOSS_RECHECKS) {
           absenceRechecks += 1;
-          dropStaleDirCache(ops, path.dirname(lockPath), lockPath);
+          dropStaleDirCache(ops, parentDirPath(lockPath), lockPath);
           continue;
         }
         return false;
@@ -2070,7 +2071,7 @@ function* retireViaDirectUnlinkGen(
         }
         const remaining = effectiveDeadlineMs - ops.clock.monotonicMs();
         if (remaining > 0) {
-          revalidateParentDir(ops, path.dirname(lockPath));
+          revalidateParentDir(ops, parentDirPath(lockPath));
           yield { sleepMs: Math.min(WIN_RETRY_POLL_MS, remaining) };
           continue;
         }
@@ -2127,7 +2128,7 @@ function* retireLockGen(
       return true;
     }
     lossRechecks += 1;
-    dropStaleDirCache(ops, path.dirname(lockPath), lockPath);
+    dropStaleDirCache(ops, parentDirPath(lockPath), lockPath);
     return false;
   };
 
@@ -2179,7 +2180,7 @@ function* retireLockGen(
         if (isLinuxSmbTransientError(ops, err, lockPath)) {
           const remaining = effectiveDeadline - ops.clock.monotonicMs();
           if (remaining > 0) {
-            revalidateParentDir(ops, path.dirname(lockPath));
+            revalidateParentDir(ops, parentDirPath(lockPath));
             yield { sleepMs: Math.min(WIN_RETRY_POLL_MS, remaining) };
             continue;
           }
@@ -2233,7 +2234,7 @@ function* retireLockGen(
         if (isLinuxSmbTransientError(ops, err, lockPath)) {
           const remaining = effectiveDeadline - ops.clock.monotonicMs();
           if (remaining > 0) {
-            revalidateParentDir(ops, path.dirname(lockPath));
+            revalidateParentDir(ops, parentDirPath(lockPath));
             yield { sleepMs: Math.min(WIN_RETRY_POLL_MS, remaining) };
             continue;
           }
@@ -2251,7 +2252,7 @@ function* retireLockGen(
         const isSmbEio = isLinuxSmbTransientError(ops, err, lockPath);
         if ((isTransientDenial(err) || isSmbEio) && ops.clock.monotonicMs() < effectiveDeadline) {
           if (isSmbEio) {
-            revalidateParentDir(ops, path.dirname(lockPath));
+            revalidateParentDir(ops, parentDirPath(lockPath));
           } else {
             tryRemoveEmptyLocktmp(ops, lockPath);
           }
@@ -2271,7 +2272,7 @@ function* retireLockGen(
 
       try {
         renameTried = true;
-        ops.fs.rename(path.join(lockPath, ownerName), path.join(locktmp, retireName));
+        ops.fs.rename(joinChildPath(lockPath, ownerName), joinChildPath(locktmp, retireName));
       } catch (err) {
         const code = getErrnoCode(err);
         if (code !== undefined && SPACE_EXHAUSTED_CODES.has(code)) {
@@ -2297,9 +2298,9 @@ function* retireLockGen(
               }
             }
             smbRenameEioRetries += 1;
-            revalidateParentDir(ops, path.dirname(lockPath));
+            revalidateParentDir(ops, parentDirPath(lockPath));
           } else if (isSmbEnotdir) {
-            revalidateParentDir(ops, path.dirname(lockPath));
+            revalidateParentDir(ops, parentDirPath(lockPath));
           } else {
             tryRemoveEmptyLocktmp(ops, lockPath);
           }
@@ -2321,7 +2322,7 @@ function* retireLockGen(
           continue;
         }
         if (isLocktmpRaceError(err) || (ops.fs.platform === "win32" && isExistsError(err))) {
-          dropStaleDirCache(ops, path.dirname(lockPath), locktmp, lockPath);
+          dropStaleDirCache(ops, parentDirPath(lockPath), locktmp, lockPath);
           if (yield* verifyRetireReceiptGen(ops, locktmp, retireName, token)) {
             break;
           }
@@ -2334,7 +2335,7 @@ function* retireLockGen(
           });
           if (checkReleaseInspection(lockPath, fresh, token)) {
             vanishRetries += 1;
-            revalidateParentDir(ops, path.dirname(lockPath));
+            revalidateParentDir(ops, parentDirPath(lockPath));
             if (
               vanishRetries >= LOCKTMP_RACE_RETRIES &&
               ops.clock.monotonicMs() >= effectiveDeadline
@@ -2451,7 +2452,7 @@ function* reconcileLostRenameGen(
 ): StepGen<LockInspection | null> {
   let insp = makeLockInspection("absent");
   for (let attempt = 0; attempt < RECONCILE_ATTEMPTS; attempt += 1) {
-    revalidateParentDir(ops, path.dirname(lockPath));
+    revalidateParentDir(ops, parentDirPath(lockPath));
     insp = yield* inspectLockPathGen(ops, lockPath, { raiseOnError: true });
     const sameInode =
       stageStat.ino !== 0 &&
@@ -2599,7 +2600,7 @@ function* buildTimeoutErrorGen(
 
 function* finishAcquisitionGen(ops: RuntimeOps, state: AcquireState): StepGen<XfLock> {
   state.stageConsumed = true;
-  const lease = new XfLock(state.path, state.token, ops);
+  const lease = createXfLock(state.path, state.token, ops);
   touchDirNofollow(ops, state.path);
   yield* maybePruneExpiredSidecarsGen(ops, state);
   tryRemoveEmptyLocktmp(ops, state.path);
@@ -2638,7 +2639,7 @@ function* findUnsettledTokenGen(ops: RuntimeOps, state: AcquireState): StepGen<s
   let insp = yield* inspectLockPathGen(ops, state.path);
   for (let attempt = 0; attempt < 1 + LOSS_RECHECKS; attempt += 1) {
     if (attempt > 0) {
-      dropStaleDirCache(ops, path.dirname(state.path), state.path);
+      dropStaleDirCache(ops, parentDirPath(state.path), state.path);
       insp = yield* inspectLockPathGen(ops, state.path);
     }
     const tok = inspectionToken(insp);
@@ -2742,7 +2743,7 @@ function* recheckSmbNotADirGen(
       break;
     }
     yield { sleepMs: Math.min(5 * WIN_RETRY_POLL_MS, remaining) };
-    revalidateParentDir(ops, path.dirname(state.path));
+    revalidateParentDir(ops, parentDirPath(state.path));
     insp = yield* inspectAsWaiterGen(ops, state);
   }
   if (
@@ -2773,7 +2774,7 @@ function* tryCommitStageGen(
     return { outcome: "committed", insp: null };
   } catch (err) {
     if (isNotFoundError(err)) {
-      dropStaleDirCache(ops, path.dirname(state.path), locktmpDir(state.path));
+      dropStaleDirCache(ops, parentDirPath(state.path), locktmpDir(state.path));
       if (!isParentDir(ops, state.path)) {
         throw err;
       }
@@ -2799,7 +2800,7 @@ function* tryCommitStageGen(
 
     if (isNotDirError(err)) {
       if (isLinuxSmbFilesystem(ops, state.path)) {
-        revalidateParentDir(ops, path.dirname(state.path));
+        revalidateParentDir(ops, parentDirPath(state.path));
         const insp = yield* recheckSmbNotADirGen(ops, state, yield* inspectAsWaiterGen(ops, state));
         if (yield* isOwnCommittedInspectionGen(ops, state, insp)) {
           state.renameAttempted = true;
@@ -2842,7 +2843,7 @@ function* tryCommitStageGen(
     const isSmbEio = isLinuxSmbTransientError(ops, err, state.path);
     if (isTransientDenial(err) || isSmbEio) {
       if (isSmbEio) {
-        revalidateParentDir(ops, path.dirname(state.path));
+        revalidateParentDir(ops, parentDirPath(state.path));
       }
       const insp = yield* inspectAsWaiterGen(ops, state);
       if (yield* isOwnCommittedInspectionGen(ops, state, insp)) {
@@ -2917,7 +2918,7 @@ function* handleContentionGen(
       state.retriedAfterAbsent = true;
       return { action: "retry_now", insp };
     }
-    dropStaleDirCache(ops, path.dirname(state.path), state.path);
+    dropStaleDirCache(ops, parentDirPath(state.path), state.path);
     return { action: "sleep", insp };
   }
 
@@ -2928,7 +2929,7 @@ function* handleContentionGen(
     const removed = tryRmdirEmptyLock(ops, state.path);
     if (!removed) {
       state.retriedAfterEmpty = false;
-      dropStaleDirCache(ops, path.dirname(state.path), state.path);
+      dropStaleDirCache(ops, parentDirPath(state.path), state.path);
       return { action: "sleep", insp };
     }
     if (ops.clock.monotonicMs() < state.deadlineMonoMs) {
@@ -2966,7 +2967,7 @@ function* handleContentionGen(
   }
 
   if (insp.kind === "io_error") {
-    dropStaleDirCache(ops, path.dirname(state.path), state.path);
+    dropStaleDirCache(ops, parentDirPath(state.path), state.path);
     return { action: "sleep", insp };
   }
 
@@ -3021,7 +3022,7 @@ function* acquireXflockGen(
   );
   validateTiming(timeoutMs, pollIntervalMs);
 
-  const parentDir = path.dirname(validatedPath);
+  const parentDir = parentDirPath(validatedPath);
   if (!isParentDir(ops, validatedPath)) {
     if (!makeParents) {
       throw makeErrnoError(
@@ -3118,8 +3119,12 @@ function* acquireXflockGen(
         throw yield* buildTimeoutErrorGen(ops, state, contention.insp);
       }
       const remaining = state.deadlineMonoMs - ops.clock.monotonicMs();
-      if (remaining > 0 && state.pollIntervalMs > 0) {
-        yield { sleepMs: Math.min(state.pollIntervalMs * ops.clock.pollJitter(), remaining) };
+      if (remaining > 0) {
+        const delayMs =
+          state.pollIntervalMs > 0
+            ? Math.min(state.pollIntervalMs * ops.clock.pollJitter(), remaining)
+            : 0;
+        yield { sleepMs: delayMs };
       }
     }
   } catch (exc) {
@@ -3155,33 +3160,62 @@ const ASYNC_DISPOSE_SYMBOL: typeof Symbol.asyncDispose =
     ? Symbol.asyncDispose
     : (Symbol.for("Symbol.asyncDispose") as typeof Symbol.asyncDispose);
 
+const XFLOCK_INTERNAL = Symbol("xflock.internal");
+
+interface XfLockInternals {
+  readonly ops: RuntimeOps;
+  readonly ownerPid: number;
+  released: boolean;
+  inflightRelease: Promise<boolean> | null;
+}
+
+const xflockInternals = new WeakMap<XfLock, XfLockInternals>();
+
+function getXfLockInternals(lease: XfLock): XfLockInternals {
+  const internal = xflockInternals.get(lease);
+  if (internal === undefined) {
+    throw new TypeError("invalid XfLock handle");
+  }
+  return internal;
+}
+
+function createXfLock(lockPath: string, token: string, ops: RuntimeOps): XfLock {
+  const lease = new XfLock(XFLOCK_INTERNAL, lockPath, token);
+  xflockInternals.set(lease, {
+    ops,
+    ownerPid: ops.fs.getPid(),
+    released: false,
+    inflightRelease: null,
+  });
+  return lease;
+}
+
 export class XfLock implements Disposable, AsyncDisposable {
   readonly lockPath: string;
   readonly token: string;
-  private readonly _ops: RuntimeOps;
-  private readonly _ownerPid: number;
-  private _released = false;
-  private _releasedByHandle = false;
-  private _inflightRelease: Promise<boolean> | null = null;
 
-  constructor(lockPath: string, token: string, ops: RuntimeOps = defaultRuntimeOps) {
+  /** @internal */
+  constructor(guard: symbol, lockPath: string, token: string) {
+    if (guard !== XFLOCK_INTERNAL) {
+      throw new TypeError(
+        "XfLock cannot be constructed directly; use acquireXflock or acquireXflockSync",
+      );
+    }
     this.lockPath = lockPath;
     this.token = token;
-    this._ops = ops;
-    this._ownerPid = ops.fs.getPid();
   }
 
   /** `true` once this handle has released its acquisition. */
   get released(): boolean {
-    return this._releasedByHandle;
+    return getXfLockInternals(this).released;
   }
 
-  private assertOwningProcess(): void {
-    const curPid = this._ops.fs.getPid();
-    if (curPid !== this._ownerPid) {
+  private assertOwningProcess(internal: XfLockInternals): void {
+    const curPid = internal.ops.fs.getPid();
+    if (curPid !== internal.ownerPid) {
       throw new Error(
         `refusing to release lock ${this.lockPath} from pid ${curPid}: it was acquired by ` +
-          `pid ${this._ownerPid} (use releaseXflock(lockPath, { token }) for a deliberate ` +
+          `pid ${internal.ownerPid} (use releaseXflock(lockPath, { token }) for a deliberate ` +
           `cross-process release)`,
       );
     }
@@ -3191,41 +3225,40 @@ export class XfLock implements Disposable, AsyncDisposable {
    * Release this acquisition asynchronously if `lockPath` still holds it.
    */
   async release(): Promise<boolean> {
-    this.assertOwningProcess();
-    if (this._inflightRelease !== null) {
-      await this._inflightRelease.catch(() => false);
+    const internal = getXfLockInternals(this);
+    this.assertOwningProcess(internal);
+    if (internal.inflightRelease !== null) {
+      await internal.inflightRelease.catch(() => false);
     }
-    if (this._released) {
+    if (internal.released) {
       return false;
     }
-    const run = serializeInProcessReleaseAsync(this._ops, this.lockPath, async () => {
-      if (this._released) {
+    const run = serializeInProcessReleaseAsync(internal.ops, this.lockPath, async () => {
+      if (internal.released) {
         return false;
       }
       try {
         const released = await runAsync(
-          releaseCheckedGen(this._ops, this.lockPath, this.token),
-          this._ops,
+          releaseCheckedGen(internal.ops, this.lockPath, this.token),
+          internal.ops,
         );
         if (released) {
-          this._releasedByHandle = true;
-          this._released = true;
+          internal.released = true;
         }
         return released;
       } catch (err) {
         if (err instanceof ForeignEntriesLeftoverError) {
-          this._releasedByHandle = true;
-          this._released = true;
+          internal.released = true;
         }
         throw err;
       }
     });
-    this._inflightRelease = run;
+    internal.inflightRelease = run;
     try {
       return await run;
     } finally {
-      if (this._inflightRelease === run) {
-        this._inflightRelease = null;
+      if (internal.inflightRelease === run) {
+        internal.inflightRelease = null;
       }
     }
   }
@@ -3234,67 +3267,87 @@ export class XfLock implements Disposable, AsyncDisposable {
    * Release this acquisition synchronously if `lockPath` still holds it.
    */
   releaseSync(): boolean {
-    this.assertOwningProcess();
-    if (this._released) {
+    const internal = getXfLockInternals(this);
+    this.assertOwningProcess(internal);
+    if (internal.released) {
       return false;
     }
     try {
-      const released = runSync(releaseCheckedGen(this._ops, this.lockPath, this.token), this._ops);
+      const released = runSync(
+        releaseCheckedGen(internal.ops, this.lockPath, this.token),
+        internal.ops,
+      );
       if (released) {
-        this._releasedByHandle = true;
-        this._released = true;
+        internal.released = true;
       }
       return released;
     } catch (err) {
       if (err instanceof ForeignEntriesLeftoverError) {
-        this._releasedByHandle = true;
-        this._released = true;
+        internal.released = true;
       }
       throw err;
     }
   }
 
-  /** @internal */
-  async _releaseForContextExitAsync(): Promise<boolean> {
-    if (this._ops.fs.getPid() !== this._ownerPid) {
-      return true;
-    }
-    if (this._inflightRelease !== null) {
-      await this._inflightRelease.catch(() => false);
-    }
-    if (this._released) {
-      return this._releasedByHandle;
-    }
-    const released = await this.release();
-    return released || this._releasedByHandle;
-  }
-
-  /** @internal */
-  _releaseForContextExitSync(): boolean {
-    if (this._ops.fs.getPid() !== this._ownerPid) {
-      return true;
-    }
-    if (this._released) {
-      return this._releasedByHandle;
-    }
-    const released = this.releaseSync();
-    return released || this._releasedByHandle;
-  }
-
   [DISPOSE_SYMBOL](): void {
-    if (!this._released && this._ops.fs.getPid() === this._ownerPid) {
+    const internal = getXfLockInternals(this);
+    if (!internal.released && internal.ops.fs.getPid() === internal.ownerPid) {
       this.releaseSync();
     }
   }
 
   async [ASYNC_DISPOSE_SYMBOL](): Promise<void> {
-    if (!this._released && this._ops.fs.getPid() === this._ownerPid) {
+    const internal = getXfLockInternals(this);
+    if (!internal.released && internal.ops.fs.getPid() === internal.ownerPid) {
       await this.release();
     }
   }
 }
 
+/** @internal */
+export async function releaseForContextExitAsync(lease: XfLock): Promise<boolean> {
+  const internal = getXfLockInternals(lease);
+  if (internal.ops.fs.getPid() !== internal.ownerPid) {
+    return true;
+  }
+  if (internal.inflightRelease !== null) {
+    await internal.inflightRelease.catch(() => false);
+  }
+  if (internal.released) {
+    return true;
+  }
+  const released = await lease.release();
+  return released || internal.released;
+}
+
+/** @internal */
+export function releaseForContextExitSync(lease: XfLock): boolean {
+  const internal = getXfLockInternals(lease);
+  if (internal.ops.fs.getPid() !== internal.ownerPid) {
+    return true;
+  }
+  if (internal.released) {
+    return true;
+  }
+  const released = lease.releaseSync();
+  return released || internal.released;
+}
+
 // ---- Public Entry Points (plus Internal `ops`-injectable Variants for Tier 3 Faults) ----
+
+export type SyncCallback<T> = (lock: XfLock) => T extends PromiseLike<unknown> ? never : T;
+
+function isAsyncFunction(fn: unknown): boolean {
+  return Object.prototype.toString.call(fn) === "[object AsyncFunction]";
+}
+
+function isPromiseLike(value: unknown): boolean {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
 
 export async function acquireXflockWithOps(
   lockPath: string,
@@ -3319,16 +3372,17 @@ export async function releaseXflockWithOps(
   options: ReleaseOptions,
   ops: RuntimeOps,
 ): Promise<boolean> {
+  const token = options.token;
   const validatedPath = validateLockPath(
     lockPath,
     ops.fs.getCwd(),
     process.platform === "win32" || ops.fs.platform === "win32" ? "win32" : "linux",
   );
-  if (!isValidToken(options.token)) {
-    throw new RangeError(`invalid lock token: ${reprString(String(options.token))}`);
+  if (!isValidToken(token)) {
+    throw new RangeError(`invalid lock token: ${reprString(String(token))}`);
   }
   return await serializeInProcessReleaseAsync(ops, validatedPath, async () => {
-    return await runAsync(releaseCheckedGen(ops, validatedPath, options.token), ops);
+    return await runAsync(releaseCheckedGen(ops, validatedPath, token), ops);
   });
 }
 
@@ -3337,15 +3391,16 @@ export function releaseXflockSyncWithOps(
   options: ReleaseOptions,
   ops: RuntimeOps,
 ): boolean {
+  const token = options.token;
   const validatedPath = validateLockPath(
     lockPath,
     ops.fs.getCwd(),
     process.platform === "win32" || ops.fs.platform === "win32" ? "win32" : "linux",
   );
-  if (!isValidToken(options.token)) {
-    throw new RangeError(`invalid lock token: ${reprString(String(options.token))}`);
+  if (!isValidToken(token)) {
+    throw new RangeError(`invalid lock token: ${reprString(String(token))}`);
   }
-  return runSync(releaseCheckedGen(ops, validatedPath, options.token), ops);
+  return runSync(releaseCheckedGen(ops, validatedPath, token), ops);
 }
 
 export async function acquireXflock(lockPath: string, options?: LockOptions): Promise<XfLock> {
@@ -3376,7 +3431,7 @@ export async function withXflockWithOps<T>(
     result = await fn(lease);
   } catch (bodyErr) {
     try {
-      await lease._releaseForContextExitAsync();
+      await releaseForContextExitAsync(lease);
     } catch (relErr) {
       const errText = relErr instanceof Error ? relErr.message : String(relErr);
       addErrorNote(
@@ -3388,7 +3443,7 @@ export async function withXflockWithOps<T>(
     }
     throw bodyErr;
   }
-  if (!(await lease._releaseForContextExitAsync())) {
+  if (!(await releaseForContextExitAsync(lease))) {
     throw new LockLostError(
       `lock ${lease.lockPath} was no longer held by this acquisition at release ` +
         `(token=${lease.token}): another process released or reclaimed it, or it was ` +
@@ -3402,16 +3457,26 @@ export async function withXflockWithOps<T>(
 export function withXflockSyncWithOps<T>(
   lockPath: string,
   options: LockOptions | undefined,
-  fn: (lock: XfLock) => T,
+  fn: SyncCallback<T>,
   ops: RuntimeOps,
 ): T {
+  if (isAsyncFunction(fn)) {
+    throw new TypeError(
+      "withXflockSync does not accept async callbacks (lock would release before awaited work completes); use withXflock instead",
+    );
+  }
   const lease = acquireXflockSyncWithOps(lockPath, options, ops);
   let result: T;
   try {
     result = fn(lease);
+    if (isPromiseLike(result)) {
+      throw new TypeError(
+        "withXflockSync callback returned a Promise or thenable (lock would release before async work completes); use withXflock instead",
+      );
+    }
   } catch (bodyErr) {
     try {
-      lease._releaseForContextExitSync();
+      releaseForContextExitSync(lease);
     } catch (relErr) {
       const errText = relErr instanceof Error ? relErr.message : String(relErr);
       addErrorNote(
@@ -3423,7 +3488,7 @@ export function withXflockSyncWithOps<T>(
     }
     throw bodyErr;
   }
-  if (!lease._releaseForContextExitSync()) {
+  if (!releaseForContextExitSync(lease)) {
     throw new LockLostError(
       `lock ${lease.lockPath} was no longer held by this acquisition at release ` +
         `(token=${lease.token}): another process released or reclaimed it, or it was ` +
@@ -3457,16 +3522,16 @@ export async function withXflock<T>(
   return await withXflockWithOps(lockPath, optionsOrFn, maybeFn, defaultRuntimeOps);
 }
 
-export function withXflockSync<T>(lockPath: string, fn: (lock: XfLock) => T): T;
+export function withXflockSync<T>(lockPath: string, fn: SyncCallback<T>): T;
 export function withXflockSync<T>(
   lockPath: string,
   options: LockOptions | undefined,
-  fn: (lock: XfLock) => T,
+  fn: SyncCallback<T>,
 ): T;
 export function withXflockSync<T>(
   lockPath: string,
-  optionsOrFn: LockOptions | ((lock: XfLock) => T) | undefined,
-  maybeFn?: (lock: XfLock) => T,
+  optionsOrFn: LockOptions | SyncCallback<T> | undefined,
+  maybeFn?: SyncCallback<T>,
 ): T {
   if (typeof optionsOrFn === "function") {
     return withXflockSyncWithOps(lockPath, undefined, optionsOrFn, defaultRuntimeOps);

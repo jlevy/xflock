@@ -1,8 +1,10 @@
 # `xflock` (TypeScript)
 
-Zero-dependency, cross-platform, `flock`-free advisory directory mutex for Node.js,
-wire-compatible with the Python and Rust `xflock/v1.0` implementations across local
-disks, VM and container volumes, SMB, FAT/exFAT, and default-option NFSv3/v4.
+Zero-dependency, `flock`-free advisory directory mutex for Node.js, wire-compatible
+with the Python and Rust `xflock/v1.0` implementations on **Linux and macOS** across
+local disks, VM and container volumes, SMB, FAT/exFAT, and default-option NFSv3/v4
+(see [Platform and Implementation Notes](#platform-and-implementation-notes) for the
+current Windows pure-Node boundary).
 
 ## Installation
 
@@ -92,23 +94,36 @@ Top-level `xflock` exports:
 
 ## Platform and Implementation Notes
 
-- **Pure Node.js with zero native addons:** Runs out of the box on Linux, macOS, and
-  Windows without binary downloads or install scripts (`ignoreScripts: true`).
+- **Pure Node.js with zero native addons (full `xflock/v1.0` conformance on Linux and
+  macOS):** Runs out of the box without binary downloads or install scripts
+  (`ignoreScripts: true`). Full `xflock/v1.0` conformance (Tier 1 vectors, Tier 2
+  scenarios, Tier 3 fault matrix, and 3-way cross-language parity/interoperability) is
+  supported and verified on **Linux and macOS**.
 - **Strict RFC 8259 `bigint` JSON parser:** Owner records decode `start_ticks` as exact
   64-bit unsigned `bigint` values above `Number.MAX_SAFE_INTEGER`, rejecting floats and
-  non-JSON literals (`NaN`, `Infinity`).
+  non-JSON literals (`NaN`, `Infinity`), and enforce the shared 64 KiB / 128-depth
+  reader budget.
 - **Non-blocking async contention:** `acquireXflock` executes short single-attempt steps
-  and sleeps on non-blocking `setTimeout` timers wired to `AbortSignal`, avoiding
-  libuv thread-pool starvation.
-- **Fail-closed Windows boundaries:** Pure Node.js cannot call Win32 `OpenProcess`,
-  `GetProcessTimes`, `GetVolumeInformationW`, or non-`FILE_SHARE_DELETE`
-  `SetFileInformationByHandle(FileRenameInfo)`. On Windows, liveness probes fail closed
-  to `"unknown"` rather than risking false reclamation, and `fs.renameSync` uses
-  libuv `MoveFileExW` (so concurrent cross-process `releaseXflock` races for the same
-  token on Windows NTFS cannot guarantee single-winner exclusivity without an optional
-  native Layer 1 backend), while atomic directory locking and normal release remain
-  active. See [conformance/fs-policy-matrix.md](../conformance/fs-policy-matrix.md) for
-  the exact per-OS capability matrix.
+  and yields on non-blocking `setTimeout` timers wired to `AbortSignal` (including a
+  macrotask event-loop turn when `pollIntervalMs` is `0`), avoiding libuv thread-pool
+  starvation.
+- **Windows support is currently limited (non-full-v1):** Pure Node.js cannot call Win32
+  `CreateFileW` without `FILE_SHARE_DELETE` plus `SetFileInformationByHandle(FileRenameInfo)`,
+  inspect non-symlink reparse tags (such as NTFS junctions or `AppExecLink`), open owner
+  records through a no-follow Win32 handle, or call `OpenProcess` / `GetProcessTimes` /
+  `GetVolumeInformationW`. Consequently, on Windows:
+  - liveness probes fail closed to `"unknown"` (never risking false reclamation);
+  - `fs.renameSync` uses libuv `MoveFileExW`, so concurrent cross-process
+    `releaseXflock` races for the same token on NTFS cannot guarantee single-winner
+    exclusivity; and
+  - non-symlink reparse points and no-follow handle verification are not available
+    without an optional native Win32 Layer 1 adapter.
+  Basic single-process lock/release and packaging smoke tests run on Windows, while full
+  Windows `xflock/v1.0` conformance requires a native Win32 adapter plus synchronized
+  NTFS concurrency evidence. Use the Python or Rust `xflock` package when full Windows
+  v1 conformance is required. See
+  [conformance/fs-policy-matrix.md](../conformance/fs-policy-matrix.md) for the exact
+  per-OS capability matrix.
 
 ## References
 

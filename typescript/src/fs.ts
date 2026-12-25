@@ -21,9 +21,11 @@ import {
   MAX_OWNER_BYTES,
   type PlatformOs,
   isLinuxLocalFs,
+  joinChildPath,
   mountinfoCoversPath,
   normalizeLinuxMachineId,
   normalizeWindowsMachineId,
+  parentDirPath,
   parseLinuxBtime,
   parseLinuxFdinfoMntId,
   parseLinuxMountinfoFstype,
@@ -376,7 +378,7 @@ function macosIsVerifiedLocalFs(targetPath: string): boolean {
   try {
     targetDev = fs.lstatSync(checkPath).dev;
   } catch {
-    checkPath = path.dirname(targetPath);
+    checkPath = parentDirPath(targetPath);
     try {
       targetDev = fs.lstatSync(checkPath).dev;
     } catch {
@@ -615,12 +617,12 @@ export function createDefaultFsOps(): FsOps {
       fs.unlinkSync(targetPath);
     },
     rename(src: string, dst: string): void {
-      // HACK(conformance/fs-policy-matrix.md #1): On Windows, `fs.renameSync` invokes libuv
-      // `uv_fs_rename` -> `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)` which opens `src` with
-      // `FILE_SHARE_DELETE`, allowing two concurrent cross-process `releaseXflock` calls for
-      // the same token on Windows NTFS to both succeed (unlike Win32 `CreateFileW` without
-      // `FILE_SHARE_DELETE` + `SetFileInformationByHandle(FileRenameInfo)`). Pure Node relies
-      // on upfront type verification and leaves strict Win32 handle-based rename for optional `napi-rs`.
+      // Windows non-full-v1 boundary (see `conformance/fs-policy-matrix.md` and `typescript/README.md`):
+      // On Windows, `fs.renameSync` invokes libuv `uv_fs_rename` -> `MoveFileExW` which opens
+      // `src` with `FILE_SHARE_DELETE`, so concurrent cross-process `releaseXflock` races for
+      // the same token on NTFS cannot guarantee single-winner exclusivity. Pure Node also lacks
+      // Win32 reparse-tag inspection and no-follow handle reads; full Windows v1 conformance is
+      // explicitly gated on a native Win32 Layer 1 adapter (`xf-zdkt`).
       fs.renameSync(src, dst);
     },
     readdir(targetPath: string): string[] {
@@ -849,6 +851,18 @@ export function createDefaultClockOps(): ClockOps {
     async sleepAsync(ms: number, signal?: AbortSignal): Promise<void> {
       throwIfAborted(signal);
       if (ms <= 0) {
+        // Yield a real macrotask turn so scheduled release/abort timers run under contention.
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = (): void => {
+            clearTimeout(timer);
+            reject(getAbortReason(signal!));
+          };
+          const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          }, 0);
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
         return;
       }
       let remaining = ms;
@@ -951,28 +965,19 @@ export function readRegularFile(
 }
 
 function readFdBounded(ops: RuntimeOps, fd: number, maxBytes: number): ReadRegularFileResult {
-  const chunks: Uint8Array[] = [];
+  const buf = new Uint8Array(maxBytes + 1);
   let total = 0;
   while (total <= maxBytes) {
-    const toRead = maxBytes + 1 - total;
-    const buf = new Uint8Array(toRead);
-    const n = ops.fs.read(fd, buf, 0, toRead);
+    const n = ops.fs.read(fd, buf, total, maxBytes + 1 - total);
     if (n <= 0) {
       break;
     }
-    chunks.push(buf.subarray(0, n));
     total += n;
   }
   if (total > maxBytes) {
     return { status: "oversized", data: null };
   }
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    combined.set(c, offset);
-    offset += c.byteLength;
-  }
-  return { status: "ok", data: combined };
+  return { status: "ok", data: buf.slice(0, total) };
 }
 
 export function linuxStatfsMagic(ops: RuntimeOps, targetPath: string): number | null {
@@ -987,7 +992,7 @@ export function isLinuxSmbFilesystem(ops: RuntimeOps, targetPath: string): boole
     return false;
   }
   // Check parent first so a local symlink at `targetPath` pointing to SMB is never followed.
-  let magic = linuxStatfsMagic(ops, path.dirname(targetPath));
+  let magic = linuxStatfsMagic(ops, parentDirPath(targetPath));
   magic ??= linuxStatfsMagic(ops, targetPath);
   return magic !== null && LINUX_SMB_FS_MAGICS.has(magic);
 }
@@ -1006,54 +1011,6 @@ export function isLinuxSmbSillyRename(ops: RuntimeOps, name: string, targetPath:
 
 export function isVerifiedLocalFilesystem(ops: RuntimeOps, targetPath: string): boolean {
   return ops.fs.isVerifiedLocalFilesystem(targetPath);
-}
-
-export function retryWinPermissionSync<T>(
-  ops: RuntimeOps,
-  op: () => T,
-  deadlineMonoMs?: number,
-): T {
-  let effectiveDeadline = deadlineMonoMs;
-  for (;;) {
-    try {
-      return op();
-    } catch (err) {
-      if (ops.fs.platform !== "win32" || !isWindowsSharingError(err)) {
-        throw err;
-      }
-      effectiveDeadline ??= ops.clock.monotonicMs() + WIN_RETRY_MS;
-      const remaining = effectiveDeadline - ops.clock.monotonicMs();
-      if (remaining <= 0) {
-        throw err;
-      }
-      ops.clock.sleepSync(Math.min(WIN_RETRY_POLL_MS, remaining));
-    }
-  }
-}
-
-export async function retryWinPermissionAsync<T>(
-  ops: RuntimeOps,
-  op: () => T,
-  deadlineMonoMs?: number,
-  signal?: AbortSignal,
-): Promise<T> {
-  let effectiveDeadline = deadlineMonoMs;
-  for (;;) {
-    throwIfAborted(signal);
-    try {
-      return op();
-    } catch (err) {
-      if (ops.fs.platform !== "win32" || !isWindowsSharingError(err)) {
-        throw err;
-      }
-      effectiveDeadline ??= ops.clock.monotonicMs() + WIN_RETRY_MS;
-      const remaining = effectiveDeadline - ops.clock.monotonicMs();
-      if (remaining <= 0) {
-        throw err;
-      }
-      await ops.clock.sleepAsync(Math.min(WIN_RETRY_POLL_MS, remaining), signal);
-    }
-  }
 }
 
 export function touchDirNofollow(ops: RuntimeOps, targetPath: string): boolean {
@@ -1096,7 +1053,7 @@ export function touchOwnerFileBestEffort(
 ): void {
   try {
     const nowS = ops.clock.nowMs() / 1000.0;
-    ops.fs.lutimes(path.join(lockDir, ownerName), nowS, nowS);
+    ops.fs.lutimes(joinChildPath(lockDir, ownerName), nowS, nowS);
   } catch (err) {
     if (!isErrnoError(err)) {
       throw err;
@@ -1140,82 +1097,6 @@ export function dropStaleDirCache(ops: RuntimeOps, parent: string, ...children: 
     }
   }
   revalidateParentDir(ops, parent);
-}
-
-export function lstatDirOrRecheckSmbSync(ops: RuntimeOps, targetPath: string): StatInfo {
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    let st: StatInfo;
-    try {
-      st = ops.fs.lstat(targetPath);
-    } catch (err) {
-      if (isNotDirError(err) && attempt < 3 && isLinuxSmbFilesystem(ops, targetPath)) {
-        ops.clock.sleepSync(WIN_RETRY_POLL_MS);
-        revalidateParentDir(ops, path.dirname(targetPath));
-        continue;
-      }
-      throw err;
-    }
-    if (isSymlinkOrReparsePoint(st) || st.isDirectory) {
-      return st;
-    }
-    if (attempt < 3 && isLinuxSmbFilesystem(ops, targetPath)) {
-      ops.clock.sleepSync(WIN_RETRY_POLL_MS);
-      revalidateParentDir(ops, path.dirname(targetPath));
-      continue;
-    }
-    return st;
-  }
-  throw new Error("unreachable");
-}
-
-export async function lstatDirOrRecheckSmbAsync(
-  ops: RuntimeOps,
-  targetPath: string,
-  signal?: AbortSignal,
-): Promise<StatInfo> {
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    throwIfAborted(signal);
-    let st: StatInfo;
-    try {
-      st = ops.fs.lstat(targetPath);
-    } catch (err) {
-      if (isNotDirError(err) && attempt < 3 && isLinuxSmbFilesystem(ops, targetPath)) {
-        await ops.clock.sleepAsync(WIN_RETRY_POLL_MS, signal);
-        revalidateParentDir(ops, path.dirname(targetPath));
-        continue;
-      }
-      throw err;
-    }
-    if (isSymlinkOrReparsePoint(st) || st.isDirectory) {
-      return st;
-    }
-    if (attempt < 3 && isLinuxSmbFilesystem(ops, targetPath)) {
-      await ops.clock.sleepAsync(WIN_RETRY_POLL_MS, signal);
-      revalidateParentDir(ops, path.dirname(targetPath));
-      continue;
-    }
-    return st;
-  }
-  throw new Error("unreachable");
-}
-
-export function requireRealDirSync(ops: RuntimeOps, targetPath: string, message: string): void {
-  const st = lstatDirOrRecheckSmbSync(ops, targetPath);
-  if (isSymlinkOrReparsePoint(st) || !st.isDirectory) {
-    throw makeErrnoError("ENOTDIR", message, targetPath);
-  }
-}
-
-export async function requireRealDirAsync(
-  ops: RuntimeOps,
-  targetPath: string,
-  message: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  const st = await lstatDirOrRecheckSmbAsync(ops, targetPath, signal);
-  if (isSymlinkOrReparsePoint(st) || !st.isDirectory) {
-    throw makeErrnoError("ENOTDIR", message, targetPath);
-  }
 }
 
 export function fsyncIfSupported(ops: RuntimeOps, fd: number): void {
@@ -1270,7 +1151,7 @@ export function fsyncDirIfSupported(ops: RuntimeOps, dirPath: string): boolean {
 
 export function parentIsSticky(ops: RuntimeOps, lockPath: string): boolean {
   try {
-    return (ops.fs.stat(path.dirname(lockPath)).mode & S_ISVTX) !== 0;
+    return (ops.fs.stat(parentDirPath(lockPath)).mode & S_ISVTX) !== 0;
   } catch {
     return false;
   }

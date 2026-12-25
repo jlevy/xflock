@@ -304,15 +304,22 @@ describe("Event-loop non-starvation & worker_threads contention", () => {
       const raceWorkerScript = `
         import { parentPort, workerData } from "node:worker_threads";
         const mod = await import(workerData.moduleUrl);
+        const barrier = new Int32Array(workerData.barrierSab);
+        Atomics.add(barrier, 0, 1);
+        Atomics.notify(barrier, 0);
+        Atomics.wait(barrier, 1, 0);
         const res = await mod.releaseXflock(workerData.lockPath, { token: workerData.token });
         parentPort.postMessage(res);
       `;
 
-      // Run 8 rounds where 4 workers + main thread race to release the same token.
+      // Run 8 rounds where 4 workers + main thread synchronize at a ready barrier before racing.
+      const workerCount = 4;
       for (let round = 0; round < 8; round += 1) {
         const lease = await acquireXflock(lockPath, { timeoutMs: 5000, fsync: false });
+        const barrierSab = new SharedArrayBuffer(8);
+        const barrier = new Int32Array(barrierSab);
         const workerPromises: Promise<boolean>[] = [];
-        for (let w = 0; w < 4; w += 1) {
+        for (let w = 0; w < workerCount; w += 1) {
           workerPromises.push(
             new Promise<boolean>((resolve, reject) => {
               const worker = new Worker(raceWorkerScript, {
@@ -321,6 +328,7 @@ describe("Event-loop non-starvation & worker_threads contention", () => {
                   moduleUrl: builtModuleUrl,
                   lockPath,
                   token: lease.token,
+                  barrierSab,
                 },
               });
               let result: boolean | null = null;
@@ -338,6 +346,18 @@ describe("Event-loop non-starvation & worker_threads contention", () => {
             }),
           );
         }
+        // Wait until all 4 workers finish importing and block on the go-flag before releasing them.
+        const readyDeadline = Date.now() + 10_000;
+        while (Atomics.load(barrier, 0) < workerCount) {
+          if (Date.now() > readyDeadline) {
+            Atomics.store(barrier, 1, 1);
+            Atomics.notify(barrier, 1);
+            throw new Error("worker_threads barrier timed out waiting for workers to load");
+          }
+          await new Promise((r) => setTimeout(r, 2));
+        }
+        Atomics.store(barrier, 1, 1);
+        Atomics.notify(barrier, 1);
         const mainPromise = releaseXflock(lockPath, { token: lease.token });
         const outcomes = await Promise.all([mainPromise, ...workerPromises]);
         const winners = outcomes.filter((x) => x).length;

@@ -1300,11 +1300,52 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
   "win-retry-reclaim-monotonicity-and-concurrency": async () => {
     const rt = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
     try {
+      // History 1: Transient Windows EACCES during retirement retry while a successor S replaces
+      // the lock -> retry re-inspects, returns false, and never evicts successor S.
+      const retryLock = path.join(rt.rootDir, "winmono-retry.lock");
+      const firstLease = acquireXflockSyncWithOps(
+        retryLock,
+        { timeoutMs: 0, fsync: false },
+        rt.ops,
+      );
+      const firstOwnerPath = path.join(retryLock, ownerFilename(firstLease.token));
+      let successorToken = "";
+      let injected = false;
+      const retryOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          rename(src: string, dst: string) {
+            if (!injected && src === firstOwnerPath) {
+              injected = true;
+              // Replace lock on disk with successor S before signaling transient sharing error.
+              fs.rmSync(retryLock, { recursive: true, force: true });
+              const succ = acquireXflockSyncWithOps(
+                retryLock,
+                { timeoutMs: 0, fsync: false },
+                rt.ops,
+              );
+              successorToken = succ.token;
+              throw makeErrnoError("EACCES", "transient sharing violation", src, 32);
+            }
+            rt.baseFs.rename(src, dst);
+          },
+        },
+      };
+      expect(releaseXflockSyncWithOps(retryLock, { token: firstLease.token }, retryOps)).toBe(
+        false,
+      );
+      expect(injected).toBe(true);
+      expect(successorToken).not.toBe("");
+      expect(fs.existsSync(path.join(retryLock, ownerFilename(successorToken)))).toBe(true);
+      expect(releaseXflockSyncWithOps(retryLock, { token: successorToken }, rt.ops)).toBe(true);
+
+      // History 2: Concurrent async release() calls on the same handle serialize -> strictly 1 true.
       const lockPath = path.join(rt.rootDir, "winmono.lock");
       const lease = await acquireXflockWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
-      // Concurrent async release() calls on the same handle serialize -> strictly one returns true.
       const [r1, r2, r3] = await Promise.all([lease.release(), lease.release(), lease.release()]);
       expect([r1, r2, r3].filter(Boolean).length).toBe(1);
+      expect(lease.released).toBe(true);
     } finally {
       rt.cleanup();
     }

@@ -260,14 +260,79 @@ export function reprString(value: string): string {
   return out;
 }
 
-// ---- Naming and Token Helpers ----
+// ---- Naming, Path, and Token Helpers ----
+
+function isWindowsStylePath(targetPath: string): boolean {
+  return process.platform === "win32" || targetPath.includes("\\") || /^[A-Za-z]:/.test(targetPath);
+}
+
+/**
+ * Split `targetPath` into `[parentDir, baseName]` without lexically collapsing
+ * intermediate `..` segments (matching OS kernel traversal and Python `Path` / Rust `PathBuf`).
+ */
+export function splitParentAndBase(targetPath: string): readonly [string, string] {
+  const win = isWindowsStylePath(targetPath);
+  const isSep = (ch: string): boolean => ch === "/" || (win && ch === "\\");
+  let end = targetPath.length;
+  while (end > 1 && isSep(targetPath[end - 1]!)) {
+    if (win && end === 3 && /^[A-Za-z]:[\\/]/.test(targetPath)) {
+      break;
+    }
+    end -= 1;
+  }
+  const trimmed = targetPath.slice(0, end);
+  let lastSep = -1;
+  for (let i = trimmed.length - 1; i >= 0; i -= 1) {
+    if (isSep(trimmed[i]!)) {
+      lastSep = i;
+      break;
+    }
+  }
+  if (lastSep < 0) {
+    return [".", trimmed];
+  }
+  const base = trimmed.slice(lastSep + 1);
+  if (lastSep === 0) {
+    return [trimmed[0]!, base];
+  }
+  if (win && lastSep === 2 && /^[A-Za-z]:/.test(trimmed)) {
+    return [trimmed.slice(0, 3), base];
+  }
+  return [trimmed.slice(0, lastSep), base];
+}
+
+export function parentDirPath(targetPath: string): string {
+  return splitParentAndBase(targetPath)[0];
+}
+
+export function baseNamePath(targetPath: string): string {
+  return splitParentAndBase(targetPath)[1];
+}
+
+/**
+ * Join a single child entry onto `parent` without calling `path.join` / `path.normalize`,
+ * preserving intermediate `..` segments so symlinked parents resolve identically to `lockPath`.
+ */
+export function joinChildPath(parent: string, child: string): string {
+  if (parent.length === 0 || parent === ".") {
+    return child;
+  }
+  const win = isWindowsStylePath(parent);
+  const last = parent[parent.length - 1]!;
+  if (last === "/" || (win && last === "\\")) {
+    return `${parent}${child}`;
+  }
+  const sep = win ? (parent.includes("/") && !parent.includes("\\") ? "/" : "\\") : "/";
+  return `${parent}${sep}${child}`;
+}
 
 export function ownerFilename(token: string): string {
   return `${LOCK_OWNER_FILE_PREFIX}${token}.json`;
 }
 
 export function locktmpDir(lockPath: string): string {
-  return path.join(path.dirname(lockPath), `.${path.basename(lockPath)}${LOCKTMP_SUFFIX}`);
+  const [parent, base] = splitParentAndBase(lockPath);
+  return joinChildPath(parent, `.${base}${LOCKTMP_SUFFIX}`);
 }
 
 export function parseFormatVersion(raw: unknown): readonly [number, number] | null {
@@ -477,8 +542,10 @@ export function validateLockPath(
       break;
     }
   }
-  const rawTail = trimmed.slice(lastSep + 1);
-  if (rawTail === "." || rawTail === "..") {
+  const driveRelativeMatch = isWin && /^[A-Za-z]:(?![\\/])/.test(trimmed);
+  const rawTail =
+    lastSep >= 0 ? trimmed.slice(lastSep + 1) : driveRelativeMatch ? trimmed.slice(2) : trimmed;
+  if (rawTail.length === 0 || rawTail === "." || rawTail === "..") {
     throw new RangeError(`invalid lock path name: ${reprString(lockPath)}`);
   }
   const pathApi = isWin ? path.win32 : path.posix;
@@ -497,6 +564,20 @@ export function validateLockPath(
       /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\") || trimmed.startsWith("//");
     if (isTrulyAbsolute) {
       return trimmed;
+    }
+    if (driveRelativeMatch) {
+      const targetDrive = trimmed[0]!.toUpperCase();
+      const rest = trimmed.slice(2);
+      const cwdDrive = winDriveRoot(cwd);
+      if (cwdDrive !== null && cwdDrive[0]!.toUpperCase() === targetDrive) {
+        const cleanRel = rest.replace(/^(?:\.[\\/])+/, "");
+        const baseCwd = cwd.replace(/[\\/]+$/, "");
+        return `${baseCwd}\\${cleanRel}`;
+      }
+      throw new RangeError(
+        `unsupported cross-drive relative lock path: ${reprString(lockPath)} ` +
+          `(specify an absolute path such as ${targetDrive}:\\...)`,
+      );
     }
     if (trimmed.startsWith("\\") || trimmed.startsWith("/")) {
       const driveRoot = winDriveRoot(cwd);
