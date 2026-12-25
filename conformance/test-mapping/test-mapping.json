@@ -98,7 +98,15 @@
         "vector:names_and_paths:win-path-invalid-server",
         "vector:names_and_paths:win-path-invalid-digit-drive",
         "vector:names_and_paths:win-path-invalid-non-ascii-drive"
-      ]
+      ],
+      "native": {
+        "typescript": [
+          "typescript/tests/paths.test.ts::refuses a drive that is not a letter, which node:fs cannot open"
+        ],
+        "rust": [
+          "rust/src/protocol.rs::windows_drive_that_is_not_a_letter_is_refused"
+        ]
+      }
     },
     "test_pruner_preserves_unrelated_dirs_and_independent_live_locks": {
       "covered_by": [
