@@ -31,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -77,6 +77,24 @@ _SCRUB_ENV_KEYS = frozenset(
 # environment variable set to 1, the runner neither probes nor uses it.
 TWO_UIDS = "linux_hidepid_two_uid"
 SUDO_SWITCH = "XFLOCK_CONFORMANCE_SUDO"
+
+# Every capability that a driver reports, `_probe_host_capabilities` finds, or a scenario needs.
+# Any other name is an error: a scenario that needs it would be skipped on every host.
+CAPABILITIES = frozenset(
+    {
+        "backslash_in_names",
+        "case_insensitive_fs",
+        "fifo",
+        "fork",
+        "non_root",
+        "pathconf_name_max",
+        "posix_boot_id",
+        "posix_mode",
+        "symlink",
+        "verified_local_fs",
+        TWO_UIDS,
+    }
+)
 
 _ENV_DRIVER_MAP = (
     ("python", "XFLOCK_DRIVER_PYTHON"),
@@ -433,11 +451,15 @@ def _bool_arg(value: bool) -> str:
     return "true" if value else "false"
 
 
+def _known_capabilities(names: Iterable[str], where: str) -> set[str]:
+    found = set(names)
+    if unknown := sorted(found - CAPABILITIES):
+        raise ValueError(f"{where} names unknown capabilities {unknown}")
+    return found
+
+
 def _probe_host_capabilities(driver_caps: dict[str, Any], is_verified_local_fs: bool) -> set[str]:
-    caps: set[str] = set()
-    for key, val in driver_caps.items():
-        if val:
-            caps.add(str(key))
+    caps = {name for name in _known_capabilities(driver_caps, "the driver") if driver_caps[name]}
     if is_verified_local_fs:
         caps.add("verified_local_fs")
     if os.name != "nt":
@@ -1571,6 +1593,8 @@ def main(argv: list[str] | None = None) -> int:
     raw_doc = json.loads(args.scenarios_file.read_text(encoding="utf-8"))
     all_scenarios: list[dict[str, Any]] = list(raw_doc["scenarios"])
     parity_classes.validate_declined_scenarios(str(s["id"]) for s in all_scenarios)
+    for scenario in all_scenarios:
+        _known_capabilities(scenario.get("requires_capabilities", ()), f"scenario {scenario['id']}")
 
     if args.scenario:
         wanted = set(args.scenario)
@@ -1584,7 +1608,9 @@ def main(argv: list[str] | None = None) -> int:
     if not scenarios:
         raise ValueError("scenario list is empty")
 
-    required_capabilities = {c for c in str(args.require_capabilities).split(",") if c}
+    required_capabilities = _known_capabilities(
+        (c for c in str(args.require_capabilities).split(",") if c), "--require-capabilities"
+    )
     may_use_sudo = TWO_UIDS in required_capabilities or os.environ.get(SUDO_SWITCH) == "1"
     has_two_uids = may_use_sudo and can_hide_a_second_uid()
     dead_pid = _spawn_guaranteed_dead_pid()

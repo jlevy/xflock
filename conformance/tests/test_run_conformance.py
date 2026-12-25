@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import copy
+import errno
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,35 +30,73 @@ GATED = "basic-lifecycle-and-make-parents"
 UNGATED = "operator-release-token-validation"
 
 
+CORE_SCENARIOS = json.loads(run_conformance.DEFAULT_SCENARIOS_FILE.read_text(encoding="utf-8"))
+TWO_SCENARIOS = [f"--driver=python={DRIVER}", f"--scenario={GATED}", f"--scenario={UNGATED}"]
+
+
 @pytest.fixture
-def argv(tmp_path: Path) -> list[str]:
-    """Run two core scenarios, one of which needs a capability that no host has."""
-    doc = json.loads(run_conformance.DEFAULT_SCENARIOS_FILE.read_text(encoding="utf-8"))
-    for scenario in doc["scenarios"]:
-        if scenario["id"] == GATED:
-            scenario["requires_capabilities"] = ["time_travel"]
-    scenarios_file = tmp_path / "scenarios.json"
-    scenarios_file.write_text(json.dumps(doc), encoding="utf-8")
-    return [
-        f"--driver=python={DRIVER}",
-        f"--scenarios-file={scenarios_file}",
-        f"--scenario={GATED}",
-        f"--scenario={UNGATED}",
-    ]
+def gate_on(tmp_path: Path) -> Callable[[str], list[str]]:
+    """Arguments that run two core scenarios, one of which needs the given capability."""
+
+    def argv(capability: str) -> list[str]:
+        doc = copy.deepcopy(CORE_SCENARIOS)
+        for scenario in doc["scenarios"]:
+            if scenario["id"] == GATED:
+                scenario["requires_capabilities"] = [capability]
+        scenarios_file = tmp_path / "scenarios.json"
+        scenarios_file.write_text(json.dumps(doc), encoding="utf-8")
+        return [*TWO_SCENARIOS, f"--scenarios-file={scenarios_file}"]
+
+    return argv
 
 
-def test_a_missing_required_capability_fails_the_run(argv: list[str]) -> None:
-    with pytest.raises(RuntimeError, match=r"lacks required capabilities \['time_travel'\]"):
-        run_conformance.main([*argv, "--require-capabilities=symlink,time_travel"])
+@pytest.fixture
+def no_symlinks(monkeypatch: pytest.MonkeyPatch) -> None:
+    def symlink(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "symlink", symlink)
 
 
+@pytest.mark.usefixtures("no_symlinks")
+def test_a_missing_required_capability_fails_the_run() -> None:
+    with pytest.raises(RuntimeError, match=r"lacks required capabilities \['symlink'\]"):
+        run_conformance.main([*TWO_SCENARIOS, "--require-capabilities=symlink"])
+
+
+@pytest.mark.usefixtures("no_symlinks")
 def test_a_skipped_scenario_is_named_with_the_capability_it_needs(
-    argv: list[str], capsys: pytest.CaptureFixture[str]
+    gate_on: Callable[[str], list[str]], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert run_conformance.main(argv) == 0
+    assert run_conformance.main(gate_on("symlink")) == 0
     out = capsys.readouterr().out
     assert "executed=1" in out
-    assert f"skipped {GATED}: this host lacks time_travel" in out
+    assert f"skipped {GATED}: this host lacks symlink" in out
+
+
+def test_an_unknown_capability_name_fails_the_run(
+    gate_on: Callable[[str], list[str]], tmp_path: Path
+) -> None:
+    """A misspelt name would otherwise skip its scenario on every host."""
+    with pytest.raises(ValueError, match=rf"{GATED} .*unknown capabilities \['symlinks'\]"):
+        run_conformance.main(gate_on("symlinks"))
+    with pytest.raises(ValueError, match=r"--require-cap.*unknown capabilities \['symlinks'\]"):
+        run_conformance.main([*TWO_SCENARIOS, "--require-capabilities=symlinks"])
+
+    driver = tmp_path / "driver.py"
+    driver.write_text('print(\'{"surface": "python", "capabilities": {"forks": false}}\')\n')
+    argv = [f"--driver=python={subprocess.list2cmdline([sys.executable, str(driver)])}"]
+    with pytest.raises(ValueError, match=r"driver.*unknown capabilities \['forks'\]"):
+        run_conformance.main(argv)
+
+
+def test_every_capability_that_a_scenario_needs_is_required_on_some_ci_leg() -> None:
+    ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    legs = re.findall(r"^ +capabilities: *(\S+)$", ci, re.M)
+    assert len(legs) == 3
+    required = {name for leg in legs for name in leg.split(",")}
+    needed = {c for s in CORE_SCENARIOS["scenarios"] for c in s.get("requires_capabilities", ())}
+    assert needed <= required <= run_conformance.CAPABILITIES
 
 
 TWO_UIDS = run_conformance.TWO_UIDS
