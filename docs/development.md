@@ -194,6 +194,49 @@ XFLOCK_CONFORMANCE_DIR="$PWD/conformance" cargo test --manifest-path rust/Cargo.
 pnpm --dir typescript run test
 ```
 
+## Stability Without Overengineering
+
+Two goals pull against each other here.
+A lock must handle every corner case that can really happen, which takes many rounds of
+fixes. And the code must stay small enough that one person can understand and maintain it,
+in three languages.
+So work alternates between two kinds of rounds, and neither replaces the other.
+
+**Fix rounds are quick.** Resolve as many corner cases as possible, each with:
+
+- a test that fails without the fix;
+- the smallest change, in the place that already owns the rule;
+- no new option, abstraction, or tool that only one case needs.
+
+**A senior review follows each batch of fixes.** The strongest model available, or a senior
+engineer, reviews the code as a whole. It must not be the author.
+Besides correctness, the review asks:
+
+- What can be removed, merged, or said in one place?
+- Would a different approach make a whole group of these cases impossible?
+- Can each handled case occur on a supported system, and what harm would it do?
+- Are the tests and tools in proportion to what they protect?
+
+Do this review before a pull request leaves draft.
+Do it earlier, and stop adding fixes, when the same area needs a third fix, when a fix adds
+a special case on top of another one, or when a fix breaks an earlier one.
+Its findings are handled like any others: done now, or tracked as a bead with a reason.
+"Nothing to simplify" is a valid result.
+
+**What deserves code:**
+
+- Anything that can give a lock two holders, remove a live lock, or leave a lock stuck:
+  always.
+- Anything else: if it was observed, or is documented for a supported system, and a user
+  would notice it.
+- The rest: name it as a known limit, or track it as a bead.
+  Do not write code for it.
+
+Never give up safety, or agreement between the three languages, to save code.
+
+A change is finished when a fix round finds nothing serious and the review after it finds
+nothing worth simplifying.
+
 ## Cross-Language Maintenance Modes
 
 Use one of two maintenance modes depending on whether a change alters `xflock/v1.0`

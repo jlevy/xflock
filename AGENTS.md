@@ -79,6 +79,15 @@ make verify-package  # build + sdist hygiene, sdist pytest, isolated venv smoke 
 See [docs/development.md](docs/development.md) and
 [docs/network-fs-qa.md](docs/network-fs-qa.md) for network-filesystem QA commands.
 
+## Engineering Approach
+
+Iterate until every real corner case is handled, and do not overengineer.
+Fix in quick, small rounds. After each batch, have the strongest model available, not the
+author, review the whole for what can be simplified, removed, or done differently.
+Follow
+[Stability Without Overengineering](docs/development.md#stability-without-overengineering),
+which says when to stop and review, and which cases deserve code.
+
 ## Repository Overview
 
 `xflock` is a symmetric multi-language repository (`python/`, `rust/`, `typescript/`)
