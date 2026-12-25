@@ -183,6 +183,10 @@ def test_hidepid_is_never_mounted_on_a_kernel_where_it_would_reach_the_host(
 FAKE_SUDO = """#!/bin/sh
 # Stand-in for sudo. Like sudo it drops the environment, but it changes neither uid nor mounts.
 shift # -n
+case "$*" in
+  "unshare --mount --propagation private "*) ;; # The mount must never reach the host.
+  unshare*) echo "$*" >&2; exit 64 ;;
+esac
 case $1 in
   unshare) while [ "$1" != -I ]; do shift; done; set -- "PYTHON" "$@" ;;
   setpriv) while [ "$1" != sh ]; do shift; done ;;

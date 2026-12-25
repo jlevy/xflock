@@ -388,7 +388,9 @@ def _run_behind_hidepid(argv: Sequence[str], *, timeout: float) -> subprocess.Co
         raise RuntimeError("hidepid is a Linux procfs option")
     with subprocess.Popen(
         [
-            *("sudo", "-n", "unshare", "--mount", "sh", "-c", _HIDEPID_SH, "sh"),
+            # Before util-linux 2.27, `private` is not the default.
+            *("sudo", "-n", "unshare", "--mount", "--propagation", "private"),
+            *("sh", "-c", _HIDEPID_SH, "sh"),
             *(str(os.getuid()), str(os.getgid())),
             *(sys.executable, "-I", "-c", _EXEC_WITH_LIMIT_AND_ENV, str(timeout), *argv),
         ],
