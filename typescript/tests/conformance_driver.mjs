@@ -230,8 +230,9 @@ async function cmdIdentity(api, opts) {
       "utf8",
     );
     try {
+      // A waiter on a Linux SMB mount looks at the holder only after 1 s.
       const reclaimed = await api.acquireXflock(synthLock, {
-        timeoutMs: 0,
+        timeoutMs: 3000,
         reclaimDead: true,
         fsync: false,
       });

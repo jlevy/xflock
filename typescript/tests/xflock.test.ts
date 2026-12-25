@@ -1271,7 +1271,18 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       expect(fs.existsSync(path.join(lock3, ownerFilename(h3.token)))).toBe(true);
 
       // 4. Release leaves what the server still keeps in <lock> to the next acquire (Linux SMB).
-      const rtSmb = createFaultRuntime({ linuxSmb: true });
+      const rtSmb = createFaultRuntime({
+        linuxSmb: true,
+        fsOverrides: (baseFs) => ({
+          // macOS takes `.__smb*` for its own `._*` metadata and removes it with the directory.
+          rmdir(p: string): void {
+            if (fs.existsSync(path.join(p, ".__smb00001"))) {
+              throw makeErrnoError("ENOTEMPTY", "directory not empty, rmdir", p);
+            }
+            baseFs.rmdir(p);
+          },
+        }),
+      });
       try {
         const lockSmb = path.join(rtSmb.rootDir, "smbsilly.lock");
         const tok = writeOwnerFile(lockSmb);
@@ -1281,7 +1292,12 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         expect(entriesOf(lockSmb)).toEqual([".__smb00001"]);
         expect(rtSmb.clock.sleeps).toEqual([]);
         fs.unlinkSync(silly);
-        const next = acquireXflockSyncWithOps(lockSmb, { timeoutMs: 0, fsync: false }, rtSmb.ops);
+        // Where a rename does not replace an empty directory (Windows), acquire looks after 1 s.
+        const next = acquireXflockSyncWithOps(
+          lockSmb,
+          { timeoutMs: 5000, fsync: false },
+          rtSmb.ops,
+        );
         expect(next.releaseSync()).toBe(true);
       } finally {
         rtSmb.cleanup();

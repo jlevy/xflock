@@ -309,7 +309,7 @@ fn cmd_identity(args: &[String]) -> ExitCode {
     let record: Value = serde_json::from_str(&raw).expect("valid owner JSON");
     let owner = record;
 
-    // Behavioral local-FS probe using ONLY public acquire_xflock(timeout=0, reclaim_dead=true).
+    // Behavioral local-FS probe using ONLY public acquire_xflock(reclaim_dead=true).
     let synth_lock = target_dir.join(format!("xflock-localprobe-{probe_id}.lock"));
     let synth_locktmp = target_dir.join(format!(
         ".{}.locktmp",
@@ -332,8 +332,9 @@ fn cmd_identity(args: &[String]) -> ExitCode {
     if fs::create_dir(&synth_lock).is_ok() {
         let synth_owner = synth_lock.join(format!("owner-{synth_token}.json"));
         if fs::write(&synth_owner, serde_json::to_string(&synth_record).unwrap()).is_ok() {
+            // A waiter on a Linux SMB mount looks at the holder only after 1 s.
             let probe_opts = LockOptions::new()
-                .timeout(Duration::ZERO)
+                .timeout(Duration::from_secs(3))
                 .reclaim_dead(true)
                 .fsync(false);
             match acquire_xflock(&synth_lock, &probe_opts) {

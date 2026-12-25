@@ -9213,7 +9213,11 @@ def test_acquire_never_leaves_its_own_lock_behind_after_a_lost_reply(
     monkeypatch.setattr(os, "rename", rename)
     monkeypatch.setattr(os, "lstat", lstat)
     monkeypatch.setattr(os, "stat", stat_call)
-    expect = FileNotFoundError if wrong_parent else LockTimeoutError if timeout == 0 else None
+    # On a file system that is not known to be local, Linux refreshes its view of `<lock>` first.
+    # That uses up the wrong answer, and acquire finds its lock at once.
+    refreshes = sys.platform.startswith("linux") and not _fs._is_verified_local_filesystem(tmp_path)
+    at_once = LockTimeoutError if timeout == 0 and not refreshes else None
+    expect = FileNotFoundError if wrong_parent else at_once
     if expect is None:
         held = acquire_xflock(lock_path, timeout=timeout)
         assert [held.token] == published, "acquire did not adopt the lock that it had published"

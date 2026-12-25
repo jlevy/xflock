@@ -1553,7 +1553,9 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
 
             std::fs::remove_file(&silly).unwrap();
             let fs = FaultFs::linux_smb();
-            let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+            // Where a rename does not replace an empty directory (Windows), acquire looks after 1 s.
+            let opts = opts_fast(5_000);
+            let held = acquire_xflock_with_ops(&lock, &opts, &fs, &live, &clock).unwrap();
             assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
             assert_dir_empty(lock.parent().unwrap());
         }),
