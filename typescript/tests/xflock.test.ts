@@ -2576,7 +2576,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
   });
 
   it("covers abort rollback sleeps (sync & async), raising lstatLiveDir EIO, and SMB ENOTDIR lstat recheck", async () => {
-    // 1. Async & sync abort during post-commit where rollback encounters one transient EIO (yields retry sleep inside abortGenAsync/abortGenSync!).
+    // 1. Async & sync abort during post-commit where rollback encounters one transient EIO (yields an uninterruptible retry sleep).
     for (const mode of ["sync", "async"] as const) {
       const rt = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
       try {

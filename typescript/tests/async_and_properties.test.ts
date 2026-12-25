@@ -16,13 +16,18 @@ import {
   withXflock,
 } from "../src/index.js";
 import {
+  type LockOptions,
+  type StepGen,
+  type XfLock,
   acquireXflockSyncWithOps,
   acquireXflockWithOps,
   pruneExpiredSidecarsSync,
   releaseXflockSyncWithOps,
+  runAsync,
+  runSync,
   withXflockSyncWithOps,
 } from "../src/locking.js";
-import { makeErrnoError } from "../src/fs.js";
+import { type RuntimeOps, makeErrnoError } from "../src/fs.js";
 import { clearIdentityCache } from "../src/liveness.js";
 import {
   INITIAL_PIDNS,
@@ -211,6 +216,188 @@ describe("Async AbortSignal cancellation torture", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }, 20_000);
+});
+
+describe("an abort while an acquisition cleans up", () => {
+  /** `ops` whose first sleep for which `when` holds is interrupted by an abort of `ctrl`. */
+  function abortDuringSleep(
+    ops: RuntimeOps,
+    ctrl: AbortController,
+    reason: Error,
+    when: () => boolean,
+  ): RuntimeOps {
+    return {
+      ...ops,
+      clock: {
+        ...ops.clock,
+        sleepSync(ms) {
+          ops.clock.sleepSync(ms);
+          if (when()) {
+            ctrl.abort(reason);
+          }
+        },
+        async sleepAsync(ms, signal) {
+          await ops.clock.sleepAsync(ms, signal);
+          if (when()) {
+            ctrl.abort(reason);
+          }
+          signal?.throwIfAborted();
+        },
+      },
+    };
+  }
+
+  type LockCall = (p: string, options: LockOptions, ops: RuntimeOps) => Promise<XfLock>;
+  const variants: readonly (readonly [string, LockCall])[] = [
+    ["acquireXflock", acquireXflockWithOps],
+    [
+      "acquireXflockSync",
+      // eslint-disable-next-line @typescript-eslint/require-await -- an error must reject
+      async (p, options, ops) => acquireXflockSyncWithOps(p, options, ops),
+    ],
+  ];
+
+  for (const [name, acquire] of variants) {
+    it(`${name}: does not interrupt the rollback of a failed acquisition`, async () => {
+      const rt = createFaultRuntime();
+      try {
+        const lockPath = path.join(rt.rootDir, "rollback.lock");
+        let failedRetires = 0;
+        const ctrl = new AbortController();
+        const ops = abortDuringSleep(
+          {
+            ...rt.ops,
+            fs: {
+              ...rt.ops.fs,
+              rename(src, dst) {
+                if (path.basename(dst).startsWith("retire-") && failedRetires === 0) {
+                  failedRetires += 1;
+                  throw makeErrnoError("EIO", "retire failed", src);
+                }
+                rt.baseFs.rename(src, dst);
+                if (dst === lockPath) {
+                  throw makeErrnoError("EIO", "publish applied, reply lost", dst);
+                }
+              },
+            },
+          },
+          ctrl,
+          new Error("cancelled"),
+          () => failedRetires === 1,
+        );
+        const err: unknown = await acquire(
+          lockPath,
+          { timeoutMs: 5000, fsync: false, signal: ctrl.signal },
+          ops,
+        ).catch((e: unknown) => e);
+        expect(ctrl.signal.aborted).toBe(true);
+        expect(err).toBeInstanceOf(Error);
+        expect(err).toMatchObject({ code: "EIO" });
+        expect(fs.existsSync(lockPath)).toBe(false);
+        const next = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
+        expect(next.releaseSync()).toBe(true);
+        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+      } finally {
+        rt.cleanup();
+      }
+    });
+
+    it(`${name}: takes effect after the removal of a stage that vanished`, async () => {
+      const rt = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
+      try {
+        const lockPath = path.join(rt.rootDir, "stage.lock");
+        let ownerCreates = 0;
+        let stageRmdirs = 0;
+        const reason = new Error("cancelled");
+        const ctrl = new AbortController();
+        const ops = abortDuringSleep(
+          {
+            ...rt.ops,
+            fs: {
+              ...rt.ops.fs,
+              open(p, flags, mode) {
+                if (path.basename(p).startsWith("owner-") && ownerCreates === 0) {
+                  ownerCreates += 1;
+                  throw makeErrnoError("ENOENT", "stage vanished", p);
+                }
+                return rt.baseFs.open(p, flags, mode);
+              },
+              rmdir(p) {
+                if (path.basename(p).startsWith("stage-")) {
+                  stageRmdirs += 1;
+                  if (stageRmdirs === 1) {
+                    throw makeErrnoError("EBUSY", "sharing violation", p);
+                  }
+                }
+                rt.baseFs.rmdir(p);
+              },
+            },
+          },
+          ctrl,
+          reason,
+          () => stageRmdirs === 1,
+        );
+        const outcome: unknown = await acquire(
+          lockPath,
+          { timeoutMs: 5000, fsync: false, signal: ctrl.signal },
+          ops,
+        ).catch((e: unknown) => e);
+        expect(ctrl.signal.aborted).toBe(true);
+        expect(outcome).toBe(reason);
+        expect(stageRmdirs).toBeGreaterThan(1);
+        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+      } finally {
+        rt.cleanup();
+      }
+    });
+  }
+
+  function* sleeper(onAbort: (abort: unknown) => string): StepGen<string> {
+    try {
+      yield { sleepMs: 1 };
+      return "not aborted";
+    } catch (abort) {
+      return onAbort(abort);
+    }
+  }
+
+  it("reaches the caller as the reason itself, also if no step handles it", async () => {
+    const reason = new Error("cancelled");
+    const signal = AbortSignal.abort(reason);
+    const rt = createFaultRuntime();
+    try {
+      const escape = (abort: unknown): never => {
+        throw abort;
+      };
+      await expect(runAsync(sleeper(escape), rt.ops, signal)).rejects.toBe(reason);
+      expect(() => runSync(sleeper(escape), rt.ops, signal)).toThrow(reason);
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("never drops the value of steps that complete in spite of it", async () => {
+    const signal = AbortSignal.abort(new Error("cancelled"));
+    const rt = createFaultRuntime();
+    try {
+      await expect(
+        runAsync(
+          sleeper(() => "completed"),
+          rt.ops,
+          signal,
+        ),
+      ).resolves.toBe("completed");
+      expect(
+        runSync(
+          sleeper(() => "completed"),
+          rt.ops,
+          signal,
+        ),
+      ).toBe("completed");
+    } finally {
+      rt.cleanup();
+    }
+  });
 });
 
 describe("Event-loop non-starvation & worker_threads contention", () => {

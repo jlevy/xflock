@@ -169,23 +169,13 @@ export function clearRuntimeState(ops: RuntimeOps = defaultRuntimeOps): void {
 
 interface SleepEffect {
   readonly sleepMs: number;
+  /** The sleep of a cleanup, which an abort must not cut short. */
+  readonly uninterruptible?: true;
 }
 
-type StepGen<T> = Generator<SleepEffect, T, void>;
+export type StepGen<T> = Generator<SleepEffect, T, void>;
 
-function runSync<T>(gen: StepGen<T>, ops: RuntimeOps, signal?: AbortSignal): T {
-  for (;;) {
-    if (signal?.aborted) {
-      return abortGenSync(gen, getAbortReason(signal), ops);
-    }
-    const step = gen.next();
-    if (step.done) {
-      return step.value;
-    }
-    ops.clock.sleepSync(step.value.sleepMs);
-  }
-}
-
+/** What a runner throws into the steps on an abort. It never reaches a caller. */
 class GeneratorAbort {
   readonly reason: unknown;
 
@@ -194,40 +184,73 @@ class GeneratorAbort {
   }
 }
 
-function abortGenSync<T>(gen: StepGen<T>, err: unknown, ops: RuntimeOps): T {
-  let step = gen.throw(new GeneratorAbort(err));
+/** Run the steps of a cleanup to their end, whatever the caller's signal does. */
+function* uninterruptible<T>(inner: StepGen<T>): StepGen<T> {
+  let step = inner.next();
   while (!step.done) {
-    ops.clock.sleepSync(step.value.sleepMs);
-    step = gen.next();
+    yield { sleepMs: step.value.sleepMs, uninterruptible: true };
+    step = inner.next();
   }
-  throw err;
+  return step.value;
 }
 
-async function runAsync<T>(gen: StepGen<T>, ops: RuntimeOps, signal?: AbortSignal): Promise<T> {
-  for (;;) {
-    if (signal?.aborted) {
-      return await abortGenAsync(gen, getAbortReason(signal), ops);
-    }
-    const step = gen.next();
-    if (step.done) {
-      return step.value;
-    }
-    try {
-      await ops.clock.sleepAsync(step.value.sleepMs, signal);
-    } catch (sleepErr) {
-      return await abortGenAsync(gen, sleepErr, ops);
-    }
+function advance<T>(gen: StepGen<T>, abort: GeneratorAbort | null): IteratorResult<SleepEffect, T> {
+  try {
+    return abort === null ? gen.next() : gen.throw(abort);
+  } catch (err) {
+    throw err instanceof GeneratorAbort ? err.reason : err;
   }
 }
 
-async function abortGenAsync<T>(gen: StepGen<T>, err: unknown, ops: RuntimeOps): Promise<T> {
-  let step = gen.throw(new GeneratorAbort(err));
+/**
+ * Run the steps of `gen`, and sleep between them.
+ *
+ * An abort of `signal` is thrown into the steps at most once, and only at a sleep that a caller may
+ * interrupt. The steps then clean up and end with an error. If they return a value in spite of the
+ * abort, for example a lock that they hold by then, the caller gets it.
+ */
+export function runSync<T>(gen: StepGen<T>, ops: RuntimeOps, signal?: AbortSignal): T {
+  let pending = signal;
+  let step = advance(gen, null);
   while (!step.done) {
-    // Finish bounded rollback cleanup without the aborted signal so locks are never stranded.
-    await ops.clock.sleepAsync(step.value.sleepMs);
-    step = gen.next();
+    const interruptedBy = step.value.uninterruptible ? undefined : pending;
+    if (!interruptedBy?.aborted) {
+      ops.clock.sleepSync(step.value.sleepMs);
+    }
+    let abort: GeneratorAbort | null = null;
+    if (interruptedBy?.aborted) {
+      abort = new GeneratorAbort(getAbortReason(interruptedBy));
+      pending = undefined;
+    }
+    step = advance(gen, abort);
   }
-  throw err;
+  return step.value;
+}
+
+/** `runSync` with sleeps that do not block the thread. */
+export async function runAsync<T>(
+  gen: StepGen<T>,
+  ops: RuntimeOps,
+  signal?: AbortSignal,
+): Promise<T> {
+  let pending = signal;
+  let step = advance(gen, null);
+  while (!step.done) {
+    let abort: GeneratorAbort | null = null;
+    if (step.value.uninterruptible || pending === undefined) {
+      await ops.clock.sleepAsync(step.value.sleepMs);
+    } else {
+      try {
+        throwIfAborted(pending);
+        await ops.clock.sleepAsync(step.value.sleepMs, pending);
+      } catch (reason) {
+        abort = new GeneratorAbort(reason);
+        pending = undefined;
+      }
+    }
+    step = advance(gen, abort);
+  }
+  return step.value;
 }
 
 function canonicalReleaseKey(ops: RuntimeOps, lockPath: string): string {
@@ -1272,9 +1295,9 @@ function* prepareStageDirGen(
     }
     if (stageDir !== null) {
       try {
-        yield* removeFlatDirGen(ops, stageDir, ownerName);
-      } catch {
-        // Best-effort stage cleanup.
+        yield* uninterruptible(removeFlatDirGen(ops, stageDir, ownerName));
+      } catch (cleanupErr) {
+        rethrowIfNonFsError(cleanupErr);
       }
     }
     tryRemoveEmptyLocktmp(ops, lockPath);
@@ -3116,9 +3139,9 @@ function* acquireXflockGen(
         if (remaining <= 0) {
           throw yield* buildTimeoutErrorGen(ops, state, null);
         }
-        if (state.restageRetries > 0) {
-          yield { sleepMs: Math.min(WIN_RETRY_POLL_MS, remaining) };
-        }
+        // The first restage does not wait, but here an abort that came during the cleanup of the
+        // vanished stage takes effect, before the next stage is published.
+        yield { sleepMs: state.restageRetries > 0 ? Math.min(WIN_RETRY_POLL_MS, remaining) : 0 };
         state.restageRetries += 1;
         continue;
       }
@@ -3171,14 +3194,15 @@ function* acquireXflockGen(
     }
   } catch (exc) {
     const reason = exc instanceof GeneratorAbort ? exc.reason : exc;
-    yield* rollbackFailedAcquireGen(ops, state, reason);
+    yield* uninterruptible(rollbackFailedAcquireGen(ops, state, reason));
     throw reason;
   } finally {
     if (!state.stageConsumed && state.stageDir !== null) {
       try {
-        yield* removeFlatDirGen(ops, state.stageDir, ownerFilename(state.token));
-      } catch {
-        // Best-effort stage cleanup during unwind; never mask primary error in finally.
+        yield* uninterruptible(removeFlatDirGen(ops, state.stageDir, ownerFilename(state.token)));
+      } catch (cleanupErr) {
+        // The error that ended the acquisition matters more than one of this cleanup.
+        rethrowIfNonFsError(cleanupErr);
       }
       try {
         tryRemoveEmptyLocktmp(ops, state.path);
