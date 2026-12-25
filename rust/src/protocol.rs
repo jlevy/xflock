@@ -217,8 +217,9 @@ impl LockOptions {
 ///
 /// After an error from a release call the lock is still held and the call may be repeated,
 /// except after [`LockError::ForeignEntriesLeftover`]. [`LockError::lock_path`] and
-/// [`LockError::token`] give the arguments for [`crate::release_xflock`]. Only
-/// [`LockError::InvalidInput`], which refuses such arguments, has neither.
+/// [`LockError::token`] give the arguments for [`crate::release_xflock`]. An error has neither if
+/// the call did not reach the lock: it refused its arguments ([`LockError::InvalidInput`]), or
+/// could not make a relative lock path absolute ([`LockError::Io`]).
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum LockError {
