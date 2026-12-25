@@ -2530,19 +2530,133 @@ def test_relative_lock_path_anchored_across_chdir(
             release_xflock(bad_rel, token=_tok("any"))
 
 
-def test_import_and_xflock_work_without_ctypes(tmp_path: Path) -> None:
-    """Importing xflock and acquiring/releasing a lock work when ctypes/_ctypes are unavailable."""
+def _imported_roots(node: ast.AST) -> set[str]:
+    """Top-level module names that an import statement names."""
+    if isinstance(node, ast.Import):
+        return {alias.name.split(".", 1)[0] for alias in node.names}
+    if isinstance(node, ast.ImportFrom):
+        return {(node.module or "").split(".", 1)[0]}
+    return set()
+
+
+def test_no_function_level_imports_on_lock_paths() -> None:
+    """
+    A fork while another thread is inside an import leaves the child with an import lock that
+    nothing releases, so lock operations must not import. Windows, which has no fork, may.
+    """
+    windows_only = {"msvcrt", "winreg"}
     for filename, source_path in _xflock_package_sources().items():
         tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
-        for node in tree.body:
-            if isinstance(node, ast.Import):
-                assert all(alias.name.split(".", 1)[0] != "ctypes" for alias in node.names), (
-                    f"top-level ctypes import found in {filename}"
-                )
-            elif isinstance(node, ast.ImportFrom):
-                assert (node.module or "").split(".", 1)[0] != "ctypes", (
-                    f"top-level ctypes import found in {filename}"
-                )
+        for func in ast.walk(tree):
+            if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(func):
+                lazy = _imported_roots(node) - windows_only
+                assert not lazy, f"{filename}:{func.name} imports {sorted(lazy)}"
+
+
+_NO_LAZY_IMPORT_SCRIPT = """
+import os, sys
+from pathlib import Path
+import xflock
+import xflock._fs as _fs
+
+loaded = set(sys.modules)
+lock_path = Path(sys.argv[1]) / "x.lock"
+held = xflock.acquire_xflock(lock_path)
+try:
+    xflock.acquire_xflock(lock_path, timeout=0)
+except xflock.LockTimeoutError:
+    pass
+assert held.release()
+holder = os.fork()
+if holder == 0:
+    xflock.acquire_xflock(lock_path)
+    os._exit(0)
+os.waitpid(holder, 0)
+with xflock.xflock(lock_path, timeout=5):  # Reclaims the dead holder's lock.
+    pass
+_fs._linux_overflow_uid()
+print(sorted(set(sys.modules) - loaded))
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires os.fork")
+def test_lock_operations_import_no_module(tmp_path: Path) -> None:
+    """The standard library must not import lazily on behalf of a lock operation either."""
+    proc = subprocess.run(
+        [sys.executable, "-c", _NO_LAZY_IMPORT_SCRIPT, str(tmp_path)],
+        env=_subproc_env(),
+        capture_output=True,
+        text=True,
+        timeout=30.0,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "[]"
+
+
+_FORK_DURING_CTYPES_IMPORT_SCRIPT = """
+import importlib.abc, os, signal, sys, threading, time
+from pathlib import Path
+
+importing = threading.Event()
+
+class SlowCtypes(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "_ctypes":
+            importing.set()
+            time.sleep(0.5)
+        return None
+
+sys.meta_path.insert(0, SlowCtypes())
+import xflock
+
+root = Path(sys.argv[1])
+worker = threading.Thread(target=lambda: xflock.acquire_xflock(root / "worker.lock").release())
+worker.start()
+assert importing.wait(10)
+child = os.fork()
+if child == 0:
+    signal.alarm(5)  # Its default action ends a child that hangs.
+    held = xflock.acquire_xflock(root / "child.lock", timeout=1)
+    os._exit(0 if held.release() else 1)
+worker.join()
+print(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires os.fork")
+def test_fork_during_the_first_lock_operation_does_not_hang_the_child(tmp_path: Path) -> None:
+    """A slow `ctypes` import in one thread must not leave a forked child stuck in `release()`."""
+    proc = subprocess.run(
+        [sys.executable, "-c", _FORK_DURING_CTYPES_IMPORT_SCRIPT, str(tmp_path)],
+        env=_subproc_env(),
+        capture_output=True,
+        text=True,
+        timeout=30.0,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "0", proc.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_import_and_xflock_work_without_ctypes(tmp_path: Path) -> None:
+    """Importing xflock and acquiring/releasing a lock work when ctypes/_ctypes are unavailable."""
+    guarded: list[str] = []
+    for filename, source_path in _xflock_package_sources().items():
+        tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
+        found = [node for node in ast.walk(tree) if "ctypes" in _imported_roots(node)]
+        absorbed = [
+            node
+            for block in tree.body
+            if isinstance(block, ast.Try)
+            and [ast.unparse(h.type) for h in block.handlers if h.type] == ["ImportError"]
+            for node in block.body
+            if "ctypes" in _imported_roots(node)
+        ]
+        assert found == absorbed, f"unguarded ctypes import in {filename}"
+        guarded.extend([filename] * len(found))
+    assert guarded == ["_fs.py"]
 
     script = (
         "import importlib.abc, sys\n"

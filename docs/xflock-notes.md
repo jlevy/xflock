@@ -28,7 +28,7 @@ an explicit opt-out), unlike typical atomic-write helpers that default to `fsync
   (not once per poll).
   On POSIX, `xflock` calls `os.fsync()` on `owner-<token>.json`, detaches the fd before
   `close()` so NFS close-time flush errors are never masked, and calls `os.fsync()` on
-  `stage-<token>/`. On Windows, it calls Win32 `FlushFileBuffers` via lazy `ctypes`,
+  `stage-<token>/`. On Windows, it calls Win32 `FlushFileBuffers` via `ctypes`,
   falling back to `_commit()` only if `ctypes` is unavailable.
   Only unsupported-operation errnos (`EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`,
   `EISDIR` on POSIX; `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED` on Windows) are
@@ -103,9 +103,10 @@ pinned-directory-fd and path-based layers:
   - Release raises `ForeignEntriesLeftoverError` (an `OSError`) if it retired the record
     but foreign entries kept it from removing `<lock>`. The handle is then released, and
     the error needs no `release_xflock(...)` note.
-- **Standard library only and pickling:** `ctypes` is imported lazily so `import xflock`
-  works without `_ctypes`, and macOS `libc.gethostuuid` declares explicit `argtypes` and
-  `restype`. `LockTimeoutError` and `LockLostError` inherit from `RuntimeError` (not
+- **Standard library only and pickling:** `import xflock` works without `_ctypes`.
+  `ctypes` is imported with the package and never inside a lock operation, because a fork
+  during another thread’s import would hang the child at its next import. macOS
+  `libc.gethostuuid` declares explicit `argtypes` and `restype`. `LockTimeoutError` and `LockLostError` inherit from `RuntimeError` (not
   `OSError`). They and `ForeignEntriesLeftoverError` implement `__reduce__` so attributes
   survive `multiprocessing` and `concurrent.futures`.
 - **Network-mount dentry and Linux CIFS/SMB 3.0 resilience:**

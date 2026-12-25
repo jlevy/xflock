@@ -1,8 +1,8 @@
 """
-Layer 1 (OS/filesystem primitives): lazy `ctypes` FFI loaders, non-blocking regular-file
+Layer 1 (OS/filesystem primitives): `ctypes` FFI loaders, non-blocking regular-file
 reads, filesystem classification, mountinfo parsing, and directory/durability helpers.
 
-Imports only `xflock._protocol`. Never imports `ctypes` at module top level.
+Imports only `xflock._protocol`. Works without `ctypes`, which some Python builds lack.
 """
 
 from __future__ import annotations
@@ -20,6 +20,13 @@ from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 import xflock._protocol as _protocol
+
+try:
+    # Never import inside a lock operation. A fork while another thread is importing leaves the
+    # child with an import lock that nothing releases, so its next import never returns.
+    import ctypes as _ctypes_module
+except ImportError:
+    _ctypes_module = None
 
 __all__ = (
     "_LINUX_MOUNTINFO_PATH",
@@ -114,15 +121,12 @@ _T = TypeVar("_T")
 
 
 #
-# ---- Lazy `ctypes` FFI Loaders ----
+# ---- `ctypes` FFI Loaders ----
 
 
 def _import_ctypes() -> Any | None:
-    try:
-        import ctypes
-    except ImportError:
-        return None
-    return ctypes
+    """Return `ctypes`, or `None` if this Python build lacks it."""
+    return _ctypes_module
 
 
 @functools.lru_cache(maxsize=1)
@@ -730,5 +734,6 @@ def _linux_overflow_uid() -> int | None:
     if not sys.platform.startswith("linux"):
         return None
     with contextlib.suppress(OSError, ValueError):
-        return int(Path("/proc/sys/kernel/overflowuid").read_text(encoding="ascii").strip())
+        # Python loads the ASCII codec on first use, and a lock operation must not import.
+        return int(Path("/proc/sys/kernel/overflowuid").read_text(encoding="utf-8").strip())
     return None

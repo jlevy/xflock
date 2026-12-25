@@ -354,12 +354,14 @@ def _parse_token_timestamp_utc(token: str) -> float | None:
     """Parse the UTC Unix timestamp embedded in a normative lock token, or `None`."""
     if not _is_valid_token(token):
         return None
+    # Not `strptime()`: it imports a module on first use, and a lock operation must not import.
+    year, month, day = int(token[:4]), int(token[4:6]), int(token[6:8])
+    hour, minute, second = int(token[9:11]), int(token[11:13]), int(token[13:15])
     try:
-        dt = datetime.strptime(token[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-        usec = int(token[17:23])
+        dt = datetime(year, month, day, hour, minute, second, tzinfo=UTC)
     except ValueError:
         return None
-    return dt.timestamp() + usec / 1_000_000.0
+    return dt.timestamp() + int(token[17:23]) / 1_000_000.0
 
 
 #
