@@ -958,6 +958,51 @@
       "python_test": "test_eintr_after_applied_publish_rename_reconciles_by_own_token"
     },
     {
+      "id": "applied-publish-refused-timeout-rolls-back",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
+      "syscall_boundary": "rename(stage, lock) -> EEXIST / ENOTEMPTY / EACCES / EPERM / EBUSY; listdir(lock) -> EIO",
+      "injected_fault": "Publish rename takes effect and then reports EEXIST, ENOTEMPTY, EACCES, EPERM or EBUSY; the next listing of <lock> fails once with EIO; timeout=0.",
+      "expected_outcome": "LockTimeoutError without a note; the failure path finds its stage gone and retires its own token, so <lock> and .locktmp are absent afterwards.",
+      "python_test": "test_applied_publish_that_reported_a_refusal_is_rolled_back_at_timeout"
+    },
+    {
+      "id": "applied-publish-refused-unreadable-names-token",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
+      "syscall_boundary": "rename(stage, lock) -> ENOTEMPTY / EACCES; listdir(lock) -> EIO (lasting)",
+      "injected_fault": "Publish rename takes effect and then reports ENOTEMPTY or EACCES; every later listing of <lock> fails with EIO; timeout=0.",
+      "expected_outcome": "LockTimeoutError names the token that <lock> may still hold; the record stays; release_xflock(path, token=...) returns True once listings work again.",
+      "python_test": "test_applied_publish_that_stays_unreadable_names_its_token"
+    },
+    {
+      "id": "applied-publish-refused-interrupt-rolls-back",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
+      "syscall_boundary": "rename(stage, lock) -> ENOTEMPTY / EACCES; listdir(lock) -> EIO; interrupt in the poll sleep",
+      "injected_fault": "Publish rename takes effect and then reports ENOTEMPTY or EACCES; the next listing of <lock> fails once with EIO; the acquirer is interrupted in the poll sleep that follows (timeout > 0).",
+      "expected_outcome": "The interruption reaches the caller unchanged and without a note; <lock> and .locktmp are absent afterwards.",
+      "python_test": "test_applied_publish_that_reported_a_refusal_is_rolled_back_on_interrupt"
+    },
+    {
+      "id": "smb-applied-publish-eio-rolls-back",
+      "category": "linux_smb",
+      "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
+      "syscall_boundary": "rename(stage, lock) -> EIO / ENOTDIR on Linux SMB; listdir(lock) -> EIO",
+      "injected_fault": "On Linux SMB the publish rename takes effect and then reports EIO or ENOTDIR; the next listing of <lock> fails once with EIO; the call ends by timeout=0, and separately by an interruption in the poll sleep.",
+      "expected_outcome": "LockTimeoutError, or the interruption, without a note; <lock> and .locktmp are absent afterwards.",
+      "python_test": "test_linux_smb_applied_publish_that_reported_eio_is_rolled_back"
+    },
+    {
+      "id": "plain-timeout-runs-no-rollback",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-07", "XF-PUB-02"],
+      "syscall_boundary": "rename(stage, lock) -> EEXIST / ENOTEMPTY (not applied); timeout",
+      "injected_fault": "A live holder keeps <lock>; a second acquirer with timeout=0 sees the holder's valid record, and separately cannot list <lock> (EACCES), and separately finds an invalid record.",
+      "expected_outcome": "LockTimeoutError without a note, without a sleep and without a release attempt; <lock> is listed once (on Windows, a refused listing is repeated after short sleeps, as in every inspection); the holder's record is unchanged.",
+      "python_test": "test_plain_timeout_checks_only_its_stage"
+    },
+    {
       "id": "eintr-retire-rename-applied",
       "category": "release_retire",
       "spec_ids": ["XF-RET-01"],
