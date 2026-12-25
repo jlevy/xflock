@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Verify 100% top-down spec coverage of all normative `XF-*` requirement IDs in
-`docs/xflock-spec.md` across Tier 1 vectors, Tier 2 scenarios (when present),
-Tier 3 fault catalog, and residual test mapping.
+Verify that every normative `XF-*` requirement ID in `docs/xflock-spec.md` is cited by at
+least one executable artifact: a Tier 1 vector case, a Tier 2 scenario, or a Tier 3 catalog
+fault.
 
 Zero third-party dependencies (Python stdlib only).
 """
@@ -22,7 +22,6 @@ SPEC_PATH = REPO_ROOT / "docs" / "xflock-spec.md"
 VECTORS_DIR = REPO_ROOT / "conformance" / "vectors"
 SCENARIOS_DIR = REPO_ROOT / "conformance" / "scenarios"
 FAULT_CATALOG_PATH = REPO_ROOT / "conformance" / "faults" / "catalog.json"
-TEST_MAPPING_PATH = REPO_ROOT / "conformance" / "test-mapping" / "test-mapping.json"
 
 XF_ID_RE = re.compile(r"\bXF-[A-Z]+-[0-9]+\b")
 
@@ -40,11 +39,10 @@ class _CoverageBucket:
     vectors: list[str] = field(default_factory=list)
     scenarios: list[str] = field(default_factory=list)
     faults: list[str] = field(default_factory=list)
-    mappings: list[str] = field(default_factory=list)
 
     @property
     def total(self) -> int:
-        return len(self.vectors) + len(self.scenarios) + len(self.faults) + len(self.mappings)
+        return len(self.vectors) + len(self.scenarios) + len(self.faults)
 
 
 def parse_spec_ids(spec_path: Path = SPEC_PATH) -> list[str]:
@@ -80,8 +78,6 @@ def _record_spec_ids(
             bucket.scenarios.append(label)
         elif tier == "fault":
             bucket.faults.append(label)
-        elif tier == "mapping":
-            bucket.mappings.append(label)
 
 
 def _scan_vectors(
@@ -195,37 +191,6 @@ def _scan_faults(
     return count
 
 
-def _scan_test_mapping(
-    valid_ids: set[str], coverage: dict[str, _CoverageBucket], errors: list[str]
-) -> int:
-    if not TEST_MAPPING_PATH.is_file():
-        errors.append(f"Missing test mapping: {TEST_MAPPING_PATH.relative_to(REPO_ROOT)}")
-        return 0
-    doc = _as_dict(json.loads(TEST_MAPPING_PATH.read_text(encoding="utf-8")))
-    mappings = _as_list(doc.get("mappings")) if doc is not None else None
-    if not mappings:
-        errors.append("test-mapping.json has no mappings.")
-        return 0
-    count = 0
-    for raw_item in mappings:
-        item = _as_dict(raw_item)
-        if item is None:
-            continue
-        py_test = item.get("python_test", "<unknown>")
-        disp = item.get("disposition")
-        _record_spec_ids(
-            raw_spec_ids=item.get("spec_ids"),
-            label=f"mapping:{py_test}",
-            tier="mapping",
-            require_non_empty=(disp != "excluded"),
-            valid_ids=valid_ids,
-            coverage=coverage,
-            errors=errors,
-        )
-        count += 1
-    return count
-
-
 def check_spec_coverage() -> tuple[list[str], dict[str, Any]]:
     spec_ids = parse_spec_ids()
     errors: list[str] = []
@@ -239,11 +204,12 @@ def check_spec_coverage() -> tuple[list[str], dict[str, Any]]:
     vector_count = _scan_vectors(valid_set, coverage, errors)
     scenario_count = _scan_scenarios(valid_set, coverage, errors)
     fault_count = _scan_faults(valid_set, coverage, errors)
-    mapping_count = _scan_test_mapping(valid_set, coverage, errors)
 
     uncovered = [sid for sid in spec_ids if coverage[sid].total == 0]
     for sid in uncovered:
-        errors.append(f"Uncovered normative requirement {sid}: 0 mapped tests/artifacts.")
+        errors.append(
+            f"Uncovered normative requirement {sid}: no vector, scenario, or fault cites it."
+        )
 
     report = {
         "spec_id_count": len(spec_ids),
@@ -253,14 +219,12 @@ def check_spec_coverage() -> tuple[list[str], dict[str, Any]]:
             "vector_cases": vector_count,
             "scenarios": scenario_count,
             "faults": fault_count,
-            "test_mappings": mapping_count,
         },
         "per_id": {
             sid: {
                 "vectors": len(coverage[sid].vectors),
                 "scenarios": len(coverage[sid].scenarios),
                 "faults": len(coverage[sid].faults),
-                "mappings": len(coverage[sid].mappings),
                 "total": coverage[sid].total,
             }
             for sid in spec_ids
@@ -276,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--verbose",
         action="store_true",
-        help="Print per-XF-ID coverage counts across vectors, scenarios, faults, and mappings.",
+        help="Print per-XF-ID coverage counts across vectors, scenarios, and faults.",
     )
     parser.add_argument(
         "--json",
@@ -292,14 +256,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if errors else 0
 
     if args.verbose and report:
-        print(
-            f"{'Spec ID':<12} {'Vectors':>8} {'Scenarios':>10} {'Faults':>7} {'Mappings':>9} {'Total':>7}"
-        )
-        print("-" * 58)
+        print(f"{'Spec ID':<12} {'Vectors':>8} {'Scenarios':>10} {'Faults':>7} {'Total':>7}")
+        print("-" * 48)
         for sid, counts in report["per_id"].items():
             print(
                 f"{sid:<12} {counts['vectors']:>8} {counts['scenarios']:>10} "
-                f"{counts['faults']:>7} {counts['mappings']:>9} {counts['total']:>7}"
+                f"{counts['faults']:>7} {counts['total']:>7}"
             )
         print()
 
@@ -312,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"OK: {report['covered_count']}/{report['spec_id_count']} XF-* spec IDs covered "
         f"(vectors={scanned['vector_cases']}, scenarios={scanned['scenarios']}, "
-        f"faults={scanned['faults']}, test_mappings={scanned['test_mappings']})."
+        f"faults={scanned['faults']})."
     )
     return 0
 
