@@ -12,6 +12,7 @@ import contextlib
 import errno
 import functools
 import itertools
+import logging
 import os
 import platform
 import stat
@@ -124,7 +125,8 @@ _WIN_ERROR_FILE_EXISTS = 80
 _WIN_ERROR_INVALID_PARAMETER = 87
 _WIN_ERROR_DISK_FULL = 112
 _WIN_ERROR_ALREADY_EXISTS = 183
-_REAL_OS_RENAME = os.rename
+
+log = logging.getLogger(__name__)
 
 _LINUX_MOUNTINFO_PATH = Path("/proc/self/mountinfo")
 _unescape_mountinfo_path = _protocol._unescape_mountinfo_path
@@ -317,6 +319,16 @@ def _win_error_to_oserror(err: int, path: Path) -> OSError:
     return OSError(None, f"Win32 error {err}", str(path), err)
 
 
+@functools.lru_cache(maxsize=1)
+def _warn_retire_rename_not_exclusive() -> None:
+    """Log the degraded Windows retire rename once per process."""
+    log.warning(
+        "xflock cannot call SetFileInformationByHandle (ctypes is unavailable), so lock "
+        "releases use a plain rename. If two processes release the same lock at once, both "
+        "may be told that they released it."
+    )
+
+
 def _rename_file_exclusive_on_win32(src: Path, dst: Path) -> None:
     """
     Non-replacing single-winner file rename for Rule 4 retirement (`owner -> retire`).
@@ -331,61 +343,67 @@ def _rename_file_exclusive_on_win32(src: Path, dst: Path) -> None:
     `FILE_SHARE_DELETE`) serializes concurrent retirers in the NT kernel (`ERROR_SHARING_VIOLATION`)
     while remaining non-blocking to `_win_read_regular_file` readers (`FILE_SHARE_ALL`), and
     `SetFileInformationByHandle(FileRenameInfo)` with `ReplaceIfExists = 0` performs the
-    non-replacing rename atomically. Falls back to `os.rename` off Windows or when a test
-    monkeypatches `os.rename`.
+    non-replacing rename atomically.
+
+    Off Windows this is `os.rename`. On Windows without `ctypes` it is too, with one warning
+    per process: failing instead would strand every lock.
     """
-    if sys.platform == "win32" and os.rename is _REAL_OS_RENAME:
-        ct = _import_ctypes()
-        k32 = _win_kernel32()
-        set_last_error = getattr(ct, "set_last_error", None) if ct is not None else None
-        get_last_error = getattr(ct, "get_last_error", None) if ct is not None else None
-        if (
-            ct is not None
-            and k32 is not None
-            and hasattr(k32, "SetFileInformationByHandle")
-            and set_last_error is not None
-            and get_last_error is not None
+    if sys.platform != "win32":
+        _retry_eintr(os.rename, src, dst)
+        return
+    ct = _import_ctypes()
+    k32 = _win_kernel32()
+    set_last_error = getattr(ct, "set_last_error", None)
+    get_last_error = getattr(ct, "get_last_error", None)
+    if (
+        ct is None
+        or not hasattr(k32, "SetFileInformationByHandle")
+        or set_last_error is None
+        or get_last_error is None
+    ):
+        _warn_retire_rename_not_exclusive()
+        _retry_eintr(os.rename, src, dst)
+        return
+    assert k32 is not None
+
+    invalid_handle = ct.c_void_p(-1).value
+    set_last_error(0)
+    handle = k32.CreateFileW(
+        os.path.abspath(os.fspath(src)),
+        _WIN_DELETE,
+        _WIN_FILE_SHARE_READ_WRITE,
+        None,
+        _WIN_OPEN_EXISTING,
+        _WIN_FILE_FLAG_OPEN_REPARSE_POINT,
+        None,
+    )
+    if not handle or handle == invalid_handle:
+        raise _win_error_to_oserror(int(get_last_error()), src)
+    try:
+        dst_abs = os.path.abspath(os.fspath(dst))
+        dst_utf16 = dst_abs.encode("utf-16-le")
+        code_units = len(dst_utf16) // 2
+
+        class _FileRenameInfo(ct.Structure):
+            _fields_: list[tuple[str, Any]] = [
+                ("ReplaceIfExists", ct.c_uint32),
+                ("RootDirectory", ct.c_void_p),
+                ("FileNameLength", ct.c_uint32),
+                ("FileName", ct.c_uint16 * (code_units + 1)),
+            ]
+
+        info = _FileRenameInfo()
+        info.ReplaceIfExists = 0
+        info.RootDirectory = None
+        info.FileNameLength = len(dst_utf16)
+        ct.memmove(ct.addressof(info.FileName), dst_utf16, len(dst_utf16))
+        set_last_error(0)
+        if not k32.SetFileInformationByHandle(
+            handle, _WIN_FILE_RENAME_INFO_CLASS, ct.byref(info), ct.sizeof(info)
         ):
-            invalid_handle = ct.c_void_p(-1).value
-            set_last_error(0)
-            handle = k32.CreateFileW(
-                os.path.abspath(os.fspath(src)),
-                _WIN_DELETE,
-                _WIN_FILE_SHARE_READ_WRITE,
-                None,
-                _WIN_OPEN_EXISTING,
-                _WIN_FILE_FLAG_OPEN_REPARSE_POINT,
-                None,
-            )
-            if not handle or handle == invalid_handle:
-                raise _win_error_to_oserror(int(get_last_error()), src)
-            try:
-                dst_abs = os.path.abspath(os.fspath(dst))
-                dst_utf16 = dst_abs.encode("utf-16-le")
-                code_units = len(dst_utf16) // 2
-
-                class _FileRenameInfo(ct.Structure):
-                    _fields_: list[tuple[str, Any]] = [
-                        ("ReplaceIfExists", ct.c_uint32),
-                        ("RootDirectory", ct.c_void_p),
-                        ("FileNameLength", ct.c_uint32),
-                        ("FileName", ct.c_uint16 * (code_units + 1)),
-                    ]
-
-                info = _FileRenameInfo()
-                info.ReplaceIfExists = 0
-                info.RootDirectory = None
-                info.FileNameLength = len(dst_utf16)
-                ct.memmove(ct.addressof(info.FileName), dst_utf16, len(dst_utf16))
-                set_last_error(0)
-                if not k32.SetFileInformationByHandle(
-                    handle, _WIN_FILE_RENAME_INFO_CLASS, ct.byref(info), ct.sizeof(info)
-                ):
-                    raise _win_error_to_oserror(int(get_last_error()), src)
-                return
-            finally:
-                k32.CloseHandle(handle)
-    _retry_eintr(os.rename, src, dst)
+            raise _win_error_to_oserror(int(get_last_error()), src)
+    finally:
+        k32.CloseHandle(handle)
 
 
 #

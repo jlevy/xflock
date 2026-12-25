@@ -162,12 +162,34 @@ def fresh_platform_caches() -> Iterator[None]:
         (_liveness, "_local_boot_id"),
         (_fs, "_win_kernel32"),
         (_fs, "_macos_libc"),
+        (_fs, "_warn_retire_rename_not_exclusive"),
     ):
         clear = getattr(getattr(mod, name), "cache_clear", None)
         if clear is not None:
             clear()
     _liveness._clear_identity_cache()
     ml._LAST_PRUNE_MONO.clear()
+
+
+_REAL_OS_RENAME = os.rename
+_REAL_RETIRE_RENAME = _fs._rename_file_exclusive_on_win32
+
+
+@pytest.fixture(autouse=True)
+def faults_on_os_rename_reach_the_retire_rename() -> Iterator[None]:
+    """
+    A test that replaces `os.rename` means every protocol rename. On Windows the retire
+    rename does not call `os.rename`, so send it to the replacement here. This has its own
+    `MonkeyPatch`, so it also survives a `monkeypatch.undo()` inside a test.
+    """
+
+    def retire_rename(src: Path, dst: Path) -> None:
+        patched = os.rename is not _REAL_OS_RENAME
+        (os.rename if patched else _REAL_RETIRE_RENAME)(src, dst)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_fs, "_rename_file_exclusive_on_win32", retire_rename)
+        yield
 
 
 def _xflock_package_sources() -> dict[str, Path]:
@@ -8751,6 +8773,54 @@ def test_win_wait_for_single_object_detects_exit_code_259_and_handles_synchroniz
         assert len(open_accesses) == 2
     finally:
         _fs._win_kernel32.cache_clear()
+
+
+@pytest.mark.parametrize("primitive_available", [True, False])
+def test_windows_retire_rename_falls_back_only_when_the_exclusive_call_is_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    primitive_available: bool,
+) -> None:
+    """
+    #9 B5: the exclusive rename is used whenever Win32 offers it, also when `os.rename` was
+    replaced. Without it, retirement still works through `os.rename` and warns once.
+    """
+    exclusive_calls: list[int] = []
+    plain_calls: list[tuple[Path, Path]] = []
+
+    def set_file_information(_handle: object, info_class: int, *_args: object) -> int:
+        exclusive_calls.append(info_class)
+        return 1
+
+    def plain_rename(src: Path, dst: Path) -> None:
+        plain_calls.append((src, dst))
+
+    def returns_7(*_args: object) -> int:
+        return 7
+
+    kernel32 = SimpleNamespace(CreateFileW=returns_7, CloseHandle=returns_7)
+    if primitive_available:
+        kernel32.SetFileInformationByHandle = set_file_information
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(_fs, "_win_kernel32", lambda: kernel32)
+    monkeypatch.setattr(ctypes, "set_last_error", returns_7, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", returns_7, raising=False)
+    monkeypatch.setattr(os, "rename", plain_rename)
+
+    src, dst = tmp_path / "owner.json", tmp_path / "retire.json"
+    with caplog.at_level(logging.WARNING, logger="xflock"):
+        _REAL_RETIRE_RENAME(src, dst)
+        _REAL_RETIRE_RENAME(src, dst)
+
+    if primitive_available:
+        assert exclusive_calls == [_fs._WIN_FILE_RENAME_INFO_CLASS] * 2
+        assert plain_calls == []
+        assert caplog.messages == []
+    else:
+        assert plain_calls == [(src, dst)] * 2
+        assert len(caplog.messages) == 1
+        assert "SetFileInformationByHandle" in caplog.messages[0]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires real Win32 CreateFileW")

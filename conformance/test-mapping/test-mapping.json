@@ -359,6 +359,9 @@
       ],
       "native": {}
     },
+    "test_windows_retire_rename_falls_back_only_when_the_exclusive_call_is_missing": {
+      "excluded": "Python reaches SetFileInformationByHandle through ctypes, which can be missing. Rust links it at compile time, and Node.js has no binding for it."
+    },
     "test_win_read_regular_file_live_on_windows": {
       "native": {}
     },
