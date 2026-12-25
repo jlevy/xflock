@@ -7995,9 +7995,13 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
     assert _protocol._parse_token_timestamp_utc("not-a-token") is None
     assert _protocol._parse_token_timestamp_utc("20200230T000000Z-000000-badcal") is None
 
-    # 2. Live host boot-time helper returns a plausible Unix timestamp < now on Linux/macOS/Windows.
+    # 2. Live host boot-time helper returns a plausible Unix timestamp < now on Linux and macOS.
+    # Windows has no boot ID in its records, so no rule there needs the boot time.
     live_boot = _liveness._get_current_boot_time_utc()
-    assert live_boot is not None and 0 < live_boot <= time.time() + 1.0
+    if sys.platform == "win32":
+        assert live_boot is None
+    else:
+        assert live_boot is not None and 0 < live_boot <= time.time() + 1.0
 
     # 3. Platform local-FS verifier unit checks (Linux statfs + mountinfo, macOS statfs, Windows).
     with monkeypatch.context() as m:
