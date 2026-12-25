@@ -988,18 +988,6 @@ pub(crate) fn is_valid_lock_name(raw: &str) -> bool {
     !(raw.starts_with('.') && fold_locktmp_suffix(raw).ends_with(LOCKTMP_SUFFIX))
 }
 
-/// Strip a bare Windows drive prefix (e.g. `C:foo.lock` -> `foo.lock`) when extracting the final
-/// component from a drive-relative path with no path separator.
-#[cfg(not(unix))]
-fn strip_win_drive_relative_prefix(segment: &str) -> &str {
-    let bytes = segment.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        &segment[2..]
-    } else {
-        segment
-    }
-}
-
 /// Return `lock_path` without trailing separators and its final name, or `None` if it has a NUL
 /// or no final name that is text. The parent may have any other bytes (`XF-NAM-01`).
 #[cfg(unix)]
@@ -1014,24 +1002,37 @@ fn split_lock_path(lock_path: &Path) -> Option<(PathBuf, &str)> {
     (!trimmed.contains(&0)).then(|| (std::ffi::OsStr::from_bytes(trimmed).into(), name))
 }
 
-/// Return `lock_path` without trailing separators and its final name, or `None` if it has a NUL,
-/// an unpaired surrogate or no final name.
 #[cfg(not(unix))]
 fn split_lock_path(lock_path: &Path) -> Option<(PathBuf, &str)> {
-    let raw = lock_path.to_str()?;
+    split_win_lock_path(lock_path.to_str()?)
+}
+
+/// Return a Windows path without trailing separators and its final name, or `None` if it has a NUL
+/// or ends in the middle of a share.
+///
+/// Drives and shares are split off as in `ntpath.splitroot` of Python, for which any one character
+/// before `:` is a drive. The name is empty for a bare drive or share.
+#[cfg(any(not(unix), test))]
+fn split_win_lock_path(raw: &str) -> Option<(PathBuf, &str)> {
     let trimmed = raw.trim_end_matches(['/', '\\']);
-    let name = match trimmed.rsplit_once(['/', '\\']) {
-        Some((_, tail)) => tail,
-        None => strip_win_drive_relative_prefix(trimmed),
-    };
-    let path = if trimmed.starts_with(r"\\?\") || trimmed.starts_with(r"\\.\") {
-        PathBuf::from(trimmed.replace('/', r"\"))
+    let path = trimmed.replace('/', r"\");
+    let root = if path.starts_with(r"\\") {
+        let is_unc = |prefix: &str| prefix.eq_ignore_ascii_case(r"\\?\UNC\");
+        let server = if path.get(..8).is_some_and(is_unc) {
+            8
+        } else {
+            2
+        };
+        let share = server + path[server..].find('\\')? + 1;
+        path[share..].find('\\').map_or(path.len(), |at| share + at)
     } else {
-        PathBuf::from(trimmed)
+        match path.char_indices().nth(1) {
+            Some((at, ':')) if !path.starts_with('\\') => at + 1,
+            _ => 0,
+        }
     };
-    // The last part of a share root such as `\\server\share` is not a file name.
-    let is_name = path.file_name().is_some_and(|last| last == name);
-    (is_name && !raw.contains('\0')).then_some((path, name))
+    let name = path[root..].rfind('\\').map_or(root, |at| root + at + 1);
+    (!raw.contains('\0')).then(|| (PathBuf::from(&path), &trimmed[name..]))
 }
 
 /// Validate and anchor a lock path against the current working directory without resolving a final
@@ -1054,7 +1055,16 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
         // `std::path::absolute` calls `GetFullPathNameW` on Windows: anchors `C:foo.lock`,
         // `\foo.lock`, `./foo.lock`, and `../foo.lock` and collapses `.`/`..` before `\\?\`
         // verbatim normalization without dereferencing a final symlink/reparse point.
-        std::path::absolute(&path).map_err(LockError::io)
+        let anchored = std::path::absolute(&path).map_err(LockError::io)?;
+        if !anchored.is_absolute() {
+            // `std::path` knows only the drives `A:` to `Z:`. The parent of `1:\x.lock` would be
+            // `1:`, which Windows reads as the working directory of that drive.
+            return Err(LockError::invalid_input(format!(
+                "unsupported lock path: {} (its drive is not a letter from A to Z)",
+                escape_diagnostic_str(&anchored.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
+            )));
+        }
+        Ok(anchored)
     }
     #[cfg(not(windows))]
     {
@@ -2566,8 +2576,19 @@ mod tests {
             assert_eq!(valid, case["expected"]["valid"].as_bool().unwrap(), "{cid}");
         }
 
-        // Only Windows has drives and shares. It anchors the other cases to the real working
-        // directory, which `windows_relative_forms_are_anchored_like_the_working_directory` checks.
+        for case in doc["win_lock_path_cases"].as_array().unwrap() {
+            let valid = split_win_lock_path(case["input"].as_str().unwrap())
+                .is_some_and(|(_, name)| is_valid_lock_name(name));
+            assert_eq!(
+                valid,
+                case["expected"]["valid"].as_bool().unwrap(),
+                "{}",
+                case["id"]
+            );
+        }
+
+        // Windows itself anchors a path. It takes the real working directory for the other cases,
+        // which `windows_relative_forms_are_anchored_like_the_working_directory` checks.
         #[cfg(windows)]
         for case in doc["win_lock_path_cases"].as_array().unwrap() {
             if !case["cwd_independent"].as_bool().unwrap() {
@@ -3338,6 +3359,52 @@ mod tests {
             err.to_string().contains("'/srv/ok/bad_\u{fffd}.lock'"),
             "{err}"
         );
+    }
+
+    /// Any one character before `:` is a drive, as in Python, and not a part of the name. (Windows
+    /// agrees unless UTF-16 needs two units for it. Then the lock directory cannot be created.)
+    #[test]
+    fn windows_drive_is_any_character_before_a_colon() {
+        fn name(raw: &str) -> Option<&str> {
+            split_win_lock_path(raw).map(|(_, name)| name)
+        }
+        for drive in ["C:", "c:", "1:", "é:", "€:", "::", " :", "\u{1f512}:"] {
+            assert_eq!(name(drive), Some(""), "{drive}");
+            for rest in ["x.lock", r"\x.lock", "/dir/x.lock", r"dir\x.lock\"] {
+                assert_eq!(
+                    name(&format!("{drive}{rest}")),
+                    Some("x.lock"),
+                    "{drive}{rest}"
+                );
+            }
+            assert_eq!(
+                name(&format!("{drive}nul.lock")),
+                Some("nul.lock"),
+                "{drive}"
+            );
+        }
+        // Not at the start of the path, it is a part of a name.
+        for raw in [r"\1:x", r".\1:x", "/dir/1:x", "C:1:x", r"\\?\C:\1:x"] {
+            assert_eq!(name(raw), Some("1:x"), "{raw}");
+        }
+        assert_eq!(name("ab:x"), Some("ab:x"));
+        assert_eq!(name(r"\:x"), Some(":x"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_that_is_not_a_letter_is_refused() {
+        for raw in [r"1:\x.lock", "1:/dir/x.lock", "1:x.lock", r"é:\x.lock"] {
+            let err = validate_lock_path(Path::new(raw)).unwrap_err();
+            assert!(
+                err.to_string().contains("unsupported lock path"),
+                "{raw}: {err}"
+            );
+        }
+        // The verbatim form names its parent as it should.
+        let verbatim = validate_lock_path(Path::new(r"\\?\1:\x.lock")).unwrap();
+        assert_eq!(verbatim, Path::new(r"\\?\1:\x.lock"));
+        assert_eq!(verbatim.parent(), Some(Path::new(r"\\?\1:\")));
     }
 
     #[cfg(windows)]
