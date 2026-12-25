@@ -49,13 +49,32 @@ Top-level `xflock` exports:
 - `acquire_xflock(lock_path, &options) -> Result<XfLock, LockError>`
 - `release_xflock(lock_path, token) -> Result<bool, LockError>`
 - `with_xflock(lock_path, &options, f) -> Result<T, WithLockError<E>>`
-- `XfLock` (`lock_path()`, `token()`, `is_released()`, `try_release()`, `release(self)`,
-  panic-safe `Drop`)
-- `LockOptions` (`timeout`, `poll_interval`, `reclaim_dead`, `make_parents`, `fsync`)
+- `XfLock` (`lock_path()`, `token()`, `is_released()`, `release()`, panic-safe `Drop`)
+- `LockOptions` (built with `LockOptions::new()` and the methods `timeout`,
+  `poll_interval`, `reclaim_dead`, `make_parents`, `fsync`)
 - `LockHolderState` (`Running`, `Contended`, `Unknown`, `Dead`, `Invalid`)
 - `LockError` (`Timeout`, `Lost`, `InvalidInput`, `ParentNotFound`, `NotADirectory`,
-  `WrongProcess`, `ForeignEntriesLeftover`, `Io`)
-- `WithLockError<E>` (`Body { error, release_error, lock_lost }`, `Lock(LockError)`)
+  `WrongProcess`, `ForeignEntriesLeftover`, `Io`; methods `lock_path()` and `token()`)
+- `WithLockError<E>` (`Acquire(LockError)`, `Body { error, release }`,
+  `Release(LockError)`)
+
+The enums and their struct variants are `#[non_exhaustive]`: match them with a `_` arm and
+`..`.
+
+## When a Release Fails
+
+A handle counts as released only when its own release retired the owner record.
+After `Ok(false)` or an error, `release()` can be called again.
+The exception is `LockError::ForeignEntriesLeftover`: the lock is released, but entries
+that `xflock` did not create still occupy the lock path, and the next acquirer waits until
+someone removes them.
+
+`with_xflock` makes one release attempt when the closure returns.
+If it fails, the `lock_path()` and `token()` of the error are the arguments for
+`release_xflock`.
+
+Dropping a handle that still holds its lock is a best-effort release that reports nothing.
+Use `release()` or `with_xflock` when the result matters.
 
 ## Architecture and References
 

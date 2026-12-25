@@ -182,10 +182,10 @@ fn poll_jitter(fs: &dyn FsOps) -> f64 {
 /// Handle returned by [`acquire_xflock`] representing an active exclusive directory lock,
 /// bound to the acquisition's token and the acquiring process.
 ///
-/// Calling [`XfLock::release`] consumes the handle and reports whether this call retired
-/// the lock. Calling [`XfLock::try_release`] releases in place (used inside [`with_xflock`]
-/// for early release or retryable split-lifecycle flows). Dropping an unreleased handle in
-/// the acquiring process performs best-effort release without ever panicking.
+/// [`XfLock::release`] reports whether it retired the lock, and may be called again after it
+/// failed. Dropping an unreleased handle in the acquiring process is a best-effort release:
+/// it never panics and reports nothing, so call [`XfLock::release`] or use [`with_xflock`]
+/// when the result matters.
 ///
 /// A forked child never owns or releases its parent's lock, even across PID-1 collisions in
 /// nested Linux PID namespaces. For deliberate cross-process operator recovery, call
@@ -243,25 +243,28 @@ impl XfLock {
         self.released.load(Ordering::Acquire)
     }
 
-    /// Release this acquisition in place if `lock_path` still holds it.
+    /// Release this acquisition if `lock_path` still holds it.
     ///
-    /// Safe to call early inside [`with_xflock`]: a successful early release prevents
-    /// duplicate release and avoids a spurious [`LockError::Lost`] on normal block exit.
-    /// If release returns `Ok(false)` (for example because the parent temporarily vanished
-    /// or a network filesystem gave a stale negative answer), the handle remains marked
-    /// unreleased so retrying is safe.
-    pub fn try_release(&self) -> Result<bool, LockError> {
+    /// - `Ok(true)`: this call retired the lock.
+    /// - `Ok(false)`: this acquisition no longer holds the lock, or this handle already
+    ///   released it.
+    /// - `Err`: the lock is not released, except for [`LockError::ForeignEntriesLeftover`].
+    ///
+    /// After `Ok(false)` or an error the call may be repeated: a parent directory that was
+    /// briefly gone, or a stale answer from a network file system, gives `Ok(false)` too.
+    /// Inside [`with_xflock`], a release before the closure returns ends the critical section
+    /// early, without a second release or a [`LockError::Lost`] at the end.
+    pub fn release(&self) -> Result<bool, LockError> {
         let clock = RealClock::new();
-        self.try_release_with_ops(&RealFs, &RealLiveness, &clock)
+        self.release_with_ops(&RealFs, &RealLiveness, &clock)
     }
 
-    pub(crate) fn try_release_with_ops(
+    pub(crate) fn release_with_ops(
         &self,
         fs: &dyn FsOps,
         liveness: &dyn LivenessOps,
         clock: &dyn ClockOps,
     ) -> Result<bool, LockError> {
-        let fs: &dyn FsOps = &EintrRetry(fs);
         if !self.is_acquiring_process(liveness) {
             let cur_pid = liveness.current_pid();
             return Err(LockError::WrongProcess {
@@ -277,76 +280,54 @@ impl XfLock {
                 ),
             });
         }
-        let _guard = self.handle_lock.lock();
-        if self.released.load(Ordering::Acquire) {
-            return Ok(false);
-        }
-        match release_checked_with_ops(&self.lock_path, &self.token, None, fs, clock) {
-            Ok(true) => {
-                self.released.store(true, Ordering::Release);
-                self.drop_armed.store(false, Ordering::Release);
-                Ok(true)
-            }
-            Ok(false) => Ok(false),
-            Err(err @ LockError::ForeignEntriesLeftover { .. }) => {
-                self.released.store(true, Ordering::Release);
-                self.drop_armed.store(false, Ordering::Release);
-                Err(err)
-            }
-            Err(err) => Err(err),
-        }
+        self.retire_with_ops(false, fs, clock)
     }
 
-    /// Consume this handle and release the lock if `lock_path` still holds it.
-    ///
-    /// Returns `Ok(true)` if this call retired the lock, or `Ok(false)` if the lock was no
-    /// longer held by this acquisition.
-    pub fn release(self) -> Result<bool, LockError> {
-        let res = self.try_release();
-        // Do not run a second release attempt inside Drop immediately after an explicit release().
-        self.drop_armed.store(false, Ordering::Release);
-        res
-    }
-
-    pub(crate) fn release_for_context_exit_with_ops(
+    /// Release at the end of a scope: `Ok(true)` also if there is nothing to release, because
+    /// the closure did it or because this is a forked child.
+    fn release_for_context_exit_with_ops(
         &self,
         fs: &dyn FsOps,
         liveness: &dyn LivenessOps,
         clock: &dyn ClockOps,
     ) -> Result<bool, LockError> {
-        let fs: &dyn FsOps = &EintrRetry(fs);
         if !self.is_acquiring_process(liveness) {
             return Ok(true);
         }
+        self.retire_with_ops(true, fs, clock)
+    }
+
+    fn retire_with_ops(
+        &self,
+        if_already_released: bool,
+        fs: &dyn FsOps,
+        clock: &dyn ClockOps,
+    ) -> Result<bool, LockError> {
+        let fs: &dyn FsOps = &EintrRetry(fs);
         let _guard = self.handle_lock.lock();
-        if self.released.load(Ordering::Acquire) {
-            return Ok(true);
+        if self.is_released() {
+            return Ok(if_already_released);
         }
-        match release_checked_with_ops(&self.lock_path, &self.token, None, fs, clock) {
-            Ok(true) => {
-                self.released.store(true, Ordering::Release);
-                self.drop_armed.store(false, Ordering::Release);
-                Ok(true)
-            }
-            Ok(false) => Ok(false),
-            Err(err @ LockError::ForeignEntriesLeftover { .. }) => {
-                self.released.store(true, Ordering::Release);
-                self.drop_armed.store(false, Ordering::Release);
-                Err(err)
-            }
-            Err(err) => Err(err),
+        let result = release_checked_with_ops(&self.lock_path, &self.token, None, fs, clock)
+            .map_err(|err| err.with_lock_context(&self.lock_path, Some(&self.token)));
+        if matches!(
+            result,
+            Ok(true) | Err(LockError::ForeignEntriesLeftover { .. })
+        ) {
+            self.released.store(true, Ordering::Release);
         }
+        result
     }
 }
 
 impl Drop for XfLock {
     fn drop(&mut self) {
         if self.drop_armed.swap(false, Ordering::AcqRel)
-            && !self.released.load(Ordering::Acquire)
+            && !self.is_released()
             && self.is_acquiring_process(&RealLiveness)
         {
             // Never panic inside Drop (panicking during unwind aborts the process).
-            let _ = self.try_release();
+            let _ = self.release();
         }
     }
 }
@@ -3287,7 +3268,8 @@ pub(crate) fn acquire_xflock_with_ops(
                 ),
             });
         }
-        fs.mkdir_all(parent).map_err(LockError::io)?;
+        fs.mkdir_all(parent)
+            .map_err(|err| LockError::io(err).with_lock_context(&path, None))?;
     }
 
     let mut guard = AcquireGuard {
@@ -3376,7 +3358,7 @@ pub(crate) fn acquire_xflock_with_ops(
         Err(mut err) => {
             guard.finished = true;
             rollback_failed_acquire(&guard.state, Some(&mut err), fs, clock);
-            Err(err)
+            Err(err.with_lock_context(&guard.state.path, None))
         }
     }
 }
@@ -3421,17 +3403,21 @@ pub(crate) fn release_xflock_with_ops(
         )));
     }
     release_checked_with_ops(&path, token, None, fs, clock)
+        .map_err(|err| err.with_lock_context(&path, Some(token)))
 }
 
 /// Hold an exclusive advisory directory lock at `lock_path` for the duration of closure `f`.
 ///
 /// Matches Python's `with xflock(...) as lk:` semantics:
-/// - Calling `lk.try_release()` early inside `f` ends the critical section cleanly with no
-///   duplicate release or spurious [`LockError::Lost`] on normal return.
-/// - On normal return (`Ok(v)`), if the lock was lost externally, returns
-///   `Err(WithLockError::Lock(LockError::Lost { .. }))`.
-/// - When `f` returns `Err(e)`, releases the lock and returns `Err(WithLockError::Body { .. })`
-///   preserving `e` even if release fails or reports external lock loss.
+/// - If the lock cannot be acquired, `f` does not run: [`WithLockError::Acquire`].
+/// - Calling `lk.release()` early inside `f` ends the critical section with no second release
+///   and no [`LockError::Lost`] on normal return.
+/// - Otherwise the lock is released once when `f` returns. If that fails after `Ok(v)`, the
+///   result is [`WithLockError::Release`], with [`LockError::Lost`] if another process released
+///   or reclaimed the lock. After `Err(e)` it is [`WithLockError::Body`], which holds `e` and
+///   the release error, if any.
+/// - An error of the release names the lock path and the token, so that the caller can repeat
+///   it with [`release_xflock`].
 /// - If `f` panics, [`XfLock`]'s panic-safe `Drop` releases the lock during unwind without
 ///   double-panicking.
 /// - A forked child skips release on unwind, leaving the parent's lock intact.
@@ -3465,48 +3451,30 @@ pub(crate) fn with_xflock_with_ops<T, E, F>(
 where
     F: FnOnce(&XfLock) -> Result<T, E>,
 {
-    let fs: &dyn FsOps = &EintrRetry(fs);
     let lease = acquire_xflock_with_ops(lock_path, options, fs, liveness, clock)
-        .map_err(WithLockError::Lock)?;
-    match f(&lease) {
-        Ok(val) => {
-            lease.drop_armed.store(false, Ordering::Release);
-            match lease.release_for_context_exit_with_ops(fs, liveness, clock) {
-                Ok(true) => Ok(val),
-                Ok(false) => Err(WithLockError::Lock(LockError::Lost {
-                    lock_path: lease.lock_path.clone(),
-                    token: lease.token.clone(),
-                    message: format!(
-                        "lock {} was no longer held by this acquisition at release \
-                         (token={}): another process released or reclaimed it, or it was \
-                         removed by hand, so the critical section may not have been exclusive",
-                        lease.lock_path.display(),
-                        lease.token
-                    ),
-                })),
-                Err(err) => Err(WithLockError::Lock(err)),
-            }
-        }
-        Err(body_err) => {
-            lease.drop_armed.store(false, Ordering::Release);
-            match lease.release_for_context_exit_with_ops(fs, liveness, clock) {
-                Ok(true) => Err(WithLockError::Body {
-                    error: body_err,
-                    release_error: None,
-                    lock_lost: false,
-                }),
-                Ok(false) => Err(WithLockError::Body {
-                    error: body_err,
-                    release_error: None,
-                    lock_lost: true,
-                }),
-                Err(rel_err) => Err(WithLockError::Body {
-                    error: body_err,
-                    release_error: Some(rel_err),
-                    lock_lost: false,
-                }),
-            }
-        }
+        .map_err(WithLockError::Acquire)?;
+    let body = f(&lease);
+    let release_error = match lease.release_for_context_exit_with_ops(fs, liveness, clock) {
+        Ok(true) => None,
+        Ok(false) => Some(LockError::Lost {
+            lock_path: lease.lock_path.clone(),
+            token: lease.token.clone(),
+            message: format!(
+                "lock {} was no longer held by this acquisition at release \
+                 (token={}): another process released or reclaimed it, or it was \
+                 removed by hand, so the critical section may not have been exclusive",
+                lease.lock_path.display(),
+                lease.token
+            ),
+        }),
+        Err(err) => Some(err),
+    };
+    // One attempt is made for a scope. The caller has the result, so `Drop` must not repeat it.
+    lease.drop_armed.store(false, Ordering::Release);
+    match (body, release_error) {
+        (Ok(val), None) => Ok(val),
+        (Ok(_), Some(err)) => Err(WithLockError::Release(err)),
+        (Err(error), release) => Err(WithLockError::Body { error, release }),
     }
 }
 

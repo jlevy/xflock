@@ -48,16 +48,12 @@ fn parse_bool(raw: &str) -> Result<bool, String> {
     }
 }
 
-fn parse_duration_secs(name: &str, raw: &str) -> Result<Duration, LockError> {
-    let val: f64 = raw.parse().map_err(|_| LockError::InvalidInput {
-        message: format!("{name} must be a finite non-negative number, got {raw:?}"),
-    })?;
-    if !val.is_finite() || val < 0.0 || val > 9_223_372_036.0 {
-        return Err(LockError::InvalidInput {
-            message: format!("{name} must be a finite non-negative number, got {raw:?}"),
-        });
-    }
-    Ok(Duration::from_secs_f64(val))
+fn parse_duration_secs(name: &str, raw: &str) -> Result<Duration, String> {
+    raw.parse()
+        .ok()
+        .filter(|val| (0.0..=9_223_372_036.0).contains(val))
+        .map(Duration::from_secs_f64)
+        .ok_or_else(|| format!("{name} must be a finite non-negative number, got {raw:?}"))
 }
 
 fn random_base36(entropy_bytes: usize) -> String {
@@ -94,48 +90,34 @@ fn error_kind(err: &LockError) -> &'static str {
         LockError::InvalidInput { .. } => "invalid_input",
         LockError::ParentNotFound { .. } => "parent_not_found",
         LockError::NotADirectory { .. } => "not_a_directory",
-        LockError::WrongProcess { .. }
-        | LockError::ForeignEntriesLeftover { .. }
-        | LockError::Io { .. } => "io_error",
+        _ => "io_error",
     }
 }
 
-fn error_payload(err: &LockError) -> Map<String, Value> {
-    let (holder_state, holder_token) = match err {
-        LockError::Timeout {
-            holder_state,
-            holder_token,
-            ..
-        } => (
-            Value::String(holder_state.as_str().to_owned()),
-            holder_token
-                .as_ref()
-                .map_or(Value::Null, |t| Value::String(t.clone())),
-        ),
-        _ => (Value::Null, Value::Null),
-    };
+fn failure_payload(error_kind: &str, message: &str) -> Map<String, Value> {
     let mut map = Map::new();
     map.insert(String::from("ok"), Value::Bool(false));
     map.insert(
         String::from("error_kind"),
-        Value::String(error_kind(err).to_owned()),
-    );
-    map.insert(String::from("holder_state"), holder_state);
-    map.insert(String::from("holder_token"), holder_token);
-    map.insert(String::from("message"), Value::String(err.to_string()));
-    map
-}
-
-fn body_error_payload(err: &BodyError) -> Map<String, Value> {
-    let mut map = Map::new();
-    map.insert(String::from("ok"), Value::Bool(false));
-    map.insert(
-        String::from("error_kind"),
-        Value::String(String::from("body_error")),
+        Value::String(error_kind.to_owned()),
     );
     map.insert(String::from("holder_state"), Value::Null);
     map.insert(String::from("holder_token"), Value::Null);
-    map.insert(String::from("message"), Value::String(err.to_string()));
+    map.insert(String::from("message"), Value::String(message.to_owned()));
+    map
+}
+
+fn error_payload(err: &LockError) -> Map<String, Value> {
+    let mut map = failure_payload(error_kind(err), &err.to_string());
+    if let LockError::Timeout {
+        holder_state,
+        holder_token,
+        ..
+    } = err
+    {
+        map.insert(String::from("holder_state"), json!(holder_state.as_str()));
+        map.insert(String::from("holder_token"), json!(holder_token));
+    }
     map
 }
 
@@ -186,7 +168,7 @@ struct CommonOpts {
     cmd: Vec<String>,
 }
 
-fn parse_common_opts(args: &[String], default_timeout_s: f64) -> Result<CommonOpts, LockError> {
+fn parse_common_opts(args: &[String], default_timeout_s: f64) -> Result<CommonOpts, String> {
     let mut lock: Option<PathBuf> = None;
     let mut timeout = Duration::from_secs_f64(default_timeout_s);
     let mut poll_interval = Duration::from_millis(50);
@@ -205,13 +187,11 @@ fn parse_common_opts(args: &[String], default_timeout_s: f64) -> Result<CommonOp
             cmd = args[i + 1..].to_vec();
             break;
         }
-        let next = |idx: &mut usize, flag: &str| -> Result<&str, LockError> {
+        let next = |idx: &mut usize, flag: &str| -> Result<&str, String> {
             *idx += 1;
             args.get(*idx)
                 .map(String::as_str)
-                .ok_or_else(|| LockError::InvalidInput {
-                    message: format!("missing value for {flag}"),
-                })
+                .ok_or_else(|| format!("missing value for {flag}"))
         };
         match arg {
             "--lock" => lock = Some(PathBuf::from(next(&mut i, "--lock")?)),
@@ -221,35 +201,25 @@ fn parse_common_opts(args: &[String], default_timeout_s: f64) -> Result<CommonOp
                     parse_duration_secs("poll_interval", next(&mut i, "--poll-interval")?)?;
             }
             "--reclaim-dead" => {
-                reclaim_dead = parse_bool(next(&mut i, "--reclaim-dead")?)
-                    .map_err(|m| LockError::InvalidInput { message: m })?;
+                reclaim_dead = parse_bool(next(&mut i, "--reclaim-dead")?)?;
             }
             "--make-parents" => {
-                make_parents = parse_bool(next(&mut i, "--make-parents")?)
-                    .map_err(|m| LockError::InvalidInput { message: m })?;
+                make_parents = parse_bool(next(&mut i, "--make-parents")?)?;
             }
             "--fsync" => {
-                fsync = parse_bool(next(&mut i, "--fsync")?)
-                    .map_err(|m| LockError::InvalidInput { message: m })?;
+                fsync = parse_bool(next(&mut i, "--fsync")?)?;
             }
             "--umask" => umask = Some(next(&mut i, "--umask")?.to_owned()),
             "--release-after" => {
-                release_after = parse_bool(next(&mut i, "--release-after")?)
-                    .map_err(|m| LockError::InvalidInput { message: m })?;
+                release_after = parse_bool(next(&mut i, "--release-after")?)?;
             }
             "--body" => body = Some(next(&mut i, "--body")?.to_owned()),
-            other => {
-                return Err(LockError::InvalidInput {
-                    message: format!("unknown flag: {other:?}"),
-                });
-            }
+            other => return Err(format!("unknown flag: {other:?}")),
         }
         i += 1;
     }
 
-    let lock_path = lock.ok_or_else(|| LockError::InvalidInput {
-        message: String::from("missing required --lock argument"),
-    })?;
+    let lock_path = lock.ok_or("missing required --lock argument")?;
     let options = LockOptions::new()
         .timeout(timeout)
         .poll_interval(poll_interval)
@@ -413,8 +383,8 @@ fn cmd_identity(args: &[String]) -> ExitCode {
 fn cmd_acquire(args: &[String]) -> ExitCode {
     let parsed = match parse_common_opts(args, 0.0) {
         Ok(c) => c,
-        Err(e) => {
-            emit(&Value::Object(error_payload(&e)));
+        Err(message) => {
+            emit(&Value::Object(failure_payload("invalid_input", &message)));
             return ExitCode::FAILURE;
         }
     };
@@ -426,7 +396,7 @@ fn cmd_acquire(args: &[String]) -> ExitCode {
         Ok(lease) => {
             let tok = lease.token().to_owned();
             if parsed.release_after {
-                match lease.try_release() {
+                match lease.release() {
                     Ok(released) => {
                         std::mem::forget(lease);
                         emit(&json!({ "ok": true, "token": tok, "released": released }));
@@ -459,8 +429,8 @@ fn cmd_acquire(args: &[String]) -> ExitCode {
 fn cmd_hold(args: &[String]) -> ExitCode {
     let parsed = match parse_common_opts(args, 30.0) {
         Ok(c) => c,
-        Err(e) => {
-            emit(&Value::Object(error_payload(&e)));
+        Err(message) => {
+            emit(&Value::Object(failure_payload("invalid_input", &message)));
             return ExitCode::FAILURE;
         }
     };
@@ -493,7 +463,7 @@ fn cmd_hold(args: &[String]) -> ExitCode {
             continue;
         }
         if cmd == "release" {
-            match lease.try_release() {
+            match lease.release() {
                 Ok(released) => {
                     emit(&json!({ "event": "released", "released": released }));
                     std::mem::forget(lease);
@@ -513,7 +483,7 @@ fn cmd_hold(args: &[String]) -> ExitCode {
             }
         }
         if cmd == "try-release" {
-            match lease.try_release() {
+            match lease.release() {
                 Ok(released) => {
                     emit(&json!({
                         "event": "try_released",
@@ -642,14 +612,14 @@ fn run_with_lock_body(
         "ok" => Ok(()),
         "raise" => Err(BodyError(String::from("body failed"))),
         "early-release" => {
-            let r1 = lk.try_release().map_err(|e| BodyError(e.to_string()))?;
-            let r2 = lk.try_release().map_err(|e| BodyError(e.to_string()))?;
+            let r1 = lk.release().map_err(|e| BodyError(e.to_string()))?;
+            let r2 = lk.release().map_err(|e| BodyError(e.to_string()))?;
             extra.insert(String::from("first_release"), Value::Bool(r1));
             extra.insert(String::from("second_release"), Value::Bool(r2));
             Ok(())
         }
         "early-release-then-raise" => {
-            let r1 = lk.try_release().map_err(|e| BodyError(e.to_string()))?;
+            let r1 = lk.release().map_err(|e| BodyError(e.to_string()))?;
             extra.insert(String::from("first_release"), Value::Bool(r1));
             Err(BodyError(String::from("body failed")))
         }
@@ -668,7 +638,7 @@ fn run_with_lock_body(
         "early-release-after-steal" => {
             let stolen =
                 release_xflock(lk.lock_path(), lk.token()).map_err(|e| BodyError(e.to_string()))?;
-            let early = lk.try_release().map_err(|e| BodyError(e.to_string()))?;
+            let early = lk.release().map_err(|e| BodyError(e.to_string()))?;
             extra.insert(String::from("stolen"), Value::Bool(stolen));
             extra.insert(String::from("early_release"), Value::Bool(early));
             Ok(())
@@ -696,8 +666,8 @@ fn run_with_lock_body(
 fn cmd_with_lock(args: &[String]) -> ExitCode {
     let parsed = match parse_common_opts(args, 0.5) {
         Ok(c) => c,
-        Err(e) => {
-            let mut map = error_payload(&e);
+        Err(message) => {
+            let mut map = failure_payload("invalid_input", &message);
             map.insert(String::from("lock_lost"), Value::Bool(false));
             emit(&Value::Object(map));
             return ExitCode::FAILURE;
@@ -725,52 +695,35 @@ fn cmd_with_lock(args: &[String]) -> ExitCode {
             emit(&Value::Object(map));
             ExitCode::SUCCESS
         }
-        Err(WithLockError::Lock(err @ LockError::Lost { .. })) => {
-            let tok = match &err {
-                LockError::Lost { token, .. } => token.clone(),
-                _ => String::new(),
+        Err(err) => {
+            let mut map = match &err {
+                WithLockError::Acquire(err) => {
+                    let mut map = error_payload(err);
+                    map.insert(String::from("lock_lost"), Value::Bool(false));
+                    map
+                }
+                WithLockError::Release(err) => {
+                    let mut map = error_payload(err);
+                    let lost = matches!(err, LockError::Lost { .. });
+                    let released = matches!(err, LockError::ForeignEntriesLeftover { .. });
+                    map.insert(String::from("lock_lost"), Value::Bool(lost));
+                    map.insert(String::from("released"), Value::Bool(released));
+                    map.insert(String::from("token"), json!(held_token));
+                    map
+                }
+                WithLockError::Body { error, release, .. } => {
+                    let mut map = failure_payload("body_error", &error.to_string());
+                    let released = matches!(
+                        release,
+                        None | Some(LockError::ForeignEntriesLeftover { .. })
+                    );
+                    map.insert(String::from("lock_lost"), Value::Bool(false));
+                    map.insert(String::from("released"), Value::Bool(released));
+                    map
+                }
+                _ => failure_payload("io_error", &err.to_string()),
             };
-            let mut map = error_payload(&err);
-            map.insert(String::from("lock_lost"), Value::Bool(true));
-            map.insert(String::from("token"), Value::String(tok));
-            map.insert(String::from("released"), Value::Bool(false));
-            for (k, v) in extra {
-                map.insert(k, v);
-            }
-            emit(&Value::Object(map));
-            ExitCode::FAILURE
-        }
-        Err(WithLockError::Body {
-            error,
-            release_error,
-            lock_lost,
-        }) => {
-            let released = !lock_lost
-                && (release_error.is_none()
-                    || matches!(
-                        release_error,
-                        Some(LockError::ForeignEntriesLeftover { .. })
-                    ));
-            let mut map = body_error_payload(&error);
-            map.insert(String::from("lock_lost"), Value::Bool(false));
-            map.insert(String::from("released"), Value::Bool(released));
-            for (k, v) in extra {
-                map.insert(k, v);
-            }
-            emit(&Value::Object(map));
-            ExitCode::FAILURE
-        }
-        Err(WithLockError::Lock(err)) => {
-            let mut map = error_payload(&err);
-            map.insert(String::from("lock_lost"), Value::Bool(false));
-            if let Some(tok) = held_token {
-                let released = matches!(err, LockError::ForeignEntriesLeftover { .. });
-                map.insert(String::from("released"), Value::Bool(released));
-                map.insert(String::from("token"), Value::String(tok));
-            }
-            for (k, v) in extra {
-                map.insert(k, v);
-            }
+            map.extend(extra);
             emit(&Value::Object(map));
             ExitCode::FAILURE
         }

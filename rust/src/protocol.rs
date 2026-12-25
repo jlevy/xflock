@@ -18,14 +18,8 @@ use std::time::Duration;
 /// Default maximum time to wait for lock acquisition before returning [`LockError::Timeout`].
 pub const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Default maximum seconds to wait for lock acquisition (`30.0`).
-pub const DEFAULT_LOCK_TIMEOUT_S: f64 = 30.0;
-
 /// Default interval to sleep between contention retries (`50ms`).
 pub const DEFAULT_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Default seconds to sleep between contention retries (`0.05`).
-pub const DEFAULT_LOCK_POLL_INTERVAL_S: f64 = 0.05;
 
 /// Filename prefix of the token-named owner record `<lock>/owner-<token>.json`.
 pub const LOCK_OWNER_FILE_PREFIX: &str = "owner-";
@@ -112,6 +106,7 @@ const MAX_TIMEOUT_SECS: f64 = 9_223_372_036.0;
 
 /// Diagnostic state of the lock path reported on [`LockError::Timeout`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum LockHolderState {
     /// A live process on this machine with matching start identity holds the lock.
     Running,
@@ -144,19 +139,15 @@ impl fmt::Display for LockHolderState {
     }
 }
 
-/// Configuration for [`crate::acquire_xflock`] and [`crate::with_xflock`].
+/// Configuration for [`crate::acquire_xflock`] and [`crate::with_xflock`], built with
+/// [`LockOptions::new`] and the methods named after each option.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LockOptions {
-    /// Maximum duration to wait in the contention loop before returning [`LockError::Timeout`].
-    pub timeout: Duration,
-    /// Mean duration to sleep between contention retries (jittered to `0.5x..=1.5x`).
-    pub poll_interval: Duration,
-    /// Automatically reclaim locks whose holder is strictly proven dead under Rule 6.
-    pub reclaim_dead: bool,
-    /// Create missing parent directories before staging the lock.
-    pub make_parents: bool,
-    /// Flush `owner-<token>.json` (and `stage-<token>/` on POSIX) before committing `rename`.
-    pub fsync: bool,
+    pub(crate) timeout: Duration,
+    pub(crate) poll_interval: Duration,
+    pub(crate) reclaim_dead: bool,
+    pub(crate) make_parents: bool,
+    pub(crate) fsync: bool,
 }
 
 impl Default for LockOptions {
@@ -178,35 +169,36 @@ impl LockOptions {
         }
     }
 
-    /// Set the acquisition timeout.
+    /// Maximum duration to wait in the contention loop before returning [`LockError::Timeout`].
     #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// Set the mean contention poll interval.
+    /// Mean duration to sleep between contention retries (jittered to `0.5x..=1.5x`).
     #[must_use]
     pub fn poll_interval(mut self, poll_interval: Duration) -> Self {
         self.poll_interval = poll_interval;
         self
     }
 
-    /// Enable or disable automatic dead-owner reclaim (Rule 6).
+    /// Whether to reclaim locks whose holder is strictly proven dead under Rule 6.
     #[must_use]
     pub fn reclaim_dead(mut self, reclaim_dead: bool) -> Self {
         self.reclaim_dead = reclaim_dead;
         self
     }
 
-    /// Enable or disable automatic creation of missing parent directories.
+    /// Whether to create missing parent directories before staging the lock.
     #[must_use]
     pub fn make_parents(mut self, make_parents: bool) -> Self {
         self.make_parents = make_parents;
         self
     }
 
-    /// Enable or disable durable pre-commit flushing of staged owner records.
+    /// Whether to flush `owner-<token>.json` (and `stage-<token>/` on POSIX) before committing
+    /// `rename`.
     #[must_use]
     pub fn fsync(mut self, fsync: bool) -> Self {
         self.fsync = fsync;
@@ -220,10 +212,16 @@ impl LockOptions {
 }
 
 /// Errors returned by [`crate::acquire_xflock`], [`crate::release_xflock`],
-/// [`crate::XfLock::release`], [`crate::XfLock::try_release`], and [`crate::with_xflock`].
+/// [`crate::XfLock::release`], and [`crate::with_xflock`].
+///
+/// After an error from a release call the lock is still held and the call may be repeated,
+/// except after [`LockError::ForeignEntriesLeftover`]. [`LockError::lock_path`] and
+/// [`LockError::token`] give the arguments for [`crate::release_xflock`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum LockError {
     /// Could not acquire the lock within the configured timeout.
+    #[non_exhaustive]
     Timeout {
         /// Absolute lock path that timed out.
         lock_path: PathBuf,
@@ -235,6 +233,7 @@ pub enum LockError {
         message: String,
     },
     /// Lock was no longer held by this acquisition on normal [`crate::with_xflock`] exit.
+    #[non_exhaustive]
     Lost {
         /// Absolute lock path that was lost.
         lock_path: PathBuf,
@@ -244,11 +243,13 @@ pub enum LockError {
         message: String,
     },
     /// Invalid lock path, lock basename, token grammar, or timing parameter.
+    #[non_exhaustive]
     InvalidInput {
         /// Explanation of the invalid input.
         message: String,
     },
     /// Parent directory of the lock path does not exist and `make_parents` is `false`.
+    #[non_exhaustive]
     ParentNotFound {
         /// Missing parent directory path.
         parent: PathBuf,
@@ -256,6 +257,7 @@ pub enum LockError {
         message: String,
     },
     /// Lock path or `.<name>.locktmp` is a symlink, reparse point, or non-directory.
+    #[non_exhaustive]
     NotADirectory {
         /// Path that failed the real-directory check.
         path: PathBuf,
@@ -264,6 +266,7 @@ pub enum LockError {
     },
     /// Refused to release an [`crate::XfLock`] handle from a process other than its acquirer
     /// (for example, a forked child).
+    #[non_exhaustive]
     WrongProcess {
         /// Lock path owned by the parent process.
         lock_path: PathBuf,
@@ -274,7 +277,11 @@ pub enum LockError {
         /// Human-readable diagnostic message.
         message: String,
     },
-    /// Owner record was retired cleanly, but foreign non-owner entries prevented removing `<lock>`.
+    /// The owner record was retired, so the lock and its handle are released, but entries that
+    /// xflock did not create prevented removing the `<lock>` directory.
+    ///
+    /// The lock path stays blocked for the next acquirer until someone removes those entries.
+    #[non_exhaustive]
     ForeignEntriesLeftover {
         /// Lock directory where foreign entries remain.
         lock_path: PathBuf,
@@ -286,11 +293,16 @@ pub enum LockError {
         message: String,
     },
     /// Operational filesystem or OS I/O error.
+    #[non_exhaustive]
     Io {
         /// Contextual diagnostic message.
         message: String,
         /// Underlying OS I/O error.
         source: io::Error,
+        /// Absolute lock path of the call that failed.
+        lock_path: Option<PathBuf>,
+        /// Token of the acquisition that a failed release left on disk.
+        token: Option<String>,
     },
 }
 
@@ -310,13 +322,58 @@ impl LockError {
 
     pub(crate) fn io(source: io::Error) -> Self {
         let message = source.to_string();
-        Self::Io { message, source }
+        Self::io_with_message(source, message)
     }
 
     pub(crate) fn io_with_message(source: io::Error, message: impl Into<String>) -> Self {
         Self::Io {
             message: message.into(),
             source,
+            lock_path: None,
+            token: None,
+        }
+    }
+
+    /// Fill the lock path and token of an [`LockError::Io`] that does not name them yet.
+    pub(crate) fn with_lock_context(mut self, path: &Path, own_token: Option<&str>) -> Self {
+        if let Self::Io {
+            lock_path, token, ..
+        } = &mut self
+        {
+            lock_path.get_or_insert_with(|| path.to_path_buf());
+            if token.is_none() {
+                *token = own_token.map(str::to_owned);
+            }
+        }
+        self
+    }
+
+    /// The lock path of the call that failed, for every error about the state of a lock.
+    pub fn lock_path(&self) -> Option<&Path> {
+        match self {
+            Self::Timeout { lock_path, .. }
+            | Self::Lost { lock_path, .. }
+            | Self::WrongProcess { lock_path, .. }
+            | Self::ForeignEntriesLeftover { lock_path, .. } => Some(lock_path),
+            Self::Io { lock_path, .. } => lock_path.as_deref(),
+            Self::InvalidInput { .. }
+            | Self::ParentNotFound { .. }
+            | Self::NotADirectory { .. } => None,
+        }
+    }
+
+    /// The token of this acquisition, for [`LockError::Lost`] and for a release that failed
+    /// with [`LockError::Io`].
+    pub fn token(&self) -> Option<&str> {
+        match self {
+            Self::Lost { token, .. } => Some(token),
+            Self::Io { token, .. } => token.as_deref(),
+            Self::Timeout { .. }
+            | Self::InvalidInput { .. }
+            | Self::ParentNotFound { .. }
+            | Self::NotADirectory { .. }
+            | Self::WrongProcess { .. }
+            | Self::ForeignEntriesLeftover { .. } => None,
         }
     }
 }
@@ -330,8 +387,23 @@ impl fmt::Display for LockError {
             | Self::ParentNotFound { message, .. }
             | Self::NotADirectory { message, .. }
             | Self::WrongProcess { message, .. }
-            | Self::ForeignEntriesLeftover { message, .. }
-            | Self::Io { message, .. } => f.write_str(message),
+            | Self::ForeignEntriesLeftover { message, .. } => f.write_str(message),
+            Self::Io {
+                message,
+                lock_path,
+                token,
+                ..
+            } => {
+                f.write_str(message)?;
+                if let Some(path) = lock_path {
+                    write!(f, " (lock {}", path.display())?;
+                    if let Some(token) = token {
+                        write!(f, ", token={token}")?;
+                    }
+                    f.write_str(")")?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -350,39 +422,34 @@ impl Error for LockError {
     }
 }
 
-/// Error returned by [`crate::with_xflock`], distinguishing lock failures from body errors.
+/// Error returned by [`crate::with_xflock`], which says whether the closure ran and failed.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum WithLockError<E> {
-    /// Lock acquisition or normal-exit release failed (including [`LockError::Lost`]).
-    Lock(LockError),
-    /// The critical-section closure returned an error.
-    ///
-    /// The body error takes precedence over any release failure or external lock loss during
-    /// unwind; secondary diagnostics are carried in `release_error` and `lock_lost`.
+    /// The lock was not acquired, so the closure did not run.
+    Acquire(LockError),
+    /// The closure returned an error, which takes precedence over a failed release.
+    #[non_exhaustive]
     Body {
         /// Error returned by the closure.
         error: E,
-        /// Optional release error encountered while unwinding after `error`.
-        release_error: Option<LockError>,
-        /// `true` if the lock was no longer held by this acquisition when releasing during unwind.
-        lock_lost: bool,
+        /// Why the release after the closure failed, if it did ([`LockError::Lost`] if this
+        /// acquisition no longer held the lock).
+        release: Option<LockError>,
     },
+    /// The closure returned `Ok` and its value was dropped, because the release failed
+    /// ([`LockError::Lost`] if this acquisition no longer held the lock).
+    Release(LockError),
 }
 
 impl<E: fmt::Display> fmt::Display for WithLockError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Lock(err) => fmt::Display::fmt(err, f),
-            Self::Body {
-                error,
-                release_error,
-                lock_lost,
-            } => {
+            Self::Acquire(err) | Self::Release(err) => fmt::Display::fmt(err, f),
+            Self::Body { error, release } => {
                 fmt::Display::fmt(error, f)?;
-                if let Some(rel) = release_error {
+                if let Some(rel) = release {
                     write!(f, " (and failed to release lock: {rel})")?;
-                } else if *lock_lost {
-                    write!(f, " (and lock was lost before release)")?;
                 }
                 Ok(())
             }
@@ -393,7 +460,7 @@ impl<E: fmt::Display> fmt::Display for WithLockError<E> {
 impl<E: Error + 'static> Error for WithLockError<E> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Lock(err) => Some(err),
+            Self::Acquire(err) | Self::Release(err) => Some(err),
             Self::Body { error, .. } => Some(error),
         }
     }

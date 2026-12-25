@@ -25,6 +25,15 @@
 //! assert_eq!(result.expect("lock acquired"), 42);
 //! assert!(!lock_path.exists());
 //! ```
+//!
+//! # When a Release Fails
+//!
+//! [`XfLock::release`] can be called again after an error: the handle still holds the lock.
+//! The one exception is [`LockError::ForeignEntriesLeftover`]. [`with_xflock`] makes one
+//! attempt and returns the error, whose [`LockError::lock_path`] and [`LockError::token`] are
+//! the arguments for [`release_xflock`]. Dropping a handle that still holds its lock is a
+//! best-effort release that reports nothing: use [`XfLock::release`] or [`with_xflock`] when
+//! the result matters.
 
 mod fs;
 mod liveness;
@@ -33,7 +42,6 @@ mod protocol;
 
 pub use locking::{XfLock, acquire_xflock, release_xflock, with_xflock};
 pub use protocol::{
-    DEFAULT_LOCK_POLL_INTERVAL, DEFAULT_LOCK_POLL_INTERVAL_S, DEFAULT_LOCK_TIMEOUT,
-    DEFAULT_LOCK_TIMEOUT_S, LOCK_FORMAT_VERSION, LOCK_OWNER_FILE_PREFIX, LockError,
-    LockHolderState, LockOptions, WithLockError,
+    DEFAULT_LOCK_POLL_INTERVAL, DEFAULT_LOCK_TIMEOUT, LOCK_FORMAT_VERSION, LOCK_OWNER_FILE_PREFIX,
+    LockError, LockHolderState, LockOptions, WithLockError,
 };

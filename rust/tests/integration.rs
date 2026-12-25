@@ -22,12 +22,14 @@ fn test_public_api_lifecycle_and_drop_panic_safety() {
     let lock = dir.path().join("lifecycle.lock");
     let opts = LockOptions::new().timeout(Duration::from_secs(2));
 
-    // Split acquire + consuming release.
+    // Split acquire + release.
     let lease = acquire_xflock(&lock, &opts).unwrap();
     assert_eq!(lease.lock_path(), lock);
     assert!(!lease.is_released());
     assert!(lock.join(format!("owner-{}.json", lease.token())).is_file());
     assert!(lease.release().unwrap());
+    assert!(lease.is_released());
+    assert!(!lease.release().unwrap());
     assert!(!lock.exists());
 
     // RAII Drop releases automatically when handle goes out of scope.
@@ -102,7 +104,57 @@ fn test_public_error_taxonomy() {
         }
         other => panic!("expected Timeout(Running), got {other:?}"),
     }
+
+    // `with_xflock` says whether the closure ran, and which release error it met.
+    let not_run: Result<(), WithLockError<()>> =
+        with_xflock(&live_lock, &opts, |_| unreachable!("the lock is held"));
+    match not_run {
+        Err(WithLockError::Acquire(err @ LockError::Timeout { .. })) => {
+            assert_eq!(err.lock_path(), Some(live_lock.as_path()));
+            assert_eq!(err.token(), None);
+        }
+        other => panic!("expected Acquire(Timeout), got {other:?}"),
+    }
     assert!(held.release().unwrap());
+
+    let mut token = String::new();
+    let lost: Result<(), WithLockError<()>> = with_xflock(&live_lock, &opts, |lk| {
+        lk.token().clone_into(&mut token);
+        assert!(release_xflock(lk.lock_path(), lk.token()).unwrap());
+        Ok(())
+    });
+    match lost {
+        Err(WithLockError::Release(err @ LockError::Lost { .. })) => {
+            assert_eq!(err.lock_path(), Some(live_lock.as_path()));
+            assert_eq!(err.token(), Some(token.as_str()));
+        }
+        other => panic!("expected Release(Lost), got {other:?}"),
+    }
+    let failed: Result<(), WithLockError<&str>> = with_xflock(&live_lock, &opts, |_| Err("boom"));
+    assert!(matches!(
+        failed,
+        Err(WithLockError::Body {
+            error: "boom",
+            release: None,
+            ..
+        })
+    ));
+
+    // A leftover entry blocks the path, but the lock and its handle are released.
+    let blocked = dir.path().join("blocked.lock");
+    let held = acquire_xflock(&blocked, &opts).unwrap();
+    fs::write(blocked.join("not-ours"), b"").unwrap();
+    match held.release() {
+        Err(LockError::ForeignEntriesLeftover {
+            lock_path, entries, ..
+        }) => {
+            assert_eq!(lock_path, blocked);
+            assert_eq!(entries, ["not-ours"]);
+        }
+        other => panic!("expected ForeignEntriesLeftover, got {other:?}"),
+    }
+    assert!(held.is_released());
+    assert!(!held.release().unwrap());
 }
 
 #[test]
@@ -260,8 +312,8 @@ fn test_forked_child_never_releases_parents_lock() {
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0, "fork failed");
     if pid == 0 {
-        // In child: try_release MUST fail with WrongProcess, and Drop MUST NOT remove parent's lock!
-        let code = match lease.try_release() {
+        // In child: release MUST fail with WrongProcess, and Drop MUST NOT remove parent's lock!
+        let code = match lease.release() {
             Err(LockError::WrongProcess { .. }) => 0,
             _ => 1,
         };
@@ -311,7 +363,7 @@ fn test_child_forked_during_another_threads_release_can_release() {
     assert!(pid >= 0, "fork failed");
     if pid == 0 {
         let ok = acquire_xflock(&shared_lock, &opts)
-            .and_then(xflock::XfLock::release)
+            .and_then(|lease| lease.release())
             .unwrap_or(false);
         // SAFETY: Exiting forked child immediately.
         unsafe { libc::_exit(if ok { 0 } else { 2 }) };
@@ -397,7 +449,7 @@ fn test_fork_real_nested_pidns_pid1_collision() {
         assert!(pid >= 0, "nested fork failed");
         if pid == 0 {
             let code = if std::process::id() == 1 {
-                let res = match lease.try_release() {
+                let res = match lease.release() {
                     Err(LockError::WrongProcess { .. }) => 0,
                     _ => 5,
                 };

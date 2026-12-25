@@ -2731,7 +2731,7 @@ fn execute_fault(id: &str) {
                 });
             assert!(matches!(
                 res,
-                Err(WithLockError::Lock(LockError::Io { .. }))
+                Err(WithLockError::Release(LockError::Io { .. }))
             ));
             fs.hooks.lock().unwrap().rename = None;
             std::fs::remove_dir_all(&lock_c).unwrap();
@@ -2746,10 +2746,9 @@ fn execute_fault(id: &str) {
             match res2 {
                 Err(WithLockError::Body {
                     error,
-                    release_error: Some(_),
-                    ..
+                    release: Some(LockError::Io { .. }),
                 }) => assert_eq!(error, "body boom"),
-                other => panic!("expected Body error with release_error, got {other:?}"),
+                other => panic!("expected Body error with a release error, got {other:?}"),
             }
         }
 
@@ -2990,7 +2989,7 @@ fn execute_fault(id: &str) {
                     Ok(())
                 });
             let lost_tok = match res {
-                Err(WithLockError::Lock(LockError::Lost { token, .. })) => token,
+                Err(WithLockError::Release(LockError::Lost { token, .. })) => token,
                 other => panic!("expected LockLost, got {other:?}"),
             };
             // After network FS recovers, release_xflock(path, token) succeeds cleanly!
@@ -3248,7 +3247,7 @@ fn execute_fault(id: &str) {
             fs.hooks.lock().unwrap().rename = None;
             assert!(retire_lock(&lock, &succ, None, &fs, &clock).unwrap());
 
-            // History 2: Concurrent same-handle `try_release_with_ops` across threads serializes
+            // History 2: Concurrent same-handle `release_with_ops` across threads serializes
             // so strictly one caller returns `Ok(true)` and the handle ends released.
             let lease =
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
@@ -3258,7 +3257,7 @@ fn execute_fault(id: &str) {
                 for _ in 0..4 {
                     scope.spawn(|| {
                         barrier.wait();
-                        if lease.try_release_with_ops(&fs, &live, &clock).unwrap() {
+                        if lease.release_with_ops(&fs, &live, &clock).unwrap() {
                             wins.fetch_add(1, Ordering::AcqRel);
                         }
                     });
@@ -3493,7 +3492,7 @@ fn native_fork_pid_collision_never_releases_parents_lock() {
     // distinguished solely by rotated fork_generation!
     live.fork_gen.fetch_add(1, Ordering::AcqRel);
     assert!(matches!(
-        lease.try_release_with_ops(&fs, &live, &clock),
+        lease.release_with_ops(&fs, &live, &clock),
         Err(LockError::WrongProcess { .. })
     ));
     // Context exit in forked child is a safe no-op leaving parent's lock intact.
@@ -3506,7 +3505,7 @@ fn native_fork_pid_collision_never_releases_parents_lock() {
 
     // Restore parent's fork_generation -> parent releases cleanly.
     live.fork_gen.fetch_sub(1, Ordering::AcqRel);
-    assert!(lease.try_release_with_ops(&fs, &live, &clock).unwrap());
+    assert!(lease.release_with_ops(&fs, &live, &clock).unwrap());
     assert!(!lock.exists());
     std::mem::forget(lease);
 }
@@ -3819,27 +3818,213 @@ fn native_rollback_unsettled_token_preserves_notes() {
     let _ = std::fs::remove_dir_all(&lock);
 }
 
+// ---- Handle State After a Failed Release ----
+
+fn fail_renames(fs: &FaultFs) {
+    fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eio()))));
+}
+
+fn heal_renames(fs: &FaultFs) {
+    fs.hooks.lock().unwrap().rename = None;
+}
+
 #[test]
-fn native_retire_rename_failed_leaves_handle_retryable() {
+fn release_error_leaves_handle_retryable() {
     let fs = FaultFs::new(PlatformOs::Linux);
     let live = FakeLiveness::new();
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("x.lock");
     let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
-    let renames_before = count_events(&fs, "rename:");
-    fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eio()))));
-    let err = held.try_release_with_ops(&fs, &live, &clock).unwrap_err();
+    fail_renames(&fs);
+    let err = held.release_with_ops(&fs, &live, &clock).unwrap_err();
     assert!(
         matches!(&err, LockError::Io { source, .. } if crate::fs::is_eio_error(source)),
         "{err:?}"
     );
-    assert_eq!(count_events(&fs, "rename:"), renames_before + 1);
+    assert_eq!(err.lock_path(), Some(lock.as_path()));
+    assert_eq!(err.token(), Some(held.token()));
+    let shown = err.to_string();
+    assert!(
+        shown.ends_with(&format!(
+            "(lock {}, token={})",
+            lock.display(),
+            held.token()
+        )),
+        "{shown}"
+    );
+    assert_eq!(count_events(&fs, "retire_rename:"), 1);
     assert!(!held.is_released());
     assert!(lock.join(protocol::owner_filename(held.token())).is_file());
-    fs.hooks.lock().unwrap().rename = None;
-    assert!(held.try_release_with_ops(&fs, &live, &clock).unwrap());
+    heal_renames(&fs);
+    assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+    assert!(held.is_released());
     assert_dir_empty(dir.path());
+}
+
+#[test]
+fn acquire_error_names_lock_path() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    fail_renames(&fs);
+    let err = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &FakeLiveness::new(), &clock)
+        .unwrap_err();
+    assert!(matches!(err, LockError::Io { .. }), "{err:?}");
+    assert_eq!(err.lock_path(), Some(lock.as_path()));
+    assert_eq!(err.token(), None);
+}
+
+#[test]
+fn with_xflock_release_error_names_lock_and_token() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let mut token = String::new();
+    let result: Result<(), WithLockError<()>> =
+        with_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock, |held| {
+            held.token().clone_into(&mut token);
+            fail_renames(&fs);
+            Ok(())
+        });
+    let Err(WithLockError::Release(err @ LockError::Io { .. })) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(err.lock_path(), Some(lock.as_path()));
+    assert_eq!(err.token(), Some(token.as_str()));
+    heal_renames(&fs);
+    assert!(release_xflock_with_ops(&lock, &token, &fs, &clock).unwrap());
+    assert_dir_empty(dir.path());
+}
+
+#[test]
+fn with_xflock_makes_one_release_attempt() {
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let one_release = {
+        let fs = FaultFs::new(PlatformOs::Linux);
+        let held =
+            acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &RealLiveness, &clock).unwrap();
+        fail_renames(&fs);
+        assert!(held.release_with_ops(&fs, &RealLiveness, &clock).is_err());
+        count_events(&fs, "retire_rename:")
+    };
+    assert_dir_empty(dir.path());
+
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let mut owner_file = PathBuf::new();
+    let result: Result<(), WithLockError<()>> =
+        with_xflock_with_ops(&lock, &opts_fast(0), &fs, &RealLiveness, &clock, |held| {
+            owner_file = lock.join(protocol::owner_filename(held.token()));
+            fail_renames(&fs);
+            Ok(())
+        });
+    assert!(matches!(result, Err(WithLockError::Release(_))));
+    assert_eq!(count_events(&fs, "retire_rename:"), one_release);
+    // `Drop` releases through the real file system, where a second attempt would succeed.
+    assert!(owner_file.is_file());
+}
+
+#[test]
+fn with_xflock_body_error_wins_and_carries_lost() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let result: Result<(), WithLockError<&str>> = with_xflock_with_ops(
+        &lock,
+        &opts_fast(0),
+        &fs,
+        &FakeLiveness::new(),
+        &clock,
+        |_| {
+            std::fs::remove_dir_all(&lock).unwrap();
+            Err("boom")
+        },
+    );
+    assert!(
+        matches!(
+            result,
+            Err(WithLockError::Body {
+                error: "boom",
+                release: Some(LockError::Lost { .. })
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn with_xflock_acquire_failure_is_acquire_variant() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    plant_lock(&lock, &live.build_owner_identity());
+    let mut ran = false;
+    let result: Result<(), WithLockError<()>> =
+        with_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock, |_| {
+            ran = true;
+            Ok(())
+        });
+    assert!(
+        matches!(
+            result,
+            Err(WithLockError::Acquire(LockError::Timeout { .. }))
+        ),
+        "{result:?}"
+    );
+    assert!(!ran);
+}
+
+#[test]
+fn drop_after_failed_release_tries_once_more() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &RealLiveness, &clock).unwrap();
+    fail_renames(&fs);
+    assert!(held.release_with_ops(&fs, &RealLiveness, &clock).is_err());
+    assert!(lock.is_dir());
+    drop(held);
+    assert_dir_empty(dir.path());
+}
+
+#[test]
+fn foreign_entries_leftover_marks_handle_released() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &RealLiveness, &clock).unwrap();
+    let owner_file = lock.join(protocol::owner_filename(held.token()));
+    let record = std::fs::read(&owner_file).unwrap();
+    for name in ["b", "a"] {
+        std::fs::write(lock.join(name), b"").unwrap();
+    }
+    let err = held
+        .release_with_ops(&fs, &RealLiveness, &clock)
+        .unwrap_err();
+    let LockError::ForeignEntriesLeftover {
+        lock_path, entries, ..
+    } = &err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(*lock_path, lock);
+    assert_eq!(*entries, ["a", "b"]);
+    assert!(held.is_released());
+    assert!(!held.release_with_ops(&fs, &RealLiveness, &clock).unwrap());
+    // Put the record back: a release by `Drop` would retire it again.
+    std::fs::write(&owner_file, record).unwrap();
+    drop(held);
+    assert!(owner_file.is_file());
 }
 
 // ---- Interrupted System Calls (`EINTR`) ----
@@ -3932,7 +4117,7 @@ fn native_eintr_calls_are_reissued() {
             *fs.interrupt_once.lock().unwrap() = Some(selects);
         }
         assert!(
-            matches!(held.try_release_with_ops(&fs, &live, &clock), Ok(true)),
+            matches!(held.release_with_ops(&fs, &live, &clock), Ok(true)),
             "case {index}"
         );
 
@@ -3990,7 +4175,7 @@ fn native_eintr_after_applied_publish_rename_reconciles_by_own_token() {
     assert!(stages[0].contains(held.token()), "{stages:?}");
     assert!(lock.join(protocol::owner_filename(held.token())).is_file());
     fs.hooks.lock().unwrap().rename = None;
-    assert!(held.try_release_with_ops(&fs, &live, &clock).unwrap());
+    assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
     assert_dir_empty(dir.path());
 }
 
@@ -4003,7 +4188,7 @@ fn native_eintr_after_applied_retire_rename_reconciles_by_receipt() {
     let lock = dir.path().join("x.lock");
     let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
     let reported = interrupt_applied_renames(&fs);
-    assert!(held.try_release_with_ops(&fs, &live, &clock).unwrap());
+    assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
     assert_eq!(
         *reported.lock().unwrap(),
         [ErrorKind::Interrupted, ErrorKind::NotFound]
