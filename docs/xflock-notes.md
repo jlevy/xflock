@@ -519,14 +519,20 @@ Full per-operation parity and boundaries are tracked in
     points that Node.js does not report as symbolic links.
   - `fs.renameSync` calls `MoveFileExW`, so two concurrent releases of one token can both
     return `true`.
+    It also passes the flag that replaces the target, so a file or link that appears at the
+    lock path between the check and the rename is replaced by the lock.
 
   These are limits of this pure-Node package.
   If Windows users come to need reclaim or single-winner release, that will be a separate
   native package.
   The Tier 2 run on Windows includes TypeScript.
+  Where a scenario expects `running` or `dead`, it must report `unknown`.
   `DECLINED_SCENARIOS` in
   [`conformance/parity_classes.py`](../conformance/parity_classes.py) lists the scenarios
-  that need what is missing, with reasons, and the run fails if one of them passes.
+  that need what is missing, with reasons.
+  Each runs up to the step that has to reclaim a lock, and there the acquire must leave the
+  lock alone.
+  Only the race between two releases is not run, because either result can occur.
 - **Lock paths on Windows:** See
   [`fs-policy-matrix.md`](../conformance/fs-policy-matrix.md#lock-paths-on-windows) for
   the paths that the implementations treat differently.

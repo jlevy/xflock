@@ -43,7 +43,8 @@ across Python, Rust, and TypeScript.
 ### Known Limits
 
 - **TypeScript on Windows**: Never reclaims the lock of a dead holder, and two concurrent
-  releases of one lock can both report success.
+  releases of one lock can both report success. A file or link that another program creates
+  at the lock path during an acquire can be replaced by the lock.
 - **TypeScript paths**: Cannot name a lock below a directory whose name is not valid UTF-8,
   and refuses a relative lock path if the working directory has such a name.
 - **Python on Windows**: Paths longer than 260 characters need the system setting

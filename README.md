@@ -44,7 +44,9 @@ cross-language interoperability suite on Linux, macOS, and Windows:
 - **Python and Rust** conform fully to `xflock/v1.0` on all three systems.
 - **TypeScript** is pure Node.js and conforms fully on Linux and macOS.
   On Windows it is limited: it never reclaims the lock of a dead holder, two concurrent
-  releases of one lock can both report success, and it does not see every reparse point.
+  releases of one lock can both report success, a file or link that another program creates
+  at the lock path during an acquire can be replaced by the lock, and it does not see every
+  reparse point.
   Python and Rust reclaim the locks of dead TypeScript holders there.
   The suite names each scenario that TypeScript cannot pass there, with the reason.
 
