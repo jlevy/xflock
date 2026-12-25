@@ -455,8 +455,9 @@ pub enum WithLockError<E> {
         /// acquisition no longer held the lock).
         release: Option<LockError>,
     },
-    /// The closure returned `Ok` and its value was dropped, because the release failed
-    /// ([`LockError::Lost`] if this acquisition no longer held the lock).
+    /// The closure returned `Ok`, but the release failed ([`LockError::Lost`] if this acquisition
+    /// no longer held the lock) and the closure's value is dropped, as in the Python and
+    /// TypeScript ports, so a closure whose value must survive that stores it in captured state.
     Release(LockError),
 }
 
