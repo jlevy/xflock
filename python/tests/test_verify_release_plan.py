@@ -1,10 +1,10 @@
 import ast
 import contextlib
 import gzip
-import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -17,12 +17,16 @@ import pytest
 from packaging.version import Version as PyPiVersion
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-SCRIPT_PATH = REPO_ROOT / "devtools" / "verify_release_plan.py"
-_SPEC = importlib.util.spec_from_file_location("verify_release_plan", SCRIPT_PATH)
-assert _SPEC is not None and _SPEC.loader is not None
-vrp: Any = importlib.util.module_from_spec(_SPEC)
-sys.modules[_SPEC.name] = vrp
-_SPEC.loader.exec_module(vrp)
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from devtools import set_version  # noqa: E402
+from devtools import verify_release_plan as vrp  # noqa: E402
+
+RELEASE_SCRIPTS = (
+    REPO_ROOT / "devtools" / "verify_release_plan.py",
+    REPO_ROOT / "devtools" / "set_version.py",
+)
 
 
 def _write_minimal_repo(
@@ -30,8 +34,8 @@ def _write_minimal_repo(
     *,
     version: str = "0.1.0",
     ts_version: str | None = None,
-    ts_index_version: str | None = None,
     rust_version: str | None = None,
+    lock_version: str | None = None,
     pyproject_toml: str | None = None,
     changelog: str | None = None,
 ) -> Path:
@@ -40,24 +44,30 @@ def _write_minimal_repo(
 
     ts_dir = root / "typescript"
     ts_dir.mkdir(parents=True, exist_ok=True)
+    package_json = {
+        "name": "xflock",
+        "version": version if ts_version is None else ts_version,
+        "type": "module",
+        "devDependencies": {"version": "3.2.1", "other": "1.0.0"},
+    }
     (ts_dir / "package.json").write_text(
-        json.dumps({"name": "xflock", "version": version if ts_version is None else ts_version})
-        + "\n",
-        encoding="utf-8",
+        json.dumps(package_json, indent=2) + "\n", encoding="utf-8"
     )
-    if ts_index_version is not None:
-        src_dir = ts_dir / "src"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        (src_dir / "index.ts").write_text(
-            f'export const VERSION = "{ts_index_version}";\n',
-            encoding="utf-8",
-        )
 
     rust_dir = root / "rust"
     rust_dir.mkdir(parents=True, exist_ok=True)
     cargo_version = version if rust_version is None else rust_version
     (rust_dir / "Cargo.toml").write_text(
-        f'[package]\nname = "xflock"\nversion = "{cargo_version}"\nedition = "2024"\n',
+        f'[package]\nname = "xflock"\nversion = "{cargo_version}"\nedition = "2024"\n\n'
+        '[dependencies.demo]\nversion = "3.2.1"\n',
+        encoding="utf-8",
+    )
+    registry = '"registry+https://github.com/rust-lang/crates.io-index"'
+    (rust_dir / "Cargo.lock").write_text(
+        "version = 4\n\n"
+        f'[[package]]\nname = "demo"\nversion = "3.2.1"\nsource = {registry}\n\n'
+        f'[[package]]\nname = "xflock"\nversion = "{lock_version or version}"\n'
+        'dependencies = [\n "demo",\n]\n',
         encoding="utf-8",
     )
 
@@ -185,8 +195,9 @@ def _make_all_artifacts(dest_dir: Path, *, semver: str = "0.1.0", pep440: str = 
     _make_rust_crate(dest_dir, root_version=semver, cargo_version=semver)
 
 
-def test_verify_release_plan_script_uses_stdlib_only():
-    tree = ast.parse(SCRIPT_PATH.read_text(encoding="utf-8"), filename=str(SCRIPT_PATH))
+@pytest.mark.parametrize("script", RELEASE_SCRIPTS, ids=lambda p: p.name)
+def test_release_scripts_use_stdlib_only(script: Path):
+    tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
     imported: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -195,34 +206,38 @@ def test_verify_release_plan_script_uses_stdlib_only():
         elif isinstance(node, ast.ImportFrom) and node.module is not None:
             imported.add(node.module.split(".")[0])
 
-    non_stdlib = sorted(imported - sys.stdlib_module_names)
-    assert non_stdlib == [], f"verify_release_plan.py imported non-stdlib modules: {non_stdlib}"
+    non_stdlib = sorted(imported - sys.stdlib_module_names - {"devtools"})
+    assert non_stdlib == [], f"{script.name} imported non-stdlib modules: {non_stdlib}"
 
 
 def test_live_repository_release_plan_and_changelog_conventions(
     capsys: pytest.CaptureFixture[str],
 ):
+    version = vrp.read_version_file(REPO_ROOT / "VERSION")
     result = vrp.verify_release_plan(
         REPO_ROOT,
-        expect_tag="v0.1.0",
-        extract_notes_version="0.1.0",
+        expect_tag=f"v{version}",
+        extract_notes_version=version,
     )
-    assert result.version == "0.1.0"
-    assert result.expected_tag == "v0.1.0"
-    assert "VERSION" in result.checked_targets
-    assert "typescript/package.json" in result.checked_targets
-    assert "typescript/src/index.ts" in result.checked_targets
-    assert "python/pyproject.toml" in result.checked_targets
-    assert "CHANGELOG.md" in result.checked_targets
+    assert result.version == version
+    assert result.expected_tag == f"v{version}"
+    assert result.checked_targets == (
+        "VERSION",
+        "typescript/package.json",
+        "rust/Cargo.toml",
+        "rust/Cargo.lock",
+        "python/pyproject.toml",
+        "CHANGELOG.md",
+    )
 
     changelog_raw = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## [Unreleased]" in changelog_raw
-    assert "## [0.1.0]" in changelog_raw
+    assert f"## [{version}]" in changelog_raw
     assert "strif" not in changelog_raw.lower()
     assert "<!-- This document follows common-doc-guidelines.md." in changelog_raw
     assert "common-doc-guidelines.md" not in result.changelog_notes
 
-    rc = vrp.main(["--expect-tag", "v0.1.0", "--extract-notes", "0.1.0"])
+    rc = vrp.main(["--expect-tag", f"v{version}", "--extract-notes", version])
     assert rc == 0
     captured = capsys.readouterr()
     assert captured.err == ""
@@ -341,26 +356,95 @@ def test_tag_mismatch_and_extract_notes_mismatch_fail(tmp_path: Path):
         vrp.verify_release_plan(repo, extract_notes_version="0.2.0")
 
 
-def test_typescript_package_and_index_drift_fail(tmp_path: Path):
+def test_typescript_package_drift_fails(tmp_path: Path):
     repo_pkg_drift = _write_minimal_repo(
         tmp_path / "pkg_drift", version="0.1.0", ts_version="0.1.1"
     )
     with pytest.raises(vrp.ReleasePlanError, match=r"typescript/package\.json version drift"):
         vrp.verify_release_plan(repo_pkg_drift)
 
-    repo_index_drift = _write_minimal_repo(
-        tmp_path / "index_drift",
-        version="0.1.0",
-        ts_version="0.1.0",
-        ts_index_version="0.0.9",
-    )
-    with pytest.raises(vrp.ReleasePlanError, match=r"typescript/src/index\.ts VERSION drift"):
-        vrp.verify_release_plan(repo_index_drift)
-
     repo_missing_pkg = _write_minimal_repo(tmp_path / "missing_pkg", version="0.1.0")
     (repo_missing_pkg / "typescript" / "package.json").unlink()
     with pytest.raises(vrp.ReleasePlanError, match="Missing TypeScript package manifest"):
         vrp.verify_release_plan(repo_missing_pkg)
+
+
+def test_rust_lockfile_is_required_and_drift_fails(tmp_path: Path):
+    repo_drift = _write_minimal_repo(tmp_path / "drift", version="0.1.0", lock_version="0.2.0")
+    with pytest.raises(vrp.ReleasePlanError, match=r"rust/Cargo\.lock version drift"):
+        vrp.verify_release_plan(repo_drift)
+
+    lock_path = repo_drift / "rust" / "Cargo.lock"
+    # A registry crate of the same name is not this package.
+    lock_path.write_text(
+        '[[package]]\nname = "xflock"\nversion = "0.1.0"\nsource = "registry+https://example"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(vrp.ReleasePlanError, match="exactly one local 'xflock' package"):
+        vrp.verify_release_plan(repo_drift)
+
+    lock_path.unlink()
+    with pytest.raises(vrp.ReleasePlanError, match="Missing Rust lockfile"):
+        vrp.verify_release_plan(repo_drift)
+
+
+def _version_file_texts(repo: Path) -> dict[str, str]:
+    paths = ("VERSION", "typescript/package.json", "rust/Cargo.toml", "rust/Cargo.lock")
+    return {p: (repo / p).read_text(encoding="utf-8") for p in paths}
+
+
+def test_set_version_updates_every_copy_the_verifier_checks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    changelog = "# Changelog\n\n## [9.8.7]\n\n- Next.\n\n## [0.1.0]\n\n- First.\n"
+    repo = _write_minimal_repo(tmp_path / "repo", version="0.1.0", changelog=changelog)
+    before = _version_file_texts(repo)
+
+    # By hand: the verifier names each stale file, one at a time.
+    (repo / "VERSION").write_text("9.8.7\n", encoding="utf-8")
+    for stale in ("typescript/package.json", "rust/Cargo.toml", "rust/Cargo.lock"):
+        with pytest.raises(vrp.ReleasePlanError, match=rf"^{re.escape(stale)} version drift"):
+            vrp.verify_release_plan(repo)
+        (repo / stale).write_text(before[stale].replace("0.1.0", "9.8.7"), encoding="utf-8")
+    vrp.verify_release_plan(repo)
+    by_hand = _version_file_texts(repo)
+
+    # With the script: the same bytes, whether or not VERSION is already new.
+    for argv in (["9.8.7"], []):
+        for relpath, text in before.items():
+            (repo / relpath).write_text(text, encoding="utf-8")
+        if not argv:
+            (repo / "VERSION").write_text("9.8.7\n", encoding="utf-8")
+        assert set_version.main([*argv, "--repo-root", str(repo)]) == 0
+        out = capsys.readouterr().out
+        assert "rust/Cargo.lock" in out and "## [9.8.7]" in out
+        assert _version_file_texts(repo) == by_hand
+        vrp.verify_release_plan(repo)
+
+
+def test_set_version_fails_without_writing_when_a_copy_is_not_found_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    repo = _write_minimal_repo(tmp_path / "repo", version="0.1.0")
+    lock_entry = '[[package]]\nname = "xflock"\nversion = "0.1.0"\n'
+    breakages = {
+        "typescript/package.json": ['{"version": "0.1.0"}\n', '  "version": "0.1.0",\n' * 2],
+        "rust/Cargo.toml": ['[package]\nname = "xflock"\n\n[lib]\nversion = "0.1.0"\n'],
+        "rust/Cargo.lock": ["", lock_entry * 2],
+    }
+    for relpath, bad_texts in breakages.items():
+        good_text = (repo / relpath).read_text(encoding="utf-8")
+        for bad_text in bad_texts:
+            (repo / relpath).write_text(bad_text, encoding="utf-8")
+            before = _version_file_texts(repo)
+            assert set_version.main(["9.8.7", "--repo-root", str(repo)]) == 1
+            assert f"error: {relpath}: expected 1 version" in capsys.readouterr().err
+            assert _version_file_texts(repo) == before
+        (repo / relpath).write_text(good_text, encoding="utf-8")
+
+    for bad_version in ("v9.8.7", "9.8", "9.8.7-dev.1"):
+        assert set_version.main([bad_version, "--repo-root", str(repo)]) == 1
+    assert (repo / "VERSION").read_text(encoding="utf-8") == "0.1.0\n"
 
 
 def test_rust_cargo_toml_is_required_and_drift_and_workspace_inheritance(tmp_path: Path):
@@ -554,7 +638,9 @@ def test_artifact_mismatch_and_structural_error_modes(tmp_path: Path):
         _make_all_artifacts(partial)
         assert len(vrp.inspect_artifacts(partial, "0.1.0")) == 4
         (partial / filename).unlink()
-        with pytest.raises(vrp.ReleasePlanError, match=rf"missing release artifact.*{artifact_type}"):
+        with pytest.raises(
+            vrp.ReleasePlanError, match=rf"missing release artifact.*{artifact_type}"
+        ):
             vrp.inspect_artifacts(partial, "0.1.0")
 
     # Wheel METADATA Version mismatch.

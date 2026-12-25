@@ -3,10 +3,10 @@
 Verify synchronized multi-language release identity, changelog notes, and artifacts.
 
 Enforces root `VERSION` as the single version authority across Git tags,
-`typescript/package.json` (and exported `VERSION` in `typescript/src/index.ts`),
-`rust/Cargo.toml`, `python/pyproject.toml`, `CHANGELOG.md`, and optional built release
-artifacts (Python wheel/sdist, npm `.tgz`, Rust `.crate`). Produces and verifies an
-immutable SHA-256 artifact manifest cleanly separated from publication evidence.
+`typescript/package.json`, `rust/Cargo.toml`, `rust/Cargo.lock`, `python/pyproject.toml`,
+`CHANGELOG.md`, and optional built release artifacts (Python wheel/sdist, npm `.tgz`, Rust
+`.crate`). Produces and verifies an immutable SHA-256 artifact manifest cleanly separated
+from publication evidence. `set_version.py` writes the copies that this script checks.
 
 Zero third-party dependencies (Python 3.11+ standard library only).
 """
@@ -50,6 +50,7 @@ FORBIDDEN_EVIDENCE_KEYS = frozenset(
     }
 )
 
+EXPECTED_PACKAGE_NAME = "xflock"
 VALID_CHANNELS = frozenset({"pypi", "npm", "crates.io"})
 VALID_ARTIFACT_TYPES = frozenset({"python_wheel", "python_sdist", "npm_tarball", "rust_crate"})
 
@@ -60,11 +61,6 @@ _VERSION_RE = re.compile(
     r"(?:-(?P<label>alpha|beta|rc)\.(?P<number>0|[1-9][0-9]*))?"
 )
 _PEP440_LABELS = {"alpha": "a", "beta": "b", "rc": "rc"}
-
-_TS_VERSION_CONST_RE = re.compile(
-    r'^export\s+const\s+VERSION\s*=\s*"(?P<version>[^"]+)"\s*;',
-    re.MULTILINE,
-)
 
 _CHANGELOG_H2_RE = re.compile(r"^##\s+")
 _CHANGELOG_RELEASE_H2_RE = re.compile(
@@ -297,8 +293,8 @@ def verify_main_ancestry(
     raise ReleasePlanError(f"git merge-base --is-ancestor {commit_ref} {main_ref} failed: {detail}")
 
 
-def verify_typescript_package(repo_root: Path, expected_version: str) -> tuple[str, ...]:
-    """Verify `typescript/package.json` and, when present, `typescript/src/index.ts`."""
+def verify_typescript_package(repo_root: Path, expected_version: str) -> str:
+    """Verify that `typescript/package.json` declares `expected_version`."""
     pkg_path = repo_root / "typescript" / "package.json"
     if not pkg_path.is_file():
         raise ReleasePlanError(f"Missing TypeScript package manifest: {pkg_path}")
@@ -315,24 +311,7 @@ def verify_typescript_package(repo_root: Path, expected_version: str) -> tuple[s
             f"typescript/package.json version drift: found {actual_version!r}, "
             f"expected {expected_version!r}"
         )
-
-    checked = ["typescript/package.json"]
-    index_path = repo_root / "typescript" / "src" / "index.ts"
-    if index_path.is_file():
-        index_text = index_path.read_text(encoding="utf-8")
-        const_match = _TS_VERSION_CONST_RE.search(index_text)
-        if const_match is None:
-            raise ReleasePlanError(
-                f'typescript/src/index.ts is missing `export const VERSION = "{expected_version}";`'
-            )
-        const_version = const_match.group("version")
-        if const_version != expected_version:
-            raise ReleasePlanError(
-                f"typescript/src/index.ts VERSION drift: found {const_version!r}, "
-                f"expected {expected_version!r}"
-            )
-        checked.append("typescript/src/index.ts")
-    return tuple(checked)
+    return "typescript/package.json"
 
 
 def _extract_cargo_package_version(cargo_data: dict[str, Any], source_label: str) -> str:
@@ -376,6 +355,33 @@ def verify_rust_crate_manifest(repo_root: Path, expected_version: str) -> str:
             f"expected {expected_version!r}"
         )
     return "rust/Cargo.toml"
+
+
+def verify_rust_lockfile(repo_root: Path, expected_version: str) -> str:
+    """Verify the entry of the crate itself in `rust/Cargo.lock`, which `--locked` compares."""
+    lock_path = repo_root / "rust" / "Cargo.lock"
+    if not lock_path.is_file():
+        raise ReleasePlanError(f"Missing Rust lockfile: {lock_path}")
+    try:
+        parsed = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ReleasePlanError(f"Invalid TOML in {lock_path}: {exc}") from exc
+
+    versions = [
+        pkg.get("version")
+        for pkg in map(_as_dict, _as_list(parsed.get("package")) or [])
+        if pkg is not None and pkg.get("name") == EXPECTED_PACKAGE_NAME and "source" not in pkg
+    ]
+    if len(versions) != 1:
+        raise ReleasePlanError(
+            f"rust/Cargo.lock must have exactly one local {EXPECTED_PACKAGE_NAME!r} package, "
+            f"found {len(versions)}"
+        )
+    if versions[0] != expected_version:
+        raise ReleasePlanError(
+            f"rust/Cargo.lock version drift: found {versions[0]!r}, expected {expected_version!r}"
+        )
+    return "rust/Cargo.lock"
 
 
 def verify_python_pyproject(repo_root: Path, expected_version: str) -> str | None:
@@ -521,9 +527,6 @@ def _sha256_file(path: Path) -> tuple[int, str]:
             size += len(chunk)
             hasher.update(chunk)
     return size, hasher.hexdigest()
-
-
-EXPECTED_PACKAGE_NAME = "xflock"
 
 
 def _inspect_python_wheel(
@@ -1161,9 +1164,9 @@ def verify_release_plan(
     else:
         source_commit = resolve_git_commit(repo_root, commit_ref=commit_ref)
 
-    checked_targets.extend(verify_typescript_package(repo_root, version))
-
+    checked_targets.append(verify_typescript_package(repo_root, version))
     checked_targets.append(verify_rust_crate_manifest(repo_root, version))
+    checked_targets.append(verify_rust_lockfile(repo_root, version))
 
     py_target = verify_python_pyproject(repo_root, version)
     if py_target is not None:

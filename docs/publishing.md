@@ -7,18 +7,29 @@ workflow: [`.github/workflows/release.yml`](../.github/workflows/release.yml).
 ## Single Version Authority and Artifact Manifests
 
 Root [`VERSION`](../VERSION) is the single version authority (tentative decision
-`xf-x4ze`) shared across all three ecosystems:
+`xf-x4ze`) shared across all three ecosystems, and the only version edited by hand:
 
 - **Git tag:** `v<VERSION>` (for example, `v0.1.0`)
-- **Python (`python/pyproject.toml`):** derived dynamically via `uv-dynamic-versioning`
-- **Rust (`rust/Cargo.toml`):** `[package].version` matches `VERSION`
-- **TypeScript (`typescript/package.json` and `typescript/src/index.ts`):** `version`
-  and exported `VERSION` match `VERSION`
+- **Python (`python/pyproject.toml`):** no copy; derived from the Git tag via
+  `uv-dynamic-versioning`
+- **Rust (`rust/Cargo.toml` and `rust/Cargo.lock`):** the version of the `xflock`
+  package matches `VERSION`
+- **TypeScript (`typescript/package.json`):** `version` matches `VERSION`
 - **Release notes ([`CHANGELOG.md`](../CHANGELOG.md)):** contains a non-empty
   `## [<VERSION>]` section
 
+A version is `X.Y.Z` or `X.Y.Z-(alpha|beta|rc).N`. No other prerelease form is accepted,
+because these are the ones that PyPI, npm, and crates.io sort in the same order.
+
+To change the version, run [`devtools/set_version.py`](../devtools/set_version.py),
+which writes `VERSION` and its three copies, then add the changelog section:
+
+```shell
+python3 devtools/set_version.py X.Y.Z   # then write "## [X.Y.Z]" in CHANGELOG.md
+```
+
 [`devtools/verify_release_plan.py`](../devtools/verify_release_plan.py) enforces this
-contract and cleanly separates **immutable build-and-validation artifact manifests**
+contract (also in `make check`) and cleanly separates **immutable build-and-validation artifact manifests**
 (`xflock-artifact-manifest/v1`, recording exact SHA-256 digests and sizes of every
 `.whl`, `.tar.gz`, `.crate`, and `.tgz` artifact, and rejecting any publication-status
 fields) from **per-channel publication evidence**:
@@ -188,7 +199,7 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
   registry publication evidence explicitly before manually creating the GitHub Release.
 - **Defective artifact already published:** Yank the defective version on PyPI and
   crates.io, deprecate it on npm, note it in the GitHub Release, fix on `main`, bump
-  `VERSION` and `CHANGELOG.md`, and cut a patch release (`vX.Y.(Z+1)`).
+  the version with `devtools/set_version.py`, and cut a patch release (`vX.Y.(Z+1)`).
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
