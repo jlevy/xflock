@@ -2472,6 +2472,21 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             fs2.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eio()))));
             assert!(acquire_xflock_with_ops(&lock, &opts_fast(0), &fs2, &live, &clock).is_err());
             assert!(lock.join(protocol::owner_filename(&holder_tok)).is_file());
+            std::fs::remove_dir_all(&lock).unwrap();
+
+            // The stage still looks staged after the rename that ran: even its timestamps change by
+            // the old name. That proves nothing, so the lock is rolled back all the same.
+            for err in [err_eio, err_etimedout] {
+                let fs = FaultFs::nfs();
+                show_stage_from_client_cache(&fs, &lock, true);
+                fs.hooks.lock().unwrap().utime = Some(Box::new(|_, _, _| Some(Ok(()))));
+                publish_applies_then_reports(&fs, &lock, err, 0);
+                let failure =
+                    acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
+                assert!(matches!(failure, LockError::Io { .. }), "{failure:?}");
+                assert!(!failure.to_string().contains(MAY_HOLD_NOTE), "{failure}");
+                assert_dir_empty(lock.parent().unwrap());
+            }
         }),
         ("locktmp-concurrent-rmdir-race", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
