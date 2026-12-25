@@ -1602,6 +1602,7 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                     "C:\\",
                     "1:\\",
                     "é:",
+                    "\U0001f600:\\",
                     "\\:",
                     "\\\\",
                     "\\\\server\\share\\",
@@ -1619,7 +1620,7 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             sep = "/"
         raw = prefix + sep.join([*middle, rng.choice(names)]) + sep * rng.choice([0, 0, 0, 1, 2])
         if win:
-            cwds = ["C:\\", "C:\\work", "C:\\work\\x"]
+            cwds = ["C:\\", "C:\\work", "C:\\work\\x", "C:", "C:work"]
             if not raw.startswith("C:"):
                 cwds += [
                     "1:\\work",

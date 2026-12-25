@@ -506,29 +506,10 @@ export function isValidLockName(raw: string): boolean {
 }
 
 /**
- * Whether `drive` is one such as `1:`. Windows can define those, but `node:fs` takes only a letter
- * for a drive, so it would look for such a path below the working directory.
+ * An absolute Windows path, written with `\`. A `:` may only follow the letter of the drive: Windows
+ * can define a drive such as `1:`, but `node:fs` takes that for a name in the working directory.
  */
-function isUnopenableDrive(drive: string): boolean {
-  return drive[1] === ":" && !/^[A-Za-z]/.test(drive);
-}
-
-/** Split the working directory into its drive or share and the path below that. */
-function winWorkingDir(cwd: string): readonly [string, string] {
-  const [drive, root, rest] = winSplitRoot(cwd.replaceAll("/", "\\"));
-  // A bare share (`\\server\share`) is its own root. `C:` alone names no directory.
-  if (
-    drive.length === 0 ||
-    (root.length === 0 && !drive.startsWith("\\\\")) ||
-    isUnopenableDrive(drive)
-  ) {
-    throw new RangeError(
-      `cannot anchor a relative lock path to the working directory ${reprString(cwd)}: ` +
-        `it has no drive letter or share; pass an absolute lock path`,
-    );
-  }
-  return [drive, rest.replace(/\\+$/, "")];
-}
+const WIN_PATH_RE = /^(?:(?:\\\\\?\\)?[A-Za-z]:\\|\\\\)[^:]*$/;
 
 /** Anchor a Windows path that has no drive, or no root, to the working directory. */
 function anchorWinPath(
@@ -536,7 +517,14 @@ function anchorWinPath(
   [drive, root, rest]: readonly [string, string, string],
   cwd: string,
 ): string {
-  const [cwdDrive, cwdRest] = winWorkingDir(cwd);
+  const base = cwd.replaceAll("/", "\\");
+  if (!WIN_PATH_RE.test(base)) {
+    throw new RangeError(
+      `unsupported lock path: ${reprString(lockPath)} (the working directory ${reprString(base)} ` +
+        `is not an absolute path on a share or on a drive with a letter from A to Z)`,
+    );
+  }
+  const [cwdDrive, , cwdRest] = winSplitRoot(base.replace(/\\+$/, ""));
   if (root.length > 0) {
     return `${cwdDrive}\\${rest}`;
   }
@@ -580,10 +568,11 @@ export function validateLockPath(
         `and not be a Windows device name such as NUL)`,
     );
   }
-  if (isUnopenableDrive(drive)) {
+  // A path without a drive is checked as one on `C:`.
+  if (win && !WIN_PATH_RE.test(`${drive || "C:"}\\${rest}`)) {
     throw new RangeError(
       `unsupported lock path: ${reprString(lockPath)} ` +
-        `(Node.js can open only a drive whose name is a letter)`,
+        `(a ':' may only follow a drive letter from A to Z)`,
     );
   }
   let absolute = trimmed;

@@ -116,7 +116,7 @@ def test_language_that_rounds_a_large_tick_count_differently_is_reported(
 
 
 def test_lock_path_generator_covers_every_form_of_both_path_rules() -> None:
-    cases = diff_fuzz.generate_cases(seed=20261224, count=14_000)
+    cases = diff_fuzz.generate_cases(seed=20261224, count=56_000)
     inputs = [case["input"] for case in cases if case["family"] == "lock_path"]
     assert {(type(i["win"]), type(i["cwd"]), type(i["raw"])) for i in inputs} == {(bool, str, str)}
 
@@ -139,11 +139,12 @@ def test_lock_path_generator_covers_every_form_of_both_path_rules() -> None:
         r"[\\/]+\w+[\\/]C:",
         r"1:\\",
         "é:",
+        "\U0001f600:",
         r"\\{3}server",
         r"\\\\\?\\UNC\\server\\\w+$",
     ):
         assert any(re.match(form, raw) for raw, _, _ in win), form
-    assert any(cwd == r"1:\work" for _, cwd, _ in win)
+    assert {r"1:\work", "C:", "C:work"} <= {cwd for _, cwd, _ in win}
 
     # The two forms with a known difference are left out.
     for raw, cwd, path in win:
@@ -533,14 +534,6 @@ def test_language_that_takes_a_later_part_of_a_path_for_a_drive_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     anchor = proto._anchor_lock_path
-
-    def drive_is_any_character(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
-        if win and re.match(r"[\\/]:", raw):
-            raise ValueError("its drive is not a letter")
-        return anchor(raw, cwd=cwd, win=win)
-
-    found = _diverging_cases(monkeypatch, "_anchor_lock_path", drive_is_any_character)
-    assert found and all(case["input"]["raw"][1] == ":" for case in found)
 
     def drive_in_a_later_part(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
         parts = re.split(r"[\\/]C:", raw) if win and raw[:1] not in {"\\", "/"} else [raw]

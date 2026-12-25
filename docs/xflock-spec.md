@@ -88,6 +88,9 @@ Before performing filesystem mutations, implementations MUST validate the lock p
 2. [`XF-NAM-04`] Anchor relative paths against the working directory at call time
    without dereferencing a final symlink, so later working-directory changes cannot
    strand release and a symlink at `<lock>` fails as not a directory.
+   On Windows, reject a path or a working directory with a `:` anywhere but after the
+   ASCII letter of its drive (`C:\dir`, `\\?\C:\dir`), and a working directory that is not
+   absolute.
 3. [`XF-NAM-02`] On every system, reject a `<name>` that does not match
    `^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`, that ends with `.`, or whose part before the
    first `.` is, in any letter case, a Windows device name: `CON`, `PRN`, `AUX`, `NUL`,
@@ -95,7 +98,7 @@ Before performing filesystem mutations, implementations MUST validate the lock p
    This small alphabet means the same thing on every system and file server, and no such
    name is that of a sidecar directory.
    A hidden lock goes into a hidden directory, such as `.mytool/app.lock`.
-   Parent components are not checked.
+   No other rule applies to parent components.
 
 ## 2. Owner Record JSON Schema and Versioning
 

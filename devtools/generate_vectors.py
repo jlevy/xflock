@@ -206,9 +206,6 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     ("rooted-nested-in-share", r"\sub\app.lock", r"\\server\share", r"\\server\share\sub\app.lock"),
     ("rooted-in-drive", r"\app.lock", r"C:\work", r"C:\app.lock"),
     ("rooted-slash-in-drive", "/app.lock", r"C:\work", r"C:\app.lock"),
-    # A separator is not a drive, although `:` follows it.
-    ("rooted-colon-dir", r"\:\app.lock", r"C:\work", r"C:\:\app.lock"),
-    ("rooted-drive-like-dir", r"\d:\app.lock", r"C:\work", r"C:\d:\app.lock"),
     ("rooted-in-verbatim-drive", r"\app.lock", r"\\?\C:\work", r"\\?\C:\app.lock"),
     (
         "rooted-in-verbatim-unc-dir",
@@ -226,14 +223,10 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     ("relative-nested", r"sub\app.lock", r"C:\work", r"C:\work\sub\app.lock"),
     ("relative-nested-slash", "sub/app.lock", r"C:\work", r"C:\work\sub\app.lock"),
     ("relative-leading-dot", r".\app.lock", r"C:\work", r"C:\work\app.lock"),
-    # Only the start of a path can be a drive.
-    ("relative-drive-like-dir", r"dir\c:\app.lock", r"C:\work", r"C:\work\dir\c:\app.lock"),
-    ("relative-other-drive-like-dir", r".\d:\app.lock", r"C:\work", r"C:\work\d:\app.lock"),
     ("relative-dotdot-is-kept", r"..\app.lock", r"C:\work\x", r"C:\work\x\..\app.lock"),
     # Relative to the working directory of the same drive.
     ("drive-relative", "C:app.lock", r"C:\work", r"C:\work\app.lock"),
     ("drive-relative-nested", r"C:sub\app.lock", r"C:\work", r"C:\work\sub\app.lock"),
-    ("drive-relative-drive-like-dir", r"C:c:\app.lock", r"C:\work", r"C:\work\c:\app.lock"),
     ("drive-relative-other-case", "c:app.lock", r"C:\work", r"C:\work\app.lock"),
     # Absolute: the working directory plays no part.
     ("absolute-drive", r"C:\app.lock", r"D:\work", r"C:\app.lock"),
@@ -249,7 +242,6 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
         r"C:\work",
         r"\\?\UNC\server\share\app.lock",
     ),
-    ("absolute-device-drive", r"\\.\C:\app.lock", r"C:\work", r"\\.\C:\app.lock"),
     # A repeated separator is not removed at this step.
     (
         "share-after-repeated-separator",
@@ -288,14 +280,35 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     ("invalid-drive-relative-dos-tail", "C:nul.lock", r"C:\work", None),
 )
 
-# `(id, input, working directory)` of paths that have a lock name, but on a drive that is not a letter.
-_WIN_UNUSABLE_DRIVE_SPECS: tuple[tuple[str, str, str], ...] = (
+# `(id, input, working directory)` of paths that have a lock name, but whose form is not supported.
+_WIN_UNSUPPORTED_SPECS: tuple[tuple[str, str, str], ...] = (
+    # The drive is not a letter.
     ("invalid-drive-digit", r"1:\app.lock", r"C:\work"),
     ("invalid-drive-digit-relative", "1:app.lock", r"C:\work"),
     ("invalid-drive-non-ascii", r"é:\app.lock", r"C:\work"),
     ("invalid-drive-colon", "::app.lock", r"C:\work"),
+    # One character, but two units of UTF-16.
+    ("invalid-drive-non-bmp", "\U0001f600:\\app.lock", r"C:\work"),
+    ("invalid-drive-verbatim-digit", r"\\?\1:\app.lock", r"C:\work"),
+    ("invalid-device-drive", r"\\.\C:\app.lock", r"C:\work"),
     ("relative-in-digit-drive", "app.lock", r"1:\work"),
     ("rooted-in-digit-drive", r"\app.lock", r"1:\work"),
+    # A `:` that does not end the drive.
+    ("invalid-colon-in-dir", r"C:\dir:x\app.lock", r"C:\work"),
+    ("invalid-colon-in-relative-dir", r"dir\c:\app.lock", r"C:\work"),
+    ("invalid-colon-after-dot", r".\d:\app.lock", r"C:\work"),
+    ("invalid-colon-before-dotdot", r"dir\a:b\..\app.lock", r"C:\work"),
+    ("invalid-colon-in-rooted-dir", r"\d:\app.lock", r"C:\work"),
+    ("invalid-colon-in-drive-relative-dir", r"C:c:\app.lock", r"C:\work"),
+    ("invalid-colon-in-share-dir", r"\\server\share\c:\app.lock", r"C:\work"),
+    ("invalid-colon-in-share", r"\\server\c:\app.lock", r"C:\work"),
+    ("invalid-colon-in-verbatim-dir", r"\\?\C:\dir:x\app.lock", r"C:\work"),
+    # The working directory is not absolute.
+    ("relative-in-bare-drive", "app.lock", "C:"),
+    ("relative-in-drive-relative-dir", "app.lock", "C:work"),
+    ("relative-in-rooted-dir", "app.lock", r"\work"),
+    ("relative-in-relative-dir", "app.lock", "work"),
+    ("rooted-in-drive-relative-dir", r"\app.lock", "C:work"),
 )
 
 
@@ -303,7 +316,7 @@ def _win_lock_path_cases() -> list[dict[str, Any]]:
     cases: list[dict[str, Any]] = []
     specs = [
         *((*spec, "no_lock_name") for spec in _WIN_LOCK_PATH_SPECS),
-        *((*spec, None, "unusable_drive") for spec in _WIN_UNUSABLE_DRIVE_SPECS),
+        *((*spec, None, "unsupported") for spec in _WIN_UNSUPPORTED_SPECS),
     ]
     for name, raw, cwd, expected, reason in specs:
         try:

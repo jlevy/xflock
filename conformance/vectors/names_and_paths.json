@@ -912,32 +912,6 @@
       }
     },
     {
-      "id": "win-path-rooted-colon-dir",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "\\:\\app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\:\\app.lock"
-      }
-    },
-    {
-      "id": "win-path-rooted-drive-like-dir",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "\\d:\\app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\d:\\app.lock"
-      }
-    },
-    {
       "id": "win-path-rooted-in-verbatim-drive",
       "spec_ids": [
         "XF-NAM-04"
@@ -1081,32 +1055,6 @@
       }
     },
     {
-      "id": "win-path-relative-drive-like-dir",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "dir\\c:\\app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\work\\dir\\c:\\app.lock"
-      }
-    },
-    {
-      "id": "win-path-relative-other-drive-like-dir",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": ".\\d:\\app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\work\\d:\\app.lock"
-      }
-    },
-    {
       "id": "win-path-relative-dotdot-is-kept",
       "spec_ids": [
         "XF-NAM-04"
@@ -1143,19 +1091,6 @@
       "expected": {
         "valid": true,
         "anchored": "C:\\work\\sub\\app.lock"
-      }
-    },
-    {
-      "id": "win-path-drive-relative-drive-like-dir",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "C:c:\\app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\work\\c:\\app.lock"
       }
     },
     {
@@ -1273,19 +1208,6 @@
       "expected": {
         "valid": true,
         "anchored": "\\\\?\\UNC\\server\\share\\app.lock"
-      }
-    },
-    {
-      "id": "win-path-absolute-device-drive",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "\\\\.\\C:\\app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": true,
-      "expected": {
-        "valid": true,
-        "anchored": "\\\\.\\C:\\app.lock"
       }
     },
     {
@@ -1597,7 +1519,7 @@
       "cwd_independent": true,
       "expected": {
         "valid": false,
-        "reason": "unusable_drive"
+        "reason": "unsupported"
       }
     },
     {
@@ -1610,7 +1532,7 @@
       "cwd_independent": true,
       "expected": {
         "valid": false,
-        "reason": "unusable_drive"
+        "reason": "unsupported"
       }
     },
     {
@@ -1623,7 +1545,7 @@
       "cwd_independent": true,
       "expected": {
         "valid": false,
-        "reason": "unusable_drive"
+        "reason": "unsupported"
       }
     },
     {
@@ -1636,7 +1558,46 @@
       "cwd_independent": true,
       "expected": {
         "valid": false,
-        "reason": "unusable_drive"
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-drive-non-bmp",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\ud83d\ude00:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-drive-verbatim-digit",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\?\\1:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-device-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\.\\C:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
       }
     },
     {
@@ -1649,7 +1610,7 @@
       "cwd_independent": false,
       "expected": {
         "valid": false,
-        "reason": "unusable_drive"
+        "reason": "unsupported"
       }
     },
     {
@@ -1662,7 +1623,189 @@
       "cwd_independent": false,
       "expected": {
         "valid": false,
-        "reason": "unusable_drive"
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-colon-in-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:\\dir:x\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-colon-in-relative-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "dir\\c:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-colon-after-dot",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": ".\\d:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-colon-before-dotdot",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "dir\\a:b\\..\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-colon-in-rooted-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\d:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-colon-in-drive-relative-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:c:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-colon-in-share-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\server\\share\\c:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-colon-in-share",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\server\\c:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-colon-in-verbatim-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\?\\C:\\dir:x\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-relative-in-bare-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "app.lock",
+      "cwd": "C:",
+      "cwd_independent": false,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-relative-in-drive-relative-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "app.lock",
+      "cwd": "C:work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-relative-in-rooted-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "app.lock",
+      "cwd": "\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-relative-in-relative-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "app.lock",
+      "cwd": "work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-rooted-in-drive-relative-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\app.lock",
+      "cwd": "C:work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
       }
     }
   ]

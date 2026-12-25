@@ -975,7 +975,16 @@ fn split_lock_path(lock_path: &Path) -> Option<(PathBuf, &str)> {
 fn split_win_lock_path(raw: &str) -> Option<(PathBuf, &str)> {
     let trimmed = raw.trim_end_matches(['/', '\\']);
     let path = trimmed.replace('/', r"\");
-    let root = if path.starts_with(r"\\") {
+    let root = win_drive_len(&path)?;
+    let name = path[root..].rfind('\\').map_or(root, |at| root + at + 1);
+    (!raw.contains('\0')).then(|| (PathBuf::from(&path), &trimmed[name..]))
+}
+
+/// Return the length of the drive or share of a Windows path written with `\`, or `None` if the
+/// path ends in the middle of a share.
+#[cfg(any(not(unix), test))]
+fn win_drive_len(path: &str) -> Option<usize> {
+    if path.starts_with(r"\\") {
         let is_unc = |prefix: &str| prefix.eq_ignore_ascii_case(r"\\?\UNC\");
         let server = if path.get(..8).is_some_and(is_unc) {
             8
@@ -983,15 +992,21 @@ fn split_win_lock_path(raw: &str) -> Option<(PathBuf, &str)> {
             2
         };
         let share = server + path[server..].find('\\')? + 1;
-        path[share..].find('\\').map_or(path.len(), |at| share + at)
-    } else {
-        match path.char_indices().nth(1) {
-            Some((at, ':')) if !path.starts_with('\\') => at + 1,
-            _ => 0,
-        }
-    };
-    let name = path[root..].rfind('\\').map_or(root, |at| root + at + 1);
-    (!raw.contains('\0')).then(|| (PathBuf::from(&path), &trimmed[name..]))
+        return Some(path[share..].find('\\').map_or(path.len(), |at| share + at));
+    }
+    Some(match path.char_indices().nth(1) {
+        Some((at, ':')) if !path.starts_with('\\') => at + 1,
+        _ => 0,
+    })
+}
+
+/// Whether a Windows path written with `\` has a `:` only after the letter of its drive.
+#[cfg(any(not(unix), test))]
+fn is_supported_win_path(path: &str) -> bool {
+    let (drive, rest) = path.split_at(win_drive_len(path).unwrap_or(0));
+    let letter = drive.strip_prefix(r"\\?\").unwrap_or(drive);
+    let is_drive = matches!(letter.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':']);
+    (is_drive || !drive.contains(':')) && !rest.contains(':')
 }
 
 /// Validate and anchor a lock path against the current working directory without resolving a final
@@ -1012,13 +1027,14 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
         // `\foo.lock`, `./foo.lock`, and `../foo.lock` and collapses `.`/`..` before `\\?\`
         // verbatim normalization without dereferencing a final symlink/reparse point.
         let anchored = std::path::absolute(&path).map_err(LockError::io)?;
-        if !anchored.is_absolute() {
-            // `std::path` knows only the drives `A:` to `Z:`. The parent of `1:\x.lock` would be
-            // `1:`, which Windows reads as the working directory of that drive.
-            return Err(LockError::invalid_input(format!(
-                "unsupported lock path: {} (its drive is not a letter from A to Z)",
-                escape_diagnostic_str(&anchored.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
-            )));
+        // The second check is for the working directory. The first sees what `..` removes.
+        for path in [&path, &anchored] {
+            if !path.to_str().is_some_and(is_supported_win_path) {
+                return Err(LockError::invalid_input(format!(
+                    "unsupported lock path: {} (a ':' may only follow a drive letter from A to Z)",
+                    escape_diagnostic_str(&path.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
+                )));
+            }
         }
         Ok(anchored)
     }
@@ -2496,15 +2512,22 @@ mod tests {
         }
 
         for case in doc["win_lock_path_cases"].as_array().unwrap() {
-            let has_name = split_win_lock_path(case["input"].as_str().unwrap())
-                .is_some_and(|(_, name)| is_valid_lock_name(name));
+            let split = split_win_lock_path(case["input"].as_str().unwrap())
+                .filter(|(_, name)| is_valid_lock_name(name));
             let refused_for = case["expected"]["reason"].as_str();
             assert_eq!(
-                has_name,
+                split.is_some(),
                 refused_for != Some("no_lock_name"),
                 "{}",
                 case["id"]
             );
+            // Otherwise the working directory is what is not supported.
+            if case["cwd_independent"].as_bool().unwrap() {
+                if let Some((path, _)) = split {
+                    let supported = is_supported_win_path(path.to_str().unwrap());
+                    assert_eq!(supported, refused_for.is_none(), "{}", case["id"]);
+                }
+            }
         }
 
         // Windows itself anchors a path. It takes the real working directory for the other cases,
@@ -3259,8 +3282,7 @@ mod tests {
         );
     }
 
-    /// Any one character before `:` is a drive, as in Python, and not a part of the name. (Windows
-    /// agrees unless UTF-16 needs two units for it. Then the lock directory cannot be created.)
+    /// Any one character before `:` is a drive, as in Python, and not a part of the name.
     #[test]
     fn windows_drive_is_any_character_before_a_colon() {
         fn name(raw: &str) -> Option<&str> {
@@ -3313,17 +3335,19 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_drive_that_is_not_a_letter_is_refused() {
-        for raw in [r"1:\x.lock", "1:/dir/x.lock", "1:x.lock", r"é:\x.lock"] {
+        for raw in [
+            r"1:\x.lock",
+            "1:/dir/x.lock",
+            "1:x.lock",
+            r"é:\x.lock",
+            r"\\?\1:\x.lock",
+        ] {
             let err = validate_lock_path(Path::new(raw)).unwrap_err();
             assert!(
                 err.to_string().contains("unsupported lock path"),
                 "{raw}: {err}"
             );
         }
-        // The verbatim form names its parent as it should.
-        let verbatim = validate_lock_path(Path::new(r"\\?\1:\x.lock")).unwrap();
-        assert_eq!(verbatim, Path::new(r"\\?\1:\x.lock"));
-        assert_eq!(verbatim.parent(), Some(Path::new(r"\\?\1:\")));
     }
 
     #[cfg(windows)]

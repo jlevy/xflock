@@ -195,17 +195,13 @@ def test_validated_windows_path_does_not_depend_on_the_python_version(
     """
     `_validate_lock_path` with the paths of Windows, on any host.
 
-    `pathlib` of Python 3.11 parses each part of a path object again when it makes a path of it,
-    and takes `d:` in a later part for the drive. It also loses a server that is followed by two
-    separators.
+    `pathlib` of Python 3.11 loses a server that is followed by two separators.
     """
     fake_os = SimpleNamespace(name="nt", fspath=os.fspath, getcwd=lambda: "C:\\work", path=ntpath)
     monkeypatch.setattr(proto, "os", fake_os)
     monkeypatch.setattr(proto, "Path", PureWindowsPath)
     for raw, expected in (
-        ("C:\\dir\\..\\d:sub\\app.lock", "C:\\dir\\..\\d:sub\\app.lock"),
-        ("..\\c:sub\\app.lock", "C:\\work\\..\\c:sub\\app.lock"),
-        ("\\d:\\app.lock", "C:\\d:\\app.lock"),
+        ("C:\\dir\\..\\sub\\app.lock", "C:\\dir\\..\\sub\\app.lock"),
         ("\\\\?\\Volume{0}\\dir\\app.lock", "\\\\?\\Volume{0}\\dir\\app.lock"),
         ("\\\\server\\\\share\\app.lock", "\\\\server\\share\\app.lock"),
         ("//server//share/dir/app.lock", "\\\\server\\share\\dir\\app.lock"),

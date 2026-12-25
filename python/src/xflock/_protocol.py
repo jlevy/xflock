@@ -231,8 +231,8 @@ _MACOS_MNT_LOCAL = 0x0000_1000
 _MACOS_LOCAL_FS_TYPES: frozenset[bytes] = frozenset(
     {b"apfs", b"hfs", b"ufs", b"msdos", b"exfat", b"tmpfs"}
 )
-# A drive with a letter, or a share.
-_WIN_DRIVE_RE = re.compile(r"[A-Za-z]:|\\\\.*", re.DOTALL)
+# An absolute Windows path, written with `\`. A `:` may only follow the letter of the drive.
+_WIN_PATH_RE = re.compile(r"(?:(?:\\\\\?\\)?[A-Za-z]:\\|\\\\)[^:]*")
 _MOUNTINFO_OCTAL_RE = re.compile(r"\\([0-7]{3})")
 
 _PlatformOS = Literal["linux", "darwin", "win32", "other"]
@@ -526,17 +526,20 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
     if not win:
         return text if text.startswith("/") else f"{cwd().rstrip('/')}/{text}"
 
-    if drive and not _WIN_DRIVE_RE.fullmatch(drive):
-        raise ValueError(f"unsupported lock path: {raw!r} (its drive is not a letter from A to Z)")
+    # A path without a drive is checked as one on `C:`.
+    if not _WIN_PATH_RE.fullmatch(f"{drive or 'C:'}\\{rest}"):
+        raise ValueError(
+            f"unsupported lock path: {raw!r} (a ':' may only follow a drive letter from A to Z)"
+        )
     if drive and root:
         return text
-    base = cwd()
-    cwd_drive, _, cwd_rest = _win_split_root(base.replace("/", "\\").rstrip("\\"))
-    if not _WIN_DRIVE_RE.fullmatch(cwd_drive):
+    base = cwd().replace("/", "\\")
+    if not _WIN_PATH_RE.fullmatch(base):
         raise ValueError(
-            f"unsupported lock path: {raw!r} (the working directory {base!r} is not on a share "
-            f"or on a drive with a letter from A to Z)"
+            f"unsupported lock path: {raw!r} (the working directory {base!r} is not an absolute "
+            f"path on a share or on a drive with a letter from A to Z)"
         )
+    cwd_drive, _, cwd_rest = _win_split_root(base.rstrip("\\"))
     if root:
         return f"{cwd_drive}\\{rest}"
     if drive.upper() not in {"", cwd_drive.upper()}:

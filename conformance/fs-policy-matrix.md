@@ -68,10 +68,9 @@ exceptions:
   becomes `\\server\share\name`, and `\\server\\name` is refused as a bare share.
   Rust and TypeScript leave both paths to Windows.
 
-All refuse a path or a working directory on a drive that is not a letter from A to Z,
-such as `1:\name`, and a bare `\\server`, which names no share.
-A `:` after a leading separator belongs to a directory name, not to a drive: `\:\name` is a
-rooted path.
+All refuse a path or a working directory with a `:` anywhere but after the letter of its
+drive, such as `1:\name` or `C:\a:b\name`, and a bare `\\server`, which names no share.
+NTFS cannot store a directory with a `:` in its name.
 
 ## Text from `/proc`
 
