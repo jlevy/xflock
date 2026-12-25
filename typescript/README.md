@@ -166,7 +166,7 @@ Top-level `xflock` exports:
   below a directory whose name is not valid UTF-8. A relative lock path is refused if the
   working directory has such a name, and so is a path with an unpaired surrogate.
 - **Clocks on network file systems:** On a network file system, keep the clock of the client
-  within 300 seconds of the clock of the server.
+  within 45 minutes of the clock of the server.
   Otherwise clients remove each other’s staged directories too early.
   Waiting then takes longer, but the lock stays exclusive.
 - **Terminated workers:** If you terminate a worker thread that holds a lock, the lock stays

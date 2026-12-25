@@ -302,7 +302,7 @@ details such as the 64-entry prune cap or fork-child notes remain in
 | `XF-PUB-*` | Section 3.1: Publish (acquire) and reconciliation | `XF-PUB-01` (born non-empty stage rename via non-replacing rename), `XF-PUB-02` (lost `RENAME` reply reconciliation on `ENOENT` and contention), `XF-PUB-03` (refuse symlinks, NTFS junctions, reparse points, and FIFOs without blocking) |
 | `XF-INS-*` | Section 3.2: Inspection | `XF-INS-01` (bounded non-blocking regular-file read), `XF-INS-02` (foreign sibling tolerance) |
 | `XF-RET-*` | Section 3.3: Release and dead-owner reclaim | `XF-RET-01` (token-named retire receipt ABA safety), `XF-RET-02` (token-safe `unlink` in place only on a full disk, `ENOSPC`/`EDQUOT`, and never on Linux SMB refused rename `EIO`) |
-| `XF-PRN-*` | Section 3.4: Bounded sidecar pruning | `XF-PRN-01` (detach-first `stage -> clean` rename before unlinking owner file), `XF-PRN-02` (300 s minimum retention before pruning abandoned sidecars) |
+| `XF-PRN-*` | Section 3.4: Bounded sidecar pruning | `XF-PRN-01` (detach-first `stage -> clean` rename before unlinking owner file), `XF-PRN-02` (retention of 1 h before pruning abandoned sidecars), `XF-PRN-05` (only the holder of the lock prunes) |
 | `XF-LIV-*` | Section 4: Conservative process liveness | `XF-LIV-01` (host, `machine_id`, and `pidns` local-scope gate), `XF-LIV-02` (verified local-FS earlier-boot 60 s skew guard and generic hostname exclusion), `XF-LIV-03` (authentic Linux `boot_id` and strict LF-only `NStgid` `/proc` check), `XF-LIV-04` (Linux reader rule: `start: null` never returns `dead`; zombie thread-group leader with `num_threads > 1` is alive) |
 
 Every vector, scenario, and cataloged fault declares `spec_ids: ["XF-..."]`.

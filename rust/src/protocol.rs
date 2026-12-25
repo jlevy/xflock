@@ -24,7 +24,7 @@ pub const DEFAULT_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Filename prefix of the token-named owner record `<lock>/owner-<token>.json`.
 pub const LOCK_OWNER_FILE_PREFIX: &str = "owner-";
 
-pub(crate) const SIDECAR_RETENTION_S: f64 = 300.0;
+pub(crate) const SIDECAR_RETENTION_S: f64 = 3600.0;
 pub(crate) const LOCKTMP_SUFFIX: &str = ".locktmp";
 pub(crate) const UNSUPPORTED_FORMAT_DETAIL: &str = "unsupported lock format";
 pub(crate) const MAX_OWNER_BYTES: usize = 4096;

@@ -816,15 +816,15 @@ describe("xflock native mapped tests", () => {
       }
 
       // Pass 1: default cap is 64 -> leaves exactly 16!
-      const pruned1 = pruneExpiredSidecarsSync(lockPath, 300, {
+      const pruned1 = pruneExpiredSidecarsSync(lockPath, {
         nowS: rt.clock.nowMs() / 1000.0,
         ops: rt.ops,
       });
       expect(pruned1).toBe(true);
       expect(fs.readdirSync(lt).length).toBe(totalExpired - 64);
 
-      // Pass 2: drains remaining 16 and removes empty .locktmp/.
-      const pruned2 = pruneExpiredSidecarsSync(lockPath, 300, {
+      // Pass 2: drains the remaining 16.
+      const pruned2 = pruneExpiredSidecarsSync(lockPath, {
         nowS: rt.clock.nowMs() / 1000.0,
         ops: rt.ops,
       });
@@ -849,7 +849,7 @@ describe("xflock native mapped tests", () => {
         fs.writeFileSync(path.join(lt, `.nfs${i.toString(16).padStart(8, "0")}`), "");
       }
       const nowS = rt.clock.nowMs() / 1000.0;
-      expect(pruneExpiredSidecarsSync(lockPath, 300, { nowS, ops: rt.ops })).toBe(false);
+      expect(pruneExpiredSidecarsSync(lockPath, { nowS, ops: rt.ops })).toBe(false);
       expect(readSync).toHaveBeenCalledTimes(limit);
       expect(closeSync).toHaveBeenCalledTimes(1);
       expect(fs.readdirSync(lt)).toHaveLength(2 * limit);
@@ -927,14 +927,14 @@ describe("xflock native mapped tests", () => {
       expect(afterFirst.length).toBe(0);
       expect(l1.releaseSync()).toBe(true);
 
-      // 3. Immediate second acquire within retentionS / 4 is throttled (no rescan!).
+      // 3. A second acquire within 15 min does not scan again.
       addExpiredRetire(3);
       const l2 = acquireXflockSyncWithOps(lockPath, { timeoutMs: 1000, fsync: false }, ops);
       expect(scanCount).toBe(1);
       expect(l2.releaseSync()).toBe(true);
 
-      // 4. Advance monotonic clock past retentionS / 4 (> 75s) -> pruning resumes!
-      rt.clock.sleepSync(80_000);
+      // 4. It does so after 15 min of the monotonic clock.
+      rt.clock.sleepSync(910_000);
       const l3 = acquireXflockSyncWithOps(lockPath, { timeoutMs: 1000, fsync: false }, ops);
       expect(scanCount).toBe(2);
       const afterThird = fs.readdirSync(lt).filter((n) => n.startsWith("retire-"));
@@ -1357,7 +1357,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       fs.utimesSync(badRetire, oldS, oldS);
 
       // Omit nowS so probeFsNowGen() runs live!
-      const pruned = pruneExpiredSidecarsSync(lockPath, 300, { ops: rt.ops });
+      const pruned = pruneExpiredSidecarsSync(lockPath, { ops: rt.ops });
       expect(pruned).toBe(true);
       expect(fs.existsSync(emptyStage)).toBe(false);
       expect(fs.existsSync(cleanValid)).toBe(false);
@@ -1381,7 +1381,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           },
         },
       };
-      expect(pruneExpiredSidecarsSync(lockPath, 300, { ops: opsFallback })).toBe(true);
+      expect(pruneExpiredSidecarsSync(lockPath, { ops: opsFallback })).toBe(true);
       expect(fs.existsSync(emptyStage2)).toBe(false);
     } finally {
       rt.cleanup();
@@ -2292,7 +2292,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           },
         },
       };
-      pruneExpiredSidecarsSync(lockP, 300, { nowS: freshMs / 1000.0, ops: opsPruneRace });
+      pruneExpiredSidecarsSync(lockP, { nowS: freshMs / 1000.0, ops: opsPruneRace });
       expect(fs.existsSync(freshStage)).toBe(true);
       expect(fs.existsSync(freshRetire)).toBe(true);
     } finally {

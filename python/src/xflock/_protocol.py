@@ -99,8 +99,8 @@ DEFAULT_LOCK_POLL_INTERVAL_S: float = 0.05
 LOCK_OWNER_FILE_PREFIX: str = "owner-"
 """Filename prefix of the token-named owner record `<lock>/owner-<token>.json`."""
 
-_SIDECAR_RETENTION_S = 300.0
-"""Minimum seconds to retain abandoned sidecars inside `.<name>.locktmp/` before pruning."""
+_SIDECAR_RETENTION_S = 3600.0
+"""How old an entry of `.<name>.locktmp/` must be before the holder of the lock prunes it."""
 
 _RECORD_VERSION = 1
 _LOCK_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?<!\.)")

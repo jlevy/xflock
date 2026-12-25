@@ -69,7 +69,7 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   sleep for the jittered poll interval instead of spinning at 100% CPU, retrying
   immediately only after `os.rmdir()` succeeds.
 - **Prune throttling:** Post-acquisition sidecar pruning runs at most once per
-  `retention_s / 4` per lock path per process, is skipped for `timeout=0`, and processes
+  15 minutes per lock path per process, is skipped for `timeout=0`, and processes
   at most 64 expired candidates per pass so crash leftovers do not slow steady-state
   acquisitions.
 - **Per-fork cached owner identity:** Truly process-constant identity fields (`boot_id`,

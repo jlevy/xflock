@@ -147,7 +147,7 @@ describe("the destination of a rename (XF-PUB-03, XF-RET-01)", () => {
       const token = "20200101T000000Z-000000-1111111111111111";
       const stage = path.join(locktmpDir(lockPath), `stage-${token}`);
       writeOwnerFile(stage, { token, mtimeS: nowS - 7200 });
-      pruneExpiredSidecarsSync(lockPath, 300, { nowS, ops: rt.ops });
+      pruneExpiredSidecarsSync(lockPath, { nowS, ops: rt.ops });
       expect(fs.readFileSync(planted(), "utf8")).toBe("precious");
       expect(fs.readdirSync(stage)).toEqual([ownerFilename(token)]);
     });

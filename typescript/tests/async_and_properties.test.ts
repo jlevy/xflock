@@ -899,7 +899,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
         } else {
           // Periodic sidecar pruning pass.
           rt.clock.sleepSync(1000);
-          pruneExpiredSidecarsSync(lockPath, 300, {
+          pruneExpiredSidecarsSync(lockPath, {
             nowS: rt.clock.nowMs() / 1000.0,
             ops: rt.ops,
           });

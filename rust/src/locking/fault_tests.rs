@@ -2141,8 +2141,8 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let mut state = AcquireState::new(lock.clone(), &opts_fast(5000), &clock);
             assert!(ensure_fresh_stage(&mut state, &fs, &live, &clock).unwrap());
             let sd = state.stage_dir.clone().unwrap();
-            // Advance past 75s refresh interval -> touches stage_dir.
-            clock.advance(80.0);
+            // Past the refresh interval -> touches stage_dir.
+            clock.advance(SIDECAR_INTERVAL_S + 1.0);
             assert!(ensure_fresh_stage(&mut state, &fs, &live, &clock).unwrap());
             assert!(
                 fs.events()
@@ -2151,7 +2151,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             );
             // Remove stage_dir mid-wait -> next refresh abandons and restages!
             std::fs::remove_dir_all(&sd).unwrap();
-            clock.advance(80.0);
+            clock.advance(SIDECAR_INTERVAL_S + 1.0);
             assert!(!ensure_fresh_stage(&mut state, &fs, &live, &clock).unwrap());
             assert!(ensure_fresh_stage(&mut state, &fs, &live, &clock).unwrap());
             let _ = std::fs::remove_dir_all(protocol::locktmp_dir(&lock_c));
@@ -2184,8 +2184,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let empty = HashSet::new();
                 prune_expired_sidecars(
                     &lock,
-                    300.0,
-                    Some(clock.wall_time_s() + 1000.0),
+                    Some(clock.wall_time_s() + 10_000.0),
                     &empty,
                     None,
                     &fs,
@@ -2213,8 +2212,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let empty = HashSet::new();
             assert!(prune_expired_sidecars(
                 &lock,
-                300.0,
-                Some(clock.wall_time_s() + 1000.0),
+                Some(clock.wall_time_s() + 10_000.0),
                 &empty,
                 None,
                 &fs,
@@ -2258,8 +2256,8 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 uid: Some(1000),
                 mode: 0o664,
             };
-            assert!(retire_receipt_age_s(&st_fresh_ctime, 1000.0, PlatformOs::Linux) < 300.0);
-            assert!(retire_receipt_age_s(&st_fresh_ctime, 1000.0, PlatformOs::Win32) > 300.0);
+            assert!(retire_receipt_age_s(&st_fresh_ctime, 1000.0, PlatformOs::Linux) < 60.0);
+            assert!(retire_receipt_age_s(&st_fresh_ctime, 1000.0, PlatformOs::Win32) > 60.0);
         }),
         // ==================== PUBLISH / COMMIT ====================
         ("nfs-close-enospc", |lock| {
@@ -4151,7 +4149,6 @@ fn native_prune_expired_sidecars_caps_work_and_drains() {
     let empty = HashSet::new();
     assert!(prune_expired_sidecars(
         &lock,
-        300.0,
         Some(future),
         &empty,
         Some(64),
@@ -4162,7 +4159,6 @@ fn native_prune_expired_sidecars_caps_work_and_drains() {
     assert_eq!(remaining1, 16, "first pass must cap at 64 pruned entries");
     assert!(prune_expired_sidecars(
         &lock,
-        300.0,
         Some(future),
         &empty,
         Some(64),
@@ -4229,11 +4225,11 @@ fn native_prune_keeps_sidecars_until_their_retention_ends() {
 
     let prune = |now: f64| {
         let excluded = HashSet::new();
-        prune_expired_sidecars(&lock, 300.0, Some(now), &excluded, None, &fs, &clock)
+        prune_expired_sidecars(&lock, Some(now), &excluded, None, &fs, &clock)
     };
-    assert!(!prune(written + 299.0));
+    assert!(!prune(written + 3599.0));
     assert!(stage.is_dir() && clean.is_dir() && retire.is_file());
-    assert!(prune(written + 301.0));
+    assert!(prune(written + 3601.0));
     assert_dir_empty(dir.path());
 }
 
@@ -4278,7 +4274,7 @@ fn native_prune_throttled_skipped_on_zero_avoids_hol_starvation() {
     assert!(retire_lock(&lock, lease0.token(), None, &fs, &clock).unwrap());
     std::mem::forget(lease0);
 
-    // 2. timeout > 0 throttles pruning per retention_s / 4.
+    // 2. timeout > 0 prunes at most once per interval.
     let state = AcquireState::new(lock.clone(), &opts_fast(500), &clock);
     assert!(!maybe_prune_expired_sidecars(&state, &fs, &clock)); // file is fresh against real mtime
     // Immediate second call is throttled (no scan_dir event).
@@ -4294,6 +4290,14 @@ fn native_prune_throttled_skipped_on_zero_avoids_hol_starvation() {
         .filter(|e| e.starts_with("scan:"))
         .count();
     assert_eq!(scans_before, scans_after);
+    clock.advance(SIDECAR_INTERVAL_S + 1.0);
+    let _ = maybe_prune_expired_sidecars(&state, &fs, &clock);
+    let scans_later = fs
+        .events()
+        .iter()
+        .filter(|e| e.starts_with("scan:"))
+        .count();
+    assert_eq!(scans_later, scans_after + 1);
 
     // 3. Streaming scan advances past >64 unprunable foreign entries without starving expired sidecar!
     for i in 0..80 {
@@ -4303,7 +4307,6 @@ fn native_prune_throttled_skipped_on_zero_avoids_hol_starvation() {
     let empty = HashSet::new();
     assert!(prune_expired_sidecars(
         &lock,
-        300.0,
         Some(future),
         &empty,
         Some(64),
@@ -4316,15 +4319,12 @@ fn native_prune_throttled_skipped_on_zero_avoids_hol_starvation() {
     );
 
     // 4. Separate `RealClock::new()` instances share one process-wide monotonic origin, so
-    // successive fast acquisitions remain monotonically ordered and open once the interval elapses.
+    // successive fast acquisitions remain monotonically ordered.
     let lock_real = dir.path().join("q15_real_clock.lock");
     let lt_real = protocol::locktmp_dir(&lock_real);
     std::fs::create_dir_all(&lt_real).unwrap();
-    // Keep `lt_real` non-empty so `prune_expired_sidecars` does not rmdir it after call #1.
-    std::fs::write(lt_real.join("keep.tmp"), b"keep").unwrap();
     let real_clock_1 = RealClock::new();
-    let mut real_state = AcquireState::new(lock_real.clone(), &opts_fast(500), &real_clock_1);
-    real_state.retention_s = 0.08; // throttle interval = 0.02s
+    let real_state = AcquireState::new(lock_real.clone(), &opts_fast(500), &real_clock_1);
     let scans_0 = fs
         .events()
         .iter()
@@ -4353,17 +4353,6 @@ fn native_prune_throttled_skipped_on_zero_avoids_hol_starvation() {
         .filter(|e| e.starts_with("scan:"))
         .count();
     assert_eq!(scans_2, scans_1);
-
-    // After the 20ms interval elapses, a fresh `RealClock::new()` reopens the throttle.
-    std::thread::sleep(Duration::from_millis(30));
-    let real_clock_3 = RealClock::new();
-    let _ = maybe_prune_expired_sidecars(&real_state, &fs, &real_clock_3);
-    let scans_3 = fs
-        .events()
-        .iter()
-        .filter(|e| e.starts_with("scan:"))
-        .count();
-    assert_eq!(scans_3, scans_1 + 1);
 }
 
 #[test]
@@ -4596,7 +4585,7 @@ fn malformed_owner_records_are_kept_and_reported() {
         std::fs::write(&receipt, &raw).unwrap();
         let later = Some(RealFs.lstat(&receipt).unwrap().mtime_s + 10_000.0);
         let none = HashSet::new();
-        let pruned = prune_expired_sidecars(&lock, 300.0, later, &none, None, &fs, &clock);
+        let pruned = prune_expired_sidecars(&lock, later, &none, None, &fs, &clock);
         assert!(!pruned && receipt.is_file(), "{shown}");
     }
 }

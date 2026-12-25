@@ -825,7 +825,6 @@ def test_windows_ntfs_junction_reparse_point_refused_everywhere(
     # 2. _prune_expired_sidecars skips the expired junction sidecar and never unlinks target.
     ml._prune_expired_sidecars(
         junction_lock,
-        _protocol._SIDECAR_RETENTION_S,
         now_s=time.time(),
     )
     assert victim_owner.is_file()
@@ -1058,7 +1057,8 @@ def test_stdlib_liveness_edge_cases_and_linux_proc_stat_parser(
         assert _operator_release(lock_path) is True
 
 
-def test_sidecar_retention_and_scaled_flat_sidecar_pruning(tmp_path: Path) -> None:
+def test_sidecar_retention_and_flat_sidecar_pruning(tmp_path: Path) -> None:
+    """The holder prunes entries that are older than 1 h, whatever its timeout is."""
     lock_path = tmp_path / "resource.lock"
     locktmp = _locktmp(lock_path)
     locktmp.mkdir()
@@ -1099,11 +1099,11 @@ def test_sidecar_retention_and_scaled_flat_sidecar_pruning(tmp_path: Path) -> No
     kept_tok = _protocol._new_lock_token()
     long_kept = locktmp / f"stage-{kept_tok}"
     _write_owner_record(long_kept, _dead_owner_record(kept_tok))
-    os.utime(long_kept, (time.time() - 400, time.time() - 400))
+    os.utime(long_kept, (time.time() - 3500, time.time() - 3500))
     exp_tok = _protocol._new_lock_token()
     long_expired = locktmp / f"stage-{exp_tok}"
     _write_owner_record(long_expired, _dead_owner_record(exp_tok))
-    os.utime(long_expired, (time.time() - 950, time.time() - 950))
+    os.utime(long_expired, (time.time() - 3700, time.time() - 3700))
 
     ml._LAST_PRUNE_MONO.clear()
     with xflock(lock_path, timeout=600.0):
@@ -1209,7 +1209,7 @@ def test_pruned_stage_dir_refreshes_and_recovers(
         path: Path, tok: str, *, fsync: bool = False
     ) -> tuple[Path, os.stat_result]:
         stage, st = real_prepare(path, tok, fsync=fsync)
-        old = time.time() - 1000
+        old = time.time() - 10_000
         os.utime(stage, (old, old))
         stage_dirs.append(stage)
         return stage, st
@@ -1222,7 +1222,7 @@ def test_pruned_stage_dir_refreshes_and_recovers(
 
     monkeypatch.setattr(ml, "_prepare_stage_dir", track_and_backdate)
     monkeypatch.setattr(_fs, "_touch_dir_nofollow", hooked_touch)
-    monkeypatch.setattr(ml, "_STAGE_REFRESH_INTERVAL_S", 0.01)
+    monkeypatch.setattr(ml, "_SIDECAR_INTERVAL_S", 0.01)
 
     def release_after_refresh() -> None:
         assert refreshed_event.wait(timeout=5.0)
@@ -1904,7 +1904,7 @@ def test_pruner_preserves_unrelated_dirs_and_independent_live_locks(
     lock_path = tmp_path / "data.lock"
     locktmp = _locktmp(lock_path)
     locktmp.mkdir()
-    old_mtime = time.time() - 3600.0
+    old_mtime = time.time() - 10_000.0
 
     # 1. Aged sibling .data.lock.stage-report/ -> survives completely intact.
     report_dir = tmp_path / ".data.lock.stage-report"
@@ -2009,7 +2009,7 @@ def test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir(
         real_rmdir(path, dir_fd=dir_fd)
 
     monkeypatch.setattr("os.rmdir", fail_cleanup_rmdir)
-    ml._prune_expired_sidecars(lock_path, _protocol._SIDECAR_RETENTION_S, now_s=time.time())
+    ml._prune_expired_sidecars(lock_path, now_s=time.time())
     monkeypatch.setattr("os.rmdir", real_rmdir)
 
     # Original stage_dir was atomically detached to clean-<id> BEFORE unlinking owner-<tok>.json.
@@ -2048,7 +2048,7 @@ def test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir(
         captured_zero.append(stage)
         old = time.time() - (_protocol._SIDECAR_RETENTION_S + 120.0)
         os.utime(stage, (old, old))
-        ml._prune_expired_sidecars(lock_path, _protocol._SIDECAR_RETENTION_S, now_s=time.time())
+        ml._prune_expired_sidecars(lock_path, now_s=time.time())
         return stage, st
 
     monkeypatch.setattr(ml, "_prepare_stage_dir", detach_zero_stage)
@@ -2224,7 +2224,7 @@ def test_fifo_owner_file_respects_zero_timeout_without_blocking(tmp_path: Path) 
     old = time.time() - (_protocol._SIDECAR_RETENTION_S + 120.0)
     os.utime(fifo_retire, (old, old))
     t0 = time.monotonic()
-    ml._prune_expired_sidecars(lock_path, _protocol._SIDECAR_RETENTION_S, now_s=time.time())
+    ml._prune_expired_sidecars(lock_path, now_s=time.time())
     assert (time.monotonic() - t0) < 1.5
     assert stat.S_ISFIFO(os.lstat(fifo_retire).st_mode)
 
@@ -2699,7 +2699,7 @@ def test_pruner_preserves_unrelated_entries(tmp_path: Path, reclaim_dead: bool) 
     lock_path = tmp_path / "data.lock"
     locktmp = _locktmp(lock_path)
     locktmp.mkdir()
-    old_mtime = time.time() - 3600.0
+    old_mtime = time.time() - 10_000.0
 
     # 1. Sibling outside .locktmp/: intact.
     sibling_report = tmp_path / ".data.lock.stage-report"
@@ -2738,7 +2738,7 @@ def test_pruner_preserves_unrelated_entries(tmp_path: Path, reclaim_dead: bool) 
         assert lock_path.is_dir()
 
     # Prune with future `now_s` so POSIX `max(mtime, ctime)` ages past retention for retire files.
-    ml._prune_expired_sidecars(lock_path, 300.0, now_s=time.time() + 1000.0)
+    ml._prune_expired_sidecars(lock_path, now_s=time.time() + 10_000.0)
 
     for preserved_file in (sibling_file, inner_file, foreign_stage_file):
         assert preserved_file.is_file()
@@ -2857,7 +2857,7 @@ def test_locktmp_stays_and_must_be_a_directory(tmp_path: Path) -> None:
     first = os.lstat(locktmp)
     with pytest.raises(LockTimeoutError):
         acquire_xflock(lock_path, timeout=0.0)
-    ml._prune_expired_sidecars(lock_path, 0.0)
+    ml._prune_expired_sidecars(lock_path, now_s=time.time() + 10_000)
     assert held.release() is True
     assert list(tmp_path.iterdir()) == [locktmp]
     assert list(locktmp.iterdir()) == []
@@ -4354,7 +4354,7 @@ def test_zero_length_crash_leftovers_are_pruned_after_retention(tmp_path: Path) 
     everything = sorted(p.name for p in locktmp.iterdir())
 
     # Fresh leftovers stay: their writers may still be between create and write.
-    assert ml._prune_expired_sidecars(lock_path, 60.0) is False
+    assert ml._prune_expired_sidecars(lock_path) is False
     assert sorted(p.name for p in locktmp.iterdir()) == everything
 
     old = time.time() - 10_000
@@ -4368,7 +4368,7 @@ def test_zero_length_crash_leftovers_are_pruned_after_retention(tmp_path: Path) 
     ):
         os.utime(entry, (old, old))
     retire_st = os.lstat(empty_retire)
-    assert ml._prune_expired_sidecars(lock_path, 60.0) is True
+    assert ml._prune_expired_sidecars(lock_path) is True
     remaining = sorted(p.name for p in locktmp.iterdir())
     assert stage_dir.name not in remaining
     assert clean_dir.name not in remaining
@@ -4377,11 +4377,14 @@ def test_zero_length_crash_leftovers_are_pruned_after_retention(tmp_path: Path) 
         assert remaining == [junk_retire.name]
     else:
         # On POSIX, retire-*.json age uses max(st_mtime, st_ctime) (Guard #3), so
-        # os.utime refreshes ctime and empty_retire waits until ctime ages past retention_s.
+        # os.utime refreshes ctime and empty_retire waits until ctime ages past the retention.
         assert empty_retire.name in remaining
         assert (
             ml._prune_expired_sidecars(
-                lock_path, 60.0, now_s=max(retire_st.st_mtime, retire_st.st_ctime) + 61.0
+                lock_path,
+                now_s=max(retire_st.st_mtime, retire_st.st_ctime)
+                + _protocol._SIDECAR_RETENTION_S
+                + 1.0,
             )
             is True
         )
@@ -6038,7 +6041,7 @@ def test_guard_2_detach_first_clean_dir_on_expired_stage_pruning(
 
     monkeypatch.setattr("os.rename", spy_rename)
     monkeypatch.setattr("os.unlink", spy_unlink)
-    assert ml._prune_expired_sidecars(lock_path, 60.0) is True
+    assert ml._prune_expired_sidecars(lock_path) is True
     monkeypatch.undo()
     assert events == ["detach-to-clean", "unlink-owner"]
     assert _entries(tmp_path) == []
@@ -6085,15 +6088,15 @@ def test_guard_3_owner_file_mode_0664_and_retire_receipt_max_mtime_ctime_aging(
     now = time.time()
     if sys.platform != "win32":
         assert ml._retire_receipt_age_s(st, now) < 60.0
-        assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=now) is False
+        assert ml._prune_expired_sidecars(lock_path, now_s=now) is False
         assert retire_file.is_file()
-        # Once `now_s` exceeds `max(st_mtime, st_ctime) + retention_s`, it IS pruned!
-        future = max(st.st_mtime, st.st_ctime) + 301.0
-        assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=future) is True
+        # Once `max(st_mtime, st_ctime)` is older than the retention, it IS pruned!
+        future = max(st.st_mtime, st.st_ctime) + _protocol._SIDECAR_RETENTION_S + 1.0
+        assert ml._prune_expired_sidecars(lock_path, now_s=future) is True
         assert not retire_file.exists()
     else:
         assert ml._retire_receipt_age_s(st, now) > 80_000.0
-        assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=now) is True
+        assert ml._prune_expired_sidecars(lock_path, now_s=now) is True
         assert not retire_file.exists()
     assert _entries(tmp_path) == []
 
@@ -6464,7 +6467,7 @@ def test_guard_8_release_ordering_no_open_dir_fds_and_nfs_silly_rename_safety(
     nfs_file.write_bytes(b"nfs-open-unlinked")
     old = time.time() - 10_000
     os.utime(nfs_file, (old, old))
-    assert ml._prune_expired_sidecars(lock_path, 60.0) is False
+    assert ml._prune_expired_sidecars(lock_path) is False
     assert nfs_file.is_file()
     nfs_file.unlink()
     assert _entries(tmp_path) == []
@@ -7525,7 +7528,7 @@ def test_prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes(
     lock_path = tmp_path / "prune_cap.lock"
     locktmp = _locktmp(lock_path)
     locktmp.mkdir()
-    now_s = time.time() + 1000.0
+    now_s = time.time() + 10_000.0
     total = 80
     for i in range(total):
         tok = f"20260101T000000Z-{i:06d}-cap{i:03d}"
@@ -7538,12 +7541,12 @@ def test_prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes(
 
     assert len(list(locktmp.iterdir())) == total
     # Pass 1 processes at most 64 expired candidates, leaving 16 for the next acquire.
-    assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=now_s) is True
+    assert ml._prune_expired_sidecars(lock_path, now_s=now_s) is True
     remaining = len(list(locktmp.iterdir()))
     assert remaining == total - ml._MAX_PRUNE_CANDIDATES_PER_ACQUIRE
 
     # Pass 2 drains the remaining 16.
-    assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=now_s) is True
+    assert ml._prune_expired_sidecars(lock_path, now_s=now_s) is True
     assert list(locktmp.iterdir()) == []
 
 
@@ -7568,7 +7571,7 @@ def test_prune_reads_a_bounded_number_of_names(
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "scandir", scandir)
-        assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=time.time()) is False
+        assert ml._prune_expired_sidecars(lock_path, now_s=time.time()) is False
     assert names_read == [limit]
 
 
@@ -8275,7 +8278,7 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
     """
     Review Q15:
     1. `timeout == 0` skips sidecar pruning completely.
-    2. `timeout > 0` throttles pruning to at most once per `retention_s / 4` per path/process.
+    2. `timeout > 0` throttles pruning to at most once per quarter of the retention per path/process.
     3. The sidecar scan advances past >64 unprunable expired entries without starving
        later prunable expired entries.
     """
@@ -8285,7 +8288,6 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
 
     def spy_prune(
         path: Path,
-        retention_s: float,
         *,
         now_s: float | None = None,
         exclude_names: frozenset[str] = ml._EMPTY_NAMES,
@@ -8294,7 +8296,6 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
         prune_calls[0] += 1
         return real_prune(
             path,
-            retention_s,
             now_s=now_s,
             exclude_names=exclude_names,
             max_entries=max_entries,
@@ -8307,7 +8308,7 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
     assert lease0.release() is True
     assert prune_calls == [0]
 
-    # 2. `timeout > 0` prunes once, throttles within `retention_s / 4`, then prunes again after.
+    # 2. `timeout > 0` prunes once, not again within a quarter of the retention, and again after it.
     fake_mono = [1000.0]
     monkeypatch.setattr(ml.time, "monotonic", lambda: fake_mono[0])
 
@@ -8315,12 +8316,12 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
     assert lease1.release() is True
     assert prune_calls == [1]
 
-    fake_mono[0] += 10.0  # well inside 300.5 / 4 (~75.1s)
+    fake_mono[0] += 890.0
     lease2 = acquire_xflock(lock_path, timeout=0.5)
     assert lease2.release() is True
     assert prune_calls == [1]
 
-    fake_mono[0] += 100.0  # past retention_s / 4
+    fake_mono[0] += 20.0
     lease3 = acquire_xflock(lock_path, timeout=0.5)
     assert lease3.release() is True
     assert prune_calls == [2]
@@ -8344,7 +8345,7 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
         stage.mkdir()
         (stage / f"{LOCK_OWNER_FILE_PREFIX}{tok}.json").write_bytes(b"")
 
-    assert ml._prune_expired_sidecars(hol_lock, 300.0, now_s=time.time() + 1000.0) is True
+    assert ml._prune_expired_sidecars(hol_lock, now_s=time.time() + 10_000.0) is True
     remaining_names = sorted(p.name for p in locktmp.iterdir())
     assert len(remaining_names) == unprunable_count
     assert all("holbad" in n for n in remaining_names)

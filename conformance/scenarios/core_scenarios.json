@@ -560,8 +560,8 @@
       ]
     },
     {
-      "id": "sidecar-retention-and-scaled-pruning",
-      "description": "Pruner enforces >=300s minimum retention and max(300s, timeout+300s) scaled retention, ignores siblings outside .locktmp, and never follows symlinks.",
+      "id": "sidecar-retention-and-pruning",
+      "description": "The holder prunes entries that are older than 1 h and keeps younger ones. It ignores siblings outside .locktmp and never follows symlinks.",
       "spec_ids": ["XF-PRN-01", "XF-PRN-02", "XF-PRN-03"],
       "requires_capabilities": ["symlink"],
       "setup": [
@@ -574,28 +574,28 @@
           "dir": ".resource.lock.locktmp/stage-20260101T000000Z-000000-expstage001",
           "token": "20260101T000000Z-000000-expstage001",
           "owner_preset": "local_dead",
-          "age_seconds": 400
+          "age_seconds": 7200
         },
         {
           "op": "write_owner",
           "dir": ".resource.lock.locktmp/clean-20260101T000000Z-000000-expclean001",
           "token": "20260101T000000Z-000000-cleanown001",
           "owner_preset": "local_dead",
-          "age_seconds": 400
+          "age_seconds": 7200
         },
         {
           "op": "write_owner",
           "dir": ".resource.lock.locktmp/stage-20260101T000000Z-000000-freshstg001",
           "token": "20260101T000000Z-000000-freshstg001",
           "owner_preset": "local_dead",
-          "age_seconds": 60
+          "age_seconds": 3000
         },
         {
           "op": "write_owner",
           "dir": ".resource.lock.rel-oldrel",
           "token": "20260101T000000Z-000000-sibling0001",
           "owner_preset": "local_dead",
-          "age_seconds": 400
+          "age_seconds": 7200
         },
         {
           "op": "mkdir",
@@ -636,25 +636,57 @@
             "external_target/keep.txt",
             ".resource.lock.rel-oldrel/owner-20260101T000000Z-000000-sibling0001.json"
           ]
-        },
+        }
+      ]
+    },
+    {
+      "id": "timed-out-acquire-prunes-nothing",
+      "description": "Only the holder of a lock prunes the entries of its sidecar: an acquire that waits and times out leaves an expired stage in place.",
+      "spec_ids": ["XF-PRN-05"],
+      "setup": [
         {
           "op": "write_owner",
-          "dir": ".resource.lock.locktmp/stage-20260101T000000Z-000000-longkept001",
-          "token": "20260101T000000Z-000000-longkept001",
+          "dir": ".busy.lock.locktmp/stage-20260101T000000Z-000000-expstage001",
+          "token": "20260101T000000Z-000000-expstage001",
           "owner_preset": "local_dead",
-          "age_seconds": 400
-        },
+          "age_seconds": 7200
+        }
+      ],
+      "steps": [
         {
-          "op": "write_owner",
-          "dir": ".resource.lock.locktmp/stage-20260101T000000Z-000000-longexp0001",
-          "token": "20260101T000000Z-000000-longexp0001",
-          "owner_preset": "local_dead",
-          "age_seconds": 960
+          "op": "hold_start",
+          "handle": "holder",
+          "lock": "busy.lock",
+          "timeout": 0.0
         },
         {
           "op": "acquire",
-          "lock": "resource.lock",
-          "timeout": 600.0,
+          "lock": "busy.lock",
+          "timeout": 0.3,
+          "expect": {
+            "ok": false,
+            "error_kind": "timeout",
+            "holder_state": "running"
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": [
+            ".busy.lock.locktmp/stage-20260101T000000Z-000000-expstage001"
+          ]
+        },
+        {
+          "op": "hold_cmd",
+          "handle": "holder",
+          "cmd": "release",
+          "expect": {
+            "released": true
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": "busy.lock",
+          "timeout": 0.5,
           "release_after": true,
           "expect": {
             "ok": true,
@@ -663,11 +695,8 @@
         },
         {
           "op": "assert_exists",
-          "present": [
-            ".resource.lock.locktmp/stage-20260101T000000Z-000000-longkept001"
-          ],
           "absent": [
-            ".resource.lock.locktmp/stage-20260101T000000Z-000000-longexp0001"
+            ".busy.lock.locktmp/stage-20260101T000000Z-000000-expstage001"
           ]
         }
       ]
@@ -689,12 +718,12 @@
           "op": "write_file",
           "path": ".data.lock.stage-report/payload.txt",
           "text": "precious payload",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "utime",
           "path": ".data.lock.stage-report",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "write_owner",
@@ -710,28 +739,28 @@
         {
           "op": "utime",
           "path": ".data.lock.locktmp/stage-20260101T000000Z-000000-extrapay001",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "write_file",
           "path": ".data.lock.locktmp/.nfs0000000000abcdef00000001",
           "text": "in-use-by-reader",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "mkdir",
           "path": ".data.lock.locktmp/stale-20260101T000000Z-000000-unknown0001",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "mkdir",
           "path": ".data.lock.locktmp/stage-20260101T000000Z-000000-emptystg001",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "mkdir",
           "path": ".data.lock.locktmp/clean-20260101T000000Z-000000-emptycln001",
-          "age_seconds": 3600
+          "age_seconds": 7200
         }
       ],
       "steps": [
@@ -744,7 +773,7 @@
         {
           "op": "utime",
           "path": "data.lock.rel-orders",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "acquire",
@@ -801,7 +830,7 @@
         {
           "op": "mkfifo",
           "path": ".other.lock.locktmp/retire-20260101T000000Z-000000-fiforet0001.json",
-          "age_seconds": 3600
+          "age_seconds": 7200
         }
       ],
       "steps": [
@@ -949,35 +978,35 @@
           "dir": ".data.lock.stage-report",
           "token": "20260101T000000Z-000000-sibrep00001",
           "owner_preset": "local_dead",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "write_owner",
           "dir": ".data.lock.locktmp/stage-report",
           "token": "20260101T000000Z-000000-innrep00001",
           "owner_preset": "local_dead",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "write_owner",
           "dir": ".data.lock.locktmp/stage-20260101T000000Z-000000-forjson0001",
           "token": "20260101T000000Z-000000-forjson0001",
           "raw_json": "{\"not_a_lock\": true}",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "write_owner",
           "dir": ".data.lock.locktmp/clean-20260101T000000Z-000000-clnjson0001",
           "token": "20260101T000000Z-000000-clnjson0001",
           "raw_json": "{\"not_a_lock\": true}",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "write_owner",
           "dir": ".data.lock.locktmp/stage-20260101T000000Z-000000-expired0001",
           "token": "20260101T000000Z-000000-expired0001",
           "owner_preset": "local_dead",
-          "age_seconds": 3600
+          "age_seconds": 7200
         }
       ],
       "steps": [
@@ -1037,7 +1066,7 @@
           "record_overrides": {
             "xflock": 2
           },
-          "age_seconds": 400
+          "age_seconds": 7200
         },
         {
           "op": "write_owner",
@@ -1619,12 +1648,12 @@
           "op": "write_file",
           "path": ".crash.lock.locktmp/stage-20260101T000000Z-000000-zstg0000001/owner-20260101T000000Z-000000-zstg0000001.json",
           "text": "",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "utime",
           "path": ".crash.lock.locktmp/stage-20260101T000000Z-000000-zstg0000001",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "mkdir",
@@ -1634,12 +1663,12 @@
           "op": "write_file",
           "path": ".crash.lock.locktmp/clean-20260101T000000Z-000000-zcln0000001/owner-20260101T000000Z-000000-zclnown0001.json",
           "text": "",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "utime",
           "path": ".crash.lock.locktmp/clean-20260101T000000Z-000000-zcln0000001",
-          "age_seconds": 3600
+          "age_seconds": 7200
         },
         {
           "op": "mkdir",
@@ -1654,7 +1683,7 @@
           "op": "write_file",
           "path": ".crash.lock.locktmp/retire-20260101T000000Z-000000-junkret0001.json",
           "text": "not a retire record",
-          "age_seconds": 3600
+          "age_seconds": 7200
         }
       ],
       "steps": [

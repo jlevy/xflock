@@ -37,7 +37,8 @@ const MAX_PRUNE_SCAN_MULTIPLIER: usize = 16;
 const MAX_LAST_PRUNE_ENTRIES: usize = 4096;
 const LOCK_DIR_MODE: u32 = 0o775;
 const OWNER_FILE_MODE: u32 = 0o664;
-const STAGE_REFRESH_INTERVAL_S: f64 = SIDECAR_RETENTION_S / 4.0;
+/// How often a waiter refreshes its stage, and how often one process prunes the entries of a lock.
+const SIDECAR_INTERVAL_S: f64 = SIDECAR_RETENTION_S / 4.0;
 const SMB_NOT_A_DIR_RECHECK_S: f64 = 2.0;
 const LOSS_RECHECKS: usize = 2;
 const SMB_DENIED_GRACE_S: f64 = 2.0;
@@ -591,16 +592,11 @@ fn remove_verified_cleanup_dir(
     true
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Direct port of Python _prune_verified_sidecar_dir with injected FsOps/ClockOps"
-)]
 fn prune_verified_sidecar_dir(
     locktmp: &Path,
     entry_path: &Path,
     kind: SidecarDirKind,
     suffix_token: Option<&str>,
-    retention_s: f64,
     now_s: f64,
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
@@ -608,7 +604,7 @@ fn prune_verified_sidecar_dir(
     let Ok(st) = fs.lstat(entry_path) else {
         return false;
     };
-    if st.is_symlink_or_reparse || !st.is_dir || (now_s - st.mtime_s) <= retention_s {
+    if st.is_symlink_or_reparse || !st.is_dir || (now_s - st.mtime_s) <= SIDECAR_RETENTION_S {
         return false;
     }
     let (verdict, _) = verify_sidecar_dir(entry_path, kind, suffix_token, fs);
@@ -650,7 +646,6 @@ fn retire_receipt_age_s(st: &StatInfo, now_s: f64, platform: PlatformOs) -> f64 
 fn prune_verified_retire_file(
     locktmp: &Path,
     name: &str,
-    retention_s: f64,
     now_s: f64,
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
@@ -663,7 +658,7 @@ fn prune_verified_retire_file(
     if st.is_symlink_or_reparse
         || !st.is_file
         || st.size > MAX_OWNER_BYTES as u64
-        || retire_receipt_age_s(&st, now_s, platform) <= retention_s
+        || retire_receipt_age_s(&st, now_s, platform) <= SIDECAR_RETENTION_S
     {
         return false;
     }
@@ -679,7 +674,7 @@ fn prune_verified_retire_file(
     if cur.is_symlink_or_reparse
         || !cur.is_file
         || (st.ino != 0 && (cur.dev, cur.ino) != (st.dev, st.ino))
-        || retire_receipt_age_s(&cur, now_s, platform) <= retention_s
+        || retire_receipt_age_s(&cur, now_s, platform) <= SIDECAR_RETENTION_S
     {
         return false;
     }
@@ -688,7 +683,6 @@ fn prune_verified_retire_file(
 
 pub(crate) fn prune_expired_sidecars(
     lock_path: &Path,
-    retention_s: f64,
     now_s: Option<f64>,
     exclude_names: &HashSet<String>,
     max_entries: Option<usize>,
@@ -748,7 +742,7 @@ pub(crate) fn prune_expired_sidecars(
         }
         if est.is_dir && (stage_tok.is_some() || clean_tok.is_some()) {
             let cur_now = *resolved_now.get_or_insert_with(|| probe_fs_now(lock_path, fs, clock));
-            if (cur_now - est.mtime_s) <= retention_s {
+            if (cur_now - est.mtime_s) <= SIDECAR_RETENTION_S {
                 continue;
             }
             expired_attempts += 1;
@@ -762,7 +756,6 @@ pub(crate) fn prune_expired_sidecars(
                 &entry_path,
                 kind,
                 stage_tok,
-                retention_s,
                 cur_now,
                 fs,
                 clock,
@@ -772,11 +765,11 @@ pub(crate) fn prune_expired_sidecars(
             }
         } else if retire_tok.is_some() && est.is_file {
             let cur_now = *resolved_now.get_or_insert_with(|| probe_fs_now(lock_path, fs, clock));
-            if retire_receipt_age_s(&est, cur_now, platform) <= retention_s {
+            if retire_receipt_age_s(&est, cur_now, platform) <= SIDECAR_RETENTION_S {
                 continue;
             }
             expired_attempts += 1;
-            if prune_verified_retire_file(&locktmp, &name, retention_s, cur_now, fs, clock) {
+            if prune_verified_retire_file(&locktmp, &name, cur_now, fs, clock) {
                 pruned_any = true;
                 pruned_count += 1;
             }
@@ -817,7 +810,6 @@ fn maybe_prune_expired_sidecars(
         return false;
     }
     let table = LAST_PRUNE_MONO.get();
-    let interval = state.retention_s / 4.0;
     let key = normcase_key(&state.path, fs.platform_os());
     let now_mono = clock.monotonic_s();
 
@@ -828,7 +820,7 @@ fn maybe_prune_expired_sidecars(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(&last) = map.get(&key) {
-            if (now_mono - last) < interval {
+            if (now_mono - last) < SIDECAR_INTERVAL_S {
                 return false;
             }
         }
@@ -849,7 +841,6 @@ fn maybe_prune_expired_sidecars(
     let empty_excludes = HashSet::new();
     let res = prune_expired_sidecars(
         &state.path,
-        state.retention_s,
         now_s,
         &empty_excludes,
         Some(MAX_PRUNE_CANDIDATES_PER_ACQUIRE),
@@ -2075,7 +2066,6 @@ struct AcquireState {
     poll_interval: f64,
     reclaim_dead: bool,
     fsync: bool,
-    retention_s: f64,
     deadline: f64,
     token: String,
     stage_dir: Option<PathBuf>,
@@ -2110,7 +2100,6 @@ impl AcquireState {
             poll_interval: options.poll_interval.as_secs_f64(),
             reclaim_dead: options.reclaim_dead,
             fsync: options.fsync,
-            retention_s: SIDECAR_RETENTION_S.max(timeout + SIDECAR_RETENTION_S),
             deadline: now + timeout,
             token: String::new(),
             stage_dir: None,
@@ -2193,7 +2182,7 @@ fn ensure_fresh_stage(
         return Ok(true);
     }
     let now = clock.monotonic_s();
-    if (now - state.last_refresh_mono) >= STAGE_REFRESH_INTERVAL_S {
+    if (now - state.last_refresh_mono) >= SIDECAR_INTERVAL_S {
         let sd = state.stage_dir.as_ref().expect("checked is_some above");
         if !touch_dir_nofollow(fs, sd) {
             abandon_vanished_stage(state);

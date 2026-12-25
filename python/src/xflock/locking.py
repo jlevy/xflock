@@ -105,7 +105,8 @@ _MAX_PRUNE_EXPIRED_ATTEMPT_MULTIPLIER = 4
 _MAX_PRUNE_SCAN_MULTIPLIER = 16
 _MAX_LAST_PRUNE_ENTRIES = 4096
 _LOCK_DIR_MODE = 0o775
-_STAGE_REFRESH_INTERVAL_S = _protocol._SIDECAR_RETENTION_S / 4.0
+# How often a waiter refreshes its stage, and how often one process prunes the entries of a lock.
+_SIDECAR_INTERVAL_S = _protocol._SIDECAR_RETENTION_S / 4.0
 # Linux SMB mounts cache attributes for 1 s by default (`actimeo=1`), so a false
 # "not a directory" can last that long.
 _SMB_NOT_A_DIR_RECHECK_S = 2.0
@@ -505,7 +506,6 @@ def _prune_verified_sidecar_dir(
     *,
     kind: Literal["stage", "clean"],
     suffix_token: str | None,
-    retention_s: float,
     now_s: float,
 ) -> bool:
     try:
@@ -515,7 +515,7 @@ def _prune_verified_sidecar_dir(
     if (
         _fs._is_symlink_or_reparse_point(st)
         or not stat.S_ISDIR(st.st_mode)
-        or (now_s - st.st_mtime) <= retention_s
+        or (now_s - st.st_mtime) <= _protocol._SIDECAR_RETENTION_S
     ):
         return False
     verdict, _owner_entry = _verify_sidecar_dir(entry_path, kind=kind, suffix_token=suffix_token)
@@ -549,7 +549,6 @@ def _prune_verified_retire_file(
     locktmp: Path,
     name: str,
     *,
-    retention_s: float,
     now_s: float,
 ) -> bool:
     file_path = locktmp / name
@@ -561,7 +560,7 @@ def _prune_verified_retire_file(
         _fs._is_symlink_or_reparse_point(st)
         or not stat.S_ISREG(st.st_mode)
         or st.st_size > _protocol._MAX_OWNER_BYTES
-        or _retire_receipt_age_s(st, now_s) <= retention_s
+        or _retire_receipt_age_s(st, now_s) <= _protocol._SIDECAR_RETENTION_S
     ):
         return False
     try:
@@ -580,7 +579,7 @@ def _prune_verified_retire_file(
         _fs._is_symlink_or_reparse_point(cur)
         or not stat.S_ISREG(cur.st_mode)
         or (st.st_ino != 0 and (cur.st_dev, cur.st_ino) != (st.st_dev, st.st_ino))
-        or _retire_receipt_age_s(cur, now_s) <= retention_s
+        or _retire_receipt_age_s(cur, now_s) <= _protocol._SIDECAR_RETENTION_S
     ):
         return False
     with contextlib.suppress(FileNotFoundError):
@@ -591,14 +590,13 @@ def _prune_verified_retire_file(
 
 def _prune_expired_sidecars(
     lock_path: Path,
-    retention_s: float,
     *,
     now_s: float | None = None,
     exclude_names: frozenset[str] = _EMPTY_NAMES,
     max_entries: int | None = _MAX_PRUNE_CANDIDATES_PER_ACQUIRE,
 ) -> bool:
     """
-    Prune `.<name>.locktmp/` protocol entries older than `retention_s` (Rule 5):
+    Prune `.<name>.locktmp/` protocol entries older than the retention of 1 h (Rule 5):
     `stage-<token>/` (detached via `clean-<id>/` first), `retire-<attempt_id>.json`
     (aged via `max(st_mtime, st_ctime)` on POSIX), and `clean-<id>/`. Non-matching names
     (including NFS `.nfs*`) are ignored and never touched. Never infers liveness.
@@ -653,7 +651,7 @@ def _prune_expired_sidecars(
             if stat.S_ISDIR(est.st_mode) and (m_stage is not None or m_clean is not None):
                 if resolved_now is None:
                     resolved_now = _probe_fs_now(lock_path)
-                if (resolved_now - est.st_mtime) <= retention_s:
+                if (resolved_now - est.st_mtime) <= _protocol._SIDECAR_RETENTION_S:
                     continue
                 expired_attempts += 1
                 kind: Literal["stage", "clean"] = "stage" if m_stage is not None else "clean"
@@ -664,7 +662,6 @@ def _prune_expired_sidecars(
                         entry_path,
                         kind=kind,
                         suffix_token=suffix_tok,
-                        retention_s=retention_s,
                         now_s=resolved_now,
                     ):
                         pruned_any = True
@@ -672,14 +669,13 @@ def _prune_expired_sidecars(
             elif m_retire is not None and stat.S_ISREG(est.st_mode):
                 if resolved_now is None:
                     resolved_now = _probe_fs_now(lock_path)
-                if _retire_receipt_age_s(est, resolved_now) <= retention_s:
+                if _retire_receipt_age_s(est, resolved_now) <= _protocol._SIDECAR_RETENTION_S:
                     continue
                 expired_attempts += 1
                 with contextlib.suppress(OSError):
                     if _prune_verified_retire_file(
                         locktmp,
                         name,
-                        retention_s=retention_s,
                         now_s=resolved_now,
                     ):
                         pruned_any = True
@@ -691,7 +687,7 @@ def _prune_expired_sidecars(
 
 def _maybe_prune_expired_sidecars(state: _AcquireState) -> bool:
     """
-    Throttle post-commit sidecar pruning to at most once per `retention_s / 4` per
+    Throttle post-commit sidecar pruning to at most once per quarter of the retention per
     `(lock_path, fork_generation, pid)`, and skip pruning on `timeout == 0` try-locks.
     """
     global _last_prune_guard, _last_prune_pid
@@ -704,12 +700,11 @@ def _maybe_prune_expired_sidecars(state: _AcquireState) -> bool:
         _LAST_PRUNE_MONO.clear()
         _last_prune_pid = pid
     guard = _last_prune_guard
-    interval = state.retention_s / 4.0
     key = (os.path.normcase(os.fspath(state.path)), _liveness._fork_generation, pid)
     now_mono = time.monotonic()
     with guard:
         last = _LAST_PRUNE_MONO.get(key)
-        if last is not None and (now_mono - last) < interval:
+        if last is not None and (now_mono - last) < _SIDECAR_INTERVAL_S:
             return False
         if len(_LAST_PRUNE_MONO) >= _MAX_LAST_PRUNE_ENTRIES:
             _LAST_PRUNE_MONO.clear()
@@ -719,7 +714,7 @@ def _maybe_prune_expired_sidecars(state: _AcquireState) -> bool:
     with contextlib.suppress(OSError):
         now_s = _fs._retry_eintr(os.lstat, state.path).st_mtime
     try:
-        return _prune_expired_sidecars(state.path, state.retention_s, now_s=now_s)
+        return _prune_expired_sidecars(state.path, now_s=now_s)
     except BaseException:
         with guard:
             if _LAST_PRUNE_MONO.get(key) == now_mono:
@@ -1644,7 +1639,6 @@ class _AcquireState:
     poll_interval: float
     reclaim_dead: bool
     fsync: bool
-    retention_s: float
     deadline: float
     token: str = ""
     stage_dir: Path | None = None
@@ -1708,7 +1702,7 @@ def _ensure_fresh_stage(state: _AcquireState) -> bool:
         state.token, state.stage_dir, state.stage_stat = staged
         state.last_refresh_mono = time.monotonic()
         return True
-    if (time.monotonic() - state.last_refresh_mono) >= _STAGE_REFRESH_INTERVAL_S:
+    if (time.monotonic() - state.last_refresh_mono) >= _SIDECAR_INTERVAL_S:
         if not _fs._touch_dir_nofollow(state.stage_dir):
             _abandon_vanished_stage(state)
             return False
@@ -2171,7 +2165,6 @@ def acquire_xflock(
         poll_interval=poll_interval,
         reclaim_dead=reclaim_dead,
         fsync=fsync,
-        retention_s=max(_protocol._SIDECAR_RETENTION_S, timeout + _protocol._SIDECAR_RETENTION_S),
         deadline=time.monotonic() + timeout,
     )
 

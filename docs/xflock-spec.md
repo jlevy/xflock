@@ -333,10 +333,13 @@ and dead-owner reclaim:
 Implementations MAY prune expired protocol-owned entries inside `.<name>.locktmp/`
 strictly by age, never by liveness inference:
 
-- **Minimum retention [`XF-PRN-02`]:** Retention MUST be at least **300 seconds**; when
-  waiting with a positive timeout, implementations SHOULD use at least
-  `max(300s, timeout + 300s)`, and active waiters SHOULD refresh `stage-<token>/`
-  `mtime` periodically well inside that window (for example, every 75 s).
+- **Holder only [`XF-PRN-05`]:** Only a process that holds the lock prunes entries of that
+  lock's sidecar, and it finishes before it returns the lock to its caller.
+- **Retention [`XF-PRN-02`]:** An entry MUST be older than **1 hour** before it is pruned.
+  Waiters SHOULD refresh the `mtime` of `stage-<token>/` every 15 minutes, measured with a
+  monotonic clock.
+  If a stage is pruned nevertheless, for example after a waiter was suspended, the waiter
+  stages again.
 - **Age anchor [`XF-PRN-03`]:** Age SHOULD be measured against a current timestamp from
   the same mount (such as the committed `<lock>/` `mtime`), using `mtime` for
   `stage-<token>/` and `clean-<id>/`, and `max(st_mtime, st_ctime)` on POSIX (`st_mtime`

@@ -88,7 +88,8 @@ const MAX_PRUNE_SCAN_MULTIPLIER = 16;
 const MAX_LAST_PRUNE_ENTRIES = 4096;
 const LOCK_DIR_MODE = 0o775;
 const OWNER_FILE_MODE = 0o664;
-const STAGE_REFRESH_INTERVAL_MS = (SIDECAR_RETENTION_S / 4.0) * 1000.0;
+/** How often a waiter refreshes its stage, and how often one process prunes the entries of a lock. */
+const SIDECAR_INTERVAL_MS = (SIDECAR_RETENTION_S / 4.0) * 1000.0;
 const SMB_NOT_A_DIR_RECHECK_MS = 2000.0;
 const LOSS_RECHECKS = 2;
 const SMB_DENIED_GRACE_MS = 2000.0;
@@ -709,7 +710,6 @@ function* pruneVerifiedSidecarDirGen(
   entryPath: string,
   kind: "stage" | "clean",
   suffixToken: string | null,
-  retentionS: number,
   nowS: number,
 ): StepGen<boolean> {
   let st: StatInfo;
@@ -721,7 +721,11 @@ function* pruneVerifiedSidecarDirGen(
     }
     throw err;
   }
-  if (isSymlinkOrReparsePoint(st) || !st.isDirectory || nowS - st.mtimeMs / 1000.0 <= retentionS) {
+  if (
+    isSymlinkOrReparsePoint(st) ||
+    !st.isDirectory ||
+    nowS - st.mtimeMs / 1000.0 <= SIDECAR_RETENTION_S
+  ) {
     return false;
   }
   const { verdict } = verifySidecarDir(ops, entryPath, kind, suffixToken);
@@ -771,7 +775,6 @@ function* pruneVerifiedRetireFileGen(
   ops: RuntimeOps,
   locktmp: string,
   name: string,
-  retentionS: number,
   nowS: number,
 ): StepGen<boolean> {
   const filePath = joinChildPath(locktmp, name);
@@ -786,7 +789,7 @@ function* pruneVerifiedRetireFileGen(
     isSymlinkOrReparsePoint(st) ||
     !st.isFile ||
     st.size > MAX_OWNER_BYTES ||
-    retireReceiptAgeS(ops, st, nowS) <= retentionS
+    retireReceiptAgeS(ops, st, nowS) <= SIDECAR_RETENTION_S
   ) {
     return false;
   }
@@ -814,7 +817,7 @@ function* pruneVerifiedRetireFileGen(
     isSymlinkOrReparsePoint(cur) ||
     !cur.isFile ||
     (st.ino !== 0n && (cur.dev !== st.dev || cur.ino !== st.ino)) ||
-    retireReceiptAgeS(ops, cur, nowS) <= retentionS
+    retireReceiptAgeS(ops, cur, nowS) <= SIDECAR_RETENTION_S
   ) {
     return false;
   }
@@ -846,7 +849,6 @@ function* takeNames(names: Iterable<string>, limit: number | null): Iterable<str
 function* pruneExpiredSidecarsGen(
   ops: RuntimeOps,
   lockPath: string,
-  retentionS: number,
   options?: {
     readonly nowS?: number | null;
     readonly excludeNames?: ReadonlySet<string>;
@@ -908,7 +910,7 @@ function* pruneExpiredSidecarsGen(
       }
       if (est.isDirectory && (mStage !== null || mClean !== null)) {
         resolvedNow ??= yield* probeFsNowGen(ops, lockPath);
-        if (resolvedNow - est.mtimeMs / 1000.0 <= retentionS) {
+        if (resolvedNow - est.mtimeMs / 1000.0 <= SIDECAR_RETENTION_S) {
           continue;
         }
         expiredAttempts += 1;
@@ -921,7 +923,6 @@ function* pruneExpiredSidecarsGen(
             entryPath,
             kind,
             suffixTok,
-            retentionS,
             resolvedNow,
           );
           if (didPrune) {
@@ -933,18 +934,12 @@ function* pruneExpiredSidecarsGen(
         }
       } else if (mRetire !== null && est.isFile) {
         resolvedNow ??= yield* probeFsNowGen(ops, lockPath);
-        if (retireReceiptAgeS(ops, est, resolvedNow) <= retentionS) {
+        if (retireReceiptAgeS(ops, est, resolvedNow) <= SIDECAR_RETENTION_S) {
           continue;
         }
         expiredAttempts += 1;
         try {
-          const didPrune = yield* pruneVerifiedRetireFileGen(
-            ops,
-            locktmp,
-            name,
-            retentionS,
-            resolvedNow,
-          );
+          const didPrune = yield* pruneVerifiedRetireFileGen(ops, locktmp, name, resolvedNow);
           if (didPrune) {
             prunedAny = true;
             prunedCount += 1;
@@ -964,7 +959,6 @@ function* pruneExpiredSidecarsGen(
 
 export function pruneExpiredSidecarsSync(
   lockPath: string,
-  retentionS: number,
   options?: {
     readonly nowS?: number | null;
     readonly excludeNames?: ReadonlySet<string>;
@@ -973,7 +967,7 @@ export function pruneExpiredSidecarsSync(
   },
 ): boolean {
   const ops = options?.ops ?? defaultRuntimeOps;
-  return runSync(pruneExpiredSidecarsGen(ops, lockPath, retentionS, options), ops);
+  return runSync(pruneExpiredSidecarsGen(ops, lockPath, options), ops);
 }
 
 function* maybePruneExpiredSidecarsGen(ops: RuntimeOps, state: AcquireState): StepGen<boolean> {
@@ -981,12 +975,11 @@ function* maybePruneExpiredSidecarsGen(ops: RuntimeOps, state: AcquireState): St
     return false;
   }
   const rState = getRuntimeState(ops);
-  const intervalMs = (state.retentionS / 4.0) * 1000.0;
   const key =
     (ops.fs.platform === "win32" ? state.path.toLowerCase() : state.path) + `#${ops.fs.getPid()}`;
   const nowMono = ops.clock.monotonicMs();
   const last = rState.lastPruneMono.get(key);
-  if (last !== undefined && nowMono - last < intervalMs) {
+  if (last !== undefined && nowMono - last < SIDECAR_INTERVAL_MS) {
     return false;
   }
   if (rState.lastPruneMono.size >= MAX_LAST_PRUNE_ENTRIES) {
@@ -1002,7 +995,7 @@ function* maybePruneExpiredSidecarsGen(ops: RuntimeOps, state: AcquireState): St
     nowS = null;
   }
   try {
-    return yield* pruneExpiredSidecarsGen(ops, state.path, state.retentionS, { nowS });
+    return yield* pruneExpiredSidecarsGen(ops, state.path, { nowS });
   } catch (err) {
     if (rState.lastPruneMono.get(key) === nowMono) {
       rState.lastPruneMono.delete(key);
@@ -2120,7 +2113,6 @@ interface AcquireState {
   readonly pollIntervalMs: number;
   readonly reclaimDead: boolean;
   readonly fsync: boolean;
-  readonly retentionS: number;
   readonly deadlineMonoMs: number;
   token: string;
   stageDir: string | null;
@@ -2201,7 +2193,7 @@ function* ensureFreshStageGen(ops: RuntimeOps, state: AcquireState): StepGen<boo
     state.lastRefreshMonoMs = ops.clock.monotonicMs();
     return true;
   }
-  if (ops.clock.monotonicMs() - state.lastRefreshMonoMs >= STAGE_REFRESH_INTERVAL_MS) {
+  if (ops.clock.monotonicMs() - state.lastRefreshMonoMs >= SIDECAR_INTERVAL_MS) {
     if (!touchDirNofollow(ops, state.stageDir)) {
       abandonVanishedStage(state);
       return false;
@@ -2697,7 +2689,6 @@ function* acquireXflockGen(
     );
   }
 
-  const timeoutS = timeoutMs / 1000.0;
   const nowMono = ops.clock.monotonicMs();
   const state: AcquireState = {
     path: validatedPath,
@@ -2705,7 +2696,6 @@ function* acquireXflockGen(
     pollIntervalMs,
     reclaimDead,
     fsync,
-    retentionS: Math.max(SIDECAR_RETENTION_S, timeoutS + SIDECAR_RETENTION_S),
     deadlineMonoMs: nowMono + timeoutMs,
     token: "",
     stageDir: null,

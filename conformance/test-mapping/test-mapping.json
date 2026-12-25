@@ -60,9 +60,9 @@
         ]
       }
     },
-    "test_sidecar_retention_and_scaled_flat_sidecar_pruning": {
+    "test_sidecar_retention_and_flat_sidecar_pruning": {
       "covered_by": [
-        "scenario:sidecar-retention-and-scaled-pruning"
+        "scenario:sidecar-retention-and-pruning"
       ]
     },
     "test_xflock_threaded_and_multiprocess_mutual_exclusion_counter_oracle": {

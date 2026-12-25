@@ -431,10 +431,10 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
           },
         },
       };
-      // Use a long pollInterval so virtual clock crosses the 75s refresh interval twice.
+      // Use a long pollInterval so virtual clock crosses the refresh interval of 15 min twice.
       const lease = acquireXflockSyncWithOps(
         lockPath,
-        { timeoutMs: 300_000, pollIntervalMs: 80_000, fsync: false },
+        { timeoutMs: 3_600_000, pollIntervalMs: 910_000, fsync: false },
         ops,
       );
       expect(lease.token).not.toBe(holderTok);
@@ -452,7 +452,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
       const lt = locktmpDir(lockPath);
       const stTok = newLockToken();
       const stageDir = path.join(lt, `stage-${stTok}`);
-      const oldTime = rt.clock.nowMs() / 1000 - 600;
+      const oldTime = rt.clock.nowMs() / 1000 - 7200;
       writeOwnerFile(stageDir, { token: stTok, mtimeS: oldTime });
 
       // Interrupt pruner immediately after unlinking owner file inside clean-<id>/.
@@ -468,7 +468,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
           },
         },
       };
-      pruneExpiredSidecarsSync(lockPath, 300, {
+      pruneExpiredSidecarsSync(lockPath, {
         nowS: rt.clock.nowMs() / 1000,
         ops: interruptedOps,
       });
@@ -493,7 +493,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
       const lt = locktmpDir(lockPath);
       const stTok = newLockToken();
       const stageDir = path.join(lt, `stage-${stTok}`);
-      writeOwnerFile(stageDir, { token: stTok, mtimeS: rt.clock.nowMs() / 1000 - 600 });
+      writeOwnerFile(stageDir, { token: stTok, mtimeS: rt.clock.nowMs() / 1000 - 7200 });
 
       const tracingOps = {
         ...rt.ops,
@@ -513,7 +513,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
           },
         },
       };
-      const pruned = pruneExpiredSidecarsSync(lockPath, 300, {
+      const pruned = pruneExpiredSidecarsSync(lockPath, {
         nowS: rt.clock.nowMs() / 1000,
         ops: tracingOps,
       });
@@ -562,7 +562,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
       const retPath = path.join(lt, retName);
       fs.writeFileSync(retPath, "");
       const fakeStat = patchStat(rt.baseFs.lstat(retPath), {
-        mtimeMs: (nowS - 900) * 1000,
+        mtimeMs: (nowS - 7200) * 1000,
         ctimeMs: (nowS - 10) * 1000,
       });
       expect(retireReceiptAgeS(rt.ops, fakeStat, nowS)).toBeCloseTo(10, 1);
@@ -576,7 +576,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
           },
         },
       };
-      const pruned = pruneExpiredSidecarsSync(lockPath, 300, { nowS, ops: opsStat });
+      const pruned = pruneExpiredSidecarsSync(lockPath, { nowS, ops: opsStat });
       expect(pruned).toBe(false);
       expect(fs.existsSync(retPath)).toBe(true);
     } finally {
