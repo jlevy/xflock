@@ -1,11 +1,11 @@
 ---
 type: is
 id: is-01makt5gyqdj4v474s33pvxn8k
-title: "xflock in Python, TypeScript and Rust: PR stack #8 to #15 (START HERE for current status)"
+title: "xflock in Python, TypeScript and Rust: PR stack #8 to #16 (START HERE for current status)"
 kind: epic
 status: open
 priority: 1
-version: 39
+version: 40
 labels: []
 dependencies: []
 child_order_hints:
@@ -32,28 +32,32 @@ child_order_hints:
   - is-01maprgphbcj61kn5afw35snr2
   - is-01maq7y7wnqx8k01y0svnh3w51
 created_at: 2026-12-24T10:39:51.767Z
-updated_at: 2026-12-25T18:38:16.469Z
+updated_at: 2026-12-25T18:38:50.436Z
 ---
 
 ## Notes
 
-START HERE. State on 2026-12-25, 15:48 UTC. The PR descriptions carry the same status.
+START HERE. State on 2026-12-25, 18:38 UTC. The PR descriptions carry the same status.
 
-The work: GitHub stack 10, merged in this order: #8 specification and Python, #9 conformance suite, #11 TypeScript, #12 Rust, #13 fuzzer, release workflow and docs. #15 (draft) sits on top of #13 and answers Review D. #14 is separate and small: install lines in python/README.md on main.
+THE WORK. GitHub stack 10, merged in this order: #8 specification and Python, #9 conformance suite, #11 TypeScript, #12 Rust, #13 fuzzer, release workflow and docs, #15 review follow-ups and engineering principles, #16 simplifications and file systems of v0.1. #14 is separate and small: install lines in python/README.md on main.
 
-Reviews: every finding of Reviews A, B and C has a disposition in a marked reply on its PR ("Dispositions for review X"). Review D covers the commits after Review C: xf-1yb8, answered under xf-e8e4. Its findings are all Low, are fixed in #15 and have dispositions on each PR, so that the reviewed heads do not move.
+STATE. #8 to #13: reviewed, every finding answered on its PR, CI green, unchanged since. They wait for the end of the stack, because #16 fixes problems that they contain. #15 and #16: drafts, not reviewed yet. #16 is green at b39ff0a. On #15 the job "NFS evidence" is red on purpose: it is a measurement (see xf-vyob).
 
-Next, in order:
-1. xf-e8e4: finish #15, which also takes the beads in progress under xf-kw0u.
-2. xf-vkkn: two studies (SMB and Windows; NFS and 9p) look for one design that avoids the file system bugs, from the sources. The cause of the SMB errors (xf-ntc6) is known: directory leases of Samba 4.22 and later. No new workaround before they report, and wait with the merge of #8 to #13 until then. xf-i1hf: simplifications for a PR on top of #15; the owner decided the record format (xf-4phk).
-3. xf-jg9u: merge. Only the owner's own message authorizes that.
-4. xf-elsm: rehearse release.yml on main. It has never run.
-5. xf-gk07: owner's settings, before the first v* tag.
+GOAL. The owner wants a stable v0.1 as soon as possible. Principles for scope and simplicity: docs/development.md, "Stability Without Overengineering" (on #15). By them the coordinating agent decides single cases; merging, tags and releases need the owner's own message.
 
-Waiting for the owner: only merging (#14, then the stack), and the settings in xf-gk07. The owner leaves single decisions on scope and simplification to the coordinating agent, by the principles in docs/development.md.
+NEXT, IN ORDER
+1. xf-4n3p and xf-ntc6: the SMB change for #16. Tested in Python (xf-j8ux), being ported to all three languages. Being measured: how often the one remaining listing can still hang the Linux client.
+2. xf-cj93: two small requirement cuts, only if cheap with 1. xf-qci8: public API of the packages.
+3. xf-vyob: remove the measuring jobs from #15, rebase #16.
+4. xf-4csm: reviews of #15 and #16, answer them, take both out of draft.
+5. xf-jg9u: merge. Only the owner's own message authorizes that.
+6. xf-elsm: rehearse release.yml on main. It has never run.
+7. xf-gk07: the owner's settings, before the first v* tag.
 
-Where to look: why things are the way they are: xf-fffb. Deferred work, none of it blocking: xf-kw0u. How to build and test: docs/development.md.
+WAITING FOR THE OWNER: who reviews #15 and #16 while Fable is not available (xf-4csm); merging (#14 at any time, then the stack); the settings in xf-gk07.
 
-Working on the stack: fix a problem on the lowest PR that owns the code, rebase the PRs above it with plain git, and push all changed branches in one atomic push with --force-with-lease. GitHub tests each PR merged with the newest state of the ones below, so a partial push gives confusing failures.
+WHERE TO LOOK. File systems of v0.1 and why: xf-1ton. Studies of SMB, NFS and FUSE in full: under xf-vkkn. All simplifications: xf-i1hf. Design decisions behind the review fixes: xf-fffb. Deferred work, none of it blocking: xf-kw0u. After v0.1: xf-xdi3. How to build and test: docs/development.md.
 
-Not proven by any run: release.yml; the multi-host network job; the rollback of a publish that ran but reported a refusal, on a real network mount (it was tested with injected errors).
+WORKING ON THE STACK. #8 to #13 are reviewed: put new fixes into #16 (or #15 if they belong there), so that the reviewed heads do not move. After a change to a lower branch, rebase the ones above with plain git and push all of them in one atomic push with --force-with-lease. GitHub tests each PR merged with the newest state of the ones below. Run the Python tests also as an ordinary user: as root, permission tests are skipped or pass wrongly.
+
+NOT PROVEN BY ANY RUN: release.yml; the multi-host network job; the rollback of a publish that ran but reported a refusal, on a real network mount (tested with injected errors); the SMB change in Rust and TypeScript.

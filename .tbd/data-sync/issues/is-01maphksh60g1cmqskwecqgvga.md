@@ -5,7 +5,7 @@ title: "Fix the Low findings of Review D in a sixth PR on top of #13, and reply 
 kind: task
 status: in_progress
 priority: 1
-version: 12
+version: 13
 delegate: claude-code@vm
 labels: []
 dependencies:
@@ -17,11 +17,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-25T12:08:05.414Z
-updated_at: 2026-12-25T18:38:16.806Z
+updated_at: 2026-12-25T18:38:51.044Z
 started_at: 2026-12-25T12:10:17.399Z
 ---
 For each finding: a bead, a fix on the lowest PR that owns the code, a rebase of the PRs above it, and a marked disposition reply (`tbd shortcut address-pr-review`). See the start-here bead for how the stack is pushed.
 
 ## Notes
 
-Review D reported nothing above Low. The fixes go into the sixth PR so that the reviewed heads of #8 to #13 do not move. Sub-agents are on it.
+Review D reported nothing above Low. All fixes are in #15 and every finding has its disposition on its PR. Left before this closes: xf-vyob (measuring jobs) and xf-4csm (review of #15).
