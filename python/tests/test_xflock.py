@@ -179,16 +179,20 @@ _REAL_RETIRE_RENAME = _fs._rename_file_exclusive_on_win32
 def faults_on_os_rename_reach_the_retire_rename() -> Iterator[None]:
     """
     A test that replaces `os.rename` means every protocol rename. On Windows the retire
-    rename does not call `os.rename`, so send it to the replacement here. This has its own
-    `MonkeyPatch`, so it also survives a `monkeypatch.undo()` inside a test.
+    rename does not call `os.rename`, so send it to the replacement there. Elsewhere the
+    production function already calls it. This has its own `MonkeyPatch`, so it also survives
+    a `monkeypatch.undo()` inside a test.
     """
 
     def retire_rename(src: Path, dst: Path) -> None:
-        patched = os.rename is not _REAL_OS_RENAME
-        (os.rename if patched else _REAL_RETIRE_RENAME)(src, dst)
+        if os.rename is _REAL_OS_RENAME:
+            _REAL_RETIRE_RENAME(src, dst)
+        else:
+            _fs._retry_eintr(os.rename, src, dst)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(_fs, "_rename_file_exclusive_on_win32", retire_rename)
+        if sys.platform == "win32":
+            patch.setattr(_fs, "_rename_file_exclusive_on_win32", retire_rename)
         yield
 
 
