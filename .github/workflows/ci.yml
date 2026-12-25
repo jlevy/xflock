@@ -530,13 +530,13 @@ jobs:
       - name: Run 3-way Layer 0 differential fuzzer
         shell: bash
         run: |
-          uv run --project python --locked python conformance/diff_fuzz.py --count 1400
+          uv run --project python --locked python conformance/diff_fuzz.py
           uv run --project python --locked python conformance/diff_fuzz.py --count 140 --self-test-detect-divergence
 
       # Not on pull requests, where new cases could fail a change that did not cause it.
       - name: Run the differential fuzzer with a new seed
         if: github.event_name == 'push'
-        run: uv run --project python --locked python conformance/diff_fuzz.py --count 1400 --seed "${{ github.run_id }}"
+        run: uv run --project python --locked python conformance/diff_fuzz.py --seed "${{ github.run_id }}"
 
       - name: Run 3-way packaged Tier 2 parity and interop
         shell: bash

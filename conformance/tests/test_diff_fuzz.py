@@ -84,7 +84,7 @@ def test_floats_are_compared_exactly() -> None:
 
 
 def test_float_divergence_of_one_unit_in_the_last_place_is_reported() -> None:
-    cases = diff_fuzz.generate_cases(seed=20261224, count=1400)
+    cases = diff_fuzz.generate_cases(seed=20261224, count=2000)
     reference = diff_fuzz.evaluate_python_batch(cases)
     mutated = copy.deepcopy(reference)
     target = next(r for r in mutated if (r["output"].get("parsed") or _NO_PROCESS)["create_time"])
