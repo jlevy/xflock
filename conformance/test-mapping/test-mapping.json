@@ -244,7 +244,11 @@
       }
     },
     "test_unrepresentable_linux_start_time_is_alive_without_a_start_time": {
-      "excluded": "Python raises OverflowError when an unbounded int does not fit a float. In Rust such a value fails to parse as u64, and JavaScript number conversion never throws."
+      "native": {
+        "typescript": [
+          "typescript/tests/protocol.test.ts::unrepresentable_linux_start_time_is_alive_without_a_start_time"
+        ]
+      }
     },
     "test_zombie_thread_group_leader_with_live_threads_is_alive": {
       "covered_by": [

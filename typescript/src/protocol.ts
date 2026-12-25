@@ -1339,7 +1339,9 @@ export function parseLinuxProcStat(
     }
   }
   const rawTicks = fields[19]!;
-  if (!STRICT_INT_RE.test(rawTicks)) {
+  // A start time later than the recorded one proves that the PID was reused. A value too large for a
+  // finite number must not take part in that comparison: it would prove a live holder dead.
+  if (!STRICT_INT_RE.test(rawTicks) || !Number.isFinite(Number(rawTicks))) {
     return { alive: true, createTime: null, startTicks: null };
   }
   const ticks = BigInt(rawTicks);

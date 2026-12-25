@@ -316,6 +316,17 @@ describe("Linux processes (XF-LIV-06)", () => {
     );
   });
 
+  it("are never judged dead by a start time that is not a finite number", () => {
+    withRuntime({ pid: 4242, startTicksOf: () => 10n ** 400n }, (rt) => {
+      for (const recorded of [
+        { start_ticks: 500n, create_time: TEST_BOOT_TIME_UTC + 5 },
+        { start_ticks: null, create_time: TEST_BOOT_TIME_UTC + 5 },
+      ]) {
+        expect(probeOwnerLiveness(rt.ops, testOwner(recorded))).toBe(true);
+      }
+    });
+  });
+
   it("use the second machine-id file if the first one is unusable", () => {
     const id = "fedcba9876543210fedcba9876543210";
     for (const first of [denied, () => "uninitialized\n", () => `${"0".repeat(32)}\n`]) {

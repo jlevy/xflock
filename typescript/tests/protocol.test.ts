@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   bootIdsMatch,
   normalizeWindowsMachineId,
+  parseLinuxProcStat,
   parseOwnerRecord,
   parseOwnerRecordWithDetail,
 } from "../src/protocol.js";
@@ -103,6 +104,26 @@ describe("boot and machine identifiers (XF-LIV-01)", () => {
     expect(normalizeWindowsMachineId("1a2b\u{1f600}")).toEqual(utf8("1a2b\u{1f600}"));
     for (const unavailable of ["", "\0", "1a2b\ud800", "\udc00", "\udc00\ud800"]) {
       expect(normalizeWindowsMachineId(unavailable), JSON.stringify(unavailable)).toBeNull();
+    }
+  });
+});
+
+describe("start times in /proc/<pid>/stat (XF-LIV-04)", () => {
+  it("unrepresentable_linux_start_time_is_alive_without_a_start_time", () => {
+    const statLine = (startTime: string): string =>
+      `42 (sleep) ${["S", ...Array<string>(18).fill("0"), startTime].join(" ")}`;
+    expect(parseLinuxProcStat(statLine("500"), 100, 1000)).toEqual({
+      alive: true,
+      createTime: 1005,
+      startTicks: 500n,
+    });
+    const huge = statLine(`1${"0".repeat(400)}`);
+    for (const parsed of [
+      parseLinuxProcStat(huge, 100, 1000),
+      // The probe of an owner that recorded `start_ticks` does not ask for a creation time.
+      parseLinuxProcStat(huge, 0, null),
+    ]) {
+      expect(parsed).toEqual({ alive: true, createTime: null, startTicks: null });
     }
   });
 });
