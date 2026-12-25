@@ -187,7 +187,7 @@ def test_vectors_names_and_paths() -> None:
             assert exp["valid"] is False, cid
         else:
             assert exp["valid"] is True, cid
-            assert str(PureWindowsPath(path)) == exp["anchored"], cid
+            assert path == exp["anchored"], cid
 
 
 def test_validated_windows_path_does_not_depend_on_the_python_version(
@@ -197,8 +197,8 @@ def test_validated_windows_path_does_not_depend_on_the_python_version(
     `_validate_lock_path` with the paths of Windows, on any host.
 
     `pathlib` of Python 3.11 parses each part of a path object again when it makes a path of it,
-    and takes `d:` in a later part for the drive. It also drops an empty name of a server or share,
-    so such a path is refused there: it would lead to another directory.
+    and takes `d:` in a later part for the drive. It also loses a server that is followed by two
+    separators.
     """
     fake_os = SimpleNamespace(name="nt", fspath=os.fspath, getcwd=lambda: "C:\\work", path=ntpath)
     monkeypatch.setattr(proto, "os", fake_os)
@@ -208,14 +208,15 @@ def test_validated_windows_path_does_not_depend_on_the_python_version(
         ("..\\c:app.lock", "C:\\work\\..\\c:app.lock"),
         ("\\:app.lock", "C:\\:app.lock"),
         ("\\\\?\\Volume{0}\\dir\\app.lock", "\\\\?\\Volume{0}\\dir\\app.lock"),
+        ("\\\\server\\\\share\\app.lock", "\\\\server\\share\\app.lock"),
+        ("//server//share/dir/app.lock", "\\\\server\\share\\dir\\app.lock"),
+        ("\\\\\\server\\share\\app.lock", "\\\\server\\share\\app.lock"),
     ):
         assert str(proto._validate_lock_path(raw)) == expected
-    for raw in ("\\\\\\server\\share\\app.lock", "\\\\server\\\\app.lock"):
-        if str(PureWindowsPath(raw)) == raw:
-            assert str(proto._validate_lock_path(raw)) == raw
-        else:
-            with pytest.raises(ValueError, match="its server or share has no name"):
-                proto._validate_lock_path(raw)
+    # A repeated separator counts as one. Here that leaves a share, which names no lock.
+    for raw in ("\\\\server\\\\app.lock", "\\\\\\server\\app.lock"):
+        with pytest.raises(ValueError, match="invalid lock path name"):
+            proto._validate_lock_path(raw)
 
 
 def test_vectors_owner_records() -> None:

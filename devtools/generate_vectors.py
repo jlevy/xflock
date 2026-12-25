@@ -18,7 +18,7 @@ import argparse
 import hashlib
 import json
 import sys
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any, Literal, cast
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -254,6 +254,19 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
         r"\\?\UNC\server\share\app.lock",
     ),
     ("absolute-device-drive", r"\\.\C:\app.lock", r"C:\work", r"\\.\C:\app.lock"),
+    # A repeated separator is not removed at this step.
+    (
+        "share-after-repeated-separator",
+        r"\\server\\share\app.lock",
+        r"C:\work",
+        r"\\server\\share\app.lock",
+    ),
+    (
+        "server-after-repeated-separator",
+        r"\\\server\share\app.lock",
+        r"C:\work",
+        r"\\\server\share\app.lock",
+    ),
     # A share, a drive or a root names no lock.
     ("invalid-share", r"\\server\share", r"C:\work", None),
     ("invalid-share-root", "\\\\server\\share\\", r"C:\work", None),
@@ -297,8 +310,7 @@ def _win_lock_path_cases() -> list[dict[str, Any]]:
     ]
     for name, raw, cwd, expected, reason in specs:
         try:
-            text = proto._anchor_lock_path(raw, cwd=lambda cwd=cwd: cwd, win=True)
-            actual = str(PureWindowsPath(text))
+            actual = proto._anchor_lock_path(raw, cwd=lambda cwd=cwd: cwd, win=True)
         except ValueError:
             actual = None
         if actual != expected:

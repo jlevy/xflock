@@ -64,11 +64,9 @@ exceptions:
 - Windows does not resolve `.` or empty components in a path that starts with `\\?\`.
   Python removes them (`\\?\C:\dir\.\app.lock` becomes `\\?\C:\dir\app.lock`). Rust and
   TypeScript pass them on, so they do not find the same lock there.
-- TypeScript, and Python from version 3.12, take a path whose server or share has no name,
-  such as `\\\server\share\name`.
-  Python 3.11 refuses it, because its `pathlib` drops the empty name.
-  Rust leaves the decision to Windows.
-  No such share exists, so no lock depends on this.
+- Python takes a repeated separator before or in a share for one: `\\server\\share\name`
+  becomes `\\server\share\name`, and `\\server\\name` is refused as a bare share.
+  Rust and TypeScript leave both paths to Windows.
 
 All refuse a path or a working directory on a drive that is not a letter from A to Z,
 such as `1:\name`, and a bare `\\server`, which names no share.

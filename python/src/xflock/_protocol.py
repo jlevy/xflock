@@ -528,6 +528,16 @@ def _win_split_root(path: str) -> tuple[str, str, str]:
     return drive, root, path[len(drive + root) :]
 
 
+def _invalid_lock_name(raw: str) -> ValueError:
+    return ValueError(
+        f"invalid lock path name: {raw!r} (the final component must be at most "
+        f"{_MAX_TEXT_FIELD_CHARS} characters with no control, line or paragraph "
+        f"separator, bidirectional formatting, '/', or '\\' characters, no trailing '.' "
+        f"or ' ', no Windows reserved device name, and must not match the reserved "
+        f"'.<name>{_LOCKTMP_SUFFIX}' administration-directory pattern in any letter case)"
+    )
+
+
 def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
     """
     Check the lock name in `raw` and anchor a relative path to `cwd()`, by the path rules of
@@ -540,13 +550,7 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
     drive, root, rest = _win_split_root(text) if win else ("", "", text)
     name = rest[rest.rfind("\\" if win else "/") + 1 :]
     if not _is_valid_lock_name(name):
-        raise ValueError(
-            f"invalid lock path name: {raw!r} (the final component must be at most "
-            f"{_MAX_TEXT_FIELD_CHARS} characters with no control, line or paragraph "
-            f"separator, bidirectional formatting, '/', or '\\' characters, no trailing '.' "
-            f"or ' ', no Windows reserved device name, and must not match the reserved "
-            f"'.<name>{_LOCKTMP_SUFFIX}' administration-directory pattern in any letter case)"
-        )
+        raise _invalid_lock_name(raw)
     if not win:
         return text if text.startswith("/") else f"{cwd().rstrip('/')}/{text}"
 
@@ -565,6 +569,7 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
         return f"{cwd_drive}\\{rest}"
     if drive.upper() not in {"", cwd_drive.upper()}:
         return text
+    rest = re.sub(r"^(\.\\+)+", "", rest)
     return "\\".join(part for part in (cwd_drive, cwd_rest, rest) if part)
 
 
@@ -572,13 +577,16 @@ def _validate_lock_path(lock_path: str | os.PathLike[str]) -> Path:
     raw = os.fspath(lock_path)
     win = os.name == "nt"
     text = _anchor_lock_path(raw, cwd=os.getcwd, win=win)
+    if win and text.startswith("\\\\"):
+        # A repeated separator counts as one. `Path` does that only below the share. Before and in
+        # the share it keeps them, or, in Python 3.11, loses the server.
+        text = "\\\\" + re.sub(r"\\+", r"\\", text[2:].lstrip("\\"))
     path = Path(text)
     if not path.is_absolute():
         # Only Windows knows the working directory of another drive.
         path = Path(os.path.abspath(raw))
-    if win and not str(path).lower().startswith(_win_split_root(text)[0].lower()):
-        # `Path` of Python 3.11 drops an empty name, and so would lead to another directory.
-        raise ValueError(f"unsupported lock path: {raw!r} (its server or share has no name)")
+    if not path.name:
+        raise _invalid_lock_name(raw)
     return path
 
 

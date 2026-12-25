@@ -1905,6 +1905,32 @@
       }
     },
     {
+      "id": "win-path-share-after-repeated-separator",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\server\\\\share\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\server\\\\share\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-server-after-repeated-separator",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\\\server\\share\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\\\server\\share\\app.lock"
+      }
+    },
+    {
       "id": "win-path-invalid-share",
       "spec_ids": [
         "XF-NAM-04"
