@@ -73,6 +73,11 @@ _SCRUB_ENV_KEYS = frozenset(
     }
 )
 
+# The one capability that needs `sudo`. Without `--require-capabilities` naming it, or this
+# environment variable set to 1, the runner neither probes nor uses it.
+TWO_UIDS = "linux_hidepid_two_uid"
+SUDO_SWITCH = "XFLOCK_CONFORMANCE_SUDO"
+
 _ENV_DRIVER_MAP = (
     ("python", "XFLOCK_DRIVER_PYTHON"),
     ("rust", "XFLOCK_DRIVER_RUST"),
@@ -371,8 +376,12 @@ def _hidepid_prefix() -> tuple[str, ...]:
     )
 
 
-def can_hide_a_second_uid(driver: DriverSpec) -> bool:
-    """Probe `linux_hidepid_two_uid`: `sudo` without a password, and `hidepid` per mount."""
+def can_hide_a_second_uid() -> bool:
+    """
+    Probe `linux_hidepid_two_uid`: `sudo` without a password, and `hidepid` per mount.
+
+    This runs `sudo`, so call it only when the person who started the runner asked for it.
+    """
     if sys.platform != "linux" or os.geteuid() == 0:
         return False
     # Before Linux 5.8, `hidepid` belongs to the PID namespace: mounting procfs with it, even in
@@ -386,15 +395,9 @@ def can_hide_a_second_uid(driver: DriverSpec) -> bool:
     def succeeds(*argv: str) -> bool:
         return subprocess.run(argv, capture_output=True, timeout=30.0, check=False).returncode == 0
 
-    if not succeeds("sudo", "-n", "true"):
-        return False
-    if not succeeds(*_hidepid_prefix(), "sh", "-c", "test ! -e /proc/1"):
-        return False
-    try:
-        run_driver_json(driver, ["meta"], prefix=_hidepid_prefix())
-    except RuntimeError:
-        return False
-    return True
+    return succeeds("sudo", "-n", "true") and succeeds(
+        *_hidepid_prefix(), "sh", "-c", "test ! -e /proc/1"
+    )
 
 
 def run_driver_json(
@@ -430,9 +433,7 @@ def _bool_arg(value: bool) -> str:
     return "true" if value else "false"
 
 
-def _probe_host_capabilities(
-    driver: DriverSpec, driver_caps: dict[str, Any], is_verified_local_fs: bool
-) -> set[str]:
+def _probe_host_capabilities(driver_caps: dict[str, Any], is_verified_local_fs: bool) -> set[str]:
     caps: set[str] = set()
     for key, val in driver_caps.items():
         if val:
@@ -444,8 +445,6 @@ def _probe_host_capabilities(
     geteuid = getattr(os, "geteuid", None)
     if geteuid is None or geteuid() != 0:
         caps.add("non_root")
-    if can_hide_a_second_uid(driver):
-        caps.add("linux_hidepid_two_uid")
     with tempfile.TemporaryDirectory(prefix="xflock-cap-probe-") as tmp_str:
         tmp = Path(tmp_str)
         probe_lo = tmp / "case_probe_lo"
@@ -1460,6 +1459,7 @@ def run_driver_suite(
     scenarios: list[dict[str, Any]],
     *,
     dead_pid: int,
+    has_two_uids: bool,
     required_capabilities: set[str],
 ) -> dict[str, Any]:
     rc_meta, meta = run_driver_json(driver, ["meta"])
@@ -1473,8 +1473,10 @@ def run_driver_suite(
 
     surface = str(meta["surface"])
     caps = _probe_host_capabilities(
-        driver, dict(meta.get("capabilities", {})), bool(identity.get("is_verified_local_fs"))
+        dict(meta.get("capabilities", {})), bool(identity.get("is_verified_local_fs"))
     )
+    if has_two_uids:
+        caps.add(TWO_UIDS)
     if missing := required_capabilities - caps:
         raise RuntimeError(
             f"driver {driver.name!r}: this host lacks required capabilities {sorted(missing)}; "
@@ -1555,7 +1557,8 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         metavar="CAP,CAP",
         help="Comma-separated capabilities this host must have. Fail if one is missing, "
-        "instead of skipping the scenarios that need it.",
+        f"instead of skipping the scenarios that need it. {TWO_UIDS} needs sudo, and is only "
+        f"probed if it is listed here or {SUDO_SWITCH}=1 is set.",
     )
     parser.add_argument(
         "--json-out",
@@ -1582,6 +1585,8 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("scenario list is empty")
 
     required_capabilities = {c for c in str(args.require_capabilities).split(",") if c}
+    may_use_sudo = TWO_UIDS in required_capabilities or os.environ.get(SUDO_SWITCH) == "1"
+    has_two_uids = may_use_sudo and can_hide_a_second_uid()
     dead_pid = _spawn_guaranteed_dead_pid()
 
     with contextlib.ExitStack() as stack:
@@ -1596,6 +1601,7 @@ def main(argv: list[str] | None = None) -> int:
                 drv,
                 scenarios,
                 dead_pid=dead_pid,
+                has_two_uids=has_two_uids,
                 required_capabilities=required_capabilities,
             )
             meta = leg["meta"]
@@ -1608,7 +1614,13 @@ def main(argv: list[str] | None = None) -> int:
                 flush=True,
             )
             for sid, missing_caps in leg["skipped_by_capability"].items():
-                print(f"  skipped {sid}: this host lacks {', '.join(missing_caps)}", flush=True)
+                reason = f"this host lacks {', '.join(missing_caps)}"
+                if TWO_UIDS in missing_caps and not may_use_sudo:
+                    reason = (
+                        f"{TWO_UIDS} was not requested "
+                        f"(set {SUDO_SWITCH}=1 to let the runner use sudo)"
+                    )
+                print(f"  skipped {sid}: {reason}", flush=True)
             legs.append(leg)
 
         parity_summaries: list[dict[str, Any]] = []
