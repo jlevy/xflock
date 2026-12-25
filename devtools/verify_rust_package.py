@@ -149,7 +149,7 @@ def verify_unpacked_crate(crate_path: Path, expected_version: str) -> None:
         env = _clean_isolated_env()
         env["CARGO_TARGET_DIR"] = str(unpacked_target)
 
-        # 1. Run all unit, property, 103-fault, integration, and doc tests offline (no ../conformance).
+        # 1. Run all unit, property, fault, integration, and doc tests offline (no ../conformance).
         print(">> cargo test --locked --offline (unpacked .crate)", flush=True)
         subprocess.run(
             ["cargo", "test", "--locked", "--offline"],

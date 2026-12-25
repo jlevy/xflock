@@ -356,7 +356,7 @@ jobs:
   rust-test:
     name: Rust test (${{ matrix.os }}, Rust ${{ matrix.toolchain }})
     runs-on: ${{ matrix.os }}
-    # Provisional bound covering cold compile + full unit/proptest/103-fault/integration suite (~3 min cold).
+    # Provisional bound covering cold compile + full unit/proptest/fault/integration suite (~3 min cold).
     timeout-minutes: 15
     strategy:
       fail-fast: false
