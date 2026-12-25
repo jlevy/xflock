@@ -2069,14 +2069,16 @@ mod tests {
 
         assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
         assert_eq!(close_calls, 1);
-        // Descriptor must stay closed (no leak) and FdGuard::drop must not have double-closed it.
-        #[expect(
-            unsafe_code,
-            reason = "Verifying closed test fd returns EBADF via fcntl"
-        )]
-        let fcntl_rc = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-        assert_eq!(fcntl_rc, -1);
-        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
+        // The descriptor must not be leaked. Another test can have opened a file since and got the
+        // same number, so ask whether the number still stands for this file.
+        #[expect(unsafe_code, reason = "Asking which file a closed test fd stands for")]
+        let (is_open, now, ours) = unsafe {
+            let (mut now, mut ours): (libc::stat, libc::stat) = std::mem::zeroed();
+            let is_open = libc::fstat(fd, &raw mut now) == 0;
+            assert_eq!(libc::stat(c_path.as_ptr(), &raw mut ours), 0);
+            (is_open, now, ours)
+        };
+        assert!(!is_open || (now.st_dev, now.st_ino) != (ours.st_dev, ours.st_ino));
     }
 
     /// The kernel does not escape `\r` in mount paths, so it must not start a new line.
