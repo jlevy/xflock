@@ -3,9 +3,9 @@ type: is
 id: is-01maq7y7wnqx8k01y0svnh3w51
 title: "Correctness review of #15 and #16 before the merge"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 5
+version: 6
 delegate: antigravity-1138dfab@spud10.local
 labels: []
 dependencies: []
@@ -16,8 +16,12 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-25T18:38:16.469Z
-updated_at: 2026-12-25T21:36:58.885Z
+updated_at: 2026-12-25T22:50:12.854Z
 started_at: 2026-12-25T20:04:06.685Z
+closed_at: 2026-12-25T22:50:12.854Z
+close_reason: "Done on #16 at 4989851: Reviews A to E answered, Linux SMB change carried out, tested on real Samba and reviewed, CI green."
+resolution: null
+duplicate_of: null
 ---
 Both are drafts and have had no review yet. Two reviews are wanted: correctness of the lock logic, and simplicity (docs/development.md, "Stability Without Overengineering"). Post them as reviews on the PRs, answer every finding, then take the PRs out of draft.
 
