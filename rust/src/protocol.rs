@@ -2378,6 +2378,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use serde_json::Value;
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
 
     fn resolve_conformance_dir() -> Option<PathBuf> {
@@ -2546,6 +2547,46 @@ mod tests {
             let valid = validate_lock_path(Path::new(inp)).is_ok();
             assert_eq!(valid, case["expected"]["valid"].as_bool().unwrap(), "{cid}");
         }
+
+        // Only Windows has drives and shares. It anchors the other cases to the real working
+        // directory, which `windows_relative_forms_are_anchored_like_the_working_directory` checks.
+        #[cfg(windows)]
+        for case in doc["win_lock_path_cases"].as_array().unwrap() {
+            if !case["cwd_independent"].as_bool().unwrap() {
+                continue;
+            }
+            let cid = case["id"].as_str().unwrap();
+            let expected = &case["expected"];
+            let path = validate_lock_path(Path::new(case["input"].as_str().unwrap())).ok();
+            assert_eq!(
+                path.is_some(),
+                expected["valid"].as_bool().unwrap(),
+                "{cid}"
+            );
+            assert_eq!(
+                path.as_ref().map(|path| path.to_str().unwrap()),
+                expected["anchored"].as_str(),
+                "{cid}"
+            );
+        }
+
+        // A new list of cases must be read above, and must not pass unseen.
+        let lists: Vec<&str> = doc
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter_map(|(key, value)| value.is_array().then_some(key.as_str()))
+            .collect();
+        assert_eq!(
+            BTreeSet::from_iter(lists),
+            BTreeSet::from([
+                "text_field_cases",
+                "surrogate_codepoint_cases",
+                "lock_name_cases",
+                "lock_path_cases",
+                "win_lock_path_cases",
+            ])
+        );
     }
 
     #[test]
