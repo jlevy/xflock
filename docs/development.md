@@ -220,9 +220,13 @@ They could once be almost any text, which led to rules for Unicode, reserved cha
 aliases, and lengths. A small set of ASCII characters is enough.
 Before a release, accept less when in doubt: accepting more later breaks nobody.
 
+**Read the source code first.** Go to it early and without hesitation: the server, the
+kernel, the language runtime, the library, in the version that failed.
+It is the first step for a failure that is not obvious, not the last resort after
+documentation, guesses, and more test runs.
+
 **Understand a platform before fixing it.** When a file system, server, or operating system
-causes a second bug, stop and find out how it works, from its documentation and sources,
-and why both bugs exist.
+causes a second bug, stop and find out how it works and why both bugs exist.
 Then ask whether xflock uses it in a way that invites them, and whether another design
 makes the whole group impossible.
 Handle case by case only what remains: real bugs and real limits of that platform.
