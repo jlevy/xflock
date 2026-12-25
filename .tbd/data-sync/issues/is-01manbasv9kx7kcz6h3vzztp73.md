@@ -3,14 +3,18 @@ type: is
 id: is-01manbasv9kx7kcz6h3vzztp73
 title: "PR #11 A2: Snapshot the exact release token before entering queue"
 kind: bug
-status: open
+status: in_progress
 priority: 1
-version: 1
+version: 2
+delegate: antigravity-1138dfab@spud10.local
 labels: []
 dependencies: []
 parent_id: is-01manbarygy601zwg85qv8zakq
+hold: null
+hold_until: null
 created_at: 2026-12-25T00:59:04.936Z
-updated_at: 2026-12-25T00:59:04.936Z
+updated_at: 2026-12-25T01:12:54.230Z
+started_at: 2026-12-25T01:12:54.230Z
 ---
 High | typescript/src/locking.ts:3327 | PR #11 Review A
 Review URL: https://github.com/jlevy/xflock/pull/11#pullrequestreview-6502629667

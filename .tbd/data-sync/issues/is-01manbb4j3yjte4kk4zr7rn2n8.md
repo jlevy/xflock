@@ -3,14 +3,18 @@ type: is
 id: is-01manbb4j3yjte4kk4zr7rn2n8
 title: "PR #13 A2: Add valid v1.1 deep and large-integer owner envelopes to diff_fuzz.py"
 kind: bug
-status: open
+status: in_progress
 priority: 2
-version: 1
+version: 2
+delegate: antigravity-1138dfab@spud10.local
 labels: []
 dependencies: []
 parent_id: is-01manbb3e206ds9q2qv5xz13rk
+hold: null
+hold_until: null
 created_at: 2026-12-25T00:59:15.906Z
-updated_at: 2026-12-25T00:59:15.906Z
+updated_at: 2026-12-25T01:25:36.959Z
+started_at: 2026-12-25T01:25:36.959Z
 ---
 Medium | conformance/diff_fuzz.py:445 | PR #13 Review A
 Review URL: https://github.com/jlevy/xflock/pull/13#pullrequestreview-6502630614
