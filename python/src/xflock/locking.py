@@ -128,6 +128,7 @@ _SPACE_EXHAUSTED_ERRNOS: frozenset[int] = frozenset(
 )
 # What a publish rename answers while somebody holds the lock.
 _CONTENTION_ERRNOS: frozenset[int] = frozenset({errno.ENOTEMPTY, errno.EEXIST})
+_ACCESS_SUPPORTS_EFFECTIVE_IDS: bool = os.access in os.supports_effective_ids
 _EMPTY_NAMES: frozenset[str] = frozenset()
 
 # Per-path release serialization locks and sidecar prune throttle state.
@@ -860,8 +861,12 @@ def _inspect_lock_path(
 ) -> _protocol._LockInspection:
     """
     Inspect `lock_path` into `"absent"`, `"not_a_dir"`, `"empty"`, `"valid"`, `"unlisted"`,
-    `"unexpected"`, or `"io_error"`. `tokens` are those whose records the caller looks for, and
-    `deadline` limits the recheck of a path that is not a directory (Linux SMB).
+    `"unexpected"`, or `"io_error"`. `deadline` limits the recheck of a path that is not a
+    directory (Linux SMB).
+
+    `tokens` are those whose records the caller looks for. Their names are enough, so these
+    records are not opened, and may be damaged. A release sets `raise_on_error`: it gets an I/O
+    error as such, and `"absent"` if only the record of another holder is there.
 
     Unified path-based implementation across POSIX, macOS, and Windows: refuses symlinks
     and reparse points via `os.lstat`, reads `owner-<token>.json` through `_read_regular_file`
@@ -887,12 +892,13 @@ def _inspect_lock_path(
             raise exc
         return _protocol._LockInspection("io_error", mtime, detail=str(exc))
 
+    wanted = list(map(_protocol._owner_filename, tokens))
     if _fs._is_linux_smb_filesystem(lock_path):
         # If one process lists `<lock>`, or opens a record in it, while others publish or release,
         # the kernel of this client can block them all for good (XF-INS-05). So only look for
         # records whose names are known. `lstat` can still show one that is gone, while setting
         # its timestamp asks the server.
-        for entry in map(_protocol._owner_filename, tokens):
+        for entry in wanted:
             try:
                 st = _fs._retry_eintr(os.lstat, lock_path / entry)
             except OSError as exc:
@@ -914,20 +920,23 @@ def _inspect_lock_path(
             return _failed(exc)
         if not entries:
             return _protocol._LockInspection("empty", mtime)
-        entry = entries[0]
-        if len(entries) > 1:
-            # A holder may release its lock although foreign entries are in it.
-            wanted = set(map(_protocol._owner_filename, tokens)).intersection(entries)
-            if not wanted:
-                if tokens and any(_protocol._OWNER_FILE_RE.fullmatch(name) for name in entries):
-                    return _protocol._LockInspection("absent")
+        # A holder may release its lock although foreign entries are in it.
+        entry = next((name for name in wanted if name in entries), entries[0])
+        if entry not in wanted:
+            if raise_on_error and wanted and any(map(_protocol._OWNER_FILE_RE.fullmatch, entries)):
+                return _protocol._LockInspection("absent")
+            if len(entries) > 1:
                 return _bad(f"lock directory contains {len(entries)} entries")
-            entry = wanted.pop()
         m = _protocol._OWNER_FILE_RE.fullmatch(entry)
         if m is None:
             return _bad(f"unexpected entry {entry!r} in lock directory")
 
         try:
+            if entry in wanted:
+                st = _retry_delete_pending(functools.partial(os.lstat, lock_path / entry))
+                if _fs._is_symlink_or_reparse_point(st) or not stat.S_ISREG(st.st_mode):
+                    return _bad(f"unreadable {entry}")
+                return _protocol._LockInspection("valid", mtime, owner_file=entry)
             _, raw = _retry_delete_pending(
                 functools.partial(
                     _fs._read_regular_file, lock_path / entry, _protocol._MAX_OWNER_BYTES
@@ -1539,21 +1548,23 @@ def _rollback_failed_acquire(state: _AcquireState, exc: BaseException) -> None:
 
 def _find_unsettled_token(state: _AcquireState) -> str | None:
     """
-    The unsettled token that `<lock>` holds, or `None`. If `<lock>` stays unreadable, returns the
-    latest one, so that the attempt to release it reports the problem.
+    The unsettled token that `<lock>` holds, or `None`. Checks each unsettled token by `lstat`
+    first so neither listing `<lock>` nor reading its record is needed. Only if `lstat` itself
+    cannot confirm presence or absence does it fall back to `_inspect_lock_path` (and, if `<lock>`
+    remains unreadable, the latest unsettled token so the release attempt reports the problem).
     """
     if not state.unsettled_tokens:
         return None
-    insp = _inspect_as_waiter(state)
     for attempt in range(1 + _LOSS_RECHECKS):
         if attempt > 0:
             _fs._drop_stale_dir_cache(state.path.parent, state.path)
-            insp = _inspect_as_waiter(state)
-        if insp.token in state.unsettled_tokens:
-            return insp.token
-        if insp.kind == "valid":
-            return None
-    if insp.kind in {"absent", "empty", "unlisted"}:
+        for token in state.unsettled_tokens:
+            if _is_record_in_place(state.path, _protocol._owner_filename(token)):
+                return token
+    insp = _inspect_as_waiter(state)
+    if insp.token in state.unsettled_tokens:
+        return insp.token
+    if insp.kind not in {"unexpected", "io_error"}:
         return None
     return state.unsettled_tokens[-1]
 
@@ -1564,6 +1575,8 @@ def _rollback_token(path: Path, token: str, exc: BaseException, *, give_up_at: f
     for attempt in range(_ROLLBACK_ATTEMPTS):
         try:
             return _release_checked(path, token=token, retry_deadline=give_up_at)
+        except ForeignEntriesLeftoverError:
+            return True
         except OSError as release_exc:
             cleanup_error = release_exc
             if attempt + 1 < _ROLLBACK_ATTEMPTS:
@@ -1622,7 +1635,12 @@ def _try_commit_stage(state: _AcquireState) -> Literal["committed", "contended",
             state.last_denied = None if exc.errno in _CONTENTION_ERRNOS else exc
             if isinstance(exc, PermissionError) and sys.platform != "win32":
                 denied = _with_cross_user_hint(exc, f"cannot publish lock {state.path}")
-                if not _fs._retry_eintr(os.access, state.path.parent, os.W_OK | os.X_OK):
+                if not _fs._retry_eintr(
+                    os.access,
+                    state.path.parent,
+                    os.W_OK | os.X_OK,
+                    effective_ids=_ACCESS_SUPPORTS_EFFECTIVE_IDS,
+                ):
                     raise denied from exc
                 state.last_denied = denied
             return "contended"

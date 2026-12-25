@@ -982,9 +982,11 @@ fn is_record_in_place(lock_path: &Path, owner_name: &str, fs: &dyn FsOps) -> boo
             .is_ok_and(|st| st.is_file && !st.is_symlink_or_reparse)
 }
 
-/// Inspects `<lock>`. `tokens` are those whose records the caller looks for, and `deadline` limits
-/// the recheck of a path that is not a directory (Linux SMB). With `raise_on_error`, an I/O error
-/// is returned as such and not as a kind.
+/// Inspects `<lock>`. `deadline` limits the recheck of a path that is not a directory (Linux SMB).
+///
+/// `tokens` are those whose records the caller looks for. Their names are enough, so these records
+/// are not opened, and may be damaged. A release sets `raise_on_error`: it gets an I/O error as
+/// such, and `Absent` if only the record of another holder is there.
 pub(crate) fn inspect_lock_path(
     lock_path: &Path,
     raise_on_error: bool,
@@ -1016,12 +1018,13 @@ pub(crate) fn inspect_lock_path(
             Ok(_) => Ok(LockInspection::io_error(mtime, err.to_string())),
         };
 
+    let wanted: Vec<String> = tokens.iter().map(|t| protocol::owner_filename(t)).collect();
     if fs.is_linux_smb_filesystem(lock_path) {
         // If one process lists `<lock>`, or opens a record in it, while others publish or release,
         // the kernel of this client can block them all for good (XF-INS-05). So only look for
         // records whose names are known. `lstat` can still show one that is gone, while setting its
         // timestamp asks the server.
-        for entry in tokens.iter().map(|token| protocol::owner_filename(token)) {
+        for entry in wanted {
             match fs.lstat(&lock_path.join(&entry)) {
                 Ok(st) if st.is_file && touch_owner_file_best_effort(fs, lock_path, &entry) => {
                     return Ok(LockInspection {
@@ -1046,31 +1049,43 @@ pub(crate) fn inspect_lock_path(
             Err(err) if is_estale_error(&err) && attempt < INSPECT_TRANSITION_RETRIES => continue,
             Err(err) => return failed(err),
         };
-        let wanted = |name: &&String| tokens.iter().any(|t| **name == protocol::owner_filename(t));
-        let entry = match names.as_slice() {
-            [] => return Ok(found(InspectionKind::Empty)),
-            [only] => only.clone(),
-            // A holder may release its lock although foreign entries are in it.
-            several => match several.iter().find(wanted) {
-                Some(name) => name.clone(),
-                None if !tokens.is_empty()
-                    && names
-                        .iter()
-                        .any(|n| protocol::match_owner_file(n).is_some()) =>
-                {
-                    return Ok(LockInspection::absent());
-                }
-                None => return bad(format!("lock directory contains {} entries", names.len())),
-            },
+        // A holder may release its lock although foreign entries are in it.
+        let known = names.iter().find(|name| wanted.contains(name));
+        let Some(entry) = known.or(names.first()).cloned() else {
+            return Ok(found(InspectionKind::Empty));
         };
+        if known.is_none() {
+            let is_record = |name: &String| protocol::match_owner_file(name).is_some();
+            if raise_on_error && !wanted.is_empty() && names.iter().any(is_record) {
+                return Ok(LockInspection::absent());
+            }
+            if names.len() > 1 {
+                return bad(format!("lock directory contains {} entries", names.len()));
+            }
+        }
         let Some(filename_token) = protocol::match_owner_file(&entry) else {
             return bad(format!("unexpected entry {entry:?} in lock directory"));
         };
 
+        let record_path = lock_path.join(&entry);
         let read = retry_delete_pending(fs, clock, || {
-            fs.read_regular_file(&lock_path.join(&entry), MAX_OWNER_BYTES)
+            if known.is_some() {
+                let st = fs.lstat(&record_path)?;
+                return Ok(if st.is_file && !st.is_symlink_or_reparse {
+                    ReadRegularResult::Ok(Vec::new())
+                } else {
+                    ReadRegularResult::Invalid
+                });
+            }
+            fs.read_regular_file(&record_path, MAX_OWNER_BYTES)
         });
         let raw = match read {
+            Ok(ReadRegularResult::Ok(_)) if known.is_some() => {
+                return Ok(LockInspection {
+                    owner_file: Some(entry),
+                    ..found(InspectionKind::Valid)
+                });
+            }
             Ok(ReadRegularResult::Ok(bytes)) => bytes,
             // What is no regular file, or too large, is as unreadable as an empty file.
             Ok(ReadRegularResult::Invalid | ReadRegularResult::Oversized) => Vec::new(),
@@ -1859,28 +1874,27 @@ fn find_unsettled_token(
         return None;
     }
     let parent = state.path.parent().unwrap_or_else(|| Path::new(""));
-    let mut insp = look(state, fs, clock);
     for attempt in 0..=LOSS_RECHECKS {
         if attempt > 0 {
             drop_stale_dir_cache(fs, parent, &[&state.path]);
-            insp = look(state, fs, clock);
         }
-        if let Some(tok) = insp.token() {
-            if state.unsettled_tokens.iter().any(|u| u == tok) {
-                return Some(tok.to_owned());
-            }
-        }
-        if insp.kind == InspectionKind::Valid {
-            return None;
+        let in_place =
+            |token: &&String| is_record_in_place(&state.path, &protocol::owner_filename(token), fs);
+        if let Some(token) = state.unsettled_tokens.iter().find(in_place) {
+            return Some(token.clone());
         }
     }
-    if matches!(
-        insp.kind,
-        InspectionKind::Absent | InspectionKind::Empty | InspectionKind::Unlisted
-    ) {
-        None
-    } else {
-        state.unsettled_tokens.last().cloned()
+    let insp = look(state, fs, clock);
+    if let Some(token) = insp.token() {
+        if state.unsettled_tokens.iter().any(|t| t == token) {
+            return Some(token.to_owned());
+        }
+    }
+    match insp.kind {
+        InspectionKind::Unexpected | InspectionKind::IoError => {
+            state.unsettled_tokens.last().cloned()
+        }
+        _ => None,
     }
 }
 
@@ -1895,6 +1909,7 @@ fn rollback_token(
     for attempt in 0..ROLLBACK_ATTEMPTS {
         match release_checked_with_ops(path, token, Some(give_up_at), fs, clock) {
             Ok(released) => return (released, None),
+            Err(LockError::ForeignEntriesLeftover { .. }) => return (true, None),
             Err(err) => {
                 last_err = Some(err);
                 if attempt + 1 < ROLLBACK_ATTEMPTS {

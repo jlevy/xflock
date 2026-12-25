@@ -257,7 +257,7 @@ function platformPidInfo(ops: RuntimeOps, pid: number): PidInfo | null {
     const out = ops.fs.execText("/bin/ps", ["-p", String(pid), "-o", "state=,lstart="], env);
     return out !== null ? parseMacosPs(out) : null;
   }
-  // HACK(conformance/fs-policy-matrix.md #18): Pure Node lacks Win32 `OpenProcess` /
+  // HACK(conformance/fs-policy-matrix.md #19): Pure Node lacks Win32 `OpenProcess` /
   // `WaitForSingleObject` / `GetProcessTimes`, and spec `XF-LIV-06` forbids POSIX-emulated
   // `kill(pid, 0)` on Windows. So this pure-Node package answers `null` (`unknown`) there.
   return null;

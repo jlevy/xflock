@@ -1180,9 +1180,12 @@ function isRecordInPlace(ops: RuntimeOps, lockPath: string, ownerName: string): 
 }
 
 /**
- * Inspects `<lock>`. `tokens` are those whose records the caller looks for, and `deadlineMonoMs`
- * limits the recheck of a path that is not a directory (Linux SMB). With `raiseOnError`, an I/O
- * error is thrown as such and not a kind.
+ * Inspects `<lock>`. `deadlineMonoMs` limits the recheck of a path that is not a directory (Linux
+ * SMB).
+ *
+ * `tokens` are those whose records the caller looks for. Their names are enough, so these records
+ * are not opened, and may be damaged. A release sets `raiseOnError`: it gets an I/O error as such,
+ * and `"absent"` if only the record of another holder is there.
  */
 export function* inspectLockPathGen(
   ops: RuntimeOps,
@@ -1250,14 +1253,18 @@ export function* inspectLockPathGen(
       return yield* failedGen(err);
     }
     // A holder may release its lock although foreign entries are in it.
-    const entry = names.length > 1 ? names.find((name) => wanted.includes(name)) : names[0];
+    const known = names.find((name) => wanted.includes(name));
+    const entry = known ?? names[0];
     if (entry === undefined) {
-      if (names.length === 0) {
-        return makeLockInspection("empty", { mtime });
+      return makeLockInspection("empty", { mtime });
+    }
+    if (known === undefined) {
+      if (raiseOnError && wanted.length > 0 && names.some((name) => OWNER_FILE_RE.test(name))) {
+        return makeLockInspection("absent");
       }
-      return wanted.length > 0 && names.some((name) => OWNER_FILE_RE.test(name))
-        ? makeLockInspection("absent")
-        : bad(`lock directory contains ${names.length} entries`);
+      if (names.length > 1) {
+        return bad(`lock directory contains ${names.length} entries`);
+      }
     }
     const filenameToken = OWNER_FILE_RE.exec(entry)?.[1];
     if (filenameToken === undefined) {
@@ -1267,6 +1274,12 @@ export function* inspectLockPathGen(
     let raw: Uint8Array;
     try {
       const recordPath = joinChildPath(lockPath, entry);
+      if (known !== undefined) {
+        const st = yield* retryDeletePendingGen(ops, () => ops.fs.lstat(recordPath));
+        return st.isFile && !isSymlinkOrReparsePoint(st)
+          ? makeLockInspection("valid", { mtime, ownerFile: entry })
+          : bad(`unreadable ${entry}`);
+      }
       const read = yield* retryDeletePendingGen(ops, () =>
         readRegularFile(ops, recordPath, MAX_OWNER_BYTES),
       );
@@ -1920,6 +1933,9 @@ function* rollbackTokenGen(
     try {
       return yield* releaseCheckedGen(ops, state.path, token, giveUpAtMs);
     } catch (releaseErr) {
+      if (releaseErr instanceof ForeignEntriesLeftoverError) {
+        return true;
+      }
       rethrowIfNonFsError(releaseErr);
       lastErr = releaseErr;
       if (attempt + 1 < ROLLBACK_ATTEMPTS) {
@@ -1940,21 +1956,22 @@ function* findUnsettledTokenGen(ops: RuntimeOps, state: AcquireState): StepGen<s
   if (state.unsettledTokens.length === 0) {
     return null;
   }
-  let insp = yield* inspectAsWaiterGen(ops, state);
   for (let attempt = 0; attempt < 1 + LOSS_RECHECKS; attempt += 1) {
     if (attempt > 0) {
       dropStaleDirCache(ops, parentDirPath(state.path), state.path);
-      insp = yield* inspectAsWaiterGen(ops, state);
     }
-    const tok = inspectionToken(insp);
-    if (tok !== null && state.unsettledTokens.includes(tok)) {
-      return tok;
-    }
-    if (insp.kind === "valid") {
-      return null;
+    const inPlace = (token: string) => isRecordInPlace(ops, state.path, ownerFilename(token));
+    const token = state.unsettledTokens.find(inPlace);
+    if (token !== undefined) {
+      return token;
     }
   }
-  return insp.kind === "absent" || insp.kind === "empty" || insp.kind === "unlisted"
+  const insp = yield* inspectAsWaiterGen(ops, state);
+  const tok = inspectionToken(insp);
+  if (tok !== null && state.unsettledTokens.includes(tok)) {
+    return tok;
+  }
+  return insp.kind !== "unexpected" && insp.kind !== "io_error"
     ? null
     : state.unsettledTokens[state.unsettledTokens.length - 1]!;
 }
