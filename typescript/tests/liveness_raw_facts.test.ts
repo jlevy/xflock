@@ -289,6 +289,8 @@ describe("macOS processes (XF-LIV-06)", () => {
       ["no output of ps, and EPERM", { fsOverrides: ps(null, fails("EPERM")) }, true],
       ["no output of ps, and another error", { fsOverrides: ps(null, fails("EIO")) }, null],
       ["no output of ps, and a signal that arrives", { fsOverrides: ps(null) }, true],
+      ["strange output of ps, and ESRCH", { fsOverrides: ps("??\n", fails("ESRCH")) }, false],
+      ["strange output of ps, and a signal that arrives", { fsOverrides: ps("??\n") }, true],
     ];
     for (const [label, config, expected] of cases) {
       withRuntime({ ...base, ...config }, (rt) => {

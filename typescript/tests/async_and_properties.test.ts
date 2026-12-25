@@ -359,6 +359,58 @@ describe("an abort while an acquisition cleans up", () => {
       }
     });
 
+    it(`${name}: does not interrupt the removal of the stage after a timeout`, async () => {
+      const rt = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
+      try {
+        const lockPath = path.join(rt.rootDir, "held.lock");
+        const token = writeOwnerFile(lockPath, { owner: { pidns: null, timens: null } });
+        let stageRmdirs = 0;
+        const ctrl = new AbortController();
+        const ops = abortDuringSleep(
+          {
+            ...rt.ops,
+            fs: {
+              ...rt.ops.fs,
+              rmdir(p) {
+                if (path.basename(p).startsWith("stage-")) {
+                  stageRmdirs += 1;
+                  if (stageRmdirs === 1) {
+                    throw makeErrnoError("EBUSY", "sharing violation", p);
+                  }
+                }
+                rt.baseFs.rmdir(p);
+              },
+            },
+          },
+          ctrl,
+          new Error("cancelled"),
+          () => stageRmdirs === 1,
+        );
+        const options = { timeoutMs: 0, fsync: false, signal: ctrl.signal };
+        const err: unknown = await acquire(lockPath, options, ops).catch((e: unknown) => e);
+        expect(ctrl.signal.aborted).toBe(true);
+        expect(err).toBeInstanceOf(LockTimeoutError);
+        expect(fs.readdirSync(rt.rootDir)).toEqual(["held.lock"]);
+        expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
+      } finally {
+        rt.cleanup();
+      }
+    });
+
+    it(`${name}: takes nothing if the signal was aborted before the call`, async () => {
+      const rt = createFaultRuntime();
+      try {
+        const signal = AbortSignal.abort(new Error("cancelled"));
+        const lockPath = path.join(rt.rootDir, "free.lock");
+        const options = { timeoutMs: 5000, fsync: false, signal };
+        const err: unknown = await acquire(lockPath, options, rt.ops).catch((e: unknown) => e);
+        expect(err).toBe(signal.reason);
+        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+      } finally {
+        rt.cleanup();
+      }
+    });
+
     it(`${name}: takes effect after the removal of a stage that vanished`, async () => {
       const rt = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
       try {
