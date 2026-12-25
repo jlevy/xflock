@@ -153,7 +153,8 @@ Top-level `xflock` exports:
   - Reparse points that Node.js does not report as symbolic links are not detected, and
     owner records are not opened through a no-follow handle.
   - Each acquire runs `reg.exe` once to read the machine ID.
-  - A path like `D:name` is refused while the working directory is on another drive.
+  - A path like `D:name` is refused while the working directory is on another drive, and so
+    is any path on a drive that is not a letter, such as `1:\name`.
 
   These are limits of this pure-Node package.
   If Windows users come to need reclaim or single-winner release, that will be a separate

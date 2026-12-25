@@ -529,7 +529,7 @@ Full per-operation parity and boundaries are tracked in
   that need what is missing, with reasons, and the run fails if one of them passes.
 - **Lock paths on Windows:** See
   [`fs-policy-matrix.md`](../conformance/fs-policy-matrix.md#lock-paths-on-windows) for
-  two paths that not all implementations accept.
+  the paths that the implementations treat differently.
 
 See [`typescript/README.md`](../typescript/README.md) for the TypeScript public API and
 usage examples.

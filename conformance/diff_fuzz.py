@@ -6,6 +6,9 @@ Deterministically generates mutated inputs across all `xflock/v1.0` Layer 0 prot
 (`ALL_FAMILIES`), evaluates the identical JSONL batch through each selected implementation, and
 asserts canonical output agreement case-by-case.
 
+The `/proc` texts have only the characters that a kernel writes, and the implementations differ on
+others (such as a sign or an underscore in a number), so agreement says nothing about those.
+
 Python stdlib-only (plus `xflock._protocol` for the Python evaluator).
 """
 
@@ -1054,7 +1057,7 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
 
 def _rand_boot_seconds_pair(rng: random.Random) -> tuple[str, str]:
     """Two `boot:<seconds>` values close to each other, the first often not spelled canonically."""
-    seconds = rng.choice([0, 9, 100, 1_700_000_000, 999_999_999_999_990])
+    seconds = rng.choice([0, 9, 100, 1_700_000_000, 999_999_999_999_997])
     near = str(max(0, seconds + rng.randint(-7, 7)))
     spelling = rng.choice(
         [
@@ -1283,6 +1286,28 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             "recorded": "boot:1700000000",
             "current": "boot:1700000006",
         },
+        # At most 15 digits are a number of seconds.
+        {
+            "op": "boot_match",
+            "platform": "darwin",
+            "recorded": "boot:999999999999999",
+            "current": "boot:1000000000000000",
+        },
+        # A `create_time` at both ends of the tolerance.
+        *(
+            {
+                "op": "pid_probe",
+                "platform": "darwin",
+                "outcome": {
+                    "state": "alive",
+                    "actual_create_time": 1_700_000_000.0,
+                    "actual_start_ticks_str": None,
+                },
+                "expected_create_time": 1_700_000_000.0 + difference,
+                "expected_start_ticks_str": None,
+            }
+            for difference in (-1.0, 1.0)
+        ),
     ]
     out: list[dict[str, Any]] = []
     if n >= len(curated):
@@ -1416,6 +1441,8 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     return out
 
 
+# Windows takes a path with this prefix as it is, without resolving `.` or empty components.
+_LITERAL_PREFIX = "\\\\?\\"
 _BARE_SERVER_RE = re.compile(r"[\\/]{2,}[^\\/]*[\\/]*")
 
 
@@ -1423,8 +1450,9 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     """
     Lock paths with the path rules (`win`) and the working directory that apply to them.
 
-    Two forms with a known difference are left out: a path relative to another drive, which
-    TypeScript refuses, and a bare `\\\\server`, which Python 3.11 reads as a rooted name.
+    Three forms with a known difference are left out (see `fs-policy-matrix.md`): a path relative
+    to another drive, which TypeScript refuses, a bare `\\\\server`, which Python 3.11 reads as a
+    rooted name, and a `.` or empty component after `\\\\?\\`, which only Python removes.
     """
     names = [
         *["app.lock"] * 6,
@@ -1479,8 +1507,13 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             cwds = ["/", "/work", "/work/x", "/we\\ird"]
             sep = "/"
         raw = prefix + sep.join([*middle, rng.choice(names)]) + sep * rng.choice([0, 0, 0, 1, 2])
-        if not (win and _BARE_SERVER_RE.fullmatch(raw)):
-            out.append({"win": win, "cwd": rng.choice(cwds), "raw": raw})
+        cwd = rng.choice(cwds)
+        if win and _BARE_SERVER_RE.fullmatch(raw):
+            continue
+        literal = win and str(PureWindowsPath(cwd) / raw).startswith(_LITERAL_PREFIX)
+        if literal and (prefix == ".\\" or {"", "."} & set(middle)):
+            continue
+        out.append({"win": win, "cwd": cwd, "raw": raw})
     return out
 
 
@@ -1882,8 +1915,10 @@ def _comparable_output(case: dict[str, Any], output: object) -> Any:
     out = normalize_output(output)
     if case["family"] == "lock_path" and out.get("anchored") is not None:
         # Python drops the `.` and empty components of a path; the other languages keep them.
-        flavour = PureWindowsPath if case["input"]["win"] else PurePosixPath
-        out["anchored"] = str(flavour(out["anchored"]))
+        win = case["input"]["win"]
+        if not (win and out["anchored"].startswith(_LITERAL_PREFIX)):
+            flavour = PureWindowsPath if win else PurePosixPath
+            out["anchored"] = str(flavour(out["anchored"]))
     return out
 
 

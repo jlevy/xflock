@@ -55,11 +55,16 @@ directories need not be:
 
 ## Lock Paths on Windows
 
-For the same path and working directory, all implementations use the same lock, with two
+For the same path and working directory, all implementations use the same lock, with these
 exceptions:
 
 - TypeScript refuses a path like `D:name` while the working directory is on another drive.
   Python and Rust take it relative to the working directory of drive `D:`.
+- Rust and TypeScript refuse a path on a drive that is not a letter from A to Z, such as
+  `1:\name`. Python accepts it.
+- Windows does not resolve `.` or empty components in a path that starts with `\\?\`.
+  Python removes them (`\\?\C:\dir\.\app.lock` becomes `\\?\C:\dir\app.lock`). Rust and
+  TypeScript pass them on, so they do not find the same lock there.
 - Python 3.11 takes a bare `\\server` for a name in the root of the current drive.
   Python 3.12 and later, Rust, and TypeScript refuse it, because it names no share.
 

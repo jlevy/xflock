@@ -130,8 +130,11 @@ def test_lock_path_generator_covers_every_form_of_both_path_rules() -> None:
         p.drive for _, _, p in win
     }
 
-    # The two forms with a known difference.
+    # The three forms with a known difference.
     for raw, cwd, path in win:
+        if str(PureWindowsPath(cwd) / raw).startswith("\\\\?\\"):
+            below_drive = raw.removeprefix(path.anchor).rstrip("\\/")
+            assert not {"", "."} & set(re.split(r"[\\/]", below_drive)[:-1]), raw
         if re.match(r"[A-Z]:", path.drive) and not path.root:
             assert PureWindowsPath(cwd).drive == path.drive, raw
         components = [part for part in re.split(r"[\\/]", raw) if part]
@@ -179,13 +182,13 @@ def test_rust_evaluates_the_lock_paths_that_are_absolute_on_this_host() -> None:
 
 
 def _diverging_cases(
-    monkeypatch: pytest.MonkeyPatch, function: str, replacement: object
+    monkeypatch: pytest.MonkeyPatch, name: str, replacement: object, count: int = 7000
 ) -> list[dict[str, Any]]:
-    """The cases that report a language which has `replacement` in place of `function`."""
-    cases = diff_fuzz.generate_cases(seed=diff_fuzz.DEFAULT_SEED, count=7000)
+    """The cases that report a language which has `replacement` in place of `name`."""
+    cases = diff_fuzz.generate_cases(seed=diff_fuzz.DEFAULT_SEED, count=count)
     reference = diff_fuzz.evaluate_python_batch(cases)
     with monkeypatch.context() as patch:
-        patch.setattr(proto, function, replacement)
+        patch.setattr(proto, name, replacement)
         other = diff_fuzz.evaluate_python_batch(cases)
     found = {
         d.case_id
@@ -250,6 +253,44 @@ def test_reader_with_a_looser_boot_seconds_grammar_is_reported(
         "[\uff10-\uff19]",
     ):
         assert re.search(spelling, recorded), repr(spelling)
+
+
+def test_the_default_run_reports_a_bound_that_is_off_by_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    count = diff_fuzz.DEFAULT_COUNT
+    sixteen_digits = re.compile(r"0|[1-9][0-9]{0,15}")
+    found = _diverging_cases(monkeypatch, "_BOOT_SECONDS_RE", sixteen_digits, count)
+    assert found and all(case["input"]["op"] == "boot_match" for case in found)
+
+    just_below = math.nextafter(proto._CREATE_TIME_TOLERANCE_S, 0)
+    found = _diverging_cases(monkeypatch, "_CREATE_TIME_TOLERANCE_S", just_below, count)
+    difference = {
+        case["input"]["expected_create_time"] - case["input"]["outcome"]["actual_create_time"]
+        for case in found
+    }
+    assert difference == {-proto._CREATE_TIME_TOLERANCE_S, proto._CREATE_TIME_TOLERANCE_S}
+
+
+def test_a_path_that_windows_takes_literally_is_compared_exactly() -> None:
+    def differ(left: str, right: str) -> bool:
+        inp = {"win": True, "cwd": "C:\\", "raw": left}
+        case = {"id": "0000:lock_path", "family": "lock_path", "input": inp}
+        records = {
+            lang: _records([case], {"valid": True, "anchored": path})
+            for lang, path in (("python", left), ("typescript", right))
+        }
+        return bool(diff_fuzz.compare_batches([case], records, ["python", "typescript"]))
+
+    literal = "\\\\?\\C:\\dir\\app.lock"
+    assert not differ(literal, literal)
+    for other in (
+        "\\\\?\\C:\\dir\\.\\app.lock",
+        "\\\\?\\C:\\dir\\\\app.lock",
+        "\\\\?\\C:\\dir/app.lock",
+    ):
+        assert differ(literal, other), other
+    assert not differ(literal.replace("?", "."), "\\\\.\\C:\\dir\\.\\app.lock")
 
 
 def test_language_that_normalizes_lock_paths_is_reported(
