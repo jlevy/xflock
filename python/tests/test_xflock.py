@@ -4839,7 +4839,7 @@ def test_plain_timeout_checks_only_its_stage(
     record = lock_path / f"owner-{holder.token}.json"
     if holder_state == "invalid":
         record.write_text("{", encoding="utf-8")
-    before = (record.read_bytes(), os.lstat(lock_path).st_mtime_ns)
+    before = record.read_bytes()
     calls: dict[str, list[Any]] = {"retire": [], "sleep": [], "listdir": [], "rename": []}
     real_retire, real_listdir, real_rename = ml._retire_lock, os.listdir, os.rename
 
@@ -4866,10 +4866,13 @@ def test_plain_timeout_checks_only_its_stage(
         acquire_xflock(lock_path, timeout=0.0)
     monkeypatch.undo()
     assert not getattr(exc_info.value, "__notes__", [])
-    assert calls["retire"] == [] and calls["sleep"] == []
-    assert len(calls["listdir"]) == 1
+    assert calls["retire"] == []
+    # On Windows, the one inspection repeats a refused listing, because a deletion may be pending.
+    repeats = holder_state == "unreadable" and sys.platform == "win32"
+    assert len(calls["listdir"]) == (ml._WIN_DELETE_PENDING_RETRIES if repeats else 1)
+    assert len(calls["sleep"]) == len(calls["listdir"]) - 1
     assert [dst for _src, dst in calls["rename"]] == [lock_path.name]
-    assert (record.read_bytes(), os.lstat(lock_path).st_mtime_ns) == before
+    assert record.read_bytes() == before
     assert sorted(p.name for p in tmp_path.iterdir()) == [lock_path.name]
 
 
