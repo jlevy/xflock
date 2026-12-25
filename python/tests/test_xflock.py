@@ -8857,6 +8857,54 @@ def test_linux_smb_mount_that_fails_statfs_is_not_looked_into(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
+def test_linux_smb_release_raises_an_lstat_error_of_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    On Linux SMB, release looks for its record by name only. An error of `lstat` other than a
+    missing file does not say that the record is gone, so release raises it and keeps the lock.
+    """
+    lock_path = tmp_path / "eio.lock"
+    _forbid_a_look_into(monkeypatch, lock_path)
+    monkeypatch.setattr(_fs, "_WIN_RETRY_S", 0.05)
+    held = acquire_xflock(lock_path, timeout=0.0)
+    record = _owner_file(lock_path, held.token)
+    real_lstat = os.lstat
+
+    def lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if Path(path) == record:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "lstat", lstat)
+        with pytest.raises(OSError) as exc_info:
+            release_xflock(lock_path, token=held.token)
+    assert exc_info.value.errno == errno.EIO
+    assert held.release() is True
+    monkeypatch.undo()
+    assert _entries(tmp_path) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
+def test_linux_smb_release_counts_only_a_regular_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    On Linux SMB, release knows its record by name. Only a regular file counts: a directory with
+    that name does not hold the lock, and release leaves it in place.
+    """
+    lock_path = tmp_path / "planted.lock"
+    token = _protocol._new_lock_token()
+    planted = _owner_file(lock_path, token)
+    planted.mkdir(parents=True)
+    _forbid_a_look_into(monkeypatch, lock_path)
+    assert release_xflock(lock_path, token=token) is False
+    monkeypatch.undo()
+    assert _entries(lock_path) == [planted]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
 @pytest.mark.parametrize("there", ["nothing", "successor", "cached record"])
 def test_linux_smb_lost_release_is_settled_by_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, there: str

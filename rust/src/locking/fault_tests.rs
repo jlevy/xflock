@@ -1814,6 +1814,35 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             }
             assert_dir_empty(lock.parent().unwrap());
         }),
+        ("smb-release-raises-an-lstat-error-of-its-record", |lock| {
+            let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+            // `FaultFs` fails the test when anything looks into the lock.
+            let fs = FaultFs::linux_smb();
+            let token = plant_lock(&lock, &live.build_owner_identity());
+            let record = lock.join(protocol::owner_filename(&token));
+            fs.hooks.lock().unwrap().lstat = Some(Box::new(move |asked, _| {
+                (asked == record).then(|| Err(err_eio()))
+            }));
+            let err = release_xflock_with_ops(&lock, &token, &fs, &clock).unwrap_err();
+            assert!(
+                matches!(&err, LockError::Io { source, .. } if crate::fs::is_eio_error(source)),
+                "{err:?}"
+            );
+            fs.hooks.lock().unwrap().lstat = None;
+            assert!(release_xflock_with_ops(&lock, &token, &fs, &clock).unwrap());
+            assert_dir_empty(lock.parent().unwrap());
+        }),
+        ("smb-release-counts-only-a-regular-record", |lock| {
+            // `FaultFs` fails the test when anything looks into the lock.
+            let (fs, clock) = (FaultFs::linux_smb(), FakeClock::new());
+            let token = new_lock_token(&fs, &clock).unwrap();
+            let planted = lock.join(protocol::owner_filename(&token));
+            std::fs::create_dir_all(&planted).unwrap();
+            assert!(!release_xflock_with_ops(&lock, &token, &fs, &clock).unwrap());
+            assert!(planted.is_dir());
+            std::fs::remove_dir_all(&lock).unwrap();
+            assert_dir_empty(lock.parent().unwrap());
+        }),
         ("smb-lost-release-settled-by-names", |lock| {
             for there in ["nothing", "successor", "cached record"] {
                 let (live, clock) = (FakeLiveness::new(), FakeClock::new());

@@ -706,6 +706,24 @@
       "python_test": "test_linux_smb_mount_that_fails_statfs_is_not_looked_into"
     },
     {
+      "id": "smb-release-raises-an-lstat-error-of-its-record",
+      "category": "linux_smb",
+      "spec_ids": ["XF-INS-04", "XF-INS-05", "XF-RET-01"],
+      "syscall_boundary": "lstat(lock/owner-<token>.json) on Linux SMB",
+      "injected_fault": "On Linux SMB, this process holds the lock, and lstat of its record fails with EIO during a release by its token. Any listing or open of <lock>, or open of a file in it, fails the test.",
+      "expected_outcome": "The release raises EIO rather than returning false, and the record stays. Once lstat answers again, the release returns true.",
+      "python_test": "test_linux_smb_release_raises_an_lstat_error_of_its_record"
+    },
+    {
+      "id": "smb-release-counts-only-a-regular-record",
+      "category": "linux_smb",
+      "spec_ids": ["XF-PUB-03", "XF-INS-05", "XF-RET-01"],
+      "syscall_boundary": "lstat(lock/owner-<token>.json) on Linux SMB",
+      "injected_fault": "On Linux SMB, <lock> holds a directory named owner-<token>.json, and a release names that token. Any listing or open of <lock>, or open of a file in it, fails the test.",
+      "expected_outcome": "The release returns false and leaves the directory in place.",
+      "python_test": "test_linux_smb_release_counts_only_a_regular_record"
+    },
+    {
       "id": "smb-lost-release-settled-by-names",
       "category": "linux_smb",
       "spec_ids": ["XF-INS-05", "XF-RET-01"],

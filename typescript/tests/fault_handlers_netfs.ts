@@ -653,6 +653,48 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
+  "smb-release-raises-an-lstat-error-of-its-record": () => {
+    let failing = "";
+    // `createFaultRuntime()` fails the test when anything looks into the lock.
+    const rt = createFaultRuntime({
+      linuxSmb: true,
+      fsOverrides: (inner) => ({
+        lstat(p) {
+          if (path.basename(p) === failing) {
+            throw makeErrnoError("EIO", "i/o error", p);
+          }
+          return inner.lstat(p);
+        },
+      }),
+    });
+    try {
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops);
+      failing = ownerFilename(lease.token);
+      const release = () => releaseXflockSyncWithOps(lockPath, { token: lease.token }, rt.ops);
+      expect(getErrnoCode(thrownBy(release))).toBe("EIO");
+      failing = "";
+      expect(lease.releaseSync()).toBe(true);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
+    } finally {
+      rt.cleanup();
+    }
+  },
+
+  "smb-release-counts-only-a-regular-record": () => {
+    // `createFaultRuntime()` fails the test when anything looks into the lock.
+    const rt = createFaultRuntime({ linuxSmb: true });
+    try {
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      const token = newLockToken();
+      fs.mkdirSync(path.join(lockPath, ownerFilename(token)), { recursive: true });
+      expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(false);
+      expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(token)]);
+    } finally {
+      rt.cleanup();
+    }
+  },
+
   "smb-lost-release-settled-by-names": () => {
     for (const there of ["nothing", "successor", "cached record"]) {
       const cached = new Map<string, StatInfo>();

@@ -106,6 +106,7 @@ export interface FaultRuntime {
   /** The real file system with the raw facts of the configured machine, without `fsOverrides`. */
   readonly baseFs: FsOps;
   readonly rootDir: string;
+  /** Removes `rootDir`. On Linux SMB, it also fails the test if a call looked into a lock. */
   cleanup(): void;
 }
 
@@ -472,10 +473,13 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
     typeof config.fsOverrides === "function" ? config.fsOverrides(baseFs) : config.fsOverrides;
 
   const members = { ...baseFs, ...overrides };
+  const looks: string[] = [];
   if (linuxSmb) {
-    // On Linux SMB, no call may list `<lock>`, or open it or a file in it (XF-INS-05).
+    // On Linux SMB, no call may list `<lock>`, or open it or a file in it (XF-INS-05). A `catch`
+    // can hide the error, so `cleanup()` fails the test for each look too.
     const refuseLookInto = (p: string): void => {
       if (p.split(/[\\/]/).some((part) => part.endsWith(".lock"))) {
+        looks.push(p);
         throw new Error(`a call looks into the lock: ${p}`);
       }
     };
@@ -494,6 +498,7 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
     rootDir,
     cleanup(): void {
       fs.rmSync(rootDir, { recursive: true, force: true });
+      expect(looks, "calls that looked into the lock").toEqual([]);
     },
   };
 }

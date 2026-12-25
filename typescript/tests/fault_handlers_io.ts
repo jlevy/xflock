@@ -585,6 +585,35 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
         }
       }
     }
+    // A pruner takes the stage of the first commit while another process holds the lock. The
+    // waiter then looks for that token too, and still sees the holder.
+    const rt = createFaultRuntime({ verifiedLocal: false });
+    try {
+      const lockPath = path.join(rt.rootDir, "held.lock");
+      const holder = writeOwnerFile(lockPath, { owner: { pid: 4242, start: TEST_SELF_START } });
+      let pruned = false;
+      const ops = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          rename(src: string, dst: string) {
+            if (!pruned && dst === lockPath) {
+              pruned = true;
+              fs.rmSync(src, { recursive: true });
+            }
+            rt.baseFs.rename(src, dst);
+          },
+        },
+      };
+      const options = { timeoutMs: 500, fsync: false };
+      const err = thrownBy(() => acquireXflockSyncWithOps(lockPath, options, ops));
+      expect(err).toBeInstanceOf(LockTimeoutError);
+      expect((err as LockTimeoutError).holderToken).toBe(holder);
+      expect(pruned).toBe(true);
+      expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(holder)]);
+    } finally {
+      rt.cleanup();
+    }
   },
 
   "stage-lost-while-building-restages": () => {
