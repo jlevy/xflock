@@ -236,7 +236,7 @@ Here is how `xflock` compares with the major alternatives:
 | Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ❌ | ❌ | ⚠️ | ✅ |
 | Async, reentrant, or sticky-`/tmp` multi-user | ❌ | ✅ | ✅ | ⚠️ (async/sticky) | ❌ | ⚠️ (async) | ❌ | ❌ |
 | Safe on object-store FUSE (`gcsfuse`/`s3fs`) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Source size (LOC) | ~4.6k (`locking.py`) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~0.7k (2 files) | ~0.5k (4 files) | ~1.4k C (internal) | Stdlib C engine |
+| Source size (LOC) | ~5.0k (5 modules) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~0.7k (2 files) | ~0.5k (4 files) | ~1.4k C (internal) | Stdlib C engine |
 | Runtime dependencies | 0 | 0 | 0 | 0 | 2 (`psutil`, `atpublic`) | 3 (npm) | Internal to Git | 0 (stdlib) |
 | Design | Staged `rename` of `<lock>/owner-<token>.json`; release moves only the token file out before `rmdir`. | Kernel advisory lock (`flock` / `LockFileEx`) on a dedicated regular file. | `O_CREAT \| O_EXCL` marker file with local `RENAME_EXCHANGE` dead-PID takeover. | Multi-file `os.link` Lamport doorway (Windows `FileRenameInfo`) under `.filelock/claims/`. | `link(2)` claim file with client-clock `utime` TTL lease expiry. | Empty `mkdir` directory refreshed by a periodic `utimes` mtime heartbeat. | `O_CREAT \| O_EXCL` `<target>.lock` committed atomically via `rename`. | Local ACID database using `fcntl` byte-range locks and WAL shared memory. |
 | Maturity | New (Dec 2026) | ~13 yrs (since 2014) | ~11 yrs base; v4 reclaim ~2 mos | ~5 mos (since Jul 2026) | 16+ yrs (since 2010) | ~12 yrs (inactive since 2021) | 20+ yrs (since 2006) | 16+ yrs (WAL since 2010) |
@@ -304,9 +304,8 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml`—see
   checks only hostname and PID namespace.)
 - **“Source size (LOC) and Runtime dependencies”** measures shipping implementation code
   (excluding test suites).
-  `xflock` is a single self-contained, zero-dependency module (~4.6k LOC in
-  `locking.py`)—just over a
-  quarter of `filelock` 4.7.0’s ~16.1k LOC across 69 files, while avoiding native
+  `xflock` is a zero-dependency package (~5.0k LOC of Python)—less than a third of
+  `filelock` 4.7.0’s ~16.1k LOC across 69 files, while avoiding native
   C-extension dependencies like `flufl.lock`’s `psutil`.
 - **“Maturity”** is verified from repository and release history as of December 2026:
   `xflock` itself is brand new (Dec 2026). By comparison, `filelock.FileLock` (~13 yrs,
@@ -477,9 +476,8 @@ runs).
   `concurrencyPolicy: Forbid` and `podReplacementPolicy: Failed`—allow overlap in
   upstream controller edge cases (manual runs, missed status sync, force-deleted pods),
   so deployment exclusivity cannot be safely assumed inside a filesystem library.
-  Because `xflock/v1.x` ignores unknown JSON keys, an explicit-only extension
-  remains possible in a future `v1.x` minor release if a genuinely fenced runtime needs
-  it.
+  An explicit-only extension remains possible in a later version of the record if a
+  genuinely fenced runtime needs it.
 - **Unique machine IDs and cloned images:** Cloned Linux and macOS VMs, container
   images, CI runners, and microVM sandboxes routinely share a baked `/etc/machine-id`
   and identical hostname while booting independently with distinct kernel `boot_id`
@@ -631,8 +629,8 @@ until an operator releases them by token.
 2. **Unexpected content or foreign leftovers (`holder_state == "invalid"`):** No API
    bypass exists by design.
    First confirm that `lock_path` is the intended path and inspect what it contains: it
-   may be ordinary data, a held lock with a foreign file inside, or a lock written by a
-   newer format version (upgrade instead of removing it).
+   may be ordinary data, a held lock with a foreign file inside, or a lock whose record a
+   newer version of xflock wrote (upgrade instead of removing it).
    Only for a real leftover, stop every caller using `lock_path`, then remove
    `<lock_path>/` and `.<name>.locktmp/`.
    A release that raises `ForeignEntriesLeftoverError` has released the lock and lists the

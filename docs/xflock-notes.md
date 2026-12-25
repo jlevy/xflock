@@ -78,8 +78,8 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   cached `platform.node()`) and `machine_id` are read live on each acquire/reclaim probe
   so processes running across a VM snapshot restore or hostname change immediately pick
   up rotated identities.
-  Linux liveness compares `start_ticks` before reading `/proc/stat` `btime`, avoiding
-  repeated `/proc` scans on every contention poll.
+  On Linux, a probe of a holder needs no boot time, because `start` is in clock ticks
+  since boot.
 - **Windows liveness (`SYNCHRONIZE`):** `OpenProcess` requests
   `PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE` first (falling back to
   `PROCESS_QUERY_LIMITED_INFORMATION` on `ERROR_ACCESS_DENIED`), checking
@@ -328,9 +328,9 @@ share lock directories safely on Linux, macOS, Windows, NFS, and SMB.
 
 1. **`protocol.rs` (`#![forbid(unsafe_code)]`):** Wire constants, public types
    (`LockOptions`, `LockHolderState`, `LockError`, `WithLockError`), token and path/name
-   validation, pure-Rust SHA-256 and HMAC-SHA256 `machine_id` derivation, strict RFC
-   8259 JSON parser and deterministic serializer, Linux `/proc` and `mountinfo` parsers,
-   and the two-stage pure Rule 6 liveness evaluator.
+   validation, pure-Rust SHA-256 and HMAC-SHA256 `machine_id` derivation, a small reader
+   and writer for the flat owner record, Linux `/proc` and `mountinfo` parsers, and the
+   two-stage pure Rule 6 liveness evaluator.
 2. **`fs.rs` (scoped `#[expect(unsafe_code)]` FFI with `// SAFETY:` comments):**
    Narrow internal `FsOps` and `ClockOps` seams, OS CSPRNG, direct Unix and Win32
    filesystem primitives, `\\?\` verbatim long-path normalization, verified local-FS
@@ -419,9 +419,6 @@ diverge silently from `xflock/v1.0` requirements and are bypassed in `rust/src/f
     `LockError::Lost` if this acquisition no longer held the lock.
 
   `Drop` releases on a best-effort basis and never panics.
-- **`lock_name` with an unpaired surrogate:** JSON can escape one (`"\ud800"`), but a Rust
-  `String` cannot hold it, so the Rust parser reads such a `lock_name` as missing.
-  The field is informational: all three implementations judge the record valid.
 - **Async runtimes:** When integrating with `tokio` or another async runtime, do not
   sleep inside `spawn_blocking` across the retry loop (which risks blocking-pool
   starvation under contention); run short single-attempt steps and sleep on the async
@@ -437,7 +434,7 @@ The TypeScript package ([`typescript/`](../typescript/), ESM with `.d.mts`
 declarations, `engines.node >= 20`, zero runtime dependencies) implements
 [`xflock-spec.md`](xflock-spec.md) using Node.js built-ins only.
 
-### Four-Layer Architecture and Strict `bigint` JSON Parser
+### Four-Layer Architecture and Owner Records
 
 `typescript/src/` mirrors the same four-layer acyclic layout (`protocol.ts` → `fs.ts` →
 `liveness.ts` → `locking.ts`, re-exported from `index.ts`) over an internal
@@ -446,14 +443,9 @@ The seam supplies raw facts: system calls, the output of a system utility, and c
 Everything that decides, such as the parsers and the liveness rules, is above it and runs
 in the tests as it runs in production.
 
-- **Strict RFC 8259 `bigint` JSON parser (`protocol.ts`):** Because JavaScript’s
-  `JSON.parse()` decodes every number as IEEE-754 float64—corrupting 64-bit
-  `start_ticks` values above `2^53 - 1` and accepting float literals such as `1.0` as
-  integers—`protocol.ts` implements a zero-dependency RFC 8259 parser and deterministic
-  serializer directly. It decodes integer fields as exact `bigint`, enforces `pid` in
-  `[1, 2^32 - 1]` and `start_ticks` in `[0n, 2n**64n - 1n]`, rejects booleans, float
-  literals (`1.0`, `1e2`), and `NaN`/`Infinity` anywhere (including unknown `v1.x`
-  keys), and enforces the 64 KiB byte cap and 128-level nesting cap.
+- **Owner records (`protocol.ts`):** `JSON.parse()` reads the record, and one check per
+  member follows. Every integer of a record is below 2^53, so a JavaScript number holds it
+  exactly.
 
 ### Shared Generator Step Machine, Aborts, and What Blocks the Thread
 
@@ -496,7 +488,7 @@ Full per-operation parity and boundaries are tracked in
   relative lock path is refused if the working directory cannot be named as text.
 - **Linux:** Uses pure `node:fs` (`statfsSync`, `/proc/self/fdinfo`,
   `/proc/self/mountinfo`, `/proc/<pid>/stat`, `O_NOFOLLOW | O_NONBLOCK`, `O_DIRECTORY`,
-  `/etc/machine-id`) and cached `getconf CLK_TCK` when `needCreateTime` is required.
+  `/etc/machine-id`).
   Node `fs.constants` lacks `O_PATH` (falls back to `O_RDONLY | O_NONBLOCK`) and
   `llistxattr`.
 - **macOS:** Uses live `/usr/sbin/ioreg` (`IOPlatformUUID`), `/usr/sbin/sysctl`
@@ -507,12 +499,12 @@ Full per-operation parity and boundaries are tracked in
   (~10–40 ms per call) and `fs.lutimesSync` passes explicit client timestamps rather
   than `UTIME_NOW`.
 - **Windows (limited, non-full-v1):** Each acquire reads `MachineGuid` once with
-  `%SystemRoot%\System32\reg.exe` (`/reg:64`), and takes the boot time from
-  `Date.now()/1000 - os.uptime()`. Pure Node cannot call the Win32 handle APIs, so:
+  `%SystemRoot%\System32\reg.exe` (`/reg:64`).
+  Pure Node cannot call the Win32 handle APIs, so:
   - Every holder is `"unknown"`, and a dead one is never reclaimed.
     Probes return at once, without a subprocess and without `process.kill(pid, 0)`
     (`XF-LIV-06`).
-  - Owner records have no `create_time`. Python and Rust reclaim the lock of a dead
+  - Owner records have a `start` of `null`. Python and Rust reclaim the lock of a dead
     TypeScript holder by its PID.
   - `fs.Stats` does not show reparse points that Node.js does not report as symbolic
     links.

@@ -33,10 +33,10 @@ language-neutral `xflock/v1.0` wire specification, see
 
 | Language | Directory | Status | LOC | Runtime Dependencies |
 | --- | --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock/v1.0`) | ~5.6k (~15.5k tests) | 0 (stdlib only) |
-| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock/v1.0`) | ~9.2k (~7.8k tests) | OS bindings only (`libc`, `windows-sys`) |
-| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock/v1.0` on Linux and macOS; limited on Windows) | ~6.9k (~12.7k tests) | 0 (Node.js built-ins only) |
-| Conformance Suite | [conformance/](conformance/) | Active (Tiers 1–3) | ~5.3k harness (~12.2k JSON) | 0 (stdlib only) |
+| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock/v1.0`) | ~5.0k (~14.5k tests) | 0 (stdlib only) |
+| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock/v1.0`) | ~8.4k (~8.6k tests) | OS bindings only (`libc`, `windows-sys`) |
+| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock/v1.0` on Linux and macOS; limited on Windows) | ~6.0k (~12.9k tests) | 0 (Node.js built-ins only) |
+| Conformance Suite | [conformance/](conformance/) | Active (Tiers 1–3) | ~4.8k harness (~9.6k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification
 ([docs/xflock-spec.md](docs/xflock-spec.md)) and pass the shared

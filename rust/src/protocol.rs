@@ -2,8 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-//! Layer 0 (`xflock/v1.0` wire protocol): public types, constants, strict RFC 8259 JSON
-//! codec, token grammar, path/name validation, keyed HMAC-SHA256 `machine_id`, `/proc`
+//! Layer 0 (`xflock/v1.0` wire protocol): public types, constants, owner record
+//! reader and writer, token grammar, path/name validation, keyed HMAC-SHA256 `machine_id`, `/proc`
 //! and `mountinfo` parsers, and the two-stage lazy pure Rule 6 liveness evaluator.
 //!
 //! Zero OS bindings and zero internal dependencies.

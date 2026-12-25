@@ -1439,7 +1439,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         expect(te.message).toContain("start time could not be checked");
       }
 
-      // 3. Unsupported newer lock format xflock/v2.0 -> holderState="invalid", newer version message.
+      // 3. Record of a newer version -> holderState="invalid", newer version message.
       const v2Lock = path.join(rt.rootDir, "v2.lock");
       const v2Tok = newLockToken();
       fs.mkdirSync(v2Lock);

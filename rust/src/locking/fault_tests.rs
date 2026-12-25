@@ -4112,7 +4112,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let insp_gone = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
             assert_eq!(insp_gone.kind, InspectionKind::Absent);
             fs.hooks.lock().unwrap().read_regular = None;
-            // 3. Oversized (>64 KiB) owner file fails closed as Unexpected.
+            // 3. Oversized owner file fails closed as Unexpected.
             let tok2 = plant_lock(&lock, &live.build_owner_identity());
             std::fs::write(
                 lock.join(protocol::owner_filename(&tok2)),

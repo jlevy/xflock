@@ -44,9 +44,8 @@ and TypeScript artifacts on every commit.
   zero-orphan and polluted-fixture meta-tests.
 - **Live cross-language interoperability:** Verify Python, Rust, and TypeScript
   processes contending simultaneously on the same lock directories—including `SIGKILL`
-  crash recovery, operator release by token, mixed-case volume aliasing, forward
-  `xflock/v1.1` compatibility, and live host identity agreement—across Linux, macOS,
-  Windows, loopback NFSv4.2/4.1/3, loopback SMB 3.0 (`serverino` and `noserverino`),
+  crash recovery, operator release by token, mixed-case volume aliasing, and live host
+  identity agreement—across Linux, macOS, Windows, loopback NFSv4.2/4.1/3, loopback SMB 3.0 (`serverino` and `noserverino`),
   local disk formats, and multi-host QEMU VMs.
 - **Symmetric four-module architecture:** Mirror Python’s strictly acyclic four-layer
   module DAG (`protocol` → `fs` → `liveness` → `locking`) identically in Rust and
@@ -61,17 +60,16 @@ and TypeScript artifacts on every commit.
 
 ## Non-Goals
 
-- **Changing `xflock/v1.0` wire semantics:** The protocol in `xflock/v1.0` is already
-  hardened and verified against live NFS and SMB kernels; this plan ports and verifies
-  it faithfully rather than redesigning it.
+- **Redesigning the locking protocol:** The steps of `xflock/v1.0` are already hardened and
+  verified against live NFS and SMB kernels; this plan ports and verifies them faithfully.
 - **PyO3 or single-engine language bindings for Python:** Python stays a zero-dependency
   pure-stdlib package (`python/`, universal `py3-none-any` wheel); Rust (`rust/`) is an
   independent native crate. See
   [Performance Profile and Why Python Stays Pure-Stdlib](#performance-profile-and-why-python-stays-pure-stdlib-no-pyo3)
   for the measured breakdown showing why PyO3 is unnecessary for Python while TypeScript
   faces a distinct syscall trade-off ([Open Question 1](#open-questions)).
-- **Supporting object-store or SFTP FUSE mounts (`gcsfuse`, `s3fs`, `rclone mount`,
-  `sshfs`):** These remain unsupported across all three languages.
+- **Supporting FUSE mounts (`gcsfuse`, `s3fs`, `rclone mount`, `sshfs`, virtiofs):** These
+  are unsupported in all three languages, and an acquire on Linux refuses them.
 - **Rewriting `python/tests/test_xflock.py` from scratch:** Standalone Python tests
   remain active inside the sdist while authoritative shared vectors and black-box
   scenarios live in `conformance/`.
@@ -141,8 +139,8 @@ Porting a 4.6k-LOC systems library by hand-translating tests into each language 
 four predictable failure modes:
 
 1. **Coverage mistaken for parity:** Independent test suites can each pass while two
-   implementations silently disagree on `machine_id` normalization, `start_ticks`
-   bounds, Windows hostname casing, or SMB `ENOTDIR` handling.
+   implementations silently disagree on `machine_id` normalization, the bounds of an
+   integer, Windows hostname casing, or SMB `ENOTDIR` handling.
 2. **Fixture divergence:** Copying JSON records or edge-case inputs into `python/`,
    `rust/`, and `typescript/` causes edge cases fixed in one language to go untested in
    the others.
@@ -155,9 +153,8 @@ four predictable failure modes:
      `F_FULLFSYNC` (~10–40 ms per call; `ENOTSUP`/`ENOTTY` on some mounts) instead of
      `fsync(2)`.
    - Rust’s `File::drop` discards Unix NFS `close(2)` flush errors.
-   - JavaScript’s `JSON.parse()` decodes every number as IEEE-754 float64, corrupting
-     64-bit `start_ticks` values above `2^53 - 1` and accepting float literals such as
-     `1.0` as integers (Node 20 LTS ships V8 11.3, which lacks ES2024 `context.source`).
+   - JavaScript’s `JSON.parse()` decodes every number as IEEE-754 float64, which holds
+     integers exactly only up to `2^53 - 1`.
 4. **Silent test weakening and empty gates:** Skipping OS-specific tests when a runner
    lacks privileges, falling back to `PATH` binaries during parity runs, or letting a
    broad deviation matcher absorb unrelated regressions turns failures into silent
@@ -205,8 +202,8 @@ Every implementation obeys the same strict, acyclic four-layer dependency DAG en
 by automated structural checks:
 
 ```text
-Layer 0: protocol   Pure wire contract, constants, error taxonomy, strict RFC 8259
-                    parser (bigint u64 in TS), token/name/path/JSON validation,
+Layer 0: protocol   Pure wire contract, constants, error taxonomy, owner record
+                    reader and writer, token/name/path validation,
                     HMAC-SHA256 machine_id derivation, and two-stage lazy pure Rule 6
                     liveness decision functions (zero OS syscalls)
             ▲
@@ -241,21 +238,18 @@ guarantees:
 
 - **Two-stage lazy pure Rule 6 evaluator in Layer 0:** Existing Python tests enforce
   that `_is_verified_local_filesystem()` runs *only* on differing `boot_id`, PID probing
-  never runs when scope/`pidns`/`timens` fail, and Linux `/proc/stat` `btime` runs
-  *only* when `start_ticks` is absent and `create_time` is present. Layer 0 therefore
-  splits Rule 6 into two pure functions:
-  1. `evaluate_scope(owner, local_scope, token_utc)` → `NeedPidProbe { need_create_time }`
+  never runs when scope/`pidns`/`timens` fail. Layer 0 therefore splits Rule 6 into two
+  pure functions:
+  1. `evaluate_scope(owner, local_scope, token_utc)` → `NeedPidProbe`
      | `NeedEarlierBootFsCheck` | `Unknown`.
   2. `evaluate_earlier_boot(is_verified_local_fs, local_scope, boot_time_utc, token_utc)`
      and `evaluate_pid_probe(owner, local_os, probe_outcome)` → `Running | Dead | Unknown`.
   Layer 2 stays strictly lazy in production while Tier 1 JSON vectors exercise every
   branch in milliseconds with zero OS calls.
-- **Strict RFC 8259 `bigint` JSON parser in TypeScript Layer 0:** `typescript/src/protocol.ts`
-  implements a small, zero-dependency RFC 8259 tokenizer/parser (avoiding JS
-  `JSON.parse()`) that decodes integer fields directly to `bigint`, rejects float
-  literals (`1.0`, `1e2`) and booleans for integer fields, enforces `[1n, 2n**32n - 1n]`
-  for `pid` and `[0n, 2n**64n - 1n]` for `start_ticks`, rejects `NaN`/`Infinity`
-  anywhere including unknown keys, and enforces the 64 KiB UTF-8 byte cap.
+- **Owner records that every JSON parser reads alike:** A record is one flat JSON object of
+  printable ASCII strings, integers below 2^53, and `null`. Python and TypeScript read it
+  with the JSON parser of the language and Rust with a small reader for flat objects, and
+  each then checks every member.
 - **Non-generic public handles over narrow internal `FsOps` / `ClockOps` seams:**
   In Rust, public `XfLock` is non-generic (backed by `RealFs`), delegating internally to
   `FsOps`-generic core functions so an internal test trait never leaks into the public
@@ -303,13 +297,13 @@ details such as the 64-entry prune cap or fork-child notes remain in
 | --- | --- | --- |
 | `XF-LAY-*` | Section 1: On-disk layout, permissions, foreign sidecars | `XF-LAY-01` (empty `<lock>/` is unlocked/in-transition), `XF-LAY-02` (tolerate vanishing `.locktmp/`), `XF-LAY-03` (never modify/delete foreign sidecars) |
 | `XF-TOK-*` | Section 1: Token grammar, entropy, UTC extraction | `XF-TOK-01` (strict token regex and 48-byte max), `XF-TOK-02` (impossible UTC calendar fails closed to `unknown`) |
-| `XF-NAM-*` | Section 1: Bounded text, path anchoring, name validation | `XF-NAM-01` (forbidden Unicode controls/bidi/surrogates and 255-codepoint cap), `XF-NAM-02` (small ASCII alphabet for lock names, 128 characters, no Windows device names), `XF-NAM-04` (path split and anchoring) |
-| `XF-JSN-*` | Section 2: Owner JSON schema, versioning, `machine_id` HMAC | `XF-JSN-01` (strict RFC 8259 and 64 KiB cap), `XF-JSN-02` (`v1.x` additive minor accepted with unknown keys; `v2.*` fails closed), `XF-JSN-03` (booleans and floats rejected for `pid`/`start_ticks`; exact `[1, 2^32 - 1]` and `[0, 2^64 - 1]` bounds), `XF-JSN-04` (Linux writer rule: `create_time` emitted only with `start_ticks`), `XF-JSN-05` (`machine_id` HMAC-SHA256 derivation and vectors) |
+| `XF-NAM-*` | Section 1: Path anchoring, name validation, FUSE refusal | `XF-NAM-02` (small ASCII alphabet for lock names, 128 characters, no Windows device names), `XF-NAM-04` (path split and anchoring), `XF-NAM-05` (no acquire on a Linux FUSE mount) |
+| `XF-JSN-*` | Section 2: Owner record, versions, `machine_id` HMAC | `XF-JSN-01` (one flat JSON object of at most 4096 bytes; every version reads the records of earlier ones), `XF-JSN-03` (a record with a missing or malformed member is unreadable and its lock is held), `XF-JSN-04` (`start` in the unit of its system), `XF-JSN-05` (`machine_id` HMAC-SHA256 derivation and vectors) |
 | `XF-PUB-*` | Section 3.1: Publish (acquire) and reconciliation | `XF-PUB-01` (born non-empty stage rename via non-replacing rename), `XF-PUB-02` (lost `RENAME` reply reconciliation on `ENOENT` and contention), `XF-PUB-03` (refuse symlinks, NTFS junctions, reparse points, and FIFOs without blocking) |
 | `XF-INS-*` | Section 3.2: Inspection | `XF-INS-01` (bounded non-blocking regular-file read), `XF-INS-02` (foreign sibling tolerance) |
 | `XF-RET-*` | Section 3.3: Release and dead-owner reclaim | `XF-RET-01` (token-named retire receipt ABA safety), `XF-RET-02` (direct token-safe `unlink` fallback only when `.locktmp/` cannot be created/entered on `ENOSPC`/`EDQUOT`/`EACCES`/`EPERM`, and never on Linux SMB refused rename `EIO`) |
 | `XF-PRN-*` | Section 3.4: Bounded sidecar pruning | `XF-PRN-01` (detach-first `stage -> clean` rename before unlinking owner file), `XF-PRN-02` (300 s minimum retention before pruning abandoned sidecars) |
-| `XF-LIV-*` | Section 4: Conservative process liveness | `XF-LIV-01` (host, `machine_id`, and `pidns` local-scope gate), `XF-LIV-02` (verified local-FS earlier-boot 60 s skew guard and generic hostname exclusion), `XF-LIV-03` (authentic Linux `boot_id` and strict LF-only `NStgid` `/proc` check), `XF-LIV-04` (Linux reader rule: `start_ticks: null` with non-null `create_time` never returns `dead`; zombie thread-group leader with `num_threads > 1` is alive) |
+| `XF-LIV-*` | Section 4: Conservative process liveness | `XF-LIV-01` (host, `machine_id`, and `pidns` local-scope gate), `XF-LIV-02` (verified local-FS earlier-boot 60 s skew guard and generic hostname exclusion), `XF-LIV-03` (authentic Linux `boot_id` and strict LF-only `NStgid` `/proc` check), `XF-LIV-04` (Linux reader rule: `start: null` never returns `dead`; zombie thread-group leader with `num_threads > 1` is alive) |
 
 Every vector, scenario, and cataloged fault declares `spec_ids: ["XF-..."]`.
 `devtools/check_spec_coverage.py` parses all `XF-*` IDs from `docs/xflock-spec.md` and
@@ -365,7 +359,7 @@ explicit platform-branch exclusions in `[tool.coverage.report]`) enforces full-p
 line and branch coverage and 100% public API coverage; error-path completeness is
 enforced concretely by branch coverage plus 100% `conformance/faults/catalog.json`
 coverage. Enumerate every finite input family across Layer 0 parsers (tokens, path/name
-rules, RFC 8259 JSON fields and bounds, `/proc` and `mountinfo` formats, and Rule 6
+rules, owner record members and bounds, `/proc` and `mountinfo` formats, and Rule 6
 scope/probe combinations), and close every discovered Python blind spot in the shared
 conformance suite first.
 
@@ -385,7 +379,7 @@ conformance suite first.
                        │ Tier 2: Black-Box Scenarios & Interop │  Packaged-artifact drivers,
                        │ (conformance/scenarios/ + parity)     │  classified diff, live identity,
                        ├───────────────────────────────────────┤  6-pair cross-language interop
-                       │ Tier 1: Declarative JSON Vectors      │  tokens, names, RFC 8259 JSON,
+                       │ Tier 1: Declarative JSON Vectors      │  tokens, names, owner records,
                        │ (conformance/vectors/*.json)          │  HMAC, /proc parsers, 2-stage
                        └───────────────────────────────────────┘  Rule 6 table (<50 ms per lang)
 ```
@@ -408,18 +402,13 @@ as 65,536 bytes as literals instead of reading them from the reference:
 - `conformance/vectors/tokens.json`: valid/invalid token regexes, 48-byte limit,
   uppercase rejection, UTC calendar extraction including impossible dates (`month=13`,
   `day=32`, `sec=60`, leap-year boundaries).
-- `conformance/vectors/names_and_paths.json`: forbidden Unicode controls/surrogates/bidi
-  characters and the 255-codepoint boundary of text fields, one lock name for each part of
-  the name rule, raw trailing `.`/`..`, and the path split and anchoring on Windows with
+- `conformance/vectors/names_and_paths.json`: one lock name for each part of the name rule,
+  raw trailing `.`/`..`, and the path split and anchoring on Windows with
   parent directories that look like drives.
-- `conformance/vectors/owner_records.json`: strict RFC 8259 (`NaN`/`Infinity` anywhere,
-  including unknown keys), UTF-8 errors, 64 KiB byte cap, `xflock/v1.0` and additive
-  `v1.1` unknown nested keys, `v2.0` and huge-digit major rejection, JSON boolean and
-  float (`1.0`, `1e2`) rejection for `pid` and `start_ticks`, 64-bit integer boundary
-  vectors above `2^53 - 1` (`9007199254740993`, `18446744073709551615`, and overflow
-  `18446744073709551616`), `pid` in `[1, 2^32 - 1]`, valid macOS/Windows records with
-  `start_ticks: null` and non-null `create_time`, `token` mismatch with filename, and
-  optional/mismatched `lock_name`.
+- `conformance/vectors/owner_records.json`: one example record per version, members
+  that are missing, of the wrong type, or just outside their bounds, a `token` that does
+  not match the file name, a record of a newer version, and files that are not a JSON
+  object.
 - `conformance/vectors/hmac_machine_id.json`: normative test vectors
   (`0123456789abcdef0123456789abcdef` → `37c7ebc6409b69a8a2a7a1d716905d57`;
   `B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B` → `187a414fec730e88463cc477533e4a54`),
@@ -432,9 +421,8 @@ as 65,536 bytes as literals instead of reading them from the reference:
 - `conformance/vectors/liveness_rule6.json`: two-stage pure Rule 6 truth table covering
   every local-scope, remote-host, generic-hostname (`localhost`, `(none)`), cloned-VM
   (`boot_id` mismatch on shared vs. local FS), earlier-boot 60 s skew boundary,
-  PID-reuse (`start_ticks`/`create_time`), Linux reader `start_ticks: null` with
-  non-null `create_time` (must return `alive` or `unknown`, never `dead`), zombie
-  `num_threads > 1` vs. `1`, `hidepid=2`, and Windows `boot:<sec>` non-UUID case.
+  PID reuse by `start`, `start: null` (must return `alive` or `unknown`, never `dead`),
+  zombie `num_threads > 1` vs. `1`, and `hidepid=2`.
 
 **Packaged sdist and `.crate` boundary rule:** Out-of-tree `conformance/` is never
 assumed present inside an unpacked Python sdist or extracted Rust `.crate`. In Python,
@@ -513,15 +501,13 @@ source shortcuts or `PATH` lookups):
     cannot express (such as POSIX `fork()`-into-PID-1 in Node.js or Windows) are listed
     by exact name; the runner asserts every other scenario in `conformance/scenarios/`
     executed.
-- **Live 3-language interoperability and forward-compatibility matrix (`conformance/interop.py`):**
+- **Live 3-language interoperability matrix (`conformance/interop.py`):**
   - Ordered pair tests across all 6 `(holder, contender)` pairs of `{Python, Rust, TS}`:
     live contention and clean handoff, `SIGKILL` local crash and cross-language
     dead-owner reclaim, cross-language operator `release(token=...)`, ABA late-releaser
     refusal across languages, mixed-case lock-name aliasing on case-insensitive volumes
     (`APFS`/`NTFS`/`vfat`, e.g., language A holds `Foo.lock` while language B contends on
-    `foo.lock`), and additive `xflock/v1.1` forward compatibility (all three languages
-    inspect, contend on, and reclaim a synthetic `xflock/v1.1` record carrying unknown
-    nested top-level and `owner` keys).
+    `foo.lock`).
   - Simultaneous 3-language `CLOCK_MONOTONIC` overlap oracle (2 Python, 2 Rust, and 2
     TypeScript workers contending under `SIGKILL` chaos with `overlaps == 0`), paired
     with a mandatory **broken-lock negative probe** verifying that substituting a
@@ -849,7 +835,7 @@ against Tiers 1–4.
   `devtools/verify_rust_package.py`).
 - [x] Implement `rust/src/protocol.rs` (Layer 0, `#![forbid(unsafe_code)]`) with
   `#[cfg(test)]` Tier 1 JSON vector runner (reading `XFLOCK_CONFORMANCE_DIR`) and
-  `proptest` property tests (token round-trip, RFC 8259 JSON, two-stage Rule 6).
+  `proptest` property tests (token round-trip, owner records, two-stage Rule 6).
 - [x] Implement `rust/src/fs.rs` (Layer 1, scoped `#[expect(unsafe_code)]` FFI wrappers
   with `// SAFETY:` comments) bypassing all `std::fs` traps: Win32
   `MoveFileExW(src, dst, 0)` for directory publish and cleanup, `CreateFileW` without
@@ -877,8 +863,7 @@ against Tiers 1–4.
 - [x] Wire Rust into root `Makefile`, `ci.yml` (Linux/macOS/Windows native tests, MSRV
   `1.85` test job, strict cross-target clippy, pinned `cargo-deny`, `rustdoc`,
   `check_test_mapping.py`, packaged-crate smoke test, Python↔Rust live
-  identity parity, scenario parity, mixed-case and `v1.1` forward-compat interop, and
-  overlap oracle), and `verify-network-fs.yml` (`--impl rust` and `--impl mixed`).
+  identity parity, scenario parity, mixed-case interop, and overlap oracle), and `verify-network-fs.yml` (`--impl rust` and `--impl mixed`).
 
 ### Phase 3: Exact Wire-Compatible TypeScript Implementation (`typescript/`) and 3-Way Parity (`xf-qtim`, `xf-obj2`)
 
@@ -890,8 +875,8 @@ implement the TypeScript package and complete the full 3-way interop capstone (`
   `allowBuilds`, and `blockExoticSubdeps: true`, committed `pnpm-lock.yaml`, strict
   `tsconfig.json`, ESLint, Prettier, `check-eslint-contract.mjs`, `tsdown`, `publint`,
   Vitest with v8 coverage, and `devtools/verify_ts_package.py`).
-- [x] Implement `typescript/src/protocol.ts` (Layer 0, including the zero-dependency
-  strict RFC 8259 `bigint` JSON parser and two-stage Rule 6 evaluator), `fs.ts` (Layer 1
+- [x] Implement `typescript/src/protocol.ts` (Layer 0, including the owner record parser and
+  two-stage Rule 6 evaluator), `fs.ts` (Layer 1
   with internal `FsOps`/`ClockOps` injection seam), `liveness.ts` (Layer 2), and
   `locking.ts`/`index.ts` (Layer 3 with `withXflock`, `acquireXflock`,
   `acquireXflockSync`, `releaseXflock`, `releaseXflockSync`, `AbortSignal` cancellation
@@ -906,7 +891,7 @@ implement the TypeScript package and complete the full 3-way interop capstone (`
 - [x] Complete `xf-obj2` capstone: enable full **3-way Python↔Rust↔TypeScript parity**,
   seeded 3-way differential Layer 0 fuzzing (`conformance/diff_fuzz.py`), 6-pair live
   interop (contention, `SIGKILL` reclaim, operator release, ABA refusal, mixed-case
-  aliasing, `v1.1` forward compatibility), and 3-way `--impl mixed` runs in
+  aliasing), and 3-way `--impl mixed` runs in
   `verify-network-fs.yml`. The runs on Windows include TypeScript, which declines the
   scenarios that pure Node cannot pass there (`DECLINED_SCENARIOS` in
   `conformance/parity_classes.py`).

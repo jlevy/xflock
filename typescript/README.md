@@ -131,10 +131,6 @@ Top-level `xflock` exports:
 - **Pure Node.js with zero native addons:** Runs out of the box without binary downloads or
   install scripts. Conforms fully to `xflock/v1.0` on **Linux and macOS**, and passes the
   same vectors, scenarios, and fault tests as the Python and Rust packages there.
-- **Strict RFC 8259 `bigint` JSON parser:** Owner records decode `start_ticks` as exact
-  64-bit unsigned `bigint` values above `Number.MAX_SAFE_INTEGER`, rejecting floats and
-  non-JSON literals (`NaN`, `Infinity`), and enforce the shared 64 KiB / 128-depth
-  reader budget.
 - **What blocks the thread:** The synchronous API blocks the thread until it returns.
   The asynchronous API yields to the event loop between polls, also when `pollIntervalMs`
   is `0`, but each file-system call runs synchronously.
@@ -156,8 +152,6 @@ Top-level `xflock` exports:
   - Reparse points that Node.js does not report as symbolic links are not detected, and
     owner records are not opened through a no-follow handle.
   - Each acquire runs `reg.exe` once to read the machine ID.
-  - A path like `D:name` is refused while the working directory is on another drive, and so
-    is any path on a drive that is not a letter, such as `1:\name`.
 
   These are limits of this pure-Node package.
   If Windows users come to need reclaim or single-winner release, that will be a separate
@@ -166,6 +160,8 @@ Top-level `xflock` exports:
   See
   [conformance/fs-policy-matrix.md](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md)
   for the differences per system.
+- **Paths on Windows:** A path relative to a drive (`C:name`, `\name`) or on a drive that is
+  not a letter from A to Z (`1:\name`) is refused.
 - **Paths that are not UTF-8:** Node.js has only text for paths, so you cannot lock a path
   below a directory whose name is not valid UTF-8. A relative lock path is refused if the
   working directory has such a name, and so is a path with an unpaired surrogate.

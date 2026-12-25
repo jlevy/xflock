@@ -22,7 +22,7 @@ cargo add xflock --git https://github.com/jlevy/xflock --rev <commit-sha>
 - **MSRV:** Rust `1.85` (`edition = "2024"`).
 - **Runtime dependencies:** Only `libc` on Unix targets and narrow `windows-sys`
   features on Windows targets. Zero other runtime crates (SHA-256, HMAC-SHA256,
-  OS CSPRNG, and strict RFC 8259 JSON parsing/serialization are implemented
+  OS CSPRNG, and the reader and writer of the owner record are implemented
   directly in `xflock`).
 
 ## Usage
@@ -105,7 +105,7 @@ for how the implementations differ.
 implementation:
 
 1. `protocol` (`#![forbid(unsafe_code)]`): wire constants, token/name/path validation,
-   strict RFC 8259 JSON parser and deterministic serializer, HMAC-SHA256 `machine_id`,
+   the reader and writer of the owner record, HMAC-SHA256 `machine_id`,
    `/proc` and `mountinfo` parsers, and the two-stage pure Rule 6 liveness evaluator.
 2. `fs`: narrow OS/filesystem primitives (`MoveFileExW(..., 0)` directory commit and
    `CreateFileW` without `FILE_SHARE_DELETE` + `SetFileInformationByHandle(FileRenameInfo)`

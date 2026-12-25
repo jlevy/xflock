@@ -309,7 +309,7 @@ and dead-owner reclaim:
   created or entered due to space, quota, or permission errors (`ENOSPC`, `EDQUOT`,
   `EACCES`, `EPERM`), callers MAY fall back to direct token-named
   `unlink(<lock>/owner-<token>.json)` followed by `rmdir(<lock>)`. This fallback is
-  equally token-safe and interoperable with all `v1.0` peers.
+  equally token-safe and works with every implementation.
   Callers SHOULD NOT use it for a refused rename (`EIO`) on Linux SMB mounts, where the
   delete can stay pending and block `<lock>`.
 - **Foreign siblings left behind [`XF-RET-04`]:** After retiring `owner-<token>.json`,
@@ -345,11 +345,12 @@ strictly by age, never by liveness inference:
 ## 4. Conservative Process Liveness Contract
 
 **Fundamental rule [`XF-LIV-05`]: Implementations MUST NEVER judge an owner `dead`
-without positive proof.** A reader classifies a validated `owner` as `alive`, `dead`, or
-`unknown`. Any unreadable metadata, ambiguous OS error, clock anomaly, or out-of-scope
-host MUST yield `unknown`. Only `dead` permits automatic retirement.
+without positive proof.** A reader classifies the owner of a readable record as `alive`,
+`dead`, or `unknown`. Any unreadable metadata, ambiguous OS error, clock anomaly, or
+out-of-scope host MUST yield `unknown`. Only `dead` permits automatic retirement.
 
-Evaluate in order:
+Below, `owner.<member>` is a member of the record, and a local value is the one that the
+reader finds for its own process. Evaluate in order:
 
 1. **Same-host scope [`XF-LIV-01`]:**
    - The local node name has the form of `host` and equals `owner.host`.

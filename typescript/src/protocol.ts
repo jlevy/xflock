@@ -1,7 +1,7 @@
 // Port of Python: python/src/xflock/_protocol.py
 /**
- * Layer 0 (`xflock/v1.0` wire protocol): public types/constants, strict RFC 8259
- * `bigint` JSON parser, token grammar, bounded text/path validation, HMAC-SHA256
+ * Layer 0 (`xflock/v1.0` wire protocol): public types/constants, owner record
+ * parser, token grammar, path validation, HMAC-SHA256
  * machine-ID derivation, Linux `/proc` & `mountinfo` parsers, local-FS allow-lists,
  * and two-stage lazy pure Rule 6 liveness evaluator.
  *
