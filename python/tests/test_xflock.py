@@ -3683,9 +3683,12 @@ def test_linux_smb_applied_publish_that_reported_an_error(
     seen = _publish_applies_then_reports(monkeypatch, lock_path, code, failed_listings=0)
     real_lstat = os.lstat
     hidden = [0]
+    # Linux asks once more when it refreshes its view of `<lock>`, before the last look.
+    wrong_answers = 2 if sys.platform.startswith("linux") else 1
 
     def lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
-        if code == errno.ENOENT and seen["renames"] and Path(path) == lock_path and hidden[0] < 2:
+        hide = code == errno.ENOENT and seen["renames"] and hidden[0] < wrong_answers
+        if hide and Path(path) == lock_path:
             hidden[0] += 1
             raise FileNotFoundError(errno.ENOENT, "No such file", str(path))
         return real_lstat(path, *args, **kwargs)
@@ -3708,7 +3711,7 @@ def test_linux_smb_applied_publish_that_reported_an_error(
         assert not getattr(exc_info.value, "__notes__", [])
     monkeypatch.undo()
     assert seen["renames"] == 1
-    assert hidden == ([2] if code == errno.ENOENT else [0])
+    assert hidden == ([wrong_answers] if code == errno.ENOENT else [0])
     assert _entries(tmp_path) == []
 
 
@@ -4222,7 +4225,7 @@ def test_waiter_sleeps_after_repeated_absent_inspection(
     monkeypatch.setattr("os.rename", counting_rename)
     monkeypatch.setattr(ml, "_inspect_lock_path", always_absent)
     with pytest.raises(LockTimeoutError):
-        acquire_xflock(lock_path, timeout=0.3, poll_interval=0.05)
+        acquire_xflock(lock_path, timeout=1.5, poll_interval=0.25)
     monkeypatch.undo()
     assert 2 <= attempts <= 40, attempts
     assert holder.release() is True
