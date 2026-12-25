@@ -78,6 +78,11 @@ try {
 `XfLock` also implements `Symbol.asyncDispose` and `Symbol.dispose` for TypeScript
 `await using` and `using` declarations.
 
+Every scoped form (`withXflock`, `withXflockSync`, `await using`, and `using`) throws
+`LockLostError` at the end of the scope if the lock was no longer held.
+If the release fails, the error names the lock path, the token, and the `releaseXflock`
+call that releases it.
+
 ## Public API
 
 Top-level `xflock` exports:
@@ -92,8 +97,11 @@ Top-level `xflock` exports:
   `releaseXflockSync(lockPath, { token })`
 - **Handle:** `XfLock` (`lockPath`, `token`, `released`, `release()`, `releaseSync()`,
   `Symbol.dispose`, `Symbol.asyncDispose`)
-- **Errors:** `LockTimeoutError` (`lockPath`, `holderToken`, `holderState`) and
-  `LockLostError` (`lockPath`, `token`)
+- **Errors:** `LockTimeoutError` (`lockPath`, `holderToken`, `holderState`),
+  `LockLostError` (`lockPath`, `token`), and `ForeignEntriesLeftoverError` (`lockPath`,
+  `entries`).
+  The last one means that the lock is released, but that nobody can acquire it until you
+  remove the listed entries, which `xflock` did not create.
 - **Types and constants:** `LockOptions`, `ReleaseOptions`, `LockHolderState`,
   `DEFAULT_LOCK_TIMEOUT_MS`, `DEFAULT_LOCK_POLL_INTERVAL_MS`, `LOCK_FORMAT_VERSION`,
   `LOCK_OWNER_FILE_PREFIX`, `VERSION`

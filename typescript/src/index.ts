@@ -14,6 +14,7 @@ export {
 } from "./protocol.js";
 
 export {
+  ForeignEntriesLeftoverError,
   XfLock,
   acquireXflock,
   acquireXflockSync,

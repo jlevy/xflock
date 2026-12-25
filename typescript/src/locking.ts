@@ -266,24 +266,37 @@ async function serializeInProcessReleaseAsync<T>(
 
 // ---- Error Helpers ----
 
+/**
+ * Thrown when a release retired the owner record, but entries that `xflock` did not create kept it
+ * from removing the `<lock>` directory.
+ *
+ * The lock is released, and so is the handle. Nobody can acquire the lock until the listed entries
+ * are gone, and `xflock` never deletes them itself.
+ */
 export class ForeignEntriesLeftoverError extends Error implements XflockErrnoError {
   override readonly name = "ForeignEntriesLeftoverError";
   readonly code: string;
+  /** Same as `lockPath`, under the name that Node.js file-system errors use. */
   readonly path: string;
-  readonly foreignEntries: readonly string[];
+  readonly lockPath: string;
+  /** The names left inside `lockPath`, sorted. */
+  readonly entries: readonly string[];
 
   constructor(
-    code: string,
     message: string,
-    lockPath: string,
-    foreignEntries: readonly string[],
-    cause?: unknown,
+    options: {
+      readonly lockPath: string;
+      readonly entries: readonly string[];
+      readonly code: string;
+      readonly cause?: unknown;
+    },
   ) {
-    super(message, cause !== undefined ? { cause } : undefined);
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
     Object.setPrototypeOf(this, new.target.prototype);
-    this.code = code;
-    this.path = lockPath;
-    this.foreignEntries = foreignEntries;
+    this.code = options.code;
+    this.path = options.lockPath;
+    this.lockPath = options.lockPath;
+    this.entries = options.entries;
   }
 }
 
@@ -2011,12 +2024,9 @@ function* finalizeLockDirAfterRetireGen(
       listed += ` (+${shown.length - 10} more)`;
     }
     throw new ForeignEntriesLeftoverError(
-      code ?? "ENOTEMPTY",
       `released lock ${lockPath} (retired ${ownerName}), but could not remove ${lockPath} ` +
         `because unexpected foreign entries remain: ${listed}`,
-      lockPath,
-      shown,
-      err,
+      { lockPath, entries: shown, code: code ?? "ENOTEMPTY", cause: err },
     );
   }
 }
@@ -3287,18 +3297,17 @@ export class XfLock implements Disposable, AsyncDisposable {
     }
   }
 
+  /**
+   * End of a `using` scope: release, or throw `LockLostError` if the lock was no longer held. Does
+   * nothing if this handle has already released the lock, or in another process.
+   */
   [DISPOSE_SYMBOL](): void {
-    const internal = getXfLockInternals(this);
-    if (!internal.released && internal.ops.fs.getPid() === internal.ownerPid) {
-      this.releaseSync();
-    }
+    endScopeSync(this);
   }
 
+  /** End of an `await using` scope. Same rules as `Symbol.dispose`. */
   async [ASYNC_DISPOSE_SYMBOL](): Promise<void> {
-    const internal = getXfLockInternals(this);
-    if (!internal.released && internal.ops.fs.getPid() === internal.ownerPid) {
-      await this.release();
-    }
+    await endScopeAsync(this);
   }
 }
 
@@ -3329,6 +3338,61 @@ export function releaseForContextExitSync(lease: XfLock): boolean {
   }
   const released = lease.releaseSync();
   return released || internal.released;
+}
+
+/** Name the lock and the token on the error of a scope's only release attempt. */
+function noteFailedRelease(err: unknown, lease: XfLock): void {
+  if (err instanceof ForeignEntriesLeftoverError) {
+    return; // The lock is released, and the message already names the lock and the token.
+  }
+  addErrorNote(
+    err,
+    `failed to release lock ${lease.lockPath} (token=${lease.token}); if the lock remains held, ` +
+      `release it with ` +
+      `releaseXflock(${reprString(lease.lockPath)}, { token: ${reprString(lease.token)} })`,
+  );
+}
+
+function throwIfLost(lease: XfLock, released: boolean): void {
+  if (!released) {
+    throw new LockLostError(
+      `lock ${lease.lockPath} was no longer held by this acquisition at release ` +
+        `(token=${lease.token}): another process released or reclaimed it, or it was ` +
+        `removed by hand, so the critical section may not have been exclusive`,
+      { lockPath: lease.lockPath, token: lease.token },
+    );
+  }
+}
+
+/** Release at the end of a scope whose body succeeded. A failure or a lost lock throws. */
+async function endScopeAsync(lease: XfLock): Promise<void> {
+  let released: boolean;
+  try {
+    released = await releaseForContextExitAsync(lease);
+  } catch (err) {
+    noteFailedRelease(err, lease);
+    throw err;
+  }
+  throwIfLost(lease, released);
+}
+
+/** Synchronous `endScopeAsync`. */
+function endScopeSync(lease: XfLock): void {
+  let released: boolean;
+  try {
+    released = releaseForContextExitSync(lease);
+  } catch (err) {
+    noteFailedRelease(err, lease);
+    throw err;
+  }
+  throwIfLost(lease, released);
+}
+
+function noteReleaseAfterBodyError(bodyErr: unknown, releaseErr: unknown): void {
+  addErrorNote(
+    bodyErr,
+    `releasing the lock after the error above did not succeed: ${errorMessage(releaseErr)}`,
+  );
 }
 
 // ---- Public Entry Points (plus Internal `ops`-injectable Variants for Tier 3 Faults) ----
@@ -3421,26 +3485,13 @@ export async function withXflockWithOps<T>(
     result = await fn(lease);
   } catch (bodyErr) {
     try {
-      await releaseForContextExitAsync(lease);
-    } catch (relErr) {
-      const errText = relErr instanceof Error ? relErr.message : String(relErr);
-      addErrorNote(
-        bodyErr,
-        `failed to release lock ${lease.lockPath} (token=${lease.token}) after the ` +
-          `exception above (${errText}); if the lock remains held, release it with ` +
-          `releaseXflock(${reprString(lease.lockPath)}, { token: ${reprString(lease.token)} })`,
-      );
+      await endScopeAsync(lease);
+    } catch (releaseErr) {
+      noteReleaseAfterBodyError(bodyErr, releaseErr);
     }
     throw bodyErr;
   }
-  if (!(await releaseForContextExitAsync(lease))) {
-    throw new LockLostError(
-      `lock ${lease.lockPath} was no longer held by this acquisition at release ` +
-        `(token=${lease.token}): another process released or reclaimed it, or it was ` +
-        `removed by hand, so the critical section may not have been exclusive`,
-      { lockPath: lease.lockPath, token: lease.token },
-    );
-  }
+  await endScopeAsync(lease);
   return result;
 }
 
@@ -3466,26 +3517,13 @@ export function withXflockSyncWithOps<T>(
     }
   } catch (bodyErr) {
     try {
-      releaseForContextExitSync(lease);
-    } catch (relErr) {
-      const errText = relErr instanceof Error ? relErr.message : String(relErr);
-      addErrorNote(
-        bodyErr,
-        `failed to release lock ${lease.lockPath} (token=${lease.token}) after the ` +
-          `exception above (${errText}); if the lock remains held, release it with ` +
-          `releaseXflock(${reprString(lease.lockPath)}, { token: ${reprString(lease.token)} })`,
-      );
+      endScopeSync(lease);
+    } catch (releaseErr) {
+      noteReleaseAfterBodyError(bodyErr, releaseErr);
     }
     throw bodyErr;
   }
-  if (!releaseForContextExitSync(lease)) {
-    throw new LockLostError(
-      `lock ${lease.lockPath} was no longer held by this acquisition at release ` +
-        `(token=${lease.token}): another process released or reclaimed it, or it was ` +
-        `removed by hand, so the critical section may not have been exclusive`,
-      { lockPath: lease.lockPath, token: lease.token },
-    );
-  }
+  endScopeSync(lease);
   return result;
 }
 
