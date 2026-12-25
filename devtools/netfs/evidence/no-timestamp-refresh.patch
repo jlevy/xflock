@@ -1,0 +1,24 @@
+diff --git a/python/src/xflock/_fs.py b/python/src/xflock/_fs.py
+index 81cf9fe..9c8074f 100644
+--- a/python/src/xflock/_fs.py
++++ b/python/src/xflock/_fs.py
+@@ -777,9 +777,6 @@ def _revalidate_parent_dir(parent: Path) -> None:
+     """
+     if _is_verified_local_filesystem(parent):
+         return  # Always current, and listing a large directory is slow.
+-    if sys.platform.startswith("linux"):
+-        with contextlib.suppress(OSError):
+-            _retry_eintr(os.utime, parent)
+     with contextlib.suppress(OSError):
+         _retry_eintr(os.listdir, parent)
+ 
+@@ -793,9 +790,6 @@ def _drop_stale_dir_cache(parent: Path, *children: Path) -> None:
+     """
+     if _is_verified_local_filesystem(parent):
+         return
+-    if sys.platform.startswith("linux"):
+-        for path in children:
+-            _touch_dir_nofollow(path)
+     _revalidate_parent_dir(parent)
+ 
+ 
