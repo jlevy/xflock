@@ -147,6 +147,9 @@ Top-level `xflock` exports:
     reclaimed. Release it with `releaseXflock`, or let a Python or Rust process reclaim it.
   - Two concurrent `releaseXflock` calls for one token in different processes can both
     return `true`.
+  - A file or link at the lock path is refused, but the check and the rename are two steps.
+    If another program creates a file or link there between them, it is replaced by the
+    lock.
   - Reparse points that Node.js does not report as symbolic links are not detected, and
     owner records are not opened through a no-follow handle.
   - Each acquire runs `reg.exe` once to read the machine ID.
