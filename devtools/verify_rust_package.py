@@ -73,6 +73,7 @@ def read_crate_metadata(manifest_path: Path = MANIFEST_PATH) -> tuple[str, str]:
 
 def package_crate(
     *,
+    target_dir: Path,
     allow_dirty: bool = False,
     offline: bool = True,
 ) -> Path:
@@ -82,10 +83,12 @@ def package_crate(
         cmd.append("--offline")
     if allow_dirty:
         cmd.append("--allow-dirty")
-    print(f">> {' '.join(cmd)}", flush=True)
-    subprocess.run(cmd, cwd=RUST_DIR, check=True)
+    env = _clean_isolated_env()
+    env["CARGO_TARGET_DIR"] = str(target_dir)
+    print(f">> {' '.join(cmd)} (CARGO_TARGET_DIR={target_dir})", flush=True)
+    subprocess.run(cmd, cwd=RUST_DIR, env=env, check=True)
 
-    crate_path = RUST_DIR / "target" / "package" / f"{name}-{version}.crate"
+    crate_path = target_dir / "package" / f"{name}-{version}.crate"
     if not crate_path.is_file():
         raise FileNotFoundError(f"Expected packaged crate at {crate_path}")
     return crate_path
@@ -120,6 +123,7 @@ def verify_crate_hygiene(crate_path: Path) -> None:
 def _clean_isolated_env() -> dict[str, str]:
     env = dict(os.environ)
     env.pop("XFLOCK_CONFORMANCE_DIR", None)
+    env.pop("CARGO_TARGET_DIR", None)
     return env
 
 
@@ -141,7 +145,9 @@ def verify_unpacked_crate(crate_path: Path, expected_version: str) -> None:
         if not unpacked_lock.is_file():
             shutil.copy2(LOCKFILE_PATH, unpacked_lock)
 
+        unpacked_target = tmp_dir / "target"
         env = _clean_isolated_env()
+        env["CARGO_TARGET_DIR"] = str(unpacked_target)
 
         # 1. Run all unit, property, 103-fault, integration, and doc tests offline (no ../conformance).
         print(">> cargo test --locked --offline (unpacked .crate)", flush=True)
@@ -166,7 +172,7 @@ def verify_unpacked_crate(crate_path: Path, expected_version: str) -> None:
 
         exe_suffix = ".exe" if os.name == "nt" else ""
         driver_bin = (
-            crate_root / "target" / "debug" / "examples" / f"xflock-conformance-driver{exe_suffix}"
+            unpacked_target / "debug" / "examples" / f"xflock-conformance-driver{exe_suffix}"
         )
         if not driver_bin.is_file():
             raise FileNotFoundError(f"Built conformance driver missing at {driver_bin}")
@@ -248,6 +254,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional release tag (e.g. v0.1.0) that must match Cargo.toml package.version.",
     )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Optional directory to copy the verified `.crate` archive into.",
+    )
     args = parser.parse_args(argv)
 
     name, version = read_crate_metadata()
@@ -261,9 +273,17 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
 
-    crate_path = package_crate(allow_dirty=args.allow_dirty, offline=not args.online)
-    verify_crate_hygiene(crate_path)
-    verify_unpacked_crate(crate_path, version)
+    with tempfile.TemporaryDirectory(prefix="xflock-rust-package-target-") as pkg_target_str:
+        crate_path = package_crate(
+            target_dir=Path(pkg_target_str),
+            allow_dirty=args.allow_dirty,
+            offline=not args.online,
+        )
+        verify_crate_hygiene(crate_path)
+        verify_unpacked_crate(crate_path, version)
+        if args.out_dir is not None:
+            args.out_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(crate_path, args.out_dir / crate_path.name)
 
     print(f"OK: Verified {crate_path.name} ({name}=={version})")
     return 0

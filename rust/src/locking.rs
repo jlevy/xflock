@@ -197,7 +197,6 @@ pub struct XfLock {
     fork_generation: u64,
     handle_lock: ReentrantLock,
     released: AtomicBool,
-    released_by_handle: AtomicBool,
     drop_armed: AtomicBool,
 }
 
@@ -220,7 +219,6 @@ impl XfLock {
             fork_generation: liveness.current_fork_generation(),
             handle_lock: ReentrantLock::new(),
             released: AtomicBool::new(false),
-            released_by_handle: AtomicBool::new(false),
             drop_armed: AtomicBool::new(true),
         }
     }
@@ -242,7 +240,7 @@ impl XfLock {
 
     /// Returns `true` once this handle has retired its acquisition.
     pub fn is_released(&self) -> bool {
-        self.released_by_handle.load(Ordering::Acquire)
+        self.released.load(Ordering::Acquire)
     }
 
     /// Release this acquisition in place if `lock_path` still holds it.
@@ -284,14 +282,12 @@ impl XfLock {
         }
         match release_checked_with_ops(&self.lock_path, &self.token, None, fs, clock) {
             Ok(true) => {
-                self.released_by_handle.store(true, Ordering::Release);
                 self.released.store(true, Ordering::Release);
                 self.drop_armed.store(false, Ordering::Release);
                 Ok(true)
             }
             Ok(false) => Ok(false),
             Err(err @ LockError::ForeignEntriesLeftover { .. }) => {
-                self.released_by_handle.store(true, Ordering::Release);
                 self.released.store(true, Ordering::Release);
                 self.drop_armed.store(false, Ordering::Release);
                 Err(err)
@@ -322,18 +318,16 @@ impl XfLock {
         }
         let _guard = self.handle_lock.lock();
         if self.released.load(Ordering::Acquire) {
-            return Ok(self.released_by_handle.load(Ordering::Acquire));
+            return Ok(true);
         }
         match release_checked_with_ops(&self.lock_path, &self.token, None, fs, clock) {
             Ok(true) => {
-                self.released_by_handle.store(true, Ordering::Release);
                 self.released.store(true, Ordering::Release);
                 self.drop_armed.store(false, Ordering::Release);
                 Ok(true)
             }
-            Ok(false) => Ok(self.released_by_handle.load(Ordering::Acquire)),
+            Ok(false) => Ok(false),
             Err(err @ LockError::ForeignEntriesLeftover { .. }) => {
-                self.released_by_handle.store(true, Ordering::Release);
                 self.released.store(true, Ordering::Release);
                 self.drop_armed.store(false, Ordering::Release);
                 Err(err)
@@ -3298,17 +3292,22 @@ pub(crate) fn acquire_xflock_with_ops(
         finished: false,
     };
 
+    let backoff_for_restage = |state: &mut AcquireState| -> Result<(), LockError> {
+        let remaining = state.deadline - clock.monotonic_s();
+        if remaining <= 0.0 {
+            return Err(build_timeout_error(state, None, fs, liveness, clock));
+        }
+        if state.restage_retries > 0 {
+            fs::sleep_positive_secs(clock, fs::WIN_RETRY_POLL_S.min(remaining));
+        }
+        state.restage_retries += 1;
+        Ok(())
+    };
+
     let run = (|| -> Result<XfLock, LockError> {
         loop {
             if !ensure_fresh_stage(&mut guard.state, fs, liveness, clock)? {
-                let remaining = guard.state.deadline - clock.monotonic_s();
-                if remaining <= 0.0 {
-                    return Err(build_timeout_error(&guard.state, None, fs, liveness, clock));
-                }
-                if guard.state.restage_retries > 0 {
-                    fs::sleep_positive_secs(clock, fs::WIN_RETRY_POLL_S.min(remaining));
-                }
-                guard.state.restage_retries += 1;
+                backoff_for_restage(&mut guard.state)?;
                 continue;
             }
 
@@ -3317,14 +3316,7 @@ pub(crate) fn acquire_xflock_with_ops(
                     return Ok(finish_acquisition(&mut guard.state, fs, liveness, clock));
                 }
                 CommitOutcome::Restage => {
-                    let remaining = guard.state.deadline - clock.monotonic_s();
-                    if remaining <= 0.0 {
-                        return Err(build_timeout_error(&guard.state, None, fs, liveness, clock));
-                    }
-                    if guard.state.restage_retries > 0 {
-                        fs::sleep_positive_secs(clock, fs::WIN_RETRY_POLL_S.min(remaining));
-                    }
-                    guard.state.restage_retries += 1;
+                    backoff_for_restage(&mut guard.state)?;
                 }
                 CommitOutcome::RetryNow => {}
                 CommitOutcome::WinAbsentSleep(insp) => {

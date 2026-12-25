@@ -9,6 +9,7 @@
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -63,23 +64,25 @@ pub(crate) trait ClockOps: Send + Sync {
     fn sleep(&self, dur: Duration);
 }
 
+/// Shared process-wide monotonic origin so every [`RealClock`] measures in one clock domain.
+static PROCESS_MONO_ORIGIN: OnceLock<Instant> = OnceLock::new();
+
 /// Production wall/monotonic clock backed by `std::time`.
-#[derive(Debug)]
-pub(crate) struct RealClock {
-    origin: Instant,
-}
+#[derive(Debug, Default)]
+pub(crate) struct RealClock;
 
 impl RealClock {
     pub(crate) fn new() -> Self {
-        Self {
-            origin: Instant::now(),
-        }
+        Self
     }
 }
 
 impl ClockOps for RealClock {
     fn monotonic_s(&self) -> f64 {
-        self.origin.elapsed().as_secs_f64()
+        PROCESS_MONO_ORIGIN
+            .get_or_init(Instant::now)
+            .elapsed()
+            .as_secs_f64()
     }
 
     fn wall_time_s(&self) -> f64 {
@@ -1128,17 +1131,7 @@ impl FsOps for RealFs {
                 fsync_fd_if_supported(guard.fd)?;
             }
 
-            // Detach fd BEFORE close(2) so NFS close-time flush errors propagate and never double-close.
-            let raw_fd = guard.into_raw();
-            #[expect(
-                unsafe_code,
-                reason = "Explicit checked single close(2) to propagate NFS writeback errors"
-            )]
-            // SAFETY: `raw_fd` was detached from `FdGuard` and is closed exactly once here.
-            let rc = unsafe { libc::close(raw_fd) };
-            if rc != 0 {
-                return Err(io::Error::last_os_error());
-            }
+            checked_close_guard(guard)?;
             Ok(())
         }
         #[cfg(windows)]
@@ -1197,13 +1190,7 @@ impl FsOps for RealFs {
             }
             let guard = FdGuard::new(fd);
             fsync_fd_if_supported(guard.fd)?;
-            let raw_fd = guard.into_raw();
-            #[expect(unsafe_code, reason = "Closing owned directory fd after fsync(2)")]
-            // SAFETY: `raw_fd` was detached from `FdGuard` and is closed exactly once.
-            let rc = unsafe { libc::close(raw_fd) };
-            if rc != 0 {
-                return Err(io::Error::last_os_error());
-            }
+            checked_close_guard(guard)?;
             Ok(true)
         }
         #[cfg(not(unix))]
@@ -1843,9 +1830,73 @@ impl FsOps for RealFs {
     }
 }
 
+#[cfg(unix)]
+fn checked_close_guard_with<F>(guard: FdGuard, close_fn: F) -> io::Result<()>
+where
+    F: FnOnce(libc::c_int) -> io::Result<()>,
+{
+    // Detach fd BEFORE close(2) so NFS writeback errors propagate and `FdGuard::drop`
+    // never double-closes the descriptor.
+    let raw_fd = guard.into_raw();
+    close_fn(raw_fd)
+}
+
+#[cfg(unix)]
+fn checked_close_guard(guard: FdGuard) -> io::Result<()> {
+    checked_close_guard_with(guard, |raw_fd| {
+        #[expect(
+            unsafe_code,
+            reason = "Explicit checked single close(2) to propagate NFS writeback errors"
+        )]
+        // SAFETY: `raw_fd` was detached from `FdGuard` and is closed exactly once here.
+        let rc = unsafe { libc::close(raw_fd) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_checked_close_propagates_enospc_once_without_double_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("checked_close.tmp");
+        let c_path = path_to_cstring(&target).unwrap();
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
+        #[expect(
+            unsafe_code,
+            reason = "Opening test fd for checked single-close verification"
+        )]
+        let fd = unsafe { libc::open(c_path.as_ptr(), flags, 0o600 as libc::c_uint) };
+        assert!(fd >= 0);
+
+        let guard = FdGuard::new(fd);
+        let mut close_calls = 0usize;
+        let err = checked_close_guard_with(guard, |raw_fd| {
+            close_calls += 1;
+            #[expect(unsafe_code, reason = "Closing test fd once and simulating NFS ENOSPC")]
+            let rc = unsafe { libc::close(raw_fd) };
+            assert_eq!(rc, 0);
+            Err(io::Error::from_raw_os_error(libc::ENOSPC))
+        })
+        .unwrap_err();
+
+        assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
+        assert_eq!(close_calls, 1);
+        // Descriptor must stay closed (no leak) and FdGuard::drop must not have double-closed it.
+        #[expect(
+            unsafe_code,
+            reason = "Verifying closed test fd returns EBADF via fcntl"
+        )]
+        let fcntl_rc = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert_eq!(fcntl_rc, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
+    }
 
     #[test]
     fn win_verbatim_long_path_normalization() {

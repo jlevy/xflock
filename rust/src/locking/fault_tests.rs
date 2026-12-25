@@ -1796,6 +1796,9 @@ fn execute_fault(id: &str) {
 
         // ==================== PUBLISH / COMMIT (21) ====================
         "nfs-close-enospc" => {
+            // Layer 3 propagation and stage cleanup on space-exhausted write/close failure;
+            // direct single checked close(2) without double-close is proven in
+            // `fs::tests::unix_checked_close_propagates_enospc_once_without_double_close`.
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2340,19 +2343,40 @@ fn execute_fault(id: &str) {
         }
 
         "aba-two-waiters-reclaim" => {
+            // Waiter 2 begins retiring `dead_tok`; while Waiter 2 pauses at `rename(owner, retire)`,
+            // Waiter 1 reclaims `dead_tok` and installs successor `S`. Waiter 2 resumes, hits ENOENT,
+            // re-inspects, returns false, and never evicts successor `S`.
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
             let dead_tok = plant_lock(&lock, &live.make_dead_owner());
-            // Waiter 1 reclaims dead_tok and acquires successor S.
-            let lease1 =
-                acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
-            let succ_tok = lease1.token().to_owned();
-            // Waiter 2 tries retiring stale dead_tok -> returns false without touching successor S!
+            let dead_owner_path = lock.join(protocol::owner_filename(&dead_tok));
+            let lock_c = lock.clone();
+            let succ_slot = Arc::new(Mutex::new(String::new()));
+            let succ_slot2 = Arc::clone(&succ_slot);
+            let intercepted = Arc::new(AtomicBool::new(false));
+            let intercepted2 = Arc::clone(&intercepted);
+            fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, _, _| {
+                if src == dead_owner_path && !intercepted2.swap(true, Ordering::AcqRel) {
+                    let fs1 = FaultFs::new(PlatformOs::Linux);
+                    let live1 = FakeLiveness::new();
+                    let clock1 = FakeClock::new();
+                    let lease1 =
+                        acquire_xflock_with_ops(&lock_c, &opts_fast(500), &fs1, &live1, &clock1)
+                            .unwrap();
+                    *succ_slot2.lock().unwrap() = lease1.token().to_owned();
+                    std::mem::forget(lease1);
+                    return Some(Err(err_enoent()));
+                }
+                None
+            }));
             assert!(!retire_lock(&lock, &dead_tok, None, &fs, &clock).unwrap());
+            assert!(intercepted.load(Ordering::Acquire));
+            let succ_tok = succ_slot.lock().unwrap().clone();
+            assert_ne!(succ_tok, "");
             assert!(lock.join(protocol::owner_filename(&succ_tok)).is_file());
+            fs.hooks.lock().unwrap().rename = None;
             assert!(retire_lock(&lock, &succ_tok, None, &fs, &clock).unwrap());
-            std::mem::forget(lease1);
         }
 
         "linux-hidepid2-and-ntp-btime-immune" => {
@@ -3134,6 +3158,8 @@ fn execute_fault(id: &str) {
         }
 
         "win-retry-reclaim-monotonicity-and-concurrency" => {
+            // History 1: Transient EACCES during retirement retry while successor S replaces lock
+            // -> retry re-inspects, returns false, and never evicts successor S.
             let fs = FaultFs::windows();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -3154,6 +3180,29 @@ fn execute_fault(id: &str) {
             assert!(!retire_lock(&lock, &tok1, None, &fs, &clock).unwrap());
             let succ = succ_slot.lock().unwrap().clone();
             assert!(lock.join(protocol::owner_filename(&succ)).is_file());
+            fs.hooks.lock().unwrap().rename = None;
+            assert!(retire_lock(&lock, &succ, None, &fs, &clock).unwrap());
+
+            // History 2: Concurrent same-handle `try_release_with_ops` across threads serializes
+            // so strictly one caller returns `Ok(true)` and the handle ends released.
+            let lease =
+                acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
+            let barrier = std::sync::Barrier::new(4);
+            let wins = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        if lease.try_release_with_ops(&fs, &live, &clock).unwrap() {
+                            wins.fetch_add(1, Ordering::AcqRel);
+                        }
+                    });
+                }
+            });
+            assert_eq!(wins.load(Ordering::Acquire), 1);
+            assert!(lease.is_released());
+            assert!(!lock.exists());
+            std::mem::forget(lease);
         }
 
         "win-path-alias-retirement-excludes-successor" => {
@@ -3195,6 +3244,9 @@ fn execute_fault(id: &str) {
         }
 
         "win-read-regular-file-reparse-and-handle-errors" => {
+            // Layer 3 classification of ReadRegularResult::Invalid (reparse/dir), Oversized,
+            // and Win32 EACCES/sharing errors; native Win32 handle checks live in Layer 1
+            // (`fs::tests::windows_live_flush_and_read_regular_file`).
             let fs = FaultFs::windows();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -3208,6 +3260,11 @@ fn execute_fault(id: &str) {
                 Some(Box::new(|_, _, _| Some(Ok(ReadRegularResult::Oversized))));
             let insp2 = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
             assert_eq!(insp2.kind, InspectionKind::Unexpected);
+
+            fs.hooks.lock().unwrap().read_regular =
+                Some(Box::new(|_, _, _| Some(Err(err_eacces()))));
+            let insp3 = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
+            assert_eq!(insp3.kind, InspectionKind::IoError);
         }
 
         unknown => panic!("unimplemented fault id in test runner: {unknown:?}"),
@@ -3519,6 +3576,56 @@ fn native_prune_throttled_skipped_on_zero_avoids_hol_starvation() {
         !expired_retire.exists(),
         "expired sidecar must not be starved by >64 foreign entries"
     );
+
+    // 4. Separate `RealClock::new()` instances share one process-wide monotonic origin, so
+    // successive fast acquisitions remain monotonically ordered and open once the interval elapses.
+    let lock_real = dir.path().join("q15_real_clock.lock");
+    let lt_real = protocol::locktmp_dir(&lock_real);
+    std::fs::create_dir_all(&lt_real).unwrap();
+    // Keep `lt_real` non-empty so `prune_expired_sidecars` does not rmdir it after call #1.
+    std::fs::write(lt_real.join("keep.tmp"), b"keep").unwrap();
+    let real_clock_1 = RealClock::new();
+    let mut real_state = AcquireState::new(lock_real.clone(), &opts_fast(500), &real_clock_1);
+    real_state.retention_s = 0.08; // throttle interval = 0.02s
+    let scans_0 = fs
+        .events()
+        .iter()
+        .filter(|e| e.starts_with("scan:"))
+        .count();
+    let t1 = real_clock_1.monotonic_s();
+    let _ = maybe_prune_expired_sidecars(&real_state, &fs, &real_clock_1);
+    let scans_1 = fs
+        .events()
+        .iter()
+        .filter(|e| e.starts_with("scan:"))
+        .count();
+    assert_eq!(scans_1, scans_0 + 1);
+
+    // Immediate second acquisition with a fresh `RealClock::new()` is still throttled.
+    let real_clock_2 = RealClock::new();
+    let t2 = real_clock_2.monotonic_s();
+    assert!(
+        t2 >= t1,
+        "shared monotonic origin must not go backwards: t1={t1} t2={t2}"
+    );
+    let _ = maybe_prune_expired_sidecars(&real_state, &fs, &real_clock_2);
+    let scans_2 = fs
+        .events()
+        .iter()
+        .filter(|e| e.starts_with("scan:"))
+        .count();
+    assert_eq!(scans_2, scans_1);
+
+    // After the 20ms interval elapses, a fresh `RealClock::new()` reopens the throttle.
+    std::thread::sleep(Duration::from_millis(30));
+    let real_clock_3 = RealClock::new();
+    let _ = maybe_prune_expired_sidecars(&real_state, &fs, &real_clock_3);
+    let scans_3 = fs
+        .events()
+        .iter()
+        .filter(|e| e.starts_with("scan:"))
+        .count();
+    assert_eq!(scans_3, scans_1 + 1);
 }
 
 #[test]
