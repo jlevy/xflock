@@ -34,27 +34,25 @@ DRIVER = subprocess.list2cmdline(
 GATED = "basic-lifecycle-and-make-parents"
 UNGATED = "operator-release-token-validation"
 
-
 SCENARIOS = run_conformance.load_scenarios(
     [REPO_ROOT / rel_file for rel_file in run_conformance.SCENARIO_FILES]
 )
-TWO_SCENARIOS = [f"--driver=python={DRIVER}", f"--scenario={GATED}", f"--scenario={UNGATED}"]
 
 
 @pytest.fixture
-def gate_on(tmp_path: Path) -> Callable[[str], list[str]]:
-    """Arguments that run two core scenarios, one of which needs the given capability."""
-
-    def argv(capability: str) -> list[str]:
-        scenarios = [
-            {**s, "requires_capabilities": [capability]} if s["id"] == GATED else s
-            for s in SCENARIOS
-        ]
-        scenarios_file = tmp_path / "scenarios.json"
-        scenarios_file.write_text(json.dumps({"scenarios": scenarios}), encoding="utf-8")
-        return [*TWO_SCENARIOS, f"--scenarios-file={scenarios_file}"]
-
-    return argv
+def argv(tmp_path: Path) -> list[str]:
+    """Run two scenarios of a copy of the core file, one of which needs a symlink."""
+    scenarios = [
+        {**s, "requires_capabilities": ["symlink"]} if s["id"] == GATED else s for s in SCENARIOS
+    ]
+    scenarios_file = tmp_path / "scenarios.json"
+    scenarios_file.write_text(json.dumps({"scenarios": scenarios}), encoding="utf-8")
+    return [
+        f"--driver=python={DRIVER}",
+        f"--scenarios-file={scenarios_file}",
+        f"--scenario={GATED}",
+        f"--scenario={UNGATED}",
+    ]
 
 
 @pytest.fixture
@@ -66,34 +64,36 @@ def no_symlinks(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("no_symlinks")
-def test_a_missing_required_capability_fails_the_run() -> None:
+def test_a_missing_required_capability_fails_the_run(argv: list[str]) -> None:
     with pytest.raises(RuntimeError, match=r"lacks required capabilities \['symlink'\]"):
-        run_conformance.main([*TWO_SCENARIOS, "--require-capabilities=symlink"])
+        run_conformance.main([*argv, "--require-capabilities=symlink"])
 
 
 @pytest.mark.usefixtures("no_symlinks")
 def test_a_skipped_scenario_is_named_with_the_capability_it_needs(
-    gate_on: Callable[[str], list[str]], capsys: pytest.CaptureFixture[str]
+    argv: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert run_conformance.main(gate_on("symlink")) == 0
+    assert run_conformance.main(argv) == 0
     out = capsys.readouterr().out
     assert "executed=1" in out
     assert f"skipped {GATED}: this host lacks symlink" in out
 
 
-def test_an_unknown_capability_name_fails_the_run(
-    gate_on: Callable[[str], list[str]], tmp_path: Path
-) -> None:
+def test_an_unknown_capability_name_fails_the_run(argv: list[str], tmp_path: Path) -> None:
     """A misspelt name would otherwise skip its scenario on every host."""
-    with pytest.raises(ValueError, match=rf"{GATED} .*unknown capabilities \['symlinks'\]"):
-        run_conformance.main(gate_on("symlinks"))
     with pytest.raises(ValueError, match=r"--require-cap.*unknown capabilities \['symlinks'\]"):
-        run_conformance.main([*TWO_SCENARIOS, "--require-capabilities=symlinks"])
+        run_conformance.main([*argv, "--require-capabilities=symlinks"])
 
     driver = tmp_path / "driver.py"
     driver.write_text('print(\'{"surface": "python", "capabilities": {"forks": false}}\')\n')
-    argv = [f"--driver=python={subprocess.list2cmdline([sys.executable, str(driver)])}"]
+    stub = f"--driver=python={subprocess.list2cmdline([sys.executable, str(driver)])}"
     with pytest.raises(ValueError, match=r"driver.*unknown capabilities \['forks'\]"):
+        run_conformance.main([stub, *argv[1:]])
+
+    scenarios_file = tmp_path / "scenarios.json"
+    text = scenarios_file.read_text(encoding="utf-8")
+    scenarios_file.write_text(text.replace('["symlink"]', '["symlinks"]'), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"scenario .*unknown capabilities \['symlinks'\]"):
         run_conformance.main(argv)
 
 
