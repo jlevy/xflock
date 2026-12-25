@@ -309,7 +309,9 @@ def _exercise_long_path(lock_path: Path) -> None:
     with xflock(lock_path, timeout=2.0, fsync=False) as ctx_lease:
         assert (lock_path / f"owner-{ctx_lease.token}.json").is_file()
     assert not lock_path.exists()
-    assert list(lock_path.parent.iterdir()) == []
+    locktmp = lock_path.with_name(f".{lock_path.name}.locktmp")
+    assert list(lock_path.parent.iterdir()) == [locktmp]
+    assert list(locktmp.iterdir()) == []
 
 
 @pytest.mark.skipif(

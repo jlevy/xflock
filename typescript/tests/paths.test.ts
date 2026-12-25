@@ -263,7 +263,11 @@ if (process.platform === "win32") {
       fs.symlinkSync(target, path.join(tmpDir, ".other.lock.locktmp"), "junction");
       await expect(acquireXflock(other, options)).rejects.toMatchObject(notADirectory);
 
-      expect(entriesOf(tmpDir)).toEqual([".other.lock.locktmp", "junction.lock", "target"]);
+      expect(fs.readdirSync(tmpDir).sort()).toEqual([
+        ".other.lock.locktmp",
+        "junction.lock",
+        "target",
+      ]);
       expect(fs.readFileSync(sentinel, "utf8")).toBe("untouched");
     });
 
