@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -166,13 +167,6 @@ def _as_dict(obj: object) -> dict[str, Any] | None:
 
 def _as_list(obj: object) -> list[Any] | None:
     return cast("list[Any]", obj) if isinstance(obj, list) else None
-
-
-def _normalize_archive_path(member_name: str) -> tuple[str, ...]:
-    cleaned = member_name.replace("\\", "/")
-    while cleaned.startswith("./"):
-        cleaned = cleaned[2:]
-    return tuple(part for part in cleaned.split("/") if part and part != ".")
 
 
 def _git_env() -> dict[str, str]:
@@ -536,40 +530,96 @@ def _sha256_file(path: Path) -> tuple[int, str]:
     return size, hasher.hexdigest()
 
 
+def _unexpected_members(members: list[tuple[str, str]], allowed: re.Pattern[str]) -> list[str]:
+    """
+    Names of the `(name, kind)` members that do not belong in the package.
+
+    A file must match `allowed` and occur once; a directory must hold such a file. The patterns in
+    this module match whole names from a small set of plain characters, so an absolute name, a `..`
+    or empty component, a backslash, or a drive never matches. A link or device is "other".
+    """
+    files = [name for name, kind in members if kind == "file"]
+    return [
+        name
+        for name, kind in members
+        if not (
+            (kind == "file" and allowed.fullmatch(name) and files.count(name) == 1)
+            or (kind == "directory" and any(f.startswith(f"{name}/") for f in files))
+        )
+    ]
+
+
+def _zip_kind(info: zipfile.ZipInfo) -> str:
+    if info.is_dir():
+        return "directory"
+    # A zip entry can have no Unix file type.
+    return "file" if stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFREG) else "other"
+
+
+def _tar_kind(info: tarfile.TarInfo) -> str:
+    return "file" if info.isfile() else "directory" if info.isdir() else "other"
+
+
+def _read_archive(
+    path: Path,
+    relpath: str,
+    *,
+    allowed: str,
+    metadata: str,
+    required: tuple[str, ...] = (),
+) -> str:
+    """Check the members of the archive `path` and return the text of its `metadata` file."""
+
+    def check(members: list[tuple[str, str]]) -> None:
+        unexpected = _unexpected_members(members, re.compile(allowed))
+        if unexpected:
+            raise ReleasePlanError(
+                f"{relpath} has {len(unexpected)} unexpected member(s): {unexpected[:10]}"
+            )
+        missing = sorted({metadata, *required}.difference(name for name, _ in members))
+        if missing:
+            raise ReleasePlanError(f"{relpath} is missing {missing}")
+
+    try:
+        if path.suffix == ".whl":
+            with zipfile.ZipFile(path) as zf:
+                # `filename` is already cleaned up; `orig_filename` is what the archive says.
+                check([(i.orig_filename.removesuffix("/"), _zip_kind(i)) for i in zf.infolist()])
+                return zf.read(metadata).decode("utf-8")
+        with tarfile.open(path, "r:gz") as tf:
+            check([(i.name, _tar_kind(i)) for i in tf.getmembers()])
+            extracted = tf.extractfile(metadata)
+            assert extracted is not None, "check() accepts only regular files"
+            return extracted.read().decode("utf-8")
+    except (zipfile.BadZipFile, tarfile.TarError, UnicodeDecodeError, OSError) as exc:
+        raise ReleasePlanError(f"Failed to read {relpath}: {exc}") from exc
+
+
 def _inspect_python_wheel(
     path: Path,
     relpath: str,
     expected_pep440: str,
-    *,
-    expected_package_name: str = EXPECTED_PACKAGE_NAME,
 ) -> ArtifactRecord:
-    try:
-        with zipfile.ZipFile(path, "r") as zf:
-            metadata_members = [
-                name
-                for name in zf.namelist()
-                if len(_normalize_archive_path(name)) == 2
-                and _normalize_archive_path(name)[0].endswith(".dist-info")
-                and _normalize_archive_path(name)[1] == "METADATA"
-            ]
-            if len(metadata_members) != 1:
-                raise ReleasePlanError(
-                    f"Wheel {relpath} must contain exactly 1 *.dist-info/METADATA, "
-                    f"found {metadata_members}"
-                )
-            metadata_text = zf.read(metadata_members[0]).decode("utf-8")
-    except (zipfile.BadZipFile, UnicodeDecodeError, OSError) as exc:
-        raise ReleasePlanError(f"Failed to read Python wheel {relpath}: {exc}") from exc
+    dist_info = f"{EXPECTED_PACKAGE_NAME}-{expected_pep440}.dist-info"
+    metadata_text = _read_archive(
+        path,
+        relpath,
+        allowed=(
+            r"xflock/(?:[a-z0-9_]+\.py|py\.typed)"
+            rf"|{re.escape(dist_info)}/(?:METADATA|WHEEL|RECORD|licenses/LICENSE)"
+        ),
+        metadata=f"{dist_info}/METADATA",
+    )
 
     parsed = Parser().parsestr(metadata_text)
     pkg_name = parsed.get("Name")
     pkg_version = parsed.get("Version")
     if not pkg_name or not pkg_version:
         raise ReleasePlanError(f"Wheel {relpath} METADATA is missing Name or Version")
-    if pkg_name != expected_package_name:
+    if pkg_name != EXPECTED_PACKAGE_NAME:
         raise ReleasePlanError(
             f"Wheel {relpath} METADATA Name mismatch: found {pkg_name!r}, "
-            f"expected {expected_package_name!r}"
+            f"expected {EXPECTED_PACKAGE_NAME!r}"
         )
     if pkg_version != expected_pep440:
         raise ReleasePlanError(
@@ -577,15 +627,10 @@ def _inspect_python_wheel(
             f"expected {expected_pep440!r}"
         )
 
-    wheel_parts = path.stem.split("-")
-    if (
-        len(wheel_parts) < 5
-        or wheel_parts[0] != expected_package_name
-        or wheel_parts[1] != expected_pep440
-    ):
+    expected_filename = f"{EXPECTED_PACKAGE_NAME}-{expected_pep440}-py3-none-any.whl"
+    if path.name != expected_filename:
         raise ReleasePlanError(
-            f"Wheel filename {path.name!r} does not match expected package "
-            f"{expected_package_name!r} and PEP 440 version {expected_pep440!r}"
+            f"Wheel filename {path.name!r} does not match expected {expected_filename!r}"
         )
 
     size_bytes, digest = _sha256_file(path)
@@ -605,51 +650,32 @@ def _inspect_python_sdist(
     path: Path,
     relpath: str,
     expected_pep440: str,
-    *,
-    expected_package_name: str = EXPECTED_PACKAGE_NAME,
 ) -> ArtifactRecord:
-    try:
-        with tarfile.open(path, "r:gz") as tf:
-            pkg_info_members = [
-                member
-                for member in tf.getmembers()
-                if member.isfile()
-                and len(_normalize_archive_path(member.name)) == 2
-                and _normalize_archive_path(member.name)[1] == "PKG-INFO"
-            ]
-            if len(pkg_info_members) != 1:
-                raise ReleasePlanError(
-                    f"Python sdist {relpath} must contain exactly 1 top-level PKG-INFO, "
-                    f"found {[m.name for m in pkg_info_members]}"
-                )
-            member = pkg_info_members[0]
-            root_dir = _normalize_archive_path(member.name)[0]
-            extracted = tf.extractfile(member)
-            if extracted is None:
-                raise ReleasePlanError(f"Could not extract {member.name} from {relpath}")
-            pkg_info_text = extracted.read().decode("utf-8")
-    except (tarfile.TarError, UnicodeDecodeError, OSError) as exc:
-        raise ReleasePlanError(f"Failed to read Python sdist {relpath}: {exc}") from exc
+    expected_root = f"{EXPECTED_PACKAGE_NAME}-{expected_pep440}"
+    pkg_info_text = _read_archive(
+        path,
+        relpath,
+        allowed=(
+            rf"{re.escape(expected_root)}/(?:PKG-INFO|README\.md|LICENSE|pyproject\.toml"
+            r"|\.gitignore|src/xflock/(?:[a-z0-9_]+\.py|py\.typed)|tests/[a-z0-9_]+\.py)"
+        ),
+        metadata=f"{expected_root}/PKG-INFO",
+    )
 
     parsed = Parser().parsestr(pkg_info_text)
     pkg_name = parsed.get("Name")
     pkg_version = parsed.get("Version")
     if not pkg_name or not pkg_version:
         raise ReleasePlanError(f"Python sdist {relpath} PKG-INFO is missing Name or Version")
-    if pkg_name != expected_package_name:
+    if pkg_name != EXPECTED_PACKAGE_NAME:
         raise ReleasePlanError(
             f"Python sdist {relpath} PKG-INFO Name mismatch: found {pkg_name!r}, "
-            f"expected {expected_package_name!r}"
+            f"expected {EXPECTED_PACKAGE_NAME!r}"
         )
     if pkg_version != expected_pep440:
         raise ReleasePlanError(
             f"Python sdist {relpath} PKG-INFO Version drift: found {pkg_version!r}, "
             f"expected {expected_pep440!r}"
-        )
-    expected_root = f"{expected_package_name}-{expected_pep440}"
-    if root_dir != expected_root:
-        raise ReleasePlanError(
-            f"Python sdist {relpath} root directory {root_dir!r} does not match {expected_root!r}"
         )
     expected_filename = f"{expected_root}.tar.gz"
     if path.name != expected_filename:
@@ -674,27 +700,24 @@ def _inspect_npm_tarball(
     path: Path,
     relpath: str,
     expected_version: str,
-    *,
-    expected_package_name: str = EXPECTED_PACKAGE_NAME,
 ) -> ArtifactRecord:
+    package_files = (
+        "package/package.json",
+        "package/README.md",
+        "package/LICENSE",
+        "package/dist/index.mjs",
+        "package/dist/index.d.mts",
+    )
+    package_json = _read_archive(
+        path,
+        relpath,
+        allowed="|".join(map(re.escape, package_files)),
+        required=package_files,
+        metadata="package/package.json",
+    )
     try:
-        with tarfile.open(path, "r:gz") as tf:
-            pkg_members = [
-                member
-                for member in tf.getmembers()
-                if member.isfile()
-                and _normalize_archive_path(member.name) == ("package", "package.json")
-            ]
-            if len(pkg_members) != 1:
-                raise ReleasePlanError(
-                    f"npm tarball {relpath} must contain exactly 1 package/package.json, "
-                    f"found {[m.name for m in pkg_members]}"
-                )
-            extracted = tf.extractfile(pkg_members[0])
-            if extracted is None:
-                raise ReleasePlanError(f"Could not extract package/package.json from {relpath}")
-            pkg_raw = json.loads(extracted.read().decode("utf-8"))
-    except (tarfile.TarError, json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        pkg_raw = json.loads(package_json)
+    except json.JSONDecodeError as exc:
         raise ReleasePlanError(f"Failed to read npm tarball {relpath}: {exc}") from exc
 
     pkg_dict = _as_dict(pkg_raw)
@@ -704,17 +727,17 @@ def _inspect_npm_tarball(
     pkg_version = pkg_dict.get("version")
     if not isinstance(pkg_name, str) or not pkg_name:
         raise ReleasePlanError(f"npm tarball {relpath} package/package.json is missing name")
-    if pkg_name != expected_package_name:
+    if pkg_name != EXPECTED_PACKAGE_NAME:
         raise ReleasePlanError(
             f"npm tarball {relpath} package/package.json name mismatch: found {pkg_name!r}, "
-            f"expected {expected_package_name!r}"
+            f"expected {EXPECTED_PACKAGE_NAME!r}"
         )
     if not isinstance(pkg_version, str) or pkg_version != expected_version:
         raise ReleasePlanError(
             f"npm tarball {relpath} package/package.json version drift: found {pkg_version!r}, "
             f"expected {expected_version!r}"
         )
-    expected_filename = f"{expected_package_name}-{expected_version}.tgz"
+    expected_filename = f"{EXPECTED_PACKAGE_NAME}-{expected_version}.tgz"
     if path.name != expected_filename:
         raise ReleasePlanError(
             f"npm tarball filename {path.name!r} does not match expected {expected_filename!r}"
@@ -737,30 +760,22 @@ def _inspect_rust_crate(
     path: Path,
     relpath: str,
     expected_version: str,
-    *,
-    expected_package_name: str = EXPECTED_PACKAGE_NAME,
 ) -> ArtifactRecord:
+    expected_root = f"{EXPECTED_PACKAGE_NAME}-{expected_version}"
+    # No `build.rs`: it would run on every machine that builds the crate.
+    cargo_toml = _read_archive(
+        path,
+        relpath,
+        allowed=(
+            rf"{re.escape(expected_root)}/(?:Cargo\.toml|Cargo\.toml\.orig|Cargo\.lock|README\.md"
+            r"|LICENSE|\.cargo_vcs_info\.json|src/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs"
+            r"|(?:tests|examples)/[a-z0-9_-]+\.rs)"
+        ),
+        metadata=f"{expected_root}/Cargo.toml",
+    )
     try:
-        with tarfile.open(path, "r:gz") as tf:
-            cargo_members = [
-                member
-                for member in tf.getmembers()
-                if member.isfile()
-                and len(_normalize_archive_path(member.name)) == 2
-                and _normalize_archive_path(member.name)[1] == "Cargo.toml"
-            ]
-            if len(cargo_members) != 1:
-                raise ReleasePlanError(
-                    f"Rust crate {relpath} must contain exactly 1 top-level Cargo.toml, "
-                    f"found {[m.name for m in cargo_members]}"
-                )
-            member = cargo_members[0]
-            root_dir = _normalize_archive_path(member.name)[0]
-            extracted = tf.extractfile(member)
-            if extracted is None:
-                raise ReleasePlanError(f"Could not extract {member.name} from {relpath}")
-            cargo_data = tomllib.loads(extracted.read().decode("utf-8"))
-    except (tarfile.TarError, tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
+        cargo_data = tomllib.loads(cargo_toml)
+    except tomllib.TOMLDecodeError as exc:
         raise ReleasePlanError(f"Failed to read Rust crate {relpath}: {exc}") from exc
 
     pkg = _as_dict(cargo_data.get("package"))
@@ -769,10 +784,10 @@ def _inspect_rust_crate(
     pkg_name = pkg.get("name")
     if not isinstance(pkg_name, str) or not pkg_name:
         raise ReleasePlanError(f"Rust crate {relpath} Cargo.toml is missing [package].name")
-    if pkg_name != expected_package_name:
+    if pkg_name != EXPECTED_PACKAGE_NAME:
         raise ReleasePlanError(
             f"Rust crate {relpath} Cargo.toml [package].name mismatch: found {pkg_name!r}, "
-            f"expected {expected_package_name!r}"
+            f"expected {EXPECTED_PACKAGE_NAME!r}"
         )
 
     pkg_version = _extract_cargo_package_version(cargo_data, f"Rust crate {relpath} Cargo.toml")
@@ -780,11 +795,6 @@ def _inspect_rust_crate(
         raise ReleasePlanError(
             f"Rust crate {relpath} Cargo.toml version drift: found {pkg_version!r}, "
             f"expected {expected_version!r}"
-        )
-    expected_root = f"{expected_package_name}-{expected_version}"
-    if root_dir != expected_root:
-        raise ReleasePlanError(
-            f"Rust crate {relpath} root directory {root_dir!r} does not match {expected_root!r}"
         )
     expected_filename = f"{expected_root}.crate"
     if path.name != expected_filename:
@@ -857,13 +867,8 @@ def inspect_artifacts(artifacts_dir: Path, expected_version: str) -> tuple[Artif
         elif artifact_kind == "rust_crate":
             records.append(_inspect_rust_crate(candidate, relpath, expected_version))
 
-    types = [rec.artifact_type for rec in records]
-    duplicates = sorted({t for t in types if types.count(t) > 1})
-    if duplicates:
-        raise ReleasePlanError(
-            f"Duplicate release artifact type(s) found in {artifacts_dir}: {duplicates}"
-        )
-    missing = sorted(VALID_ARTIFACT_TYPES.difference(types))
+    # One name per type, and no name twice, so there cannot be two artifacts of one type.
+    missing = sorted(VALID_ARTIFACT_TYPES.difference(rec.artifact_type for rec in records))
     if missing:
         raise ReleasePlanError(
             f"Artifacts directory {artifacts_dir} is missing release artifact type(s): {missing}"

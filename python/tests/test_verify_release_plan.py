@@ -123,7 +123,7 @@ def _make_wheel(
     with zipfile.ZipFile(whl_path, "w") as zf:
         zf.writestr(f"{pkg_name}/__init__.py", payload)
         zf.writestr(
-            f"{pkg_name}-{ver}.dist-info/METADATA",
+            f"{pkg_name}-{filename_version}.dist-info/METADATA",
             f"Metadata-Version: 2.3\nName: {pkg_name}\nVersion: {ver}\n",
         )
     return whl_path
@@ -166,6 +166,9 @@ def _make_npm_tarball(
     with _open_deterministic_targz(tgz_path) as tf:
         _add_tar_bytes(tf, "package/package.json", pkg_json)
         _add_tar_bytes(tf, "package/README.md", readme)
+        _add_tar_bytes(tf, "package/LICENSE", b"MIT\n")
+        _add_tar_bytes(tf, "package/dist/index.mjs", b"export {};\n")
+        _add_tar_bytes(tf, "package/dist/index.d.mts", b"export {};\n")
     return tgz_path
 
 
@@ -720,11 +723,18 @@ def test_artifact_mismatch_and_structural_error_modes(tmp_path: Path):
     with pytest.raises(vrp.ReleasePlanError, match="METADATA Version drift"):
         vrp.inspect_artifacts(bad_whl, "0.1.0")
 
-    # Wheel filename version mismatch.
-    bad_whl_name = tmp_path / "bad_whl_name"
-    _make_wheel(bad_whl_name, filename_version="0.2.0", metadata_version="0.1.0")
-    with pytest.raises(vrp.ReleasePlanError, match="Wheel filename"):
-        vrp.inspect_artifacts(bad_whl_name, "0.1.0")
+    # Wheel filename: another version, a build tag, or tags of another platform.
+    for index, bad_name in enumerate(
+        (
+            "xflock-0.2.0-py3-none-any.whl",
+            "xflock-0.1.0-1evil-cp27-cp27mu-win32.whl",
+            "xflock-0.1.0-py3-none-linux_x86_64.whl",
+        )
+    ):
+        bad_whl_name = tmp_path / f"bad_whl_name_{index}"
+        _make_wheel(bad_whl_name).rename(bad_whl_name / bad_name)
+        with pytest.raises(vrp.ReleasePlanError, match="Wheel filename"):
+            vrp.inspect_artifacts(bad_whl_name, "0.1.0")
 
     # Python sdist PKG-INFO Version mismatch.
     bad_sdist = tmp_path / "bad_sdist"
@@ -750,6 +760,120 @@ def test_artifact_mismatch_and_structural_error_modes(tmp_path: Path):
     _make_npm_tarball(dup_dist / "b")
     with pytest.raises(vrp.ReleasePlanError, match="Duplicate artifact filename"):
         vrp.inspect_artifacts(dup_dist, "0.1.0")
+
+
+def _tar_member(name: str, member_type: bytes = tarfile.REGTYPE, link: str = "") -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name)
+    info.type = member_type
+    info.linkname = link
+    return info
+
+
+def _zip_member(name: str, mode: int = 0o100644) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(name)
+    info.external_attr = mode << 16
+    return info
+
+
+def _add_member(archive: Path, info: tarfile.TarInfo | zipfile.ZipInfo) -> None:
+    """Add one empty member to a synthetic artifact."""
+    if isinstance(info, zipfile.ZipInfo):
+        with zipfile.ZipFile(archive, "a") as zf:
+            zf.writestr(info, b"")
+        return
+    with tarfile.open(archive, "r:gz") as tf:
+        members = [
+            (m, extracted.read())
+            for m in tf.getmembers()
+            if (extracted := tf.extractfile(m)) is not None
+        ]
+    with _open_deterministic_targz(archive) as tf:
+        for member, data in members:
+            tf.addfile(member, io.BytesIO(data))
+        tf.addfile(info)
+
+
+_WHEEL = "xflock-0.1.0-py3-none-any.whl"
+_SDIST = "xflock-0.1.0.tar.gz"
+_NPM = "xflock-0.1.0.tgz"
+_CRATE = "xflock-0.1.0.crate"
+
+
+@pytest.mark.parametrize(
+    ("archive", "info"),
+    [
+        # Files that would run or shadow code after an install, or during a build.
+        (_WHEEL, _zip_member("evil.pth")),
+        (_WHEEL, _zip_member("evil/__init__.py")),
+        (_WHEEL, _zip_member("xflock/sub/evil.py")),
+        (_WHEEL, _zip_member("xflock/_fast.so")),
+        (_WHEEL, _zip_member("xflock-0.1.0.dist-info/entry_points.txt")),
+        (_WHEEL, _zip_member("xflock-0.1.0.data/scripts/evil")),
+        (_SDIST, _tar_member("xflock-0.1.0/setup.py")),
+        (_SDIST, _tar_member("xflock-0.1.0/hatch_build.py")),
+        (_NPM, _tar_member("package/binding.gyp")),
+        (_NPM, _tar_member("package/dist/extra.mjs")),
+        (_NPM, _tar_member("other/package.json")),
+        (_CRATE, _tar_member("xflock-0.1.0/build.rs")),
+        (_CRATE, _tar_member("xflock-0.1.0/.cargo/config.toml")),
+        (_CRATE, _tar_member("xflock-0.2.0/src/lib.rs")),
+        # Names that leave the root directory.
+        (_WHEEL, _zip_member("../evil.py")),
+        (_WHEEL, _zip_member("xflock\\evil.py")),
+        (_WHEEL, _zip_member("C:/evil.py")),
+        (_SDIST, _tar_member("../evil.py")),
+        (_SDIST, _tar_member("/etc/evil.py")),
+        (_SDIST, _tar_member("xflock-0.1.0/src/xflock/../../evil.py")),
+        (_SDIST, _tar_member("xflock-0.1.0//setup.py")),
+        (_SDIST, _tar_member("./xflock-0.1.0/README.md")),
+        (_CRATE, _tar_member("xflock-0.1.0/src/../../evil.rs")),
+        (_CRATE, _tar_member("xflock-0.1.0/src/evil\\..\\x.rs")),
+        # Members that are neither a file nor a directory, under allowed names.
+        (_WHEEL, _zip_member("xflock/linked.py", mode=0o120777)),
+        (_SDIST, _tar_member("xflock-0.1.0/README.md", tarfile.SYMTYPE, "/etc/passwd")),
+        (_SDIST, _tar_member("xflock-0.1.0/LICENSE", tarfile.LNKTYPE, "xflock-0.1.0/PKG-INFO")),
+        (_CRATE, _tar_member("xflock-0.1.0/src/pipe.rs", tarfile.FIFOTYPE)),
+        (_CRATE, _tar_member("xflock-0.1.0/src/device.rs", tarfile.CHRTYPE)),
+        # A second member of the same name replaces the first one on extraction.
+        (_SDIST, _tar_member("xflock-0.1.0/src/xflock/__init__.py")),
+        (_CRATE, _tar_member("xflock-0.1.0/src/lib.rs")),
+        # A directory that holds no package file.
+        (_SDIST, _tar_member("xflock-0.1.0/evil", tarfile.DIRTYPE)),
+        (_SDIST, _tar_member("..", tarfile.DIRTYPE)),
+    ],
+    ids=lambda value: (
+        value
+        if isinstance(value, str)
+        else (value.name if isinstance(value, tarfile.TarInfo) else value.filename)
+    ),
+)
+def test_archive_with_an_unexpected_member_is_rejected(
+    archive: str, info: tarfile.TarInfo | zipfile.ZipInfo, tmp_path: Path
+):
+    _make_all_artifacts(tmp_path)
+    assert len(vrp.inspect_artifacts(tmp_path, "0.1.0")) == 4
+    _add_member(tmp_path / archive, info)
+    with pytest.raises(vrp.ReleasePlanError, match=rf"{re.escape(archive)}.* unexpected member"):
+        vrp.inspect_artifacts(tmp_path, "0.1.0")
+
+
+def test_archive_directories_of_package_files_are_accepted(tmp_path: Path):
+    _make_all_artifacts(tmp_path)
+    for name in ("xflock-0.1.0", "xflock-0.1.0/src/xflock"):
+        _add_member(tmp_path / _SDIST, _tar_member(name, tarfile.DIRTYPE))
+    assert len(vrp.inspect_artifacts(tmp_path, "0.1.0")) == 4
+
+
+def test_npm_tarball_must_contain_every_package_file(tmp_path: Path):
+    _make_npm_tarball(tmp_path)
+    with tarfile.open(tmp_path / _NPM, "r:gz") as tf:
+        package_json = tf.extractfile("package/package.json")
+        assert package_json is not None
+        data = package_json.read()
+    with _open_deterministic_targz(tmp_path / _NPM) as tf:
+        _add_tar_bytes(tf, "package/package.json", data)
+    with pytest.raises(vrp.ReleasePlanError, match=r"missing.*package/dist/index\.mjs"):
+        vrp.inspect_artifacts(tmp_path, "0.1.0")
 
 
 def test_artifact_manifest_determinism_separation_and_tamper_detection(tmp_path: Path):
@@ -892,15 +1016,7 @@ def test_artifact_filename_package_name_channel_completeness_and_commit_checks(
     with pytest.raises(vrp.ReleasePlanError, match="name mismatch"):
         vrp.inspect_artifacts(wrong_pkg_dir, "0.1.0")
 
-    # 3. Duplicate artifact type (two wheels with distinct platform tags) fails loudly.
-    dup_dir = tmp_path / "dup_wheels"
-    _make_wheel(dup_dir / "a", filename_version="0.1.0")
-    whl_b = _make_wheel(dup_dir / "b", filename_version="0.1.0")
-    whl_b.rename(dup_dir / "b" / "xflock-0.1.0-py3-none-linux_x86_64.whl")
-    with pytest.raises(vrp.ReleasePlanError, match="Duplicate release artifact type"):
-        vrp.inspect_artifacts(dup_dir, "0.1.0")
-
-    # 4. `--manifest-only --expect-commit` and `--expect-version` catch commit/version drift.
+    # 3. `--manifest-only --expect-commit` and `--expect-version` catch commit/version drift.
     full_dir = tmp_path / "full_dist"
     _make_wheel(full_dir, filename_version="0.1.0")
     _make_sdist(full_dir, root_version="0.1.0")
@@ -947,7 +1063,7 @@ def test_artifact_filename_package_name_channel_completeness_and_commit_checks(
     )
     assert "source_commit" in capsys.readouterr().err
 
-    # 5. Inline trailing HTML comment after an earlier standalone comment preserves content.
+    # 4. Inline trailing HTML comment after an earlier standalone comment preserves content.
     changelog = (
         "# Changelog\n\n"
         "## [0.1.0]\n\n"
