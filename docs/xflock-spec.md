@@ -112,10 +112,20 @@ Before performing filesystem mutations, implementations MUST validate the lock p
 `owner-<token>.json` is the sole JSON record format in `xflock/v1.0` [`XF-JSN-01`]: a
 strict RFC 8259 UTF-8 JSON object (no UTF-8 BOM and no non-standard `NaN`, `Infinity`,
 or `-Infinity` tokens anywhere, including unknown keys) whose serialized byte length
-MUST NOT exceed **64 KiB** (65,536 bytes) and whose JSON container (object/array)
-nesting depth MUST NOT exceed **128** (counting the top-level object as depth 1).
+MUST NOT exceed **64 KiB** (65,536 bytes), whose JSON container (object/array) nesting
+depth MUST NOT exceed **128**, and in which no object at any nesting depth has two
+members with the same name.
+Depth is counted on the JSON text: the top-level object is depth 1 and every `{` or `[`
+inside it adds 1, whether or not a reader uses the value.
+Member names are compared after resolving escape sequences, code point by code point,
+with no Unicode normalization or case folding; an unpaired surrogate escape compares by
+its own value.
+Writers MUST NOT emit duplicate member names.
 Readers MUST reject records larger than 64 KiB, container nesting depth greater than
-128, invalid UTF-8, malformed or non-standard JSON, or non-object top-level values.
+128, a duplicate member name in any object (including objects under unknown keys),
+invalid UTF-8, malformed or non-standard JSON, or non-object top-level values.
+Two readers must never see different values for one field of the same record, so a
+duplicate name is rejected and never resolved by position.
 Readers MUST validate ignored unknown numeric fields for RFC 8259 syntax without
 failing on arbitrary-length digit counts (do not require converting ignored unknown
 numbers to host-native or digit-capped integers).

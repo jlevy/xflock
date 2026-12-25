@@ -11251,3 +11251,54 @@ def test_parse_owner_record_portable_json_depth_and_unknown_bigint_budget() -> N
     parsed_over, detail = _protocol._parse_owner_record_with_detail(oversize, filename_token=tok)
     assert parsed_over is None
     assert "exceeds max size" in detail
+
+
+@pytest.mark.parametrize(
+    ("ext", "valid"),
+    [
+        # Every nesting level, including objects under an unknown key and inside an array.
+        ('{"a":1,"a":2}', False),
+        ('{"a":1,"a":1}', False),
+        ('[{"a":1,"a":2}]', False),
+        ('{"b":{"a":1,"a":2}}', False),
+        # Names are compared after resolving escapes, by code point.
+        (r'{"pid":1,"p\u0069d":2}', False),
+        (r'{"\ud800":1,"\ud800":2}', False),
+        (r'{"\ud800":1,"\ud801":2}', True),
+        ('{"\U0001f600":1,"\\ud83d\\ude00":2}', False),
+        # No Unicode normalization and no case folding.
+        (r'{"\u00e9":1,"e\u0301":2}', True),
+        ('{"a":1,"A":2}', True),
+        # The same name in two different objects is not a duplicate.
+        ('{"a":{"a":1},"b":{"a":1}}', True),
+    ],
+)
+def test_parse_owner_record_rejects_duplicate_member_names(ext: str, valid: bool) -> None:
+    """XF-JSN-01: no object at any nesting depth has two members with the same name."""
+    tok = "20261223T193000Z-123456-abc123def456"
+    raw = (
+        f'{{"format":"xflock/v1.1","token":"{tok}",'
+        f'"owner":{{"host":"worker-01","pid":42}},"ext":{ext}}}'
+    ).encode()
+    assert (_protocol._parse_owner_record(raw, filename_token=tok) is not None) is valid
+
+
+def test_duplicate_member_name_in_a_known_field_is_malformed_json() -> None:
+    """A duplicate is never resolved by position, whatever field it repeats (XF-JSN-01)."""
+    tok = "20261223T193000Z-123456-abc123def456"
+    fmt, token, owner = '"format":"xflock/v1.0"', f'"token":"{tok}"', '"host":"worker-01","pid":42'
+    valid = f'{{{fmt},{token},"owner":{{{owner}}}}}'
+    assert _protocol._parse_owner_record(valid.encode(), filename_token=tok) is not None
+    for raw in (
+        f'{{{fmt},{token},{token},"owner":{{{owner}}}}}',
+        f'{{"format":"xflock/v2.0",{fmt},{token},"owner":{{{owner}}}}}',
+        f'{{{fmt},"format":"xflock/v2.0",{token},"owner":{{{owner}}}}}',
+        f'{{{fmt},{token},"owner":{{{owner},"pid":43}}}}',
+        f'{{{fmt},{token},"owner":{{{owner}}},"owner":{{{owner}}}}}',
+        # An unknown key whose first value is nested to depth 129 and whose last value is not.
+        f'{{{fmt},{token},"owner":{{{owner}}},"x":{"[" * 128}{"]" * 128},"x":0}}',
+    ):
+        info, detail = _protocol._parse_owner_record_with_detail(raw.encode(), filename_token=tok)
+        assert info is None, raw[:120]
+        # Not an "unsupported format", also when the repeated key is `format`.
+        assert detail == "invalid owner record", raw[:120]

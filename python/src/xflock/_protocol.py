@@ -555,6 +555,19 @@ def _reject_json_constant(token: str) -> object:
     raise ValueError(f"Non-standard JSON constant: {token!r}")
 
 
+def _unique_json_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """
+    Build a JSON object, rejecting a repeated member name.
+
+    Keeping one of the values would let two readers see different owners in one record, and
+    would hide the nesting of the dropped value from `_within_json_depth()`.
+    """
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise ValueError("Duplicate JSON member name")
+    return members
+
+
 def _parse_owner_record_with_detail(
     raw: bytes,
     *,
@@ -576,6 +589,7 @@ def _parse_owner_record_with_detail(
                 raw.decode("utf-8"),
                 parse_constant=_reject_json_constant,
                 parse_int=_parse_json_int,
+                object_pairs_hook=_unique_json_members,
             ),
         )
     except (UnicodeDecodeError, ValueError, RecursionError):
