@@ -135,9 +135,11 @@ const WINDOWS_CASES: readonly (readonly [string, string, string | null])[] = [
     "C:nul.lock",
     "1:",
     "é:",
-    // A `:` follows only the letter of a drive.
+    // A `:` follows only the letter of a drive, and `\\.\` starts the name of a device.
     String.raw`\\?\1:\app.lock`,
     String.raw`\\.\C:\app.lock`,
+    String.raw`\\.\UNC\server\app.lock`,
+    String.raw`\\.\UNC\server\share\app.lock`,
     String.raw`\d:\app.lock`,
     String.raw`dir\a:b\..\app.lock`,
     String.raw`C:\dir:x\app.lock`,
@@ -166,7 +168,7 @@ describe("lock path anchoring (XF-NAM-04)", () => {
       expect(path.win32.isAbsolute(input), input).toBe(false);
       for (const cwd of ["C:\\work", "1:\\work"]) {
         expect(() => validateLockPath(input, cwd, "win32"), input).toThrow(
-          /a ':' may only follow a drive letter from A to Z/,
+          /has a ':' that does not follow a drive letter from A to Z/,
         );
       }
     }

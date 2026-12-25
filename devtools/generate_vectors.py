@@ -303,6 +303,12 @@ _WIN_UNSUPPORTED_SPECS: tuple[tuple[str, str, str], ...] = (
     ("invalid-colon-in-share-dir", r"\\server\share\c:\app.lock", r"C:\work"),
     ("invalid-colon-in-share", r"\\server\c:\app.lock", r"C:\work"),
     ("invalid-colon-in-verbatim-dir", r"\\?\C:\dir:x\app.lock", r"C:\work"),
+    # The namespace of devices.
+    ("invalid-device-bare-share", r"\\.\UNC\server\app.lock", r"C:\work"),
+    ("invalid-device-share", r"\\.\UNC\server\share\app.lock", r"C:\work"),
+    ("invalid-device-after-three-separators", r"\\\.\UNC\server\app.lock", r"C:\work"),
+    ("invalid-device-volume", r"//./Volume{0}/app.lock", r"C:\work"),
+    ("relative-in-device-share", "app.lock", r"\\.\UNC\server\share"),
     # The working directory is not absolute.
     ("relative-in-bare-drive", "app.lock", "C:"),
     ("relative-in-drive-relative-dir", "app.lock", "C:work"),

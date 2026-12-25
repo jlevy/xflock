@@ -1000,13 +1000,15 @@ fn win_drive_len(path: &str) -> Option<usize> {
     })
 }
 
-/// Whether a Windows path written with `\` has a `:` only after the letter of its drive.
+/// Whether a Windows path written with `\` has a `:` only after the letter of its drive, and does
+/// not name a device (`\\.\`).
 #[cfg(any(not(unix), test))]
 fn is_supported_win_path(path: &str) -> bool {
     let (drive, rest) = path.split_at(win_drive_len(path).unwrap_or(0));
     let letter = drive.strip_prefix(r"\\?\").unwrap_or(drive);
     let is_drive = matches!(letter.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':']);
-    (is_drive || !drive.contains(':')) && !rest.contains(':')
+    let is_device = path.starts_with(r"\\") && path.trim_start_matches('\\').starts_with(r".\");
+    !is_device && (is_drive || !drive.contains(':')) && !rest.contains(':')
 }
 
 /// Validate and anchor a lock path against the current working directory without resolving a final
@@ -1031,7 +1033,8 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
         for path in [&path, &anchored] {
             if !path.to_str().is_some_and(is_supported_win_path) {
                 return Err(LockError::invalid_input(format!(
-                    "unsupported lock path: {} (a ':' may only follow a drive letter from A to Z)",
+                    "unsupported lock path: {} (it names a device, or has a ':' that does not \
+                     follow a drive letter from A to Z)",
                     escape_diagnostic_str(&path.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
                 )));
             }
@@ -3341,6 +3344,7 @@ mod tests {
             "1:x.lock",
             r"é:\x.lock",
             r"\\?\1:\x.lock",
+            r"\\.\UNC\server\share\x.lock",
         ] {
             let err = validate_lock_path(Path::new(raw)).unwrap_err();
             assert!(

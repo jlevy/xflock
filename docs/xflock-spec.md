@@ -89,8 +89,8 @@ Before performing filesystem mutations, implementations MUST validate the lock p
    without dereferencing a final symlink, so later working-directory changes cannot
    strand release and a symlink at `<lock>` fails as not a directory.
    On Windows, reject a path or a working directory with a `:` anywhere but after the
-   ASCII letter of its drive (`C:\dir`, `\\?\C:\dir`), and a working directory that is not
-   absolute.
+   ASCII letter of its drive (`C:\dir`, `\\?\C:\dir`), one that starts with `\\.\` (the
+   name of a device), and a working directory that is not absolute.
 3. [`XF-NAM-02`] On every system, reject a `<name>` that does not match
    `^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`, that ends with `.`, or whose part before the
    first `.` is, in any letter case, a Windows device name: `CON`, `PRN`, `AUX`, `NUL`,

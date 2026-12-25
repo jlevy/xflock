@@ -69,7 +69,8 @@ exceptions:
   Rust and TypeScript leave both paths to Windows.
 
 All refuse a path or a working directory with a `:` anywhere but after the letter of its
-drive, such as `1:\name` or `C:\a:b\name`, and a bare `\\server`, which names no share.
+drive, such as `1:\name` or `C:\a:b\name`, one that starts with `\\.\`, which names a
+device, and a bare `\\server`, which names no share.
 NTFS cannot store a directory with a `:` in its name.
 
 ## Text from `/proc`

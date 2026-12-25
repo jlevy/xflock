@@ -1744,6 +1744,71 @@
       }
     },
     {
+      "id": "win-path-invalid-device-bare-share",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\.\\UNC\\server\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-device-share",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\.\\UNC\\server\\share\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-device-after-three-separators",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\\\.\\UNC\\server\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-device-volume",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "//./Volume{0}/app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-relative-in-device-share",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "app.lock",
+      "cwd": "\\\\.\\UNC\\server\\share",
+      "cwd_independent": false,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
       "id": "win-path-relative-in-bare-drive",
       "spec_ids": [
         "XF-NAM-04"

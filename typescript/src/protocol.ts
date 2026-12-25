@@ -508,8 +508,9 @@ export function isValidLockName(raw: string): boolean {
 /**
  * An absolute Windows path, written with `\`. A `:` may only follow the letter of the drive: Windows
  * can define a drive such as `1:`, but `node:fs` takes that for a name in the working directory.
+ * A path that starts with `\\.\` names a device.
  */
-const WIN_PATH_RE = /^(?:(?:\\\\\?\\)?[A-Za-z]:\\|\\\\)[^:]*$/;
+const WIN_PATH_RE = /^(?:(?:\\\\\?\\)?[A-Za-z]:\\|\\\\(?!\\*\.\\))[^:]*$/;
 
 /** Anchor a Windows path that has no drive, or no root, to the working directory. */
 function anchorWinPath(
@@ -572,7 +573,7 @@ export function validateLockPath(
   if (win && !WIN_PATH_RE.test(`${drive || "C:"}\\${rest}`)) {
     throw new RangeError(
       `unsupported lock path: ${reprString(lockPath)} ` +
-        `(a ':' may only follow a drive letter from A to Z)`,
+        `(it names a device, or has a ':' that does not follow a drive letter from A to Z)`,
     );
   }
   let absolute = trimmed;

@@ -142,6 +142,7 @@ def test_lock_path_generator_covers_every_form_of_both_path_rules() -> None:
         "\U0001f600:",
         r"\\{3}server",
         r"\\\\\?\\UNC\\server\\\w+$",
+        r"\\\\\.\\UNC\\server\\",
     ):
         assert any(re.match(form, raw) for raw, _, _ in win), form
     assert {r"1:\work", "C:", "C:work"} <= {cwd for _, cwd, _ in win}
@@ -541,6 +542,19 @@ def test_language_that_takes_a_later_part_of_a_path_for_a_drive_is_reported(
 
     found = _diverging_cases(monkeypatch, "_anchor_lock_path", drive_in_a_later_part)
     assert found and all("C:" in case["input"]["raw"][1:] for case in found)
+
+
+def test_language_that_takes_a_device_for_a_server_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    anchor = proto._anchor_lock_path
+
+    def device_is_a_server(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
+        text = "\\\\server" + raw[3:] if win and raw.startswith("\\\\.") else raw
+        return anchor(text, cwd=cwd, win=win)
+
+    found = _diverging_cases(monkeypatch, "_anchor_lock_path", device_is_a_server)
+    assert found and all(case["input"]["raw"].startswith("\\\\.") for case in found)
 
 
 def test_three_way_small_batch_parity() -> None:

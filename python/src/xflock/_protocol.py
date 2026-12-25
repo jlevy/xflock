@@ -231,8 +231,9 @@ _MACOS_MNT_LOCAL = 0x0000_1000
 _MACOS_LOCAL_FS_TYPES: frozenset[bytes] = frozenset(
     {b"apfs", b"hfs", b"ufs", b"msdos", b"exfat", b"tmpfs"}
 )
-# An absolute Windows path, written with `\`. A `:` may only follow the letter of the drive.
-_WIN_PATH_RE = re.compile(r"(?:(?:\\\\\?\\)?[A-Za-z]:\\|\\\\)[^:]*")
+# An absolute Windows path, written with `\`. A `:` may only follow the letter of the drive, and a
+# path that starts with `\\.\` names a device.
+_WIN_PATH_RE = re.compile(r"(?:(?:\\\\\?\\)?[A-Za-z]:\\|\\\\(?!\\*\.\\))[^:]*")
 _MOUNTINFO_OCTAL_RE = re.compile(r"\\([0-7]{3})")
 
 _PlatformOS = Literal["linux", "darwin", "win32", "other"]
@@ -529,7 +530,8 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
     # A path without a drive is checked as one on `C:`.
     if not _WIN_PATH_RE.fullmatch(f"{drive or 'C:'}\\{rest}"):
         raise ValueError(
-            f"unsupported lock path: {raw!r} (a ':' may only follow a drive letter from A to Z)"
+            f"unsupported lock path: {raw!r} (it names a device, or has a ':' that does not follow "
+            f"a drive letter from A to Z)"
         )
     if drive and root:
         return text
