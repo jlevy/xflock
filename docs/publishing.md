@@ -228,13 +228,16 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
   ```shell
   version=X.Y.Z
   gh run download <run-id> --name release-dist --dir release-dist
-  sha256sum release-dist/typescript/*.tgz release-dist/rust/*.crate
-  curl -sSfL "https://registry.npmjs.org/xflock/-/xflock-$version.tgz" | sha256sum
-  curl -sSfL "https://static.crates.io/crates/xflock/xflock-$version.crate" | sha256sum
+  curl -sSfL -o npm.tgz "https://registry.npmjs.org/xflock/-/xflock-$version.tgz" &&
+    cmp npm.tgz release-dist/typescript/*.tgz && echo "npm: same file"
+  curl -sSfL -o crates-io.crate \
+    "https://static.crates.io/crates/xflock/xflock-$version.crate" &&
+    cmp crates-io.crate release-dist/rust/*.crate && echo "crates.io: same file"
   ```
 
-  If the hashes are the same, create the GitHub Release by hand, because its job waits
-  for all three registry jobs to succeed (add `--prerelease` for a prerelease):
+  If `curl` reports an error, nothing was compared: run its command again.
+  If both commands print `same file`, create the GitHub Release by hand, because its job
+  waits for all three registry jobs to succeed (add `--prerelease` for a prerelease):
 
   ```shell
   gh release create "v$version" --verify-tag --title "v$version" \
@@ -243,7 +246,8 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
     release-dist/release-manifest.json
   ```
 
-  If a hash differs, treat the version as defective (last entry).
+  If `cmp` says that the files differ or that one is shorter, treat the version as
+  defective (last entry).
 - **One registry refuses the upload because of its publisher settings:** The three
   registry jobs run in parallel, so the other two can already have published.
   Correct the setting at that registry, then re-run the failed job as above.
