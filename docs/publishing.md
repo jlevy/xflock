@@ -63,9 +63,9 @@ UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
 
 ## Workflow Modes (`.github/workflows/release.yml`)
 
-The workflow runs with top-level read-only permissions and `cache-mode: none`, gating
-every publish job on verified artifacts, 3-way conformance and interop on Linux, and the
-live network-filesystem suite
+The workflow has no permissions at the top level (`permissions: {}`; each job names the
+ones it needs) and runs with `cache-mode: none`, gating every publish job on verified
+artifacts, 3-way conformance and interop on Linux, and the live network-filesystem suite
 ([`.github/workflows/verify-network-fs.yml`](../.github/workflows/verify-network-fs.yml):
 simultaneous 3-language `XFLOCK_IMPL=mixed` loopback NFSv4.2/4.1/3, SMB 3.0, and local
 disk-format runs, plus Python-specific stale-cache, SMB client anomaly, and
@@ -77,7 +77,8 @@ separate-host QEMU VM checks):
   release-dist/rust` and `cargo-semver-checks` gated on an existing crates.io baseline),
   and npm `.tgz` (`verify_ts_package.py` and `publint`), writes and verifies the SHA-256
   artifact manifest, executes 3-way conformance and interop against the exact built
-  artifacts, and runs `verify-network-fs.yml` without publishing to any registry.
+  artifacts, checks that Cargo packages the crate a second time with the same bytes, and
+  runs `verify-network-fs.yml` without publishing to any registry.
 - **Publish mode (`push` tag `v*` on `main`, or `workflow_dispatch` with `publish=true`
   on a verified `v*` tag on `main`):** Runs the same verification gates and then
   executes all publication channels from that single verified `release-dist` artifact
@@ -214,6 +215,32 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
   digest. If the 7-day artifact window expires before recovery completes, verify which
   registries already received `vX.Y.Z`, cut a new patch release if needed, or verify
   registry publication evidence explicitly before manually creating the GitHub Release.
+- **npm or crates.io has the version, but its job is recorded as failed** (a lost
+  response, a lost runner, or the time limit): Re-running the job fails every time,
+  because both registries refuse a version that exists.
+  PyPI accepts the same files again, so its job can be re-run.
+  First re-run the other failed jobs until every registry has the version.
+  Then compare what npm and crates.io serve with the verified artifacts of the run:
+
+  ```shell
+  version=X.Y.Z
+  gh run download <run-id> --name release-dist --dir release-dist
+  sha256sum release-dist/typescript/*.tgz release-dist/rust/*.crate
+  curl -sSfL "https://registry.npmjs.org/xflock/-/xflock-$version.tgz" | sha256sum
+  curl -sSfL "https://static.crates.io/crates/xflock/xflock-$version.crate" | sha256sum
+  ```
+
+  If the hashes are the same, create the GitHub Release by hand, because its job waits
+  for all three registry jobs to succeed (add `--prerelease` for a prerelease):
+
+  ```shell
+  gh release create "v$version" --verify-tag --title "v$version" \
+    --notes-file release-dist/release-notes.md \
+    release-dist/python/* release-dist/typescript/* release-dist/rust/* \
+    release-dist/release-manifest.json
+  ```
+
+  If a hash differs, treat the version as defective (last entry).
 - **One registry refuses the upload because of its publisher settings:** The three
   registry jobs run in parallel, so the other two can already have published.
   Correct the setting at that registry, then re-run the failed job as above.
