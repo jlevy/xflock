@@ -202,8 +202,10 @@ fixes. And the code must stay small enough that one person can understand and ma
 in three languages.
 So work alternates between two kinds of rounds, and neither replaces the other.
 
-**Question the requirement before handling the corner case.** Three languages on many
-systems and file servers bring complexity that cannot be avoided, so avoid the rest.
+**Question the requirement before handling the corner case.** Complexity that is
+inherent to the problem is acceptable: crashes, file servers, and three languages on many
+systems bring enough of it.
+Complexity that comes from a decision in the specification is not: fix the specification.
 A loosely defined requirement creates work without end: every input that nobody ruled out
 becomes a corner case with rules, tests, and reviews of its own, in three languages.
 So before a fix, ask:
@@ -215,8 +217,7 @@ So before a fix, ask:
 
 Lock names are the example.
 They could once be almost any text, which led to rules for Unicode, reserved characters,
-aliases, and lengths.
-Users need none of that: a small set of ASCII characters is enough.
+aliases, and lengths. A small set of ASCII characters is enough.
 Before a release, accept less when in doubt: accepting more later breaks nobody.
 
 **Compatibility goes one way.** Every released version reads what all earlier versions wrote.
