@@ -216,20 +216,26 @@ verify regular-file type without blocking before reading `owner-<token>.json` or
      Samba then moves the emptied directory to `<lock>` and reports success.
      If an error or interruption occurs after commit before control returns to the caller,
      the caller SHOULD run bounded retirement of its exact `<token>`.
-   - **Lost-reply and contention reconciliation [`XF-PUB-02`]:** After `ENOENT`
-     (possible lost NFSv3 `RENAME` reply or pruned stage) or after contention errors
-     (`EEXIST`, `ENOTEMPTY`, `EACCES`, `EPERM`, `EBUSY`), if inspecting `<lock>/`
-     observes a valid `owner-<token>.json` with the acquirer’s own `<token>`, the
-     acquirer MUST treat the commit as succeeded and complete handoff cleanly rather
-     than stranding its own lock.
-     An error from the commit does not prove that the rename was not applied, and that
-     inspection can itself fail. An acquirer that gives up (timeout, error, or
-     interruption) MUST NOT assume that an attempted commit failed unless
-     `stage-<token>` is still present in `.<name>.locktmp/`; otherwise [`XF-PUB-05`]
-     applies to `<token>` as if the commit had succeeded.
-     To check this, it first refreshes any cached view of `.<name>.locktmp/`, and then
-     uses an operation on `stage-<token>` that a client does not answer from cached
-     attributes, such as setting its timestamp.
+   - **Refused commit [`XF-PUB-02`]:** An error from the commit does not tell whether the
+     rename was applied, because an NFS or SMB client can lose the reply.
+     `stage-<token>` tells it: while it is still present in `.<name>.locktmp/`, the
+     caller has not acquired `<lock>`. So, whatever the error is:
+     - If `stage-<token>` is present, the caller waits and repeats the `rename` until its
+       deadline. It reports the error at once only if waiting cannot help: `<parent>` does
+       not exist, this user may not write `<parent>` (on POSIX, according to `access`), or
+       the disk is full (`ENOSPC`, `EDQUOT`).
+     - If the `rename` reports `ENOENT` because `stage-<token>` is gone, the caller looks
+       for a regular file `owner-<token>.json` in `<lock>/`. If it is there, the commit
+       succeeded, and [`XF-PUB-05`] applies. If not, a pruner took the stage, and the
+       caller continues with step 1.
+     - A waiter that finds its own `<token>` in `<lock>/` MUST treat the commit as
+       succeeded rather than stranding its own lock.
+     - An acquirer that gives up (timeout, error, or interruption) MUST NOT assume that an
+       attempted commit failed unless `stage-<token>` is still present; otherwise
+       [`XF-PUB-05`] applies to `<token>` as if the commit had succeeded.
+     To check for `stage-<token>`, it first refreshes any cached view of
+     `.<name>.locktmp/`, and then uses an operation on `stage-<token>` that a client does
+     not answer from cached attributes, such as setting its timestamp.
      If either of the two fails, with whatever error, `stage-<token>` counts as gone.
    - **Empty `<lock>/` [`XF-PUB-06`]:** An empty non-symlink `<lock>/` is
      unlocked/in-transition.
@@ -244,6 +250,8 @@ verify regular-file type without blocking before reading `owner-<token>.json` or
      [Section 3.3](#33-release-and-dead-owner-reclaim) and retry `rename`.
    - **Timeout [`XF-PUB-07`]:** On timeout, implementations MUST NOT retire a live or
      unknown holder and MUST NOT write probe files or mutate non-empty lock directories.
+     The error names the last refusal of the commit, except `ENOTEMPTY` and `EEXIST`,
+     which are the usual answers while somebody holds the lock.
      If inspection clears an unlocked empty `<lock>/`, an implementation MAY attempt at
      most one post-deadline `rename` to claim it.
 

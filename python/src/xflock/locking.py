@@ -114,8 +114,6 @@ _SMB_NOT_A_DIR_RECHECK_S = 2.0
 # How often release looks again, each time with a refreshed view, before it reports a loss.
 _LOSS_RECHECKS = 2
 
-# How long a Linux SMB mount may refuse to publish a free lock before that is a permission error.
-_SMB_DENIED_GRACE_S = 2.0
 # On Linux SMB, killing a process while it opens a file can leave the file open on the server
 # until the share is unmounted, and an open record can refuse the rename that releases the
 # lock. Each process therefore reads a record only once, and a waiter does not read it at once.
@@ -130,6 +128,8 @@ _INSPECT_TRANSITION_RETRIES = 4
 _SPACE_EXHAUSTED_ERRNOS: frozenset[int] = frozenset(
     e for e in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) if e is not None
 )
+# What a publish rename answers while somebody holds the lock.
+_CONTENTION_ERRNOS: frozenset[int] = frozenset({errno.ENOTEMPTY, errno.EEXIST})
 _EMPTY_NAMES: frozenset[str] = frozenset()
 
 # Per-path release serialization locks and sidecar prune throttle state.
@@ -738,9 +738,7 @@ class _StageVanishedError(Exception):
         self.error: OSError = error
 
 
-def _prepare_stage_dir(
-    lock_path: Path, token: str, *, fsync: bool = True
-) -> tuple[Path, os.stat_result]:
+def _prepare_stage_dir(lock_path: Path, token: str, *, fsync: bool = True) -> Path:
     encoded = _protocol._serialize_owner_record(token, _liveness._build_owner_identity())
     owner_name = _protocol._owner_filename(token)
     candidate = _protocol._locktmp_dir(lock_path) / f"stage-{token}"
@@ -791,10 +789,7 @@ def _prepare_stage_dir(
             raise _StageVanishedError(
                 FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(stage_dir))
             )
-        try:
-            return stage_dir, _fs._retry_eintr(os.lstat, stage_dir)
-        except FileNotFoundError as exc:
-            raise _StageVanishedError(exc) from exc
+        return stage_dir
     except BaseException:
         if fd >= 0:
             with contextlib.suppress(OSError):
@@ -828,6 +823,21 @@ def _is_other_object(a: os.stat_result, b: os.stat_result) -> bool:
     another.
     """
     return a.st_ino != 0 and b.st_ino != 0 and (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino)
+
+
+def _is_record_in_place(lock_path: Path, owner_name: str) -> bool:
+    """
+    Whether `lstat` shows a real directory at `lock_path` and a regular file `owner_name` in it.
+    The name carries the token, so nothing needs to be listed or read to know the holder.
+    """
+    try:
+        st = _fs._retry_eintr(os.lstat, lock_path)
+        if _fs._is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
+            return False
+        st = _fs._retry_eintr(os.lstat, lock_path / owner_name)
+        return stat.S_ISREG(st.st_mode) and not _fs._is_symlink_or_reparse_point(st)
+    except OSError:
+        return False
 
 
 def _inspect_lock_path(
@@ -913,7 +923,6 @@ def _inspect_lock_path(
             dir_st.st_ino,
             dir_st.st_mtime,
             detail=detail,
-            uid=dir_st.st_uid,
         )
 
     def _io_err(detail: str) -> _protocol._LockInspection:
@@ -923,7 +932,6 @@ def _inspect_lock_path(
             dir_st.st_ino,
             dir_st.st_mtime,
             detail=detail,
-            uid=dir_st.st_uid,
         )
 
     last_detail = ""
@@ -969,7 +977,6 @@ def _inspect_lock_path(
                 dir_st.st_dev,
                 dir_st.st_ino,
                 dir_st.st_mtime,
-                uid=dir_st.st_uid,
             )
         if len(visible_entries) > 1:
             if target_token is not None:
@@ -1004,7 +1011,6 @@ def _inspect_lock_path(
                 dir_st.st_mtime,
                 owner_file=entry,
                 detail="record not read yet",
-                uid=dir_st.st_uid,
             )
         for dp_attempt in range(_WIN_DELETE_PENDING_RETRIES):
             if raw is not None:
@@ -1083,7 +1089,6 @@ def _inspect_lock_path(
             dir_st.st_mtime,
             info=info,
             owner_file=entry,
-            uid=dir_st.st_uid,
         )
     return _io_err(last_detail or "lock directory changed repeatedly during inspection")
 
@@ -1100,10 +1105,6 @@ def _with_cross_user_hint(exc: OSError, action: str) -> PermissionError:
 
 def _is_transient_denial(exc: OSError) -> bool:
     return isinstance(exc, PermissionError) or exc.errno == errno.EBUSY
-
-
-def _is_other_users_lock(insp: _protocol._LockInspection, own_uid: int | None) -> bool:
-    return own_uid is not None and insp.uid >= 0 and insp.uid != own_uid
 
 
 _TimeoutVerdict = Literal[
@@ -1228,13 +1229,7 @@ def _format_timeout_message(
         action = "retry, or pass a longer timeout"
     message = f"could not acquire lock {lock_path} within {timeout:g}s ({detail}); {action}"
     if last_denied is not None:
-        if sys.platform == "win32" and isinstance(last_denied, PermissionError):
-            message += f"; transient permission error: {last_denied}"
-        else:
-            message += (
-                f"; the last attempt to publish the lock was refused with {last_denied}, which "
-                f"was treated as contention because the lock belongs to this user"
-            )
+        message += f"; the last attempt to publish the lock was refused with {last_denied}"
     return message
 
 
@@ -1599,40 +1594,8 @@ def _reclaim_dead_lock(
 # ---- Acquisition Helpers & Public Entry Points ----
 
 
-_RECONCILE_ATTEMPTS = 3
-_RECONCILE_POLL_S = 0.01
-
-
-def _reconcile_lost_rename(
-    path: Path, token: str, stage_stat: os.stat_result
-) -> _protocol._LockInspection | None:
-    """
-    Reconcile a commit `os.rename()` that raised `ENOENT` after `stage_dir` vanished
-    (lost NFSv3 `RENAME` reply or pruned stage).
-
-    Returns the committed inspection if `path` holds our `token` and `(dev, ino)`, `None`
-    if `path` is absent, empty (e.g., already retired), or held by another token, or raises
-    `OSError` if our staged inode is present with an unreadable/corrupt record.
-    """
-    insp = _protocol._LockInspection(kind="absent")
-    for attempt in range(_RECONCILE_ATTEMPTS):
-        _fs._revalidate_parent_dir(path.parent)
-        insp = _inspect_lock_path(path, raise_on_error=True)
-        same_inode = (
-            stage_stat.st_ino != 0
-            and insp.ino != 0
-            and (insp.dev, insp.ino) == (stage_stat.st_dev, stage_stat.st_ino)
-        )
-        if insp.kind == "valid":
-            return insp if insp.token == token else None
-        if insp.kind not in {"unexpected", "io_error"} or not same_inode:
-            return None
-        if attempt + 1 < _RECONCILE_ATTEMPTS:
-            time.sleep(_RECONCILE_POLL_S)
-    raise OSError(
-        f"could not confirm whether lock {path} was acquired: the lock path holds the staged "
-        f"directory, but {insp.detail or 'its record is unreadable'}"
-    )
+_ROLLBACK_ATTEMPTS = 3
+_ROLLBACK_POLL_S = 0.01
 
 
 @dataclass
@@ -1645,7 +1608,6 @@ class _AcquireState:
     deadline: float
     token: str = ""
     stage_dir: Path | None = None
-    stage_stat: os.stat_result | None = None
     stage_consumed: bool = False
     # False means that a failed acquire asks its stage directory whether the rename ran.
     rename_attempted: bool = False
@@ -1656,22 +1618,19 @@ class _AcquireState:
     last_refresh_mono: float = field(default_factory=time.monotonic)
     last_denied: OSError | None = None
     stage_error: OSError | None = None
-    denied_while_absent: bool = False
-    smb_denied_since: float | None = None
     retried_after_absent: bool = False
     retried_after_empty: bool = False
-    rename_enoent_retries: int = 0
     restage_retries: int = 0
     on_linux_smb: bool | None = None
     smb_holder: str | None = None
     smb_holder_seen_mono: float = 0.0
 
 
-def _stage_for_acquire(state: _AcquireState) -> tuple[str, Path, os.stat_result] | None:
+def _stage_for_acquire(state: _AcquireState) -> tuple[str, Path] | None:
     path = state.path
     stage_token = _protocol._new_lock_token()
     try:
-        stage_dir, stage_stat = _prepare_stage_dir(path, stage_token, fsync=state.fsync)
+        stage_dir = _prepare_stage_dir(path, stage_token, fsync=state.fsync)
     except _StageVanishedError as vanished:
         if not _fs._is_dir(path.parent):
             raise vanished.error from None
@@ -1682,7 +1641,7 @@ def _stage_for_acquire(state: _AcquireState) -> tuple[str, Path, os.stat_result]
             raise
         raise _with_cross_user_hint(exc, f"cannot stage lock {path}") from exc
     state.stage_error = None
-    return stage_token, stage_dir, stage_stat
+    return stage_token, stage_dir
 
 
 def _abandon_vanished_stage(state: _AcquireState) -> None:
@@ -1694,15 +1653,14 @@ def _abandon_vanished_stage(state: _AcquireState) -> None:
     state.unsettled_tokens.append(state.token)
     state.rename_attempted = False
     state.stage_dir = None
-    state.stage_stat = None
 
 
 def _ensure_fresh_stage(state: _AcquireState) -> bool:
-    if state.stage_dir is None or state.stage_stat is None:
+    if state.stage_dir is None:
         staged = _stage_for_acquire(state)
         if staged is None:
             return False
-        state.token, state.stage_dir, state.stage_stat = staged
+        state.token, state.stage_dir = staged
         state.last_refresh_mono = time.monotonic()
         return True
     if (time.monotonic() - state.last_refresh_mono) >= _SIDECAR_INTERVAL_S:
@@ -1770,7 +1728,7 @@ def _rollback_failed_acquire(state: _AcquireState, exc: BaseException) -> None:
     give_up_at = time.monotonic() + _SMB_LEAKED_HANDLE_WAIT_S
     # A publish rename can run and still report contention or a denial, and the inspection that
     # follows can fail. Only a stage that is still in place proves that it did not run.
-    if state.stage_stat is not None and (
+    if state.stage_dir is not None and (
         state.rename_attempted or not _stage_is_still_staged(state)
     ):
         if _rollback_token(state.path, state.token, exc, give_up_at=give_up_at):
@@ -1801,13 +1759,13 @@ def _find_unsettled_token(state: _AcquireState) -> str | None:
 def _rollback_token(path: Path, token: str, exc: BaseException, *, give_up_at: float) -> bool:
     """Release `token` if `<lock>` holds it. Returns whether it did."""
     cleanup_error: OSError | None = None
-    for attempt in range(_RECONCILE_ATTEMPTS):
+    for attempt in range(_ROLLBACK_ATTEMPTS):
         try:
             return _release_checked(path, token=token, retry_deadline=give_up_at)
         except OSError as release_exc:
             cleanup_error = release_exc
-            if attempt + 1 < _RECONCILE_ATTEMPTS:
-                time.sleep(_RECONCILE_POLL_S)
+            if attempt + 1 < _ROLLBACK_ATTEMPTS:
+                time.sleep(_ROLLBACK_POLL_S)
     note = (
         f"lock {path} may still hold this process's record (token={token}): "
         f"other processes wait until this process exits, or until "
@@ -1892,126 +1850,55 @@ def _recheck_smb_not_a_dir(
     return insp
 
 
-def _try_commit_stage(
-    state: _AcquireState,
-) -> tuple[
-    Literal["committed", "contended", "restage", "retry_now", "win_absent_sleep"],
-    _protocol._LockInspection | None,
-]:
-    """Run one atomic `os.rename(stage_dir, lock_path)` and classify its outcome."""
-    assert state.stage_dir is not None and state.stage_stat is not None
+def _try_commit_stage(state: _AcquireState) -> Literal["committed", "contended", "restage"]:
+    """
+    Run one atomic `os.rename(stage_dir, lock_path)` and classify its outcome.
+
+    Whatever error it reports, this call does not hold the lock while its stage is in place, and it
+    waits until the deadline of the caller. (If the rename ran after all, the next attempt finds
+    the stage gone.) Raises at once if waiting cannot help: `<parent>` is missing, this user may
+    not write it, or the disk is full.
+    """
+    assert state.stage_dir is not None
+    owner_name = _protocol._owner_filename(state.token)
     try:
         state.rename_attempted = True
         _fs._retry_eintr(os.rename, state.stage_dir, state.path)
-    except FileNotFoundError:
-        _fs._drop_stale_dir_cache(state.path.parent, _protocol._locktmp_dir(state.path))
+    except OSError as exc:
+        if not isinstance(exc, FileNotFoundError) or _stage_is_still_staged(state):
+            state.rename_attempted = False
+            if exc.errno in _SPACE_EXHAUSTED_ERRNOS:
+                raise
+            state.last_denied = None if exc.errno in _CONTENTION_ERRNOS else exc
+            if isinstance(exc, PermissionError) and sys.platform != "win32":
+                denied = _with_cross_user_hint(exc, f"cannot publish lock {state.path}")
+                if not _fs._retry_eintr(os.access, state.path.parent, os.W_OK | os.X_OK):
+                    raise denied from exc
+                state.last_denied = denied
+            return "contended"
+        # The stage is gone. A pruner took it, or the rename ran and its reply was lost.
+        _fs._drop_stale_dir_cache(state.path.parent, _protocol._locktmp_dir(state.path), state.path)
         if not _fs._is_dir(state.path.parent):
             raise  # The rename may have run, so the outer cleanup checks.
-        committed = _reconcile_lost_rename(state.path, state.token, state.stage_stat)
-        if committed is not None:
-            return "committed", committed
-        if not _fs._exists(state.stage_dir):
+        if not _is_record_in_place(state.path, owner_name):
             _abandon_vanished_stage(state)
-            return "restage", None
-        if state.rename_enoent_retries < 3:
-            # Shared/virtualized mounts (such as 9p) can surface a transient `ENOENT` on
-            # `rename(stage, lock)` while both `<parent>` and `stage` remain intact.
-            state.rename_enoent_retries += 1
-            state.rename_attempted = False
-            if state.rename_enoent_retries > 1:
-                time.sleep(_fs._WIN_RETRY_POLL_S)
-            return "retry_now", None
-        state.rename_attempted = False
-        raise
-    except NotADirectoryError as exc:
-        if _fs._is_linux_smb_filesystem(state.path):
-            # Linux CIFS/SMB3 (`cifs_rename2`) can return `ENOTDIR` on a contended
-            # directory-to-directory rename when the target dentry cache is stale or
-            # a reused server inode briefly collides with an unlinked regular file.
-            _fs._revalidate_parent_dir(state.path.parent)
-            insp = _recheck_smb_not_a_dir(state, _inspect_as_waiter(state))
-            if _is_own_committed_inspection(state, insp):
-                state.rename_attempted = True
-                return "committed", insp
-            if insp.kind != "not_a_dir":
-                state.rename_attempted = False
-                state.last_denied = exc
-                return "contended", insp
-        if _fs._exists(state.stage_dir):
-            state.rename_attempted = False
-        raise
-    except OSError as exc:
-        if isinstance(exc, FileExistsError) or exc.errno in {errno.ENOTEMPTY, errno.EEXIST}:
-            state.rename_attempted = False
-            return "contended", None
-        if isinstance(exc, PermissionError) and sys.platform == "win32":
-            # Audit A: inspect immediately instead of trapping inside a deadline spin loop.
-            win_insp = _inspect_as_waiter(state)
-            if _is_own_committed_inspection(state, win_insp):
-                return "committed", win_insp
-            state.rename_attempted = False
-            if win_insp.kind == "not_a_dir":
-                raise NotADirectoryError(f"{win_insp.detail}: {state.path}") from exc
-            state.last_denied = exc
-            if win_insp.kind == "absent":
-                return "win_absent_sleep", win_insp
-            return "contended", win_insp
-        is_smb_eio = _fs._is_linux_smb_transient_error(exc, state.path)
-        if _is_transient_denial(exc) or is_smb_eio:
-            if is_smb_eio:
-                _fs._revalidate_parent_dir(state.path.parent)
-            insp = _inspect_as_waiter(state)
-            if _is_own_committed_inspection(state, insp):
-                return "committed", insp
-            state.rename_attempted = False
-            if insp.kind == "absent":
-                if not isinstance(exc, PermissionError):
-                    state.last_denied = exc
-                    return "contended", insp
-                if _fs._is_linux_smb_filesystem(state.path):
-                    # Samba also refuses this rename while a process on this mount has the
-                    # previous `<lock>` open, so only a lasting refusal is a permission problem.
-                    now = time.monotonic()
-                    if state.smb_denied_since is None:
-                        state.smb_denied_since = now
-                    if now - state.smb_denied_since < _SMB_DENIED_GRACE_S:
-                        state.last_denied = exc
-                        return "contended", insp
-                    raise _with_cross_user_hint(exc, f"cannot publish lock {state.path}") from exc
-                if state.denied_while_absent:
-                    raise _with_cross_user_hint(exc, f"cannot publish lock {state.path}") from exc
-                state.denied_while_absent = True
-                return "retry_now", insp
-            if isinstance(exc, PermissionError) and _is_other_users_lock(
-                insp, state.stage_stat.st_uid
-            ):
-                raise _with_cross_user_hint(
-                    exc, f"cannot publish lock {state.path}: it belongs to uid {insp.uid}"
-                ) from exc
-            state.last_denied = exc
-            return "contended", insp
-        # Leave `state.rename_attempted = True` so outer cleanup reconciles ambiguous errors (EIO).
-        raise
+            return "restage"
     # A server can hold this rename back while a holder prunes the stage and releases. Samba then
     # moves the emptied directory to `<lock>` and reports success. Setting the timestamp of the
     # record asks the server instead of a cache.
-    if not _fs._touch_owner_file_best_effort(state.path, _protocol._owner_filename(state.token)):
+    if not _fs._touch_owner_file_best_effort(state.path, owner_name):
         _try_rmdir_empty_lock(state.path)
         _abandon_vanished_stage(state)
-        return "restage", None
-    return "committed", None
+        return "restage"
+    return "committed"
 
 
 def _handle_contention(
-    state: _AcquireState, insp: _protocol._LockInspection | None
+    state: _AcquireState,
 ) -> tuple[Literal["committed", "retry_now", "sleep"], _protocol._LockInspection]:
     """Handle one contention cycle after `os.rename()` did not commit."""
-    state.denied_while_absent = False
-    state.rename_enoent_retries = 0
     state.restage_retries = 0
-    if insp is None:
-        insp = _inspect_as_waiter(state)
-    insp = _recheck_smb_not_a_dir(state, insp)
+    insp = _recheck_smb_not_a_dir(state, _inspect_as_waiter(state))
 
     if _is_own_committed_inspection(state, insp):
         # Lost-reply `EEXIST`/`ENOTEMPTY`: our staged rename already committed at `state.path`.
@@ -2033,7 +1920,6 @@ def _handle_contention(
         return "sleep", insp
 
     state.retried_after_absent = False
-    state.smb_denied_since = None
 
     if insp.kind == "empty":
         # Guard #5 (platform-agnostic): remove unlocked empty `<lock>`. Retry immediately
@@ -2173,40 +2059,26 @@ def acquire_xflock(
 
     try:
         while True:
-            if not _ensure_fresh_stage(state):
-                if (remaining := state.deadline - time.monotonic()) <= 0:
-                    raise _build_timeout_error(state, None) from None
-                if state.restage_retries > 0:
-                    time.sleep(min(_fs._WIN_RETRY_POLL_S, remaining))
-                state.restage_retries += 1
-                continue
-
-            outcome, insp = _try_commit_stage(state)
+            outcome: Literal["committed", "contended", "restage", "retry_now", "sleep"] = "restage"
+            insp: _protocol._LockInspection | None = None
+            if _ensure_fresh_stage(state):
+                outcome = _try_commit_stage(state)
+                if outcome == "contended":
+                    outcome, insp = _handle_contention(state)
             if outcome == "committed":
                 return _finish_acquisition(state)
+            if outcome == "retry_now":
+                continue
+            remaining = state.deadline - time.monotonic()
             if outcome == "restage":
-                if (remaining := state.deadline - time.monotonic()) <= 0:
+                if remaining <= 0:
                     raise _build_timeout_error(state, None) from None
                 if state.restage_retries > 0:
                     time.sleep(min(_fs._WIN_RETRY_POLL_S, remaining))
                 state.restage_retries += 1
                 continue
-            if outcome == "retry_now":
-                continue
-            if outcome == "win_absent_sleep":
-                if (remaining := state.deadline - time.monotonic()) <= 0:
-                    raise _build_timeout_error(state, insp) from None
-                time.sleep(min(_fs._WIN_RETRY_POLL_S, remaining))
-                continue
-
-            action, insp = _handle_contention(state, insp)
-            if action == "committed":
-                return _finish_acquisition(state)
-            if action == "retry_now":
-                continue
-            if time.monotonic() >= state.deadline and insp.kind != "unread":
+            if remaining <= 0 and insp is not None and insp.kind != "unread":
                 raise _build_timeout_error(state, insp) from None
-            remaining = state.deadline - time.monotonic()
             if remaining > 0 and state.poll_interval > 0:
                 time.sleep(min(state.poll_interval * _poll_jitter(), remaining))
     except BaseException as exc:

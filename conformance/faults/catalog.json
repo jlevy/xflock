@@ -202,13 +202,13 @@
       "python_test": "test_delayed_self_release_with_subprocess_cannot_delete_successor"
     },
     {
-      "id": "ambiguous-post-rename-eio-reconciles",
+      "id": "publish-that-ran-and-reported-eio-is-adopted",
       "category": "publish_commit",
       "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
       "syscall_boundary": "rename(stage, lock)",
-      "injected_fault": "Commit rename raises EIO after succeeding on disk (orphan), and separately raises EIO before mutating an existing holder.",
-      "expected_outcome": "Post-rename EIO reconciles and retires committed orphan lock; pre-rename EIO preserves the existing holder.",
-      "python_test": "test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder"
+      "injected_fault": "The commit rename takes effect and reports EIO or ETIMEDOUT; separately, it reports the same without taking effect while another process holds the lock.",
+      "expected_outcome": "The same call returns the lock that it published; the lock of the other holder stays, and the wait ends in LockTimeoutError.",
+      "python_test": "test_publish_that_ran_and_reported_an_io_error_is_adopted"
     },
     {
       "id": "release-live-path-lstat-eio-propagates-and-retries",
@@ -229,24 +229,6 @@
       "python_test": "test_locktmp_deleted_by_hand_is_made_again"
     },
     {
-      "id": "lost-nfs3-commit-rename-with-inspect-estale-eio",
-      "category": "nfs_cache",
-      "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
-      "syscall_boundary": "rename(stage, lock) / inspect_lock_path",
-      "injected_fault": "Lost NFSv3 commit rename (ENOENT) is followed by transient ESTALE/EIO during recovery inspection.",
-      "expected_outcome": "Bounded recovery retries inspection, discovers committed own token, and avoids stranding an orphan lock.",
-      "python_test": "test_lost_nfs_rename_reply_with_inspect_estale_or_eio_reconciles_committed_lock"
-    },
-    {
-      "id": "lost-rename-owner-read-estale-eio-reconciles",
-      "category": "nfs_cache",
-      "spec_ids": ["XF-PUB-02", "XF-PUB-05", "XF-INS-04"],
-      "syscall_boundary": "read_regular_file(owner) during lost-rename recovery",
-      "injected_fault": "EIO or ESTALE occurs while opening/reading owner-<token>.json during lost-rename reconciliation.",
-      "expected_outcome": "Reconciliation retries cleanly, releases committed orphan if ours, and never touches another holder's lock.",
-      "python_test": "test_lost_rename_owner_file_io_errors_reconcile_and_preserve_other_holder"
-    },
-    {
       "id": "scoped-exit-propagates-release-oserror-preserves-body",
       "category": "release_retire",
       "spec_ids": ["XF-RET-01"],
@@ -258,19 +240,37 @@
     {
       "id": "posix-eacces-eperm-cross-user-hint",
       "category": "posix_compat",
-      "spec_ids": ["XF-PUB-01", "XF-LAY-04"],
-      "syscall_boundary": "rename(stage, lock) / mkdir(.locktmp)",
-      "injected_fault": "POSIX EACCES/EPERM occurs on staging or commit onto a held vs unheld lock path.",
-      "expected_outcome": "Denied commit onto held lock waits as contention; persistent permission error reports same-user/setgid precondition.",
+      "spec_ids": ["XF-PUB-02", "XF-LAY-04"],
+      "syscall_boundary": "mkdir(stage) / rename(stage, lock) / access(parent)",
+      "injected_fault": "Staging is refused with EACCES. The publish of a free lock is refused with EPERM, first with a parent directory that this user may write, then with one that it may not.",
+      "expected_outcome": "Staging, and the publish into a parent that this user may not write, raise PermissionError at once; the other refusal ends in LockTimeoutError. Each names the rule for shared locks.",
       "python_test": "test_posix_permission_errors_name_the_cross_user_precondition"
+    },
+    {
+      "id": "publish-on-a-full-disk-fails-at-once",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-02"],
+      "syscall_boundary": "rename(stage, lock) -> ENOSPC / EDQUOT",
+      "injected_fault": "The commit rename is refused with ENOSPC or EDQUOT.",
+      "expected_outcome": "acquire raises that error at once, without waiting for its timeout, and leaves nothing behind.",
+      "python_test": "test_publish_on_a_full_disk_fails_at_once"
+    },
+    {
+      "id": "refused-publish-waits-whatever-its-errno",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-02", "XF-PUB-07"],
+      "syscall_boundary": "rename(stage, lock) -> ENOENT / EIO / EACCES / EPERM / EBUSY / EINVAL",
+      "injected_fault": "The publish of a free lock is refused six times with one of these errors while the stage stays in place, and separately for good.",
+      "expected_outcome": "acquire tries again and returns the lock; a lasting refusal ends in LockTimeoutError with holder state contended, and the message names the refusal.",
+      "python_test": "test_a_refused_publish_waits_whatever_its_error"
     },
     {
       "id": "ambiguous-commit-recovery-matrix",
       "category": "publish_commit",
       "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
       "syscall_boundary": "rename(stage, lock) / inspect / retire",
-      "injected_fault": "Matrix of ambiguous commit errors (ENOENT, EEXIST, ENOTEMPTY, EIO, ESTALE) across committed vs uncommitted disk states.",
-      "expected_outcome": "Every branch ends in either a valid lease for our token, a clean failure leaving no orphan, or an explicit token-named error.",
+      "injected_fault": "The first commit rename runs, does not run, or finds its stage pruned, and reports success, ENOENT, EIO or an interruption; reads of the published record then fail with ENOENT, EIO or ESTALE, once or always.",
+      "expected_outcome": "Every case ends in a lease, or in the interruption or a timeout that leaves nothing of this call behind.",
       "python_test": "test_ambiguous_commit_recovery_matrix"
     },
     {
@@ -328,13 +328,13 @@
       "python_test": "test_persistent_release_denial_raises_after_bounded_retry"
     },
     {
-      "id": "contender-fails-fast-on-other-users-lock",
+      "id": "contender-waits-for-another-users-lock",
       "category": "posix_compat",
-      "spec_ids": ["XF-LAY-04", "XF-PUB-01"],
-      "syscall_boundary": "rename(stage, lock) / stat uid",
-      "injected_fault": "Commit rename onto another user's held lock is refused with EACCES/EPERM.",
-      "expected_outcome": "Contender fails fast with PermissionError and leaves no stage in .locktmp.",
-      "python_test": "test_contender_fails_fast_on_another_users_lock"
+      "spec_ids": ["XF-LAY-04", "XF-PUB-02"],
+      "syscall_boundary": "rename(stage, lock) -> EPERM",
+      "injected_fault": "In a sticky directory, the commit rename onto the lock of another user is refused with EPERM until that user releases.",
+      "expected_outcome": "The contender waits and acquires the lock after the release.",
+      "python_test": "test_contender_waits_for_another_users_lock"
     },
     {
       "id": "record-durable-fsync-before-commit",
@@ -359,7 +359,7 @@
       "category": "publish_commit",
       "spec_ids": ["XF-PUB-05"],
       "syscall_boundary": "rename(stage, lock) / rollback retire_lock",
-      "injected_fault": "Ambiguous commit error is followed by rollback retirement failure leaving lock potentially held.",
+      "injected_fault": "The commit rename takes effect, but the acquirer cannot learn that before its call ends (it is interrupted, or <lock> cannot be listed until its timeout). The release that follows is refused.",
       "expected_outcome": "Raised error explicitly names the exact token so operator can call release_xflock(path, token=...).",
       "python_test": "test_failed_acquisition_that_may_hold_the_lock_says_so"
     },
@@ -485,8 +485,8 @@
       "category": "publish_commit",
       "spec_ids": ["XF-PUB-01", "XF-PUB-07"],
       "syscall_boundary": "rename(stage, lock) -> EBUSY / EACCES",
-      "injected_fault": "POSIX commit rename raises EBUSY while lock_path inspects as absent; contrast with persistent EACCES onto absent.",
-      "expected_outcome": "EBUSY retries with backoff until deadline; persistent EACCES onto absent raises PermissionError with hint.",
+      "injected_fault": "POSIX commit rename raises EBUSY while lock_path inspects as absent, three times and separately for good.",
+      "expected_outcome": "The first refusal is retried at once, the later ones after a sleep; a lasting refusal ends in LockTimeoutError.",
       "python_test": "test_commit_posix_ebusy_onto_consecutive_absent_retries_with_backoff_until_deadline"
     },
     {
@@ -645,10 +645,10 @@
     {
       "id": "smb-acquire-waits-out-refused-publish",
       "category": "linux_smb",
-      "spec_ids": ["XF-PUB-01"],
-      "syscall_boundary": "rename(stage, lock) -> EACCES/EIO on Linux SMB",
-      "injected_fault": "Samba refuses publishing rename transiently while another process holds the previous <lock> open, vs lasting refusal.",
-      "expected_outcome": "Transient refusal within SMB grace window recovers; lasting refusal raises PermissionError.",
+      "spec_ids": ["XF-PUB-02"],
+      "syscall_boundary": "rename(stage, lock) -> EACCES on Linux SMB",
+      "injected_fault": "Samba refuses the publish of a free lock for 60 s because another process has the previous <lock> open, and separately for good.",
+      "expected_outcome": "acquire waits and returns the lock; a lasting refusal ends in LockTimeoutError, which names it.",
       "python_test": "test_linux_smb_acquire_waits_out_a_refused_publish"
     },
     {
@@ -744,10 +744,10 @@
     {
       "id": "commit-rename-transient-enoent-revalidates-and-retries",
       "category": "publish_commit",
-      "spec_ids": ["XF-PUB-01", "XF-PUB-02"],
+      "spec_ids": ["XF-PUB-02"],
       "syscall_boundary": "rename(stage, lock) -> transient ENOENT (9p / shared VM)",
-      "injected_fault": "Commit rename raises transient ENOENT while both parent and stage remain intact, vs lost-reply commit or missing parent.",
-      "expected_outcome": "Revalidates and retries up to 3 times; reconciles lost-reply commits; persistent ENOENT or missing parent raises FileNotFoundError.",
+      "injected_fault": "The commit rename raises ENOENT twice while the parent and the stage are in place; separately, after it took effect, and with a missing parent.",
+      "expected_outcome": "acquire tries again and returns the lock; it adopts the lock that it published; a missing parent raises FileNotFoundError.",
       "python_test": "test_commit_rename_transient_enoent_revalidates_and_retries"
     },
     {
@@ -834,10 +834,10 @@
     {
       "id": "enotdir-after-committed-rename-restage-sleep-and-reentrant-prune",
       "category": "publish_commit",
-      "spec_ids": ["XF-PUB-05", "XF-PUB-01", "XF-PRN-01"],
+      "spec_ids": ["XF-PUB-02", "XF-PUB-01", "XF-PRN-01"],
       "syscall_boundary": "rename(stage, lock) -> ENOTDIR after commit / restage / prune guard",
       "injected_fault": "NotADirectoryError raised after commit rename already succeeded; repeated restaging loop; reentrant same-thread signal inside prune guard.",
-      "expected_outcome": "Committed lock rolls back cleanly; repeated restaging sleeps instead of spinning; prune guard is reentrant without deadlock.",
+      "expected_outcome": "The published lock is adopted; repeated restaging sleeps instead of spinning; the prune guard is reentrant without deadlock.",
       "python_test": "test_fqkj_enotdir_after_committed_rename_restage_sleep_and_reentrant_prune_guard"
     },
     {

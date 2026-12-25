@@ -1183,13 +1183,13 @@ def test_pruned_stage_dir_refreshes_and_recovers(
 
     vanished_once = False
 
-    def vanish_once(path: Path, tok: str, *, fsync: bool = False) -> tuple[Path, os.stat_result]:
+    def vanish_once(path: Path, tok: str, *, fsync: bool = False) -> Path:
         nonlocal vanished_once
-        stage, st = real_prepare(path, tok, fsync=fsync)
+        stage = real_prepare(path, tok, fsync=fsync)
         if not vanished_once:
             vanished_once = True
             ml._remove_flat_dir(stage)
-        return stage, st
+        return stage
 
     monkeypatch.setattr(ml, "_prepare_stage_dir", vanish_once)
     lease = acquire_xflock(lock_path, timeout=0.5, poll_interval=0.01)
@@ -1205,14 +1205,12 @@ def test_pruned_stage_dir_refreshes_and_recovers(
     refreshed_event = threading.Event()
     real_touch = _fs._touch_dir_nofollow
 
-    def track_and_backdate(
-        path: Path, tok: str, *, fsync: bool = False
-    ) -> tuple[Path, os.stat_result]:
-        stage, st = real_prepare(path, tok, fsync=fsync)
+    def track_and_backdate(path: Path, tok: str, *, fsync: bool = False) -> Path:
+        stage = real_prepare(path, tok, fsync=fsync)
         old = time.time() - 10_000
         os.utime(stage, (old, old))
         stage_dirs.append(stage)
-        return stage, st
+        return stage
 
     def hooked_touch(path: Path) -> bool:
         ok = real_touch(path)
@@ -1297,7 +1295,7 @@ def test_windows_transient_permission_error_retries_acquire_release_and_cleanup(
         real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
     monkeypatch.setattr("os.rename", always_denied)
-    with pytest.raises(LockTimeoutError, match="transient permission error"):
+    with pytest.raises(LockTimeoutError, match="refused with persistent WinError 5"):
         acquire_xflock(lock_path, timeout=0.04, poll_interval=0.01)
 
 
@@ -1811,13 +1809,11 @@ def test_post_commit_base_exception_lazy_fs_probe_and_fresh_commit_mtime(
     # Stale pre-wait stage_dir mtime is refreshed on commit.
     real_prepare = ml._prepare_stage_dir
 
-    def backdated_prepare(
-        path: Path, tok: str, *, fsync: bool = False
-    ) -> tuple[Path, os.stat_result]:
-        stage, st = real_prepare(path, tok, fsync=fsync)
+    def backdated_prepare(path: Path, tok: str, *, fsync: bool = False) -> Path:
+        stage = real_prepare(path, tok, fsync=fsync)
         old = time.time() - 120.0
         os.utime(stage, (old, old))
-        return stage, st
+        return stage
 
     monkeypatch.setattr(ml, "_prepare_stage_dir", backdated_prepare)
     fresh_lease = acquire_xflock(lock_path, timeout=0.5)
@@ -1972,17 +1968,15 @@ def test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir(
     leases: list[XfLock] = []
     errors: list[BaseException] = []
 
-    def pause_first_stage(
-        path: Path, tok: str, *, fsync: bool = False
-    ) -> tuple[Path, os.stat_result]:
-        stage, st = real_prepare(path, tok, fsync=fsync)
+    def pause_first_stage(path: Path, tok: str, *, fsync: bool = False) -> Path:
+        stage = real_prepare(path, tok, fsync=fsync)
         captured_stages.append((stage, tok))
         if len(captured_stages) == 1:
             old = time.time() - (_protocol._SIDECAR_RETENTION_S + 120.0)
             os.utime(stage, (old, old))
             paused_event.set()
             assert resume_event.wait(timeout=5.0)
-        return stage, st
+        return stage
 
     monkeypatch.setattr(ml, "_prepare_stage_dir", pause_first_stage)
 
@@ -2041,15 +2035,13 @@ def test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir(
     monkeypatch.setattr(ml, "_prepare_stage_dir", real_prepare)
     captured_zero: list[Path] = []
 
-    def detach_zero_stage(
-        path: Path, tok: str, *, fsync: bool = False
-    ) -> tuple[Path, os.stat_result]:
-        stage, st = real_prepare(path, tok, fsync=fsync)
+    def detach_zero_stage(path: Path, tok: str, *, fsync: bool = False) -> Path:
+        stage = real_prepare(path, tok, fsync=fsync)
         captured_zero.append(stage)
         old = time.time() - (_protocol._SIDECAR_RETENTION_S + 120.0)
         os.utime(stage, (old, old))
         ml._prune_expired_sidecars(lock_path, now_s=time.time())
-        return stage, st
+        return stage
 
     monkeypatch.setattr(ml, "_prepare_stage_dir", detach_zero_stage)
     with pytest.raises(LockTimeoutError):
@@ -2623,74 +2615,39 @@ def test_mixed_case_volume_lock_name_alias_interoperates(tmp_path: Path) -> None
 
 @pytest.mark.parametrize("code", [errno.EIO, errno.ETIMEDOUT])
 @pytest.mark.parametrize("stage_stays_visible", [False, True])
-def test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder(
+def test_publish_that_ran_and_reported_an_io_error_is_adopted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, stage_stays_visible: bool
 ) -> None:
     """
-    Post-rename EIO releases committed orphan; pre-rename EIO preserves existing holder.
-
-    After an error that says nothing about the rename, a stage that a network client still shows is
-    no proof that the rename did not run.
+    An error of the publish rename does not tell whether it ran. If it ran, the acquirer finds its
+    own record at the lock path. If not, it waits like any other waiter, and the holder keeps the
+    lock. A network client can go on showing a stage that is gone.
     """
     lock_path = tmp_path / "d5.lock"
     if stage_stays_visible:
         _client_still_shows_the_published_stage(monkeypatch, lock_path, "lasting")
     real_rename = os.rename
-    injected = False
+    runs = True
 
-    # 1. Post-rename EIO: stage->lock commits, then raises EIO -> lock MUST be cleaned up, retry succeeds.
-    def rename_then_eio(
-        src: os.PathLike[str] | str,
-        dst: os.PathLike[str] | str,
-        *,
-        src_dir_fd: int | None = None,
-        dst_dir_fd: int | None = None,
-    ) -> None:
-        nonlocal injected
-        real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
-        if Path(dst) == lock_path and not injected:
-            injected = True
-            raise OSError(code, "error after rename commit")
+    def rename_then_error(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(dst) != lock_path:
+            return real_rename(src, dst, *args, **kwargs)
+        if runs:
+            real_rename(src, dst, *args, **kwargs)
+        raise OSError(code, os.strerror(code), str(src))
 
-    monkeypatch.setattr("os.rename", rename_then_eio)
-    with pytest.raises(OSError) as exc_info:
-        acquire_xflock(lock_path, timeout=0.5)
-    monkeypatch.setattr("os.rename", real_rename)
-    assert exc_info.value.errno == code
-    assert not getattr(exc_info.value, "__notes__", [])
-    assert injected is True
-    assert not lock_path.exists()
+    monkeypatch.setattr("os.rename", rename_then_error)
+    lease = acquire_xflock(lock_path, timeout=0.5)
+    assert _only_owner_file(lock_path) == _owner_file(lock_path, lease.token)
+
+    runs = False
+    with pytest.raises(LockTimeoutError, match=re.escape(os.strerror(code))) as exc_info:
+        acquire_xflock(lock_path, timeout=0.05, poll_interval=0.01)
+    assert exc_info.value.holder_token == lease.token
+    monkeypatch.undo()
+    assert _in_sidecar(lock_path) == []
+    assert lease.release() is True
     assert _entries(tmp_path) == []
-
-    retry = acquire_xflock(lock_path, timeout=0.0)
-    assert retry.release() is True
-
-    # 2. Pre-rename EIO against a live different holder -> EIO propagates, other holder untouched.
-    other = acquire_xflock(lock_path, timeout=0.5)
-    try:
-
-        def eio_before_rename(
-            src: os.PathLike[str] | str,
-            dst: os.PathLike[str] | str,
-            *,
-            src_dir_fd: int | None = None,
-            dst_dir_fd: int | None = None,
-        ) -> None:
-            if Path(dst) == lock_path:
-                raise OSError(code, "error before rename")
-            real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
-
-        monkeypatch.setattr("os.rename", eio_before_rename)
-        with pytest.raises(OSError) as pre_exc:
-            acquire_xflock(lock_path, timeout=0.5)
-        monkeypatch.setattr("os.rename", real_rename)
-        assert pre_exc.value.errno == code
-        assert lock_path.is_dir()
-        rec = json.loads(_owner_file(lock_path, other.token).read_text(encoding="utf-8"))
-        assert rec["token"] == other.token
-        assert _in_sidecar(lock_path) == []
-    finally:
-        assert other.release() is True
 
 
 @pytest.mark.parametrize("reclaim_dead", [False, True])
@@ -2925,275 +2882,6 @@ def test_locktmp_deleted_by_hand_is_made_again(
     assert _owner_file(lock_path, held.token).is_file()
     assert held.release() is True
     assert _entries(tmp_path) == []
-
-
-@pytest.mark.parametrize("inspect_errno", [errno.ESTALE, errno.EIO])
-def test_lost_nfs_rename_reply_with_inspect_estale_or_eio_reconciles_committed_lock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inspect_errno: int
-) -> None:
-    """Lost NFSv3 RENAME (FileNotFoundError) + transient ESTALE/EIO during recovery releases orphan lock."""
-    lock_path = tmp_path / "nfs_err.lock"
-    real_rename = os.rename
-    real_inspect = ml._inspect_lock_path
-    dropped_once = False
-    inspect_failed_once = False
-
-    def drop_first_reply(
-        src: os.PathLike[str] | str,
-        dst: os.PathLike[str] | str,
-        *,
-        src_dir_fd: int | None = None,
-        dst_dir_fd: int | None = None,
-    ) -> None:
-        nonlocal dropped_once
-        real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
-        if Path(dst) == lock_path and not dropped_once:
-            dropped_once = True
-            raise FileNotFoundError("simulated lost NFSv3 RENAME reply on retransmit")
-
-    def fail_recovery_inspect(
-        path: Path, *, raise_on_error: bool = False, target_token: str | None = None
-    ) -> _LockInspection:
-        nonlocal inspect_failed_once
-        if path == lock_path and dropped_once and not inspect_failed_once:
-            inspect_failed_once = True
-            assert raise_on_error is True, (
-                "lost-reply recovery must inspect with raise_on_error=True"
-            )
-            raise OSError(
-                inspect_errno, "simulated transient inspect failure after lost rename reply"
-            )
-        return real_inspect(path, raise_on_error=raise_on_error, target_token=target_token)
-
-    monkeypatch.setattr("os.rename", drop_first_reply)
-    monkeypatch.setattr(ml, "_inspect_lock_path", fail_recovery_inspect)
-    with pytest.raises(OSError) as exc_info:
-        acquire_xflock(lock_path, timeout=0.5)
-    monkeypatch.setattr(ml, "_inspect_lock_path", real_inspect)
-    monkeypatch.setattr("os.rename", real_rename)
-
-    assert exc_info.value.errno == inspect_errno
-    assert dropped_once is True
-    assert inspect_failed_once is True
-    # Outer BaseException cleanup MUST have reconciled and released the committed orphan lock!
-    assert not lock_path.exists()
-    assert _entries(tmp_path) == []
-
-    retry = acquire_xflock(lock_path, timeout=0.0)
-    assert retry.release() is True
-
-
-@pytest.mark.parametrize("fault_errno", [errno.EIO, errno.ESTALE])
-@pytest.mark.parametrize("fault_point", ["open", "read"])
-@pytest.mark.parametrize("timeout", [0.0, 0.5])
-def test_lost_rename_owner_file_io_errors_reconcile_and_preserve_other_holder(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    fault_errno: int,
-    fault_point: str,
-    timeout: float,
-) -> None:
-    """EIO/ESTALE on owner-<token>.json open/read during lost-rename recovery reconciles orphan lock."""
-    # Part 1 (POSIX open/read path): inject EIO/ESTALE directly at os.open(owner_path) or os.read().
-    if sys.platform != "win32":
-        lock_path = tmp_path / "g1_posix.lock"
-        real_rename = os.rename
-        real_open = os.open
-        real_read = os.read
-        dropped_once = False
-        fault_injected = False
-        target_rec_fd: list[int | None] = [None]
-
-        def drop_first_reply(
-            src: os.PathLike[str] | str,
-            dst: os.PathLike[str] | str,
-            *,
-            src_dir_fd: int | None = None,
-            dst_dir_fd: int | None = None,
-        ) -> None:
-            nonlocal dropped_once
-            real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
-            if Path(dst) == lock_path and not dropped_once:
-                dropped_once = True
-                raise FileNotFoundError("simulated lost NFSv3 RENAME reply")
-
-        def hooked_open(
-            path: os.PathLike[str] | str,
-            flags: int,
-            mode: int = 0o777,
-            *,
-            dir_fd: int | None = None,
-        ) -> int:
-            nonlocal fault_injected
-            p = Path(path)
-            if (
-                dropped_once
-                and not fault_injected
-                and p.parent == lock_path
-                and p.name.startswith(LOCK_OWNER_FILE_PREFIX)
-            ):
-                if fault_point == "open":
-                    fault_injected = True
-                    raise OSError(fault_errno, f"simulated {fault_errno} on owner file open")
-                fd = real_open(path, flags, mode, dir_fd=dir_fd)
-                target_rec_fd[0] = fd
-                return fd
-            return real_open(path, flags, mode, dir_fd=dir_fd)
-
-        def hooked_read(fd: int, n: int) -> bytes:
-            nonlocal fault_injected
-            if (
-                fault_point == "read"
-                and dropped_once
-                and not fault_injected
-                and target_rec_fd[0] == fd
-            ):
-                fault_injected = True
-                target_rec_fd[0] = None
-                raise OSError(fault_errno, f"simulated {fault_errno} on owner file read")
-            return real_read(fd, n)
-
-        monkeypatch.setattr("os.rename", drop_first_reply)
-        monkeypatch.setattr("os.open", hooked_open)
-        monkeypatch.setattr("os.read", hooked_read)
-        with pytest.raises(OSError) as exc_info:
-            acquire_xflock(lock_path, timeout=timeout)
-        monkeypatch.setattr("os.read", real_read)
-        monkeypatch.setattr("os.open", real_open)
-        monkeypatch.setattr("os.rename", real_rename)
-
-        assert exc_info.value.errno == fault_errno
-        assert dropped_once is True
-        assert fault_injected is True
-        assert not lock_path.exists()
-        assert _entries(tmp_path) == []
-
-        retry = acquire_xflock(lock_path, timeout=0.0)
-        assert retry.release() is True
-
-        # Different-owner control: live holder owns lock_path while our stage disappears + recovery hits EIO/ESTALE.
-        other = acquire_xflock(lock_path, timeout=0.5)
-        try:
-            ctrl_dropped = False
-            ctrl_injected = False
-            ctrl_rec_fd: list[int | None] = [None]
-
-            def vanish_stage_and_fail(
-                src: os.PathLike[str] | str,
-                dst: os.PathLike[str] | str,
-                *,
-                src_dir_fd: int | None = None,
-                dst_dir_fd: int | None = None,
-            ) -> None:
-                nonlocal ctrl_dropped
-                if Path(dst) == lock_path and not ctrl_dropped:
-                    ctrl_dropped = True
-                    ml._remove_flat_dir(Path(src))
-                    raise FileNotFoundError("simulated pruned stage dir")
-                real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
-
-            def ctrl_open(
-                path: os.PathLike[str] | str,
-                flags: int,
-                mode: int = 0o777,
-                *,
-                dir_fd: int | None = None,
-            ) -> int:
-                nonlocal ctrl_injected
-                p = Path(path)
-                if (
-                    ctrl_dropped
-                    and not ctrl_injected
-                    and p.parent == lock_path
-                    and p.name.startswith(LOCK_OWNER_FILE_PREFIX)
-                ):
-                    if fault_point == "open":
-                        ctrl_injected = True
-                        raise OSError(fault_errno, f"simulated {fault_errno} on other holder open")
-                    fd = real_open(path, flags, mode, dir_fd=dir_fd)
-                    ctrl_rec_fd[0] = fd
-                    return fd
-                return real_open(path, flags, mode, dir_fd=dir_fd)
-
-            def ctrl_read(fd: int, n: int) -> bytes:
-                nonlocal ctrl_injected
-                if (
-                    fault_point == "read"
-                    and ctrl_dropped
-                    and not ctrl_injected
-                    and ctrl_rec_fd[0] == fd
-                ):
-                    ctrl_injected = True
-                    ctrl_rec_fd[0] = None
-                    raise OSError(fault_errno, f"simulated {fault_errno} on other holder read")
-                return real_read(fd, n)
-
-            monkeypatch.setattr("os.rename", vanish_stage_and_fail)
-            monkeypatch.setattr("os.open", ctrl_open)
-            monkeypatch.setattr("os.read", ctrl_read)
-            with pytest.raises(OSError) as ctrl_exc:
-                acquire_xflock(lock_path, timeout=timeout)
-            monkeypatch.setattr("os.read", real_read)
-            monkeypatch.setattr("os.open", real_open)
-            monkeypatch.setattr("os.rename", real_rename)
-
-            assert ctrl_exc.value.errno == fault_errno
-            assert ctrl_dropped is True
-            assert ctrl_injected is True
-            assert lock_path.is_dir()
-            rec = json.loads(_owner_file(lock_path, other.token).read_text(encoding="utf-8"))
-            assert rec["token"] == other.token
-        finally:
-            assert other.release() is True
-
-    # Part 2 (unified `_read_regular_file` fault hook, exercised on all platforms):
-    win_lock = tmp_path / "g1_unified.lock"
-    real_rename = os.rename
-    real_file_read = _fs._read_regular_file
-    win_dropped = False
-    win_injected = False
-
-    def win_drop_reply(
-        src: os.PathLike[str] | str,
-        dst: os.PathLike[str] | str,
-        *,
-        src_dir_fd: int | None = None,
-        dst_dir_fd: int | None = None,
-    ) -> None:
-        nonlocal win_dropped
-        real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
-        if Path(dst) == win_lock and not win_dropped:
-            win_dropped = True
-            raise FileNotFoundError("simulated lost rename reply (unified)")
-
-    def win_hook_read(
-        path: Path, max_bytes: int = _protocol._MAX_OWNER_BYTES
-    ) -> tuple[Literal["ok", "invalid", "oversized"], bytes | None]:
-        nonlocal win_injected
-        if (
-            win_dropped
-            and not win_injected
-            and path.parent == win_lock
-            and path.name.startswith(LOCK_OWNER_FILE_PREFIX)
-        ):
-            win_injected = True
-            raise OSError(fault_errno, f"simulated {fault_errno} on unified {fault_point}")
-        return real_file_read(path, max_bytes)
-
-    monkeypatch.setattr("os.rename", win_drop_reply)
-    monkeypatch.setattr(_fs, "_read_regular_file", win_hook_read)
-    with pytest.raises(OSError) as win_exc:
-        acquire_xflock(win_lock, timeout=timeout)
-    monkeypatch.setattr(_fs, "_read_regular_file", real_file_read)
-    monkeypatch.setattr("os.rename", real_rename)
-
-    assert win_exc.value.errno == fault_errno
-    assert win_dropped is True
-    assert win_injected is True
-    assert not win_lock.exists()
-
-    win_retry = acquire_xflock(win_lock, timeout=0.0)
-    assert win_retry.release() is True
 
 
 def test_xflock_context_propagates_release_oserror_and_preserves_body_exception(
@@ -3541,10 +3229,12 @@ def test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition(tmp_path: Pa
 def test_posix_permission_errors_name_the_cross_user_precondition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """EACCES/EPERM report the same-user precondition; a denied rename onto a held lock waits."""
+    """
+    `EACCES` and `EPERM` name the rule for shared locks: at once if this user cannot write the
+    parent directory, otherwise in the timeout error.
+    """
     lock_path = tmp_path / "perm.lock"
-    real_mkdir = os.mkdir
-    real_rename = os.rename
+    real_mkdir, real_rename, real_access = os.mkdir, os.rename, os.access
 
     def deny_stage_mkdir(path: Any, *args: Any, **kwargs: Any) -> None:
         if Path(path).name.startswith("stage-"):
@@ -3562,23 +3252,75 @@ def test_posix_permission_errors_name_the_cross_user_precondition(
             raise PermissionError(errno.EPERM, "Operation not permitted", str(src))
         real_rename(src, dst, *args, **kwargs)
 
-    # Denied while this user's lock is held (SMB reporting contention as EACCES): treated
-    # as contention, with the denial named in the timeout message.
-    holder = acquire_xflock(lock_path)
     monkeypatch.setattr("os.rename", deny_commit)
-    try:
-        with pytest.raises(LockTimeoutError, match="treated as contention") as timeout_info:
-            acquire_xflock(lock_path, timeout=0.05, poll_interval=0.01)
-        assert timeout_info.value.holder_token == holder.token
-    finally:
-        monkeypatch.setattr("os.rename", real_rename)
-        assert holder.release() is True
+    with pytest.raises(LockTimeoutError, match=r"was refused with .*same user") as timeout_info:
+        acquire_xflock(lock_path, timeout=0.05, poll_interval=0.01)
+    assert timeout_info.value.holder_state == "contended"
 
-    # Denied while the lock path is absent: a real permission problem, raised promptly.
-    monkeypatch.setattr("os.rename", deny_commit)
-    with pytest.raises(PermissionError, match="cannot publish lock"):
-        acquire_xflock(lock_path, timeout=5.0)
-    monkeypatch.setattr("os.rename", real_rename)
+    def read_only_parent(path: Any, mode: int, **kwargs: Any) -> bool:
+        return False if Path(path) == tmp_path else real_access(path, mode, **kwargs)
+
+    monkeypatch.setattr("os.access", read_only_parent)
+    with pytest.raises(PermissionError, match=r"cannot publish lock .*same user"):
+        acquire_xflock(lock_path, timeout=30.0)
+    monkeypatch.undo()
+    assert _entries(tmp_path) == []
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)])
+def test_publish_on_a_full_disk_fails_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """Waiting does not make room, so the caller gets the error of the file system."""
+    lock_path = tmp_path / "full.lock"
+    real_rename = os.rename
+
+    def full(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(dst) == lock_path:
+            raise OSError(code, os.strerror(code), str(src))
+        real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr("os.rename", full)
+    began = time.monotonic()
+    with pytest.raises(OSError) as exc_info:
+        acquire_xflock(lock_path, timeout=30.0)
+    assert exc_info.value.errno == code
+    assert time.monotonic() - began < 10.0
+    monkeypatch.undo()
+    assert _entries(tmp_path) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX errno injection")
+@pytest.mark.parametrize(
+    "code", [errno.ENOENT, errno.EIO, errno.EACCES, errno.EPERM, errno.EBUSY, errno.EINVAL]
+)
+def test_a_refused_publish_waits_whatever_its_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """
+    While its stage is in place, an acquirer does not hold the lock. It tries again until its
+    deadline, and the timeout error names the refusal.
+    """
+    lock_path = tmp_path / "refused.lock"
+    real_rename = os.rename
+    refusals = [6.0]
+
+    def rename(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(dst) == lock_path and refusals[0] > 0:
+            refusals[0] -= 1
+            raise OSError(code, os.strerror(code), str(src))
+        real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr("os.rename", rename)
+    lease = acquire_xflock(lock_path, timeout=30.0, poll_interval=0.01)
+    assert refusals == [0]
+    assert lease.release() is True
+
+    refusals[0] = float("inf")
+    with pytest.raises(LockTimeoutError, match=re.escape(os.strerror(code))) as exc_info:
+        acquire_xflock(lock_path, timeout=0.05, poll_interval=0.01)
+    assert exc_info.value.holder_state == "contended"
+    monkeypatch.undo()
     assert _entries(tmp_path) == []
 
 
@@ -3619,23 +3361,18 @@ _RecordFault = str  # none, enoent_once, eio_once, estale_once, enoent_always
 
 # (rename mode, record fault after the commit, lock held by another process, expected outcome).
 # Outcomes: "acquired"; "timeout" (the other holder is intact); "<Error>:absent" (raised,
-# nothing left behind); "<Error>:ours" (raised, our record stays at lock_path: fail closed).
+# nothing left behind).
 _COMMIT_RECOVERY_CASES: list[tuple[_RenameMode, _RecordFault, bool, str]] = [
     ("ok", "none", False, "acquired"),
-    ("ok", "enoent_once", False, "acquired"),
     ("lost_reply", "none", False, "acquired"),
-    ("lost_reply", "enoent_once", False, "acquired"),
-    ("lost_reply", "eio_once", False, "OSError:absent"),
-    ("lost_reply", "estale_once", False, "OSError:absent"),
-    ("lost_reply", "enoent_always", False, "OSError:ours"),
     ("pruned", "none", False, "acquired"),
-    ("pruned", "enoent_once", False, "acquired"),
-    ("eio_after", "none", False, "OSError:absent"),
-    ("eio_after", "enoent_once", False, "OSError:absent"),
-    ("eio_after", "enoent_always", False, "OSError:ours"),
-    ("eio_before", "none", False, "OSError:absent"),
+    ("eio_after", "none", False, "acquired"),
+    ("eio_after", "enoent_once", False, "acquired"),
+    ("eio_after", "eio_once", False, "acquired"),
+    ("eio_after", "estale_once", False, "acquired"),
+    ("eio_after", "enoent_always", False, "acquired"),
+    ("eio_before", "none", False, "acquired"),
     ("interrupt_after", "none", False, "KeyboardInterrupt:absent"),
-    ("interrupt_after", "enoent_once", False, "KeyboardInterrupt:absent"),
     ("interrupt_before", "none", False, "KeyboardInterrupt:absent"),
     ("ok", "none", True, "timeout"),
     ("pruned", "none", True, "timeout"),
@@ -3655,7 +3392,7 @@ def test_ambiguous_commit_recovery_matrix(
     contended: bool,
     expected: str,
 ) -> None:
-    """Every ambiguous commit ends in a lease, a clean failure, or a fail-closed record we own."""
+    """Every ambiguous commit ends in a lease or a clean failure."""
     lock_path = tmp_path / "commit.lock"
     holder = acquire_xflock(lock_path) if contended else None
     real_rename = os.rename
@@ -3716,9 +3453,8 @@ def test_ambiguous_commit_recovery_matrix(
         monkeypatch.undo()
 
     assert renamed == [True]
-    outcome, _, state = expected.partition(":")
-    if record_fault != "none" and outcome != "acquired" and rename_mode != "pruned":
-        assert faults_fired, "the record fault never fired"
+    assert bool(faults_fired) == (record_fault != "none")
+    outcome = expected.partition(":")[0]
     if outcome == "acquired":
         assert lease is not None and raised is None
         rec = json.loads(_owner_file(lock_path, lease.token).read_text(encoding="utf-8"))
@@ -3730,10 +3466,6 @@ def test_ambiguous_commit_recovery_matrix(
         assert holder.release() is True
     else:
         assert lease is None and type(raised).__name__ == outcome, repr(raised)
-        if state == "ours":
-            rec = json.loads(_only_owner_file(lock_path).read_text(encoding="utf-8"))
-            assert rec["pid"] == os.getpid()
-            assert release_xflock(lock_path, token=rec["token"]) is True
     assert _entries(tmp_path) == []
 
 
@@ -3879,7 +3611,7 @@ def test_applied_publish_that_stays_unreadable_names_its_token(
 ) -> None:
     lock_path = tmp_path / "unreadable.lock"
     seen = _publish_applies_then_reports(monkeypatch, lock_path, code, failed_listings=float("inf"))
-    monkeypatch.setattr(ml, "_RECONCILE_POLL_S", 0.0)
+    monkeypatch.setattr(ml, "_ROLLBACK_POLL_S", 0.0)
     with pytest.raises(LockTimeoutError) as exc_info:
         acquire_xflock(lock_path, timeout=0.0)
     monkeypatch.undo()
@@ -4519,36 +4251,38 @@ def test_persistent_release_denial_raises_after_bounded_retry(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission semantics")
-def test_contender_fails_fast_on_another_users_lock(
+def test_contender_waits_for_another_users_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A refused commit onto another user's lock raises at once and leaves no `.locktmp/`."""
+    """
+    In a sticky directory, `rename` onto the lock of another user is refused with `EPERM` while
+    that user holds it. The lock is free afterwards, so this is contention.
+    """
     lock_path = tmp_path / "other_user.lock"
     holder = acquire_xflock(lock_path)
-    real_inspect = ml._inspect_lock_path
-    real_rename = os.rename
+    real_rename, real_lstat = os.rename, os.lstat
+    denials = 0
 
-    def other_users_lock(path: Path, **kwargs: Any) -> _LockInspection:
-        insp = real_inspect(path, **kwargs)
-        if path == lock_path and insp.kind == "valid":
-            return dataclasses.replace(insp, uid=insp.uid + 1)
-        return insp
-
-    def deny_commit(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
-        if Path(dst) == lock_path:
+    def sticky(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        nonlocal denials
+        if Path(dst) == lock_path and lock_path.exists():
+            denials += 1
+            if denials == 3:
+                holder.release()
             raise PermissionError(errno.EPERM, "Operation not permitted", str(src))
         real_rename(src, dst, *args, **kwargs)
 
-    monkeypatch.setattr(ml, "_inspect_lock_path", other_users_lock)
-    monkeypatch.setattr("os.rename", deny_commit)
-    start = time.monotonic()
-    with pytest.raises(PermissionError, match="belongs to uid") as exc_info:
-        acquire_xflock(lock_path, timeout=30.0)
-    assert time.monotonic() - start < 5.0
-    assert "same user" in str(exc_info.value)
+    def other_owner(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        st = real_lstat(path, *args, **kwargs)
+        return os.stat_result((*st[:4], st.st_uid + 1, *st[5:])) if Path(path) == lock_path else st
+
+    monkeypatch.setattr("os.rename", sticky)
+    monkeypatch.setattr("os.lstat", other_owner)
+    lease = acquire_xflock(lock_path, timeout=30.0, poll_interval=0.01)
+    assert denials == 3
+    assert holder.released is True
+    assert lease.release() is True
     monkeypatch.undo()
-    assert _in_sidecar(lock_path) == []
-    assert holder.release() is True
     assert _entries(tmp_path) == []
 
 
@@ -5333,20 +5067,20 @@ def test_failed_acquisition_that_may_hold_the_lock_says_so(
     lock_path = tmp_path / "note.lock"
     real_rename = os.rename
 
-    def commit_then_eio(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+    def commit_then_interrupt(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
         real_rename(src, dst, *args, **kwargs)
         if Path(dst) == lock_path:
-            raise OSError(errno.EIO, "I/O error after the commit")
+            raise KeyboardInterrupt
 
     def failing_release(*_args: object, **_kwargs: object) -> bool:
         raise OSError(errno.EIO, "I/O error on release")
 
-    monkeypatch.setattr(os, "rename", commit_then_eio)
+    monkeypatch.setattr(os, "rename", commit_then_interrupt)
     monkeypatch.setattr(ml, "_retire_lock", failing_release)
-    monkeypatch.setattr(ml, "_RECONCILE_POLL_S", 0.0)
+    monkeypatch.setattr(ml, "_ROLLBACK_POLL_S", 0.0)
     with (
         caplog.at_level(logging.WARNING, logger="xflock.locking"),
-        pytest.raises(OSError) as exc_info,
+        pytest.raises(KeyboardInterrupt) as exc_info,
     ):
         acquire_xflock(lock_path, timeout=0.0)
     token = json.loads(_only_owner_file(lock_path).read_text(encoding="utf-8"))["token"]
@@ -5851,7 +5585,7 @@ def test_astra_handoff_all_four_cases_fixed(
 
     monkeypatch.setattr(ml, "_prune_expired_sidecars", interrupt_prune)
     monkeypatch.setattr(ml, "_release_checked", fail_once_then_succeed)
-    monkeypatch.setattr(ml, "_RECONCILE_POLL_S", 0.0)
+    monkeypatch.setattr(ml, "_ROLLBACK_POLL_S", 0.0)
     with pytest.raises(KeyboardInterrupt):
         acquire_xflock(lock2, timeout=0.5)
     monkeypatch.undo()
@@ -5885,7 +5619,7 @@ def test_astra_handoff_all_four_cases_fixed(
         raise OSError(errno.EIO, "persistent rollback failure")
 
     monkeypatch.setattr(ml, "_release_checked", always_fail_release)
-    monkeypatch.setattr(ml, "_RECONCILE_POLL_S", 0.0)
+    monkeypatch.setattr(ml, "_ROLLBACK_POLL_S", 0.0)
     sys.settrace(interrupt_on_return)
     try:
         with pytest.raises(KeyboardInterrupt) as ki_info:
@@ -6757,8 +6491,7 @@ def test_commit_posix_ebusy_onto_consecutive_absent_retries_with_backoff_until_d
 ) -> None:
     """
     L1: POSIX `EBUSY` on `os.rename(stage_dir, lock_path)` onto consecutive `"absent"`
-    sleeps with backoff up to `deadline` (Spec Rule 3.3) rather than re-raising immediately,
-    while persistent POSIX `EACCES` onto `"absent"` still raises `PermissionError` with hint.
+    sleeps with backoff up to `deadline` rather than re-raising immediately.
     """
     lock_path = tmp_path / "ebusy_absent.lock"
     real_rename = os.rename
@@ -8855,34 +8588,38 @@ def test_linux_smb_acquire_waits_out_a_cached_non_directory(
         acquire_xflock(link, timeout=0.0)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows handles a refused rename itself")
-@pytest.mark.parametrize("lasting", [False, True])
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
 def test_linux_smb_acquire_waits_out_a_refused_publish(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lasting: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    Samba refuses the publishing rename while another process has the previous `<lock>` open.
-    Only a lasting refusal is a permission problem.
+    Samba refuses the publish of a free lock while another process has the previous `<lock>` open.
+    That can last longer than any fixed time, so only the caller's deadline ends the wait.
     """
     lock_path = tmp_path / "refused.lock"
     real_rename = os.rename
-    refused = [0]
+    now = time.monotonic()
+    free_at = now + 60.0
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
 
     def rename(src: Any, dst: Any, **kwargs: Any) -> None:
-        if Path(dst) == lock_path and (lasting or refused[0] < 6):
-            refused[0] += 1
+        if Path(dst) == lock_path and now < free_at:
             raise PermissionError(errno.EACCES, "Permission denied", str(src), None, str(dst))
         real_rename(src, dst, **kwargs)
 
     monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
-    monkeypatch.setattr(ml, "_SMB_DENIED_GRACE_S", 0.3 if lasting else 30.0)
     monkeypatch.setattr("os.rename", rename)
-    if lasting:
-        with pytest.raises(PermissionError, match="cannot publish lock"):
-            acquire_xflock(lock_path, timeout=10, poll_interval=0.01)
-    else:
-        with xflock(lock_path, timeout=10, poll_interval=0.01):
-            assert refused == [6]
+    monkeypatch.setattr(ml.time, "monotonic", lambda: now)
+    monkeypatch.setattr(ml.time, "sleep", advance)
+    with xflock(lock_path, timeout=90.0):
+        assert now >= free_at
+    free_at = float("inf")
+    with pytest.raises(LockTimeoutError, match="was refused with .*Permission denied"):
+        acquire_xflock(lock_path, timeout=90.0)
+    monkeypatch.undo()
     assert _entries(tmp_path) == []
 
 
@@ -9296,9 +9033,8 @@ def test_commit_rename_transient_enoent_revalidates_and_retries(
     """
     strif-zc3f regression: shared/virtualized mounts (such as 9p) can return a transient
     `FileNotFoundError` from `os.rename(stage, lock)` while both `<parent>` and `stage`
-    remain intact. Revalidating and retrying up to 3 times recovers cleanly; lost-reply
-    commits reconcile even if `stage` looked cached; persistent `ENOENT` or a missing
-    parent still raises `FileNotFoundError`.
+    remain intact. That is contention. Lost-reply commits reconcile even if `stage` looked
+    cached, and a missing parent still raises `FileNotFoundError`.
     """
     real_rename = os.rename
     real_stat = os.stat
@@ -9344,24 +9080,7 @@ def test_commit_rename_transient_enoent_revalidates_and_retries(
     assert lease2.release() is True
     assert _entries(tmp_path) == []
 
-    # 3. Persistent ENOENT (>3 retries) raises FileNotFoundError loudly and cleans up stage.
-    stuck_lock = tmp_path / "ninep_stuck.lock"
-    calls = [0]
-
-    def always_enoent_rename(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
-        if Path(dst) == stuck_lock:
-            calls[0] += 1
-            raise FileNotFoundError(errno.ENOENT, "persistent enoent", str(src))
-        real_rename(src, dst, *args, **kwargs)
-
-    monkeypatch.setattr("os.rename", always_enoent_rename)
-    with pytest.raises(FileNotFoundError):
-        acquire_xflock(stuck_lock, timeout=2.0)
-    monkeypatch.setattr("os.rename", real_rename)
-    assert calls == [4]
-    assert _entries(tmp_path) == []
-
-    # 4. Missing parent directory raises FileNotFoundError immediately on attempt 1.
+    # 3. Missing parent directory raises FileNotFoundError immediately on attempt 1.
     gone_parent = tmp_path / "vanishing_parent"
     gone_parent.mkdir()
     gone_lock = gone_parent / "app.lock"
@@ -9834,7 +9553,7 @@ def test_fqkj_enotdir_after_committed_rename_restage_sleep_and_reentrant_prune_g
 ) -> None:
     """
     strif-fqkj regressions:
-    - X10: `NotADirectoryError` raised after `os.rename(stage, lock)` already committed rolls back.
+    - X10: `NotADirectoryError` raised after `os.rename(stage, lock)` already committed is adopted.
     - X14: Repeated restaging sleeps instead of spinning without bound.
     - X15: `_last_prune_guard` is reentrant (safe if re-entered from a same-thread signal handler).
     """
@@ -9846,7 +9565,7 @@ def test_fqkj_enotdir_after_committed_rename_restage_sleep_and_reentrant_prune_g
         assert ml._last_prune_guard.acquire(blocking=False)
         ml._last_prune_guard.release()
 
-    # X10: ENOTDIR raised after os.rename actually moved stage -> lock triggers outer rollback.
+    # X10: ENOTDIR raised after os.rename actually moved stage -> lock leaves the lock to this call.
     lock_path = tmp_path / "enotdir_committed.lock"
     real_rename = os.rename
 
@@ -9861,10 +9580,10 @@ def test_fqkj_enotdir_after_committed_rename_restage_sleep_and_reentrant_prune_g
 
     monkeypatch.setattr("os.rename", commit_then_enotdir)
     monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", not_smb)
-    with pytest.raises(NotADirectoryError):
-        acquire_xflock(lock_path, timeout=1.0)
+    lease = acquire_xflock(lock_path, timeout=1.0)
     monkeypatch.setattr("os.rename", real_rename)
-    assert not lock_path.exists()
+    assert _only_owner_file(lock_path) == _owner_file(lock_path, lease.token)
+    assert lease.release() is True
     assert _entries(tmp_path) == []
 
     # X14: Repeated restaging sleeps after the first immediate retry instead of spinning.
@@ -10074,7 +9793,6 @@ def test_path_predicates_repeat_on_eintr_and_raise_what_they_cannot_decide(
     link.symlink_to(tmp_path)
     for predicate, call, yes in (
         (_fs._is_dir, "stat", tmp_path),
-        (_fs._exists, "stat", tmp_path),
         (_fs._is_symlink, "lstat", link),
     ):
         assert predicate(yes) is True

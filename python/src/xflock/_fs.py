@@ -48,7 +48,6 @@ __all__ = (
     "_WIN_RETRY_S",
     "_close",
     "_drop_stale_dir_cache",
-    "_exists",
     "_fsync_dir_if_supported",
     "_fsync_if_supported",
     "_import_ctypes",
@@ -722,10 +721,6 @@ def _path_mode(path: Path, *, follow_symlinks: bool = True) -> int | None:
         raise
     except ValueError:  # An embedded null character.
         return None
-
-
-def _exists(path: Path) -> bool:
-    return _path_mode(path) is not None
 
 
 def _is_dir(path: Path) -> bool:

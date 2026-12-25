@@ -492,7 +492,6 @@ class _LockInspection:
     info: dict[str, Any] | None = None
     owner_file: str | None = None
     detail: str = ""
-    uid: int = -1
 
     @property
     def token(self) -> str | None:
