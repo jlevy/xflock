@@ -68,6 +68,8 @@ export const GENERIC_HOST_NAMES: ReadonlySet<string> = new Set([
 ]);
 const LINUX_MACHINE_ID_RE = /^[0-9a-f]{32}$/;
 const STRICT_INT_RE = /^-?[0-9]+$/;
+// 15 digits at most, so that every implementation can hold the value in a native integer.
+const BOOT_SECONDS_RE = /^(?:0|[1-9][0-9]{0,14})$/;
 const MOUNTINFO_OCTAL_RE = /\\([0-7]{3})/g;
 
 export const LINUX_LOCAL_FS_MAGICS: ReadonlySet<number> = new Set([
@@ -1228,6 +1230,19 @@ export function isExactBootIdForOs(value: string, platform: PlatformOs): boolean
   return false;
 }
 
+/** Return `<seconds>` of a grammatical `boot:<seconds>` value, else `null`. */
+function bootFallbackSeconds(bootId: string): number | null {
+  if (!bootId.startsWith(BOOT_PREFIX)) {
+    return null;
+  }
+  const digits = bootId.slice(BOOT_PREFIX.length);
+  return BOOT_SECONDS_RE.test(digits) ? Number(digits) : null;
+}
+
+/**
+ * Compare two boot IDs: identical strings, exact UUIDs ignoring case, or two `boot:<seconds>`
+ * values within 5 s.
+ */
 export function bootIdsMatch(recorded: string | null, current: string | null): boolean {
   if (recorded === null || current === null) {
     return false;
@@ -1238,17 +1253,13 @@ export function bootIdsMatch(recorded: string | null, current: string | null): b
   if (EXACT_BOOT_ID_RE.test(recorded) && EXACT_BOOT_ID_RE.test(current)) {
     return recorded.toLowerCase() === current.toLowerCase();
   }
-  if (recorded.startsWith(BOOT_PREFIX) && current.startsWith(BOOT_PREFIX)) {
-    const recStr = recorded.slice(BOOT_PREFIX.length);
-    const curStr = current.slice(BOOT_PREFIX.length);
-    if (STRICT_INT_RE.test(recStr) && STRICT_INT_RE.test(curStr)) {
-      const recVal = BigInt(recStr);
-      const curVal = BigInt(curStr);
-      const delta = recVal >= curVal ? recVal - curVal : curVal - recVal;
-      return delta <= BigInt(BOOT_FALLBACK_TOLERANCE_S);
-    }
-  }
-  return false;
+  const recordedS = bootFallbackSeconds(recorded);
+  const currentS = bootFallbackSeconds(current);
+  return (
+    recordedS !== null &&
+    currentS !== null &&
+    Math.abs(recordedS - currentS) <= BOOT_FALLBACK_TOLERANCE_S
+  );
 }
 
 export function nstgidNamesOnly(status: string, pid: number): boolean | null {

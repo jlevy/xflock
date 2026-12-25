@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseOwnerRecord, parseOwnerRecordWithDetail } from "../src/protocol.js";
+import { bootIdsMatch, parseOwnerRecord, parseOwnerRecordWithDetail } from "../src/protocol.js";
 
 const TOKEN = "20261223T193000Z-123456-abc123def456";
 const FORMAT = '"format":"xflock/v1.0"';
@@ -55,5 +55,41 @@ describe("owner record member names (XF-JSN-01)", () => {
         detail: "invalid owner record",
       });
     }
+  });
+});
+
+describe("boot and machine identifiers (XF-LIV-01)", () => {
+  it("matches boot:<seconds> within 5 s only if both values are exact ASCII digits", () => {
+    const max15 = 999_999_999_999_999;
+    for (const near of ["boot:95", "boot:100", "boot:105"]) {
+      expect(bootIdsMatch(near, "boot:100"), near).toBe(true);
+      expect(bootIdsMatch("boot:100", near), near).toBe(true);
+    }
+    expect(bootIdsMatch(`boot:${max15 - 5}`, `boot:${max15}`)).toBe(true);
+    expect(bootIdsMatch("boot:0", "boot:5")).toBe(true);
+    for (const other of [
+      "boot:94",
+      "boot:106",
+      "boot:+100",
+      "boot:-100",
+      "boot: 100",
+      "boot:100 ",
+      "boot:100\n",
+      "boot:1_00",
+      "boot:0100",
+      "boot:\u0661\u0660\u0660",
+      "boot:100.0",
+      "boot:",
+      "100",
+    ]) {
+      expect(bootIdsMatch(other, "boot:100"), JSON.stringify(other)).toBe(false);
+      expect(bootIdsMatch("boot:100", other), JSON.stringify(other)).toBe(false);
+    }
+    expect(bootIdsMatch("boot:-0", "boot:0")).toBe(false);
+    // 16 digits exceed the grammar, also for the smallest difference.
+    expect(bootIdsMatch(`boot:${max15 + 1}`, `boot:${max15}`)).toBe(false);
+    expect(bootIdsMatch(`boot:${max15 + 1}`, `boot:${max15 + 2}`)).toBe(false);
+    // Identical strings match, whatever they contain.
+    expect(bootIdsMatch("boot:+100", "boot:+100")).toBe(true);
   });
 });
