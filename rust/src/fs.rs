@@ -37,12 +37,9 @@ pub(crate) struct StatInfo {
     pub is_dir: bool,
     pub is_file: bool,
     pub is_symlink_or_reparse: bool,
-    pub dev: u64,
-    pub ino: u64,
     pub size: u64,
     pub mtime_s: f64,
     pub ctime_s: f64,
-    pub uid: Option<u32>,
     pub mode: u32,
 }
 
@@ -150,6 +147,8 @@ pub(crate) trait FsOps: Send + Sync {
     fn is_verified_local_filesystem(&self, path: &Path) -> bool;
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool;
     fn is_linux_fuse_mount(&self, dir: &Path) -> bool;
+    /// Whether this user may create and rename entries in the directory `path` (POSIX `access`).
+    fn may_write_dir(&self, path: &Path) -> bool;
     fn realpath(&self, path: &Path) -> PathBuf;
     fn fill_random_bytes(&self, buf: &mut [u8]) -> io::Result<()>;
 }
@@ -267,6 +266,10 @@ impl FsOps for EintrRetry<'_> {
 
     fn is_linux_fuse_mount(&self, dir: &Path) -> bool {
         self.0.is_linux_fuse_mount(dir)
+    }
+
+    fn may_write_dir(&self, path: &Path) -> bool {
+        self.0.may_write_dir(path)
     }
 
     fn realpath(&self, path: &Path) -> PathBuf {
@@ -922,12 +925,9 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         is_dir: ft.is_dir(),
         is_file: ft.is_file(),
         is_symlink_or_reparse: ft.is_symlink(),
-        dev: meta.dev(),
-        ino: meta.ino(),
         size: meta.len(),
         mtime_s,
         ctime_s,
-        uid: Some(meta.uid()),
         mode: meta.mode(),
     }
 }
@@ -954,54 +954,10 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         is_dir: ft.is_dir(),
         is_file: ft.is_file(),
         is_symlink_or_reparse: is_reparse,
-        dev: 0,
-        ino: 0,
         size: meta.len(),
         mtime_s,
         ctime_s,
-        uid: None,
         mode: 0,
-    }
-}
-
-/// `symlink_metadata` with the file ID, which std keeps to itself.
-///
-/// This opens the path as std does: for no access, sharing all, and not following a reparse point.
-/// Type, times and ID come from this one handle, so they describe one object. A handle without
-/// access does not count in sharing checks, and it is closed on return, so it can get in the way
-/// of another process no more than `symlink_metadata` does.
-#[cfg(windows)]
-fn win_lstat(path: &Path) -> io::Result<StatInfo> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
-    };
-
-    let path = to_win_verbatim_path(path);
-    let opened = std::fs::OpenOptions::new()
-        .access_mode(0)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&path);
-    match opened {
-        Ok(file) => {
-            let mut st = metadata_to_stat_info(&file.metadata()?);
-            if let Ok(info) = win_handle_info(file.as_raw_handle()) {
-                let id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-                // A file system without IDs reports zeros, and all ones for one that does not fit.
-                if id != u64::MAX {
-                    (st.dev, st.ino) = (u64::from(info.dwVolumeSerialNumber), id);
-                }
-            }
-            Ok(st)
-        }
-        // Here std goes on to read the entry in the parent directory, which has no ID.
-        Err(err) if is_permission_error(&err) => {
-            Ok(metadata_to_stat_info(&std::fs::symlink_metadata(&path)?))
-        }
-        Err(err) => Err(err),
     }
 }
 
@@ -1170,13 +1126,10 @@ impl FsOps for RealFs {
 
     fn lstat(&self, path: &Path) -> io::Result<StatInfo> {
         #[cfg(windows)]
-        {
-            win_lstat(path)
-        }
+        let meta = std::fs::symlink_metadata(to_win_verbatim_path(path))?;
         #[cfg(not(windows))]
-        {
-            Ok(metadata_to_stat_info(&std::fs::symlink_metadata(path)?))
-        }
+        let meta = std::fs::symlink_metadata(path)?;
+        Ok(metadata_to_stat_info(&meta))
     }
 
     fn stat(&self, path: &Path) -> io::Result<StatInfo> {
@@ -1744,6 +1697,27 @@ impl FsOps for RealFs {
         }
     }
 
+    fn may_write_dir(&self, path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            path_to_cstring(path).is_ok_and(|cstr| {
+                raw_call(|| {
+                    #[expect(unsafe_code, reason = "std has no equivalent of access(2)")]
+                    // SAFETY: `cstr` is a valid NUL-terminated string.
+                    unsafe {
+                        libc::access(cstr.as_ptr(), libc::W_OK | libc::X_OK)
+                    }
+                })
+                .is_ok()
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            true
+        }
+    }
+
     fn realpath(&self, path: &Path) -> PathBuf {
         #[cfg(windows)]
         {
@@ -2148,95 +2122,6 @@ mod tests {
             ReadRegularResult::Oversized
         );
         assert!(fs.fsync_dir_if_supported(dir.path()).unwrap());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_lstat_identifies_the_object_at_a_path() {
-        let id = |path: &Path| {
-            let st = RealFs.lstat(path).unwrap();
-            assert_ne!(st.ino, 0, "{}", path.display());
-            (st.dev, st.ino)
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let [first, second, moved, link] =
-            ["first", "second", "moved", "link"].map(|name| dir.path().join(name));
-        std::fs::create_dir(&first).unwrap();
-        std::fs::create_dir(&second).unwrap();
-        let of_first = id(&first);
-        assert_ne!(of_first, id(&second));
-        assert_eq!(of_first, id(&first));
-        std::fs::write(first.join("file"), "").unwrap();
-        assert_ne!(id(&first.join("file")), of_first);
-
-        RealFs.rename(&first, &moved).unwrap();
-        assert_eq!(of_first, id(&moved));
-        std::fs::create_dir(&first).unwrap();
-        assert_ne!(of_first, id(&first));
-
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .args([&link, &moved])
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
-        assert_ne!(of_first, id(&link));
-        assert!(RealFs.lstat(&link).unwrap().is_symlink_or_reparse);
-    }
-
-    /// Apart from the ID, `lstat` answers as `symlink_metadata` does, whether or not it can open the
-    /// path.
-    #[cfg(windows)]
-    #[test]
-    fn windows_lstat_answers_as_std_does() {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE};
-
-        let dir = tempfile::tempdir().unwrap();
-        let at = |name: &str| dir.path().join(name);
-        for name in ["file", "exclusive", "pending"] {
-            std::fs::write(at(name), name).unwrap();
-        }
-        let exclusive = std::fs::OpenOptions::new()
-            .write(true)
-            .share_mode(0)
-            .open(at("exclusive"))
-            .unwrap();
-        // The deletion waits for `reader`.
-        let reader = std::fs::File::open(at("pending")).unwrap();
-        drop(
-            std::fs::OpenOptions::new()
-                .access_mode(DELETE)
-                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-                .open(at("pending"))
-                .unwrap(),
-        );
-        let below_a_file = at("file").join("child");
-        for path in [
-            dir.path().to_path_buf(),
-            at("file"),
-            at("exclusive"),
-            at("pending"),
-            at("missing"),
-            at("missing").join("child"),
-            below_a_file,
-            at("not*a:name"),
-        ] {
-            let ours = RealFs.lstat(&path).map(|st| StatInfo {
-                dev: 0,
-                ino: 0,
-                ..st
-            });
-            let std = std::fs::symlink_metadata(to_win_verbatim_path(&path));
-            let std = std.map(|meta| metadata_to_stat_info(&meta));
-            assert_eq!(
-                ours.map_err(|err| err.raw_os_error()),
-                std.map_err(|err| err.raw_os_error()),
-                "{}",
-                path.display()
-            );
-        }
-        drop((exclusive, reader));
     }
 
     #[cfg(windows)]

@@ -503,7 +503,6 @@ pub(crate) enum InspectionKind {
     Absent,
     Empty,
     Valid,
-    Unread,
     NotADir,
     Unexpected,
     IoError,
@@ -513,40 +512,39 @@ pub(crate) enum InspectionKind {
 #[derive(Clone, Debug)]
 pub(crate) struct LockInspection {
     pub kind: InspectionKind,
-    pub dev: u64,
-    pub ino: u64,
     pub mtime: f64,
     pub record: Option<OwnerRecord>,
-    #[allow(dead_code)]
     pub owner_file: Option<String>,
     pub detail: String,
-    pub uid: Option<u32>,
 }
 
 impl LockInspection {
     pub(crate) fn absent() -> Self {
         Self {
             kind: InspectionKind::Absent,
-            dev: 0,
-            ino: 0,
             mtime: 0.0,
             record: None,
             owner_file: None,
             detail: String::new(),
-            uid: None,
         }
     }
 
     pub(crate) fn not_a_dir(detail: impl Into<String>) -> Self {
         Self {
             kind: InspectionKind::NotADir,
-            dev: 0,
-            ino: 0,
             mtime: 0.0,
             record: None,
             owner_file: None,
             detail: detail.into(),
-            uid: None,
+        }
+    }
+
+    pub(crate) fn io_error(mtime: f64, detail: String) -> Self {
+        Self {
+            kind: InspectionKind::IoError,
+            mtime,
+            detail,
+            ..Self::absent()
         }
     }
 
