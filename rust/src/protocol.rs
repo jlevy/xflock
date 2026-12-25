@@ -8,7 +8,7 @@
 //!
 //! Zero OS bindings and zero internal dependencies.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::io;
@@ -28,13 +28,9 @@ pub const LOCK_OWNER_FILE_PREFIX: &str = "owner-";
 pub const LOCK_FORMAT_VERSION: &str = "xflock/v1.0";
 
 pub(crate) const SIDECAR_RETENTION_S: f64 = 300.0;
-pub(crate) const LOCK_FORMAT_MAJOR: u64 = 1;
-pub(crate) const MAX_TEXT_FIELD_CHARS: usize = 255;
-pub(crate) const UNKNOWN_HOST_FALLBACK: &str = "(none)";
 pub(crate) const LOCKTMP_SUFFIX: &str = ".locktmp";
 pub(crate) const UNSUPPORTED_FORMAT_DETAIL: &str = "unsupported lock format";
-pub(crate) const MAX_OWNER_BYTES: usize = 65_536;
-pub(crate) const MAX_JSON_DEPTH: usize = 128;
+pub(crate) const MAX_OWNER_BYTES: usize = 4096;
 
 pub(crate) const CROSS_USER_HINT: &str = "every process sharing a lock must run as the same user, \
 or share a group with umask 002 on a setgid, non-sticky parent directory";
@@ -502,8 +498,6 @@ pub(crate) struct OwnerIdentity {
 /// Validated `xflock/v1.x` owner JSON record.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OwnerRecord {
-    pub format: String,
-    pub lock_name: Option<String>,
     pub token: String,
     pub owner: OwnerIdentity,
 }
@@ -910,25 +904,6 @@ pub(crate) const fn is_forbidden_text_codepoint(cp: u32) -> bool {
     )
 }
 
-/// Bounded text: at most 255 Unicode scalar values with no forbidden control/surrogate/bidi chars.
-pub(crate) fn is_text_field(raw: &str, allow_empty: bool) -> bool {
-    if !allow_empty && raw.is_empty() {
-        return false;
-    }
-    let mut count = 0usize;
-    for ch in raw.chars() {
-        count += 1;
-        if count > MAX_TEXT_FIELD_CHARS || is_forbidden_text_codepoint(u32::from(ch)) {
-            return false;
-        }
-    }
-    true
-}
-
-pub(crate) fn optional_text_or_none(raw: Option<String>) -> Option<String> {
-    raw.filter(|s| is_text_field(s, false))
-}
-
 /// Whether `raw` is a lock name (`XF-NAM-02`): a small alphabet that means the same name on every
 /// system and server.
 pub(crate) fn is_valid_lock_name(raw: &str) -> bool {
@@ -1081,563 +1056,233 @@ pub(crate) fn escape_diagnostic_str(raw: &str, max_chars: usize) -> String {
     out
 }
 
-// ---- Strict RFC 8259 JSON Parser & Deterministic Serializer ----
+// ---- Owner Record: a Flat JSON Object, Then One Check per Field ----
 
-#[derive(Debug, Clone)]
-struct JsonString {
-    text: String,
-    has_lone_surrogate: bool,
-}
+const RECORD_VERSION: u64 = 1;
+const MAX_RECORD_INT: u64 = (1 << 53) - 1;
 
-impl JsonString {
-    /// A `String` cannot hold an unpaired surrogate, so `text` is only for display if there is one.
-    fn from_units(units: &[u16]) -> Self {
-        match String::from_utf16(units) {
-            Ok(text) => Self {
-                text,
-                has_lone_surrogate: false,
-            },
-            Err(_) => Self {
-                text: String::from_utf16_lossy(units),
-                has_lone_surrogate: true,
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-enum JsonNumber {
-    Int(i128),
-    BigInt(String),
-    Float(f64),
-}
-
-#[derive(Debug, Clone)]
-enum JsonValue {
+/// A value of a record: a string of printable ASCII, an integer below 2^53, or null.
+#[derive(Clone, Debug, PartialEq)]
+enum FlatValue {
+    Str(String),
+    Int(u64),
     Null,
-    Bool,
-    Number(JsonNumber),
-    Str(JsonString),
-    Array,
-    Object(BTreeMap<String, JsonValue>),
 }
 
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-    depth: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    fn new(input: &'a str) -> Self {
-        Self {
-            bytes: input.as_bytes(),
-            pos: 0,
-            depth: 0,
-        }
-    }
-
-    fn parse_root(mut self) -> Result<JsonValue, ()> {
-        // Strict RFC 8259 rejects UTF-8 BOM prefix.
-        if self.bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            return Err(());
-        }
-        self.skip_ws();
-        let val = self.parse_value()?;
-        self.skip_ws();
-        if self.pos != self.bytes.len() {
-            return Err(());
-        }
-        Ok(val)
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn parse_value(&mut self) -> Result<JsonValue, ()> {
-        self.skip_ws();
-        let b = self.peek().ok_or(())?;
-        match b {
-            b'{' => self.parse_object(),
-            b'[' => self.parse_array(),
-            b'"' => self
-                .parse_string()
-                .map(|units| JsonValue::Str(JsonString::from_units(&units))),
-            b't' => self.expect_bytes(b"true").map(|()| JsonValue::Bool),
-            b'f' => self.expect_bytes(b"false").map(|()| JsonValue::Bool),
-            b'n' => self.expect_bytes(b"null").map(|()| JsonValue::Null),
-            b'-' | b'0'..=b'9' => self.parse_number().map(JsonValue::Number),
-            // Rejects NaN, Infinity, -Infinity, trailing garbage, etc.
-            _ => Err(()),
-        }
-    }
-
-    fn expect_bytes(&mut self, literal: &[u8]) -> Result<(), ()> {
-        if self.bytes.get(self.pos..self.pos + literal.len()) == Some(literal) {
-            self.pos += literal.len();
-            Ok(())
-        } else {
-            Err(())
-        }
-    }
-
-    fn parse_object(&mut self) -> Result<JsonValue, ()> {
-        self.depth += 1;
-        if self.depth > MAX_JSON_DEPTH {
-            return Err(());
-        }
-        self.pos += 1; // '{'
-        self.skip_ws();
-        let mut map = BTreeMap::new();
-        // Keeping one of two equal names would let two readers see different owners in one record.
-        // The names are compared as UTF-16, which also tells unpaired surrogates apart.
-        let mut names = HashSet::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            self.depth -= 1;
-            return Ok(JsonValue::Object(map));
-        }
-        loop {
-            self.skip_ws();
-            if self.peek() != Some(b'"') {
-                return Err(());
-            }
-            let name = self.parse_string()?;
-            let key = JsonString::from_units(&name);
-            if !names.insert(name) {
-                return Err(());
-            }
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(());
-            }
-            self.pos += 1;
-            let val = self.parse_value()?;
-            // Preserve valid keys; keys with lone surrogates cannot match any known ASCII schema key.
-            if !key.has_lone_surrogate {
-                map.insert(key.text, val);
-            }
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                }
-                Some(b'}') => {
-                    self.pos += 1;
-                    self.depth -= 1;
-                    return Ok(JsonValue::Object(map));
-                }
-                _ => return Err(()),
-            }
-        }
-    }
-
-    fn parse_array(&mut self) -> Result<JsonValue, ()> {
-        self.depth += 1;
-        if self.depth > MAX_JSON_DEPTH {
-            return Err(());
-        }
-        self.pos += 1; // '['
-        self.skip_ws();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            self.depth -= 1;
-            return Ok(JsonValue::Array);
-        }
-        loop {
-            let _val = self.parse_value()?;
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                }
-                Some(b']') => {
-                    self.pos += 1;
-                    self.depth -= 1;
-                    return Ok(JsonValue::Array);
-                }
-                _ => return Err(()),
-            }
-        }
-    }
-
-    fn parse_hex4(&mut self) -> Result<u16, ()> {
-        let slice = self.bytes.get(self.pos..self.pos + 4).ok_or(())?;
-        let mut val: u16 = 0;
-        for &b in slice {
-            let digit = match b {
-                b'0'..=b'9' => u16::from(b - b'0'),
-                b'a'..=b'f' => u16::from(b - b'a' + 10),
-                b'A'..=b'F' => u16::from(b - b'A' + 10),
-                _ => return Err(()),
-            };
-            val = (val << 4) | digit;
-        }
-        self.pos += 4;
-        Ok(val)
-    }
-
-    /// Return the UTF-16 code units of the unescaped string, the only form that keeps the value of
-    /// an unpaired surrogate escape.
-    fn parse_string(&mut self) -> Result<Vec<u16>, ()> {
-        self.pos += 1; // '"'
-        let mut units = Vec::new();
-        while let Some(&b) = self.bytes.get(self.pos) {
-            match b {
-                b'"' => {
-                    self.pos += 1;
-                    return Ok(units);
-                }
-                b'\\' => {
-                    self.pos += 1;
-                    let esc = *self.bytes.get(self.pos).ok_or(())?;
-                    self.pos += 1;
-                    units.push(match esc {
-                        b'"' | b'\\' | b'/' => u16::from(esc),
-                        b'b' => 0x08,
-                        b'f' => 0x0C,
-                        b'n' => 0x0A,
-                        b'r' => 0x0D,
-                        b't' => 0x09,
-                        b'u' => self.parse_hex4()?,
-                        _ => return Err(()),
-                    });
-                }
-                0x00..=0x1F => return Err(()),
-                _ => {
-                    // Valid UTF-8 slice: advance to next special byte (`"`, `\`, or control).
-                    let start = self.pos;
-                    self.pos += 1;
-                    while let Some(&nb) = self.bytes.get(self.pos) {
-                        if nb == b'"' || nb == b'\\' || nb < 0x20 {
-                            break;
-                        }
-                        self.pos += 1;
-                    }
-                    let chunk =
-                        std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
-                    units.extend(chunk.encode_utf16());
-                }
-            }
-        }
-        Err(())
-    }
-
-    fn parse_number(&mut self) -> Result<JsonNumber, ()> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        match self.peek() {
-            Some(b'0') => {
-                self.pos += 1;
-                // Leading zeros like `01` are forbidden by RFC 8259.
-                if matches!(self.peek(), Some(b'0'..=b'9')) {
-                    return Err(());
-                }
-            }
-            Some(b'1'..=b'9') => {
-                self.pos += 1;
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => return Err(()),
-        }
-
-        let mut is_float = false;
-        if self.peek() == Some(b'.') {
-            is_float = true;
-            self.pos += 1;
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(());
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            is_float = true;
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(());
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-
-        let raw = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
-        if is_float {
-            let val = raw.parse::<f64>().map_err(|_| ())?;
-            Ok(JsonNumber::Float(val))
-        } else if let Ok(i) = raw.parse::<i128>() {
-            Ok(JsonNumber::Int(i))
-        } else {
-            Ok(JsonNumber::BigInt(raw.to_owned()))
-        }
+fn skip_json_ws(src: &[u8], at: &mut usize) {
+    while matches!(src.get(*at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+        *at += 1;
     }
 }
 
-fn parse_format_version(raw: &str) -> Option<(u64, u64)> {
-    let rest = raw.strip_prefix("xflock/v")?;
-    let (maj_s, min_s) = rest.split_once('.')?;
-    // ^xflock/v([1-9][0-9]{0,8})\.([0-9]{1,9})$
-    if maj_s.is_empty() || maj_s.len() > 9 || min_s.is_empty() || min_s.len() > 9 {
+/// A string of printable ASCII without escapes. Every writer writes only such strings.
+fn flat_string(src: &[u8], at: &mut usize) -> Option<String> {
+    if src.get(*at) != Some(&b'"') {
         return None;
     }
-    let maj_bytes = maj_s.as_bytes();
-    if !(b'1'..=b'9').contains(&maj_bytes[0]) || !maj_bytes[1..].iter().all(u8::is_ascii_digit) {
+    let start = *at + 1;
+    let len = src[start..].iter().position(|&b| b == b'"')?;
+    let body = &src[start..start + len];
+    if body
+        .iter()
+        .any(|&b| !(0x20..=0x7E).contains(&b) || b == b'\\')
+    {
         return None;
     }
-    if !min_s.as_bytes().iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let major = maj_s.parse::<u64>().ok()?;
-    let minor = min_s.parse::<u64>().ok()?;
-    Some((major, minor))
+    *at = start + len + 1;
+    Some(String::from_utf8_lossy(body).into_owned())
 }
 
-fn json_valid_text(val: &JsonValue, allow_empty: bool) -> Option<&str> {
-    match val {
-        JsonValue::Str(js) if !js.has_lone_surrogate && is_text_field(&js.text, allow_empty) => {
-            Some(js.text.as_str())
+fn flat_value(src: &[u8], at: &mut usize) -> Option<FlatValue> {
+    match src.get(*at)? {
+        b'"' => flat_string(src, at).map(FlatValue::Str),
+        b'n' => {
+            let rest = src[*at..].strip_prefix(b"null")?;
+            *at = src.len() - rest.len();
+            Some(FlatValue::Null)
+        }
+        b'0'..=b'9' => {
+            let len = src[*at..].iter().take_while(|b| b.is_ascii_digit()).count();
+            let digits = &src[*at..*at + len];
+            if len > 16 || (len > 1 && digits[0] == b'0') {
+                return None;
+            }
+            *at += len;
+            let value = digits
+                .iter()
+                .fold(0u64, |n, &b| n * 10 + u64::from(b - b'0'));
+            (value <= MAX_RECORD_INT).then_some(FlatValue::Int(value))
         }
         _ => None,
     }
 }
 
-fn json_optional_text(map: &BTreeMap<String, JsonValue>, key: &str) -> Result<Option<String>, ()> {
-    match map.get(key) {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(v) => json_valid_text(v, false)
-            .map(|s| Some(s.to_owned()))
-            .ok_or(()),
-    }
-}
-
-fn validate_owner_map(map: &BTreeMap<String, JsonValue>) -> Option<OwnerIdentity> {
-    let host = json_valid_text(map.get("host")?, false)?.to_owned();
-    let pid_i128 = match map.get("pid")? {
-        JsonValue::Number(JsonNumber::Int(n)) => *n,
-        _ => return None,
-    };
-    if pid_i128 < 1 || pid_i128 > i128::from(MAX_WIN_PID) {
+/// Read a JSON object whose values are strings, integers and null. This is all a record is, so
+/// the crate needs no JSON library. Any other input is unreadable. Of a repeated name the last
+/// value counts, as in `json.loads` and `JSON.parse`.
+fn parse_flat_object(src: &[u8]) -> Option<BTreeMap<String, FlatValue>> {
+    let mut map = BTreeMap::new();
+    let mut at = 0;
+    skip_json_ws(src, &mut at);
+    if src.get(at) != Some(&b'{') {
         return None;
     }
-    let pid = u32::try_from(pid_i128).ok()?;
-
-    let machine_id = json_optional_text(map, "machine_id").ok()?;
-    let boot_id = json_optional_text(map, "boot_id").ok()?;
-    let pidns = json_optional_text(map, "pidns").ok()?;
-    let timens = json_optional_text(map, "timens").ok()?;
-
-    let create_time = match map.get("create_time") {
-        None | Some(JsonValue::Null) => None,
-        Some(JsonValue::Number(num)) => {
-            let val = match num {
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "JSON create_time is validated as a finite f64 > 0 per XF-JSN-03"
-                )]
-                JsonNumber::Int(n) => *n as f64,
-                JsonNumber::BigInt(s) => s.parse::<f64>().ok()?,
-                JsonNumber::Float(f) => *f,
-            };
-            if !is_valid_create_time(val) {
+    at += 1;
+    skip_json_ws(src, &mut at);
+    if src.get(at) == Some(&b'}') {
+        at += 1;
+    } else {
+        loop {
+            skip_json_ws(src, &mut at);
+            let key = flat_string(src, &mut at)?;
+            skip_json_ws(src, &mut at);
+            if src.get(at) != Some(&b':') {
                 return None;
             }
-            Some(val)
+            at += 1;
+            skip_json_ws(src, &mut at);
+            map.insert(key, flat_value(src, &mut at)?);
+            skip_json_ws(src, &mut at);
+            at += 1;
+            match src.get(at - 1)? {
+                b',' => {}
+                b'}' => break,
+                _ => return None,
+            }
         }
-        Some(_) => return None,
-    };
+    }
+    skip_json_ws(src, &mut at);
+    (at == src.len()).then_some(map)
+}
 
-    let start_ticks = match map.get("start_ticks") {
-        None | Some(JsonValue::Null) => None,
-        Some(JsonValue::Number(JsonNumber::Int(n))) => Some(u64::try_from(*n).ok()?),
-        Some(_) => return None,
-    };
+fn all_hex_lower(s: &str) -> bool {
+    s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
-    Some(OwnerIdentity {
-        host,
-        pid,
-        machine_id,
-        boot_id,
-        pidns,
-        timens,
-        start_ticks,
-        create_time,
-    })
+/// `<prefix>:[<1 to 10 digits>]`, the form of a namespace link.
+fn is_ns_field(s: &str, prefix: &str) -> bool {
+    s.strip_prefix(prefix)
+        .and_then(|r| r.strip_prefix(":["))
+        .and_then(|r| r.strip_suffix(']'))
+        .is_some_and(|d| (1..=10).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `raw` is a node name that a record can hold.
+pub(crate) fn is_host(raw: &str) -> bool {
+    (1..=255).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The one check of each text field of a record.
+fn record_text_ok(key: &str, value: &str) -> bool {
+    match key {
+        "host" => is_host(value),
+        "machine_id" => value.len() == MACHINE_ID_HEX_CHARS && all_hex_lower(value),
+        "boot_id" => is_exact_boot_id_uuid(value) && value.bytes().all(|b| !b.is_ascii_uppercase()),
+        "pidns" => is_ns_field(value, "pid"),
+        "timens" => is_ns_field(value, "time"),
+        _ => false,
+    }
 }
 
 pub(crate) fn is_valid_create_time(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
 
-/// Parse and strictly validate an `xflock/v1.x` owner JSON record (`XF-JSN-01`..`XF-JSN-06`).
+/// Read an owner record. Anything that is not a record of this version or an older one is
+/// unreadable, so the lock counts as held. `start` is the holder's start time in the unit of
+/// this system: clock ticks since boot on Linux, milliseconds since 1970 elsewhere.
 pub(crate) fn parse_owner_record_with_detail(
     raw: &[u8],
     filename: &str,
     filename_token: Option<&str>,
 ) -> Result<OwnerRecord, String> {
-    if raw.len() > MAX_OWNER_BYTES {
-        return Err(format!("{filename} exceeds max size"));
-    }
-    let Ok(text) = std::str::from_utf8(raw) else {
-        return Err(format!("invalid {filename}"));
-    };
-    let Ok(JsonValue::Object(root)) = JsonParser::new(text).parse_root() else {
-        return Err(format!("invalid {filename}"));
-    };
-
-    let format = match root.get("format") {
-        Some(JsonValue::Str(js)) if !js.text.is_empty() && !js.has_lone_surrogate => {
-            if let Some((major, _minor)) = parse_format_version(&js.text) {
-                if major != LOCK_FORMAT_MAJOR {
-                    return Err(format!(
-                        "{UNSUPPORTED_FORMAT_DETAIL} {}",
-                        escape_diagnostic_str(&js.text, 64)
-                    ));
-                }
-                js.text.clone()
-            } else {
-                return Err(format!(
-                    "{UNSUPPORTED_FORMAT_DETAIL} {}",
-                    escape_diagnostic_str(&js.text, 64)
-                ));
-            }
-        }
-        Some(JsonValue::Str(js)) if js.has_lone_surrogate => {
+    let invalid = || format!("invalid {filename}");
+    let bad_owner = || format!("invalid owner in {filename}");
+    let rec = parse_flat_object(raw).ok_or_else(invalid)?;
+    match rec.get("xflock") {
+        Some(&FlatValue::Int(1..=RECORD_VERSION)) => {}
+        Some(&FlatValue::Int(version)) if version > RECORD_VERSION => {
             return Err(format!(
-                "{UNSUPPORTED_FORMAT_DETAIL} {}",
-                escape_diagnostic_str(&js.text, 64)
+                "{UNSUPPORTED_FORMAT_DETAIL}: record version {version}"
             ));
         }
-        _ => return Err(format!("missing or invalid lock format in {filename}")),
-    };
-
-    let token = match root.get("token") {
-        Some(JsonValue::Str(js)) if !js.has_lone_surrogate && is_valid_token(&js.text) => {
-            js.text.clone()
-        }
+        _ => return Err(invalid()),
+    }
+    let token = match rec.get("token") {
+        Some(FlatValue::Str(token)) if is_valid_token(token) => token.clone(),
         _ => return Err(format!("invalid token in {filename}")),
     };
-    if let Some(expected) = filename_token {
-        if token != expected {
-            return Err(format!("token mismatch in {filename}"));
-        }
+    if filename_token.is_some_and(|expected| token != expected) {
+        return Err(format!("token mismatch in {filename}"));
     }
-
-    let owner = match root.get("owner") {
-        Some(JsonValue::Object(owner_map)) => {
-            validate_owner_map(owner_map).ok_or_else(|| format!("invalid owner in {filename}"))?
-        }
-        _ => return Err(format!("invalid owner in {filename}")),
+    let text = |key: &str| match rec.get(key) {
+        Some(FlatValue::Null) => Ok(None),
+        Some(FlatValue::Str(value)) if record_text_ok(key, value) => Ok(Some(value.clone())),
+        _ => Err(bad_owner()),
     };
-
-    let lock_name = match root.get("lock_name") {
-        Some(JsonValue::Str(js)) if !js.has_lone_surrogate => Some(js.text.clone()),
-        _ => None,
+    let pid = match rec.get("pid") {
+        Some(&FlatValue::Int(pid)) if pid >= 1 => u32::try_from(pid).map_err(|_| bad_owner())?,
+        _ => return Err(bad_owner()),
     };
-
-    Ok(OwnerRecord {
-        format,
-        lock_name,
-        token,
-        owner,
-    })
+    let start = match rec.get("start") {
+        Some(FlatValue::Null) => None,
+        Some(&FlatValue::Int(start)) => Some(start),
+        _ => return Err(bad_owner()),
+    };
+    let linux = cfg!(target_os = "linux");
+    #[expect(clippy::cast_precision_loss, reason = "below 2^53")]
+    let owner = OwnerIdentity {
+        host: text("host")?.unwrap_or_default(),
+        pid,
+        machine_id: text("machine_id")?,
+        boot_id: text("boot_id")?,
+        pidns: text("pidns")?,
+        timens: text("timens")?,
+        start_ticks: start.filter(|_| linux),
+        create_time: start.filter(|_| !linux).map(|ms| ms as f64 / 1000.0),
+    };
+    Ok(OwnerRecord { token, owner })
 }
 
 pub(crate) fn parse_owner_record(raw: &[u8], filename_token: Option<&str>) -> Option<OwnerRecord> {
     parse_owner_record_with_detail(raw, "owner record", filename_token).ok()
 }
 
-fn push_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{0008}' => out.push_str("\\b"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-fn push_json_opt_str(out: &mut String, val: Option<&str>) {
-    match val {
-        Some(s) => push_json_str(out, s),
-        None => out.push_str("null"),
-    }
-}
-
-/// Deterministic RFC 8259 JSON serialization with sorted keys matching Python `json.dumps(..., sort_keys=True)`.
-pub(crate) fn serialize_owner_record(
-    lock_name: &str,
-    token: &str,
-    owner: &OwnerIdentity,
-) -> Vec<u8> {
-    use std::fmt::Write as _;
-
-    let mut out = String::with_capacity(384);
-    out.push_str("{\"format\":");
-    push_json_str(&mut out, LOCK_FORMAT_VERSION);
-    out.push_str(",\"lock_name\":");
-    push_json_str(&mut out, lock_name);
-    out.push_str(",\"owner\":{\"boot_id\":");
-    push_json_opt_str(&mut out, owner.boot_id.as_deref());
-    out.push_str(",\"create_time\":");
-    match owner.create_time {
-        Some(ct) if is_valid_create_time(ct) => {
-            let _ = write!(out, "{ct}");
-        }
-        _ => out.push_str("null"),
-    }
-    out.push_str(",\"host\":");
-    push_json_str(&mut out, &owner.host);
-    out.push_str(",\"machine_id\":");
-    push_json_opt_str(&mut out, owner.machine_id.as_deref());
-    out.push_str(",\"pid\":");
-    let _ = write!(out, "{}", owner.pid);
-    out.push_str(",\"pidns\":");
-    push_json_opt_str(&mut out, owner.pidns.as_deref());
-    out.push_str(",\"start_ticks\":");
-    match owner.start_ticks {
-        Some(ticks) => {
-            let _ = write!(out, "{ticks}");
-        }
-        None => out.push_str("null"),
-    }
-    out.push_str(",\"timens\":");
-    push_json_opt_str(&mut out, owner.timens.as_deref());
-    out.push_str("},\"token\":");
-    push_json_str(&mut out, token);
-    out.push('}');
-    out.into_bytes()
+/// Write an owner record. A value that does not fit its field is written as `null`.
+pub(crate) fn serialize_owner_record(token: &str, owner: &OwnerIdentity) -> Vec<u8> {
+    let text = |key: &str, value: Option<&str>| match value {
+        Some(value) if record_text_ok(key, value) => format!("\"{value}\""),
+        _ => String::from("null"),
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "positive, and checked against 2^53 below"
+    )]
+    let start = if cfg!(target_os = "linux") {
+        owner.start_ticks
+    } else {
+        let seconds = owner.create_time.filter(|&ct| is_valid_create_time(ct));
+        seconds.map(|ct| (ct * 1000.0).round() as u64)
+    };
+    let start = start
+        .filter(|&start| start <= MAX_RECORD_INT)
+        .map_or_else(|| String::from("null"), |start| start.to_string());
+    let boot_id = owner.boot_id.as_deref().map(str::to_ascii_lowercase);
+    format!(
+        "{{\"xflock\":{RECORD_VERSION},\"token\":\"{token}\",\"host\":{},\"pid\":{},\
+         \"machine_id\":{},\"boot_id\":{},\"pidns\":{},\"timens\":{},\"start\":{start}}}\n",
+        text("host", Some(&owner.host)),
+        owner.pid,
+        text("machine_id", owner.machine_id.as_deref()),
+        text("boot_id", boot_id.as_deref()),
+        text("pidns", owner.pidns.as_deref()),
+        text("timens", owner.timens.as_deref()),
+    )
+    .into_bytes()
 }
 
 // ---- Pure SHA-256 & HMAC-SHA256 Machine-ID Derivation ----
@@ -2175,7 +1820,7 @@ pub(crate) fn earlier_boot_preconditions_met(
     current_boot_id: &str,
     token_utc: Option<f64>,
 ) -> bool {
-    if !is_text_field(host, false)
+    if !is_host(host)
         || machine_id.is_none()
         || GENERIC_HOST_NAMES
             .iter()
@@ -2203,7 +1848,7 @@ pub(crate) fn evaluate_liveness_scope(
     local: &LocalLivenessScope<'_>,
     token_utc: Option<f64>,
 ) -> LivenessScopeDecision {
-    if !is_text_field(local.host, false) {
+    if !is_host(local.host) {
         return LivenessScopeDecision::unknown();
     }
     if owner.host != local.host || owner.machine_id.as_deref() != local.machine_id {
@@ -2468,35 +2113,6 @@ mod tests {
         let Some(doc) = load_vector_doc("names_and_paths.json") else {
             return;
         };
-        for case in doc["text_field_cases"].as_array().unwrap() {
-            let cid = case["id"].as_str().unwrap();
-            let inp = case["input"].as_str().unwrap();
-            let exp = &case["expected"];
-            assert_eq!(
-                is_text_field(inp, false),
-                exp["valid_non_empty"].as_bool().unwrap(),
-                "{cid}"
-            );
-            assert_eq!(
-                is_text_field(inp, true),
-                exp["valid_allow_empty"].as_bool().unwrap(),
-                "{cid}"
-            );
-        }
-
-        for case in doc["surrogate_codepoint_cases"].as_array().unwrap() {
-            let cid = case["id"].as_str().unwrap();
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "test fixture codepoints fit in u32"
-            )]
-            let cp = case["codepoint"].as_u64().unwrap() as u32;
-            let exp = &case["expected"];
-            assert!(is_forbidden_text_codepoint(cp), "{cid}");
-            assert!(!exp["valid_non_empty"].as_bool().unwrap(), "{cid}");
-            assert!(!exp["valid_allow_empty"].as_bool().unwrap(), "{cid}");
-        }
-
         for case in doc["lock_name_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
             let inp = case["input"].as_str().unwrap();
@@ -2564,13 +2180,7 @@ mod tests {
             .collect();
         assert_eq!(
             BTreeSet::from_iter(lists),
-            BTreeSet::from([
-                "text_field_cases",
-                "surrogate_codepoint_cases",
-                "lock_name_cases",
-                "lock_path_cases",
-                "win_lock_path_cases",
-            ])
+            BTreeSet::from(["lock_name_cases", "lock_path_cases", "win_lock_path_cases",])
         );
     }
 
@@ -2579,78 +2189,58 @@ mod tests {
         let Some(doc) = load_vector_doc("owner_records.json") else {
             return;
         };
-        assert_eq!(
-            doc["max_owner_bytes"].as_u64().unwrap(),
-            MAX_OWNER_BYTES as u64
-        );
-
+        let filename_token = doc["filename_token"].as_str();
         for case in doc["cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
-            let raw: Vec<u8> = if let Some(s) = case.get("raw_utf8").and_then(Value::as_str) {
-                #[expect(clippy::cast_possible_truncation, reason = "pad fits in usize")]
-                let pad = case
-                    .get("pad_trailing_spaces")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize;
-                let mut v = s.as_bytes().to_vec();
-                v.resize(v.len() + pad, b' ');
-                v
-            } else {
-                decode_hex(case["raw_hex"].as_str().unwrap())
-            };
-            let filename_token = case["filename_token"].as_str();
             let exp = &case["expected"];
-
-            let res = parse_owner_record_with_detail(&raw, "owner record", filename_token);
-            if exp["valid"].as_bool().unwrap() {
-                let rec = res.unwrap_or_else(|e| panic!("{cid}: unexpected error {e:?}"));
-                assert_eq!(rec.format, exp["format"].as_str().unwrap(), "{cid}");
-                assert_eq!(rec.token, exp["token"].as_str().unwrap(), "{cid}");
-                let exp_owner = &exp["owner"];
-                assert_eq!(rec.owner.host, exp_owner["host"].as_str().unwrap(), "{cid}");
-                assert_eq!(
-                    u64::from(rec.owner.pid),
-                    exp_owner["pid"].as_u64().unwrap(),
-                    "{cid}"
-                );
-                assert_eq!(
-                    rec.owner.machine_id.as_deref(),
-                    exp_owner["machine_id"].as_str(),
-                    "{cid}"
-                );
-                assert_eq!(
-                    rec.owner.boot_id.as_deref(),
-                    exp_owner["boot_id"].as_str(),
-                    "{cid}"
-                );
-                assert_eq!(
-                    rec.owner.pidns.as_deref(),
-                    exp_owner["pidns"].as_str(),
-                    "{cid}"
-                );
-                assert_eq!(
-                    rec.owner.timens.as_deref(),
-                    exp_owner["timens"].as_str(),
-                    "{cid}"
-                );
-                assert_eq!(
-                    rec.owner.start_ticks,
-                    parse_opt_u64_str(&exp_owner["start_ticks_str"]),
-                    "{cid}"
-                );
-                assert_eq!(
-                    rec.owner.create_time,
-                    exp_owner["create_time"].as_f64(),
-                    "{cid}"
-                );
-            } else {
-                let err = res.expect_err(&format!("{cid}: expected rejection"));
+            let raw = case["raw"].as_str().unwrap().as_bytes();
+            let res = parse_owner_record_with_detail(raw, "owner record", filename_token);
+            if !exp["valid"].as_bool().unwrap() {
+                let err = res.expect_err(cid);
                 assert_eq!(
                     err.starts_with(UNSUPPORTED_FORMAT_DETAIL),
-                    exp["unsupported_format"].as_bool().unwrap(),
-                    "{cid}: detail={err:?}"
+                    exp["newer_version"].as_bool().unwrap(),
+                    "{cid}: {err}"
+                );
+                continue;
+            }
+            let rec = res.unwrap_or_else(|e| panic!("{cid}: {e}"));
+            let owner = &rec.owner;
+            // An unknown host is the empty string here, and `null` in the record.
+            assert_eq!(owner.host, exp["host"].as_str().unwrap_or(""), "{cid}");
+            assert_eq!(Some(u64::from(owner.pid)), exp["pid"].as_u64(), "{cid}");
+            assert_eq!(
+                owner.machine_id.as_deref(),
+                exp["machine_id"].as_str(),
+                "{cid}"
+            );
+            assert_eq!(owner.boot_id.as_deref(), exp["boot_id"].as_str(), "{cid}");
+            assert_eq!(owner.pidns.as_deref(), exp["pidns"].as_str(), "{cid}");
+            assert_eq!(owner.timens.as_deref(), exp["timens"].as_str(), "{cid}");
+            // `start` is in the unit of the system that reads it.
+            let start = exp["start"].as_u64();
+            if cfg!(target_os = "linux") {
+                assert_eq!(
+                    (owner.start_ticks, owner.create_time),
+                    (start, None),
+                    "{cid}"
+                );
+            } else {
+                #[expect(clippy::cast_precision_loss, reason = "below 2^53")]
+                let seconds = start.map(|ms| ms as f64 / 1000.0);
+                assert_eq!(
+                    (owner.start_ticks, owner.create_time),
+                    (None, seconds),
+                    "{cid}"
                 );
             }
+            // What a writer writes, every reader reads as the same record.
+            let written = serialize_owner_record(&rec.token, owner);
+            assert_eq!(
+                parse_owner_record(&written, filename_token),
+                Some(rec),
+                "{cid}"
+            );
         }
     }
 
@@ -3011,24 +2601,6 @@ mod tests {
             .prop_map(|(secs, micros, rand)| format_token(secs, micros, rand))
     }
 
-    fn arb_forbidden_char() -> impl Strategy<Value = char> {
-        let mut chars: Vec<char> = Vec::new();
-        for c in 0x00u32..=0x1Fu32 {
-            chars.push(char::from_u32(c).unwrap());
-        }
-        for c in 0x7Fu32..=0x9Fu32 {
-            chars.push(char::from_u32(c).unwrap());
-        }
-        chars.extend(['\u{061C}', '\u{200E}', '\u{200F}', '\u{2028}', '\u{2029}']);
-        for c in 0x202Au32..=0x202Eu32 {
-            chars.push(char::from_u32(c).unwrap());
-        }
-        for c in 0x2066u32..=0x2069u32 {
-            chars.push(char::from_u32(c).unwrap());
-        }
-        prop::sample::select(chars)
-    }
-
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(150))]
 
@@ -3056,16 +2628,6 @@ mod tests {
         }
 
         #[test]
-        fn prop_forbidden_codepoints_rejected_in_text(
-            prefix in "[A-Za-z0-9_-]{0,10}",
-            bad in arb_forbidden_char(),
-            suffix in "[A-Za-z0-9_-]{0,10}",
-        ) {
-            let value = format!("{prefix}{bad}{suffix}");
-            prop_assert!(!is_text_field(&value, true));
-        }
-
-        #[test]
         fn prop_windows_device_names_rejected(
             base in prop::sample::select(vec![
                 "CON", "PRN", "AUX", "NUL",
@@ -3078,43 +2640,6 @@ mod tests {
             let stem = if lower { base.to_ascii_lowercase() } else { base.to_owned() };
             let candidate = format!("{stem}{ext}");
             prop_assert!(!is_valid_lock_name(&candidate));
-        }
-
-        #[test]
-        fn prop_owner_record_round_trip(
-            token in arb_valid_token(),
-            pid in 1u32..=MAX_WIN_PID,
-            start_ticks in prop::option::of(any::<u64>()),
-            create_time in prop::option::of(1.0f64..4_000_000_000.0f64),
-        ) {
-            let owner = OwnerIdentity {
-                host: String::from("worker-01"),
-                pid,
-                machine_id: Some(String::from("37c7ebc6409b69a8a2a7a1d716905d57")),
-                boot_id: Some(String::from("550e8400-e29b-41d4-a716-446655440000")),
-                pidns: Some(String::from(INITIAL_PIDNS)),
-                timens: None,
-                start_ticks,
-                create_time,
-            };
-            let raw = serialize_owner_record("app.lock", &token, &owner);
-            let parsed = parse_owner_record(&raw, Some(&token)).expect("serialized record must parse");
-            prop_assert_eq!(parsed.format, LOCK_FORMAT_VERSION);
-            prop_assert_eq!(parsed.token, token);
-            prop_assert_eq!(parsed.owner.pid, pid);
-            prop_assert_eq!(parsed.owner.start_ticks, start_ticks);
-        }
-
-        #[test]
-        fn prop_unsupported_major_versions_fail_closed(
-            token in arb_valid_token(),
-            major in 2u32..=999_999,
-            minor in 0u32..=999,
-        ) {
-            let raw = format!(
-                "{{\"format\":\"xflock/v{major}.{minor}\",\"token\":\"{token}\",\"owner\":{{\"host\":\"worker-01\",\"pid\":42}}}}"
-            );
-            prop_assert!(parse_owner_record(raw.as_bytes(), Some(&token)).is_none());
         }
 
         #[test]
@@ -3193,73 +2718,6 @@ mod tests {
         assert!(!matches("boot:1000000000000000", "boot:1000000000000001"));
         // Identical strings match, whatever they contain.
         assert!(matches("boot:+100", "boot:+100"));
-    }
-
-    #[test]
-    fn owner_record_rejects_duplicate_member_names() {
-        const TOKEN: &str = "20261223T193000Z-123456-abc123def456";
-        for (ext, valid) in [
-            // Every nesting level, including objects under an unknown key and inside an array.
-            (r#"{"a":1,"a":2}"#, false),
-            (r#"{"a":1,"a":1}"#, false),
-            (r#"[{"a":1,"a":2}]"#, false),
-            (r#"{"b":{"a":1,"a":2}}"#, false),
-            // Names are compared after resolving escapes, by code point.
-            (r#"{"pid":1,"p\u0069d":2}"#, false),
-            (r#"{"\ud800":1,"\ud800":2}"#, false),
-            (r#"{"\ud800":1,"\ud801":2}"#, true),
-            (r#"{"\ud800":1,"\udc00":2}"#, true),
-            ("{\"\u{1F600}\":1,\"\\ud83d\\ude00\":2}", false),
-            // No Unicode normalization and no case folding.
-            (r#"{"\u00e9":1,"e\u0301":2}"#, true),
-            (r#"{"a":1,"A":2}"#, true),
-            // The same name in two different objects is not a duplicate.
-            (r#"{"a":{"a":1},"b":{"a":1}}"#, true),
-        ] {
-            let raw = format!(
-                r#"{{"format":"xflock/v1.1","token":"{TOKEN}","owner":{{"host":"worker-01","pid":42}},"ext":{ext}}}"#
-            );
-            assert_eq!(
-                parse_owner_record(raw.as_bytes(), Some(TOKEN)).is_some(),
-                valid,
-                "{ext}"
-            );
-        }
-    }
-
-    #[test]
-    fn owner_record_duplicate_of_a_known_field_is_malformed_json() {
-        const TOKEN: &str = "20261223T193000Z-123456-abc123def456";
-        let format = r#""format":"xflock/v1.0""#;
-        let newer = r#""format":"xflock/v2.0""#;
-        let token = format!(r#""token":"{TOKEN}""#);
-        let fields = r#""host":"worker-01","pid":42"#;
-        let owner = format!(r#""owner":{{{fields}}}"#);
-        let deep = format!(
-            "{}{}",
-            "[".repeat(MAX_JSON_DEPTH),
-            "]".repeat(MAX_JSON_DEPTH)
-        );
-
-        let valid = format!("{{{format},{token},{owner}}}");
-        assert!(parse_owner_record(valid.as_bytes(), Some(TOKEN)).is_some());
-        for raw in [
-            format!("{{{format},{token},{token},{owner}}}"),
-            format!("{{{newer},{format},{token},{owner}}}"),
-            format!("{{{format},{newer},{token},{owner}}}"),
-            format!(r#"{{{format},{token},"owner":{{{fields},"pid":43}}}}"#),
-            format!("{{{format},{token},{owner},{owner}}}"),
-            // An unknown key whose first value is nested too deeply and whose last value is not.
-            format!(r#"{{{format},{token},{owner},"x":{deep},"x":0}}"#),
-        ] {
-            // Not an "unsupported format", also when the repeated name is `format`.
-            assert_eq!(
-                parse_owner_record_with_detail(raw.as_bytes(), "owner record", Some(TOKEN))
-                    .unwrap_err(),
-                "invalid owner record",
-                "{raw}"
-            );
-        }
     }
 
     #[cfg(unix)]
@@ -3459,8 +2917,7 @@ mod tests {
                 let raw = inp["raw"].as_str().expect("name.raw");
                 serde_json::json!({
                     "valid_lock_name": is_valid_lock_name(raw),
-                    "text_non_empty": is_text_field(raw, false),
-                    "text_allow_empty": is_text_field(raw, true),
+                    "host": is_host(raw),
                 })
             }
             "file_name" => {
@@ -3474,7 +2931,6 @@ mod tests {
             }
             "serialize" => {
                 let written = serialize_owner_record(
-                    inp["lock_name"].as_str().expect("serialize.lock_name"),
                     inp["token"].as_str().expect("serialize.token"),
                     &owner_fields(&inp["owner"]),
                 );
@@ -3487,11 +2943,9 @@ mod tests {
                     Ok(rec) => serde_json::json!({
                         "valid": true,
                         "unsupported_format": false,
-                        "format": rec.format,
                         "token": rec.token,
-                        "lock_name": rec.lock_name,
                         "owner": {
-                            "host": rec.owner.host,
+                            "host": Some(&rec.owner.host).filter(|host| !host.is_empty()),
                             "pid": rec.owner.pid,
                             "machine_id": rec.owner.machine_id,
                             "boot_id": rec.owner.boot_id,
@@ -3751,11 +3205,14 @@ mod tests {
                 // Built-in deterministic Layer 0 smoke batch (zero silent skip).
                 let tok = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n";
                 let valid_rec = format!(
-                    "{{\"format\":\"xflock/v1.0\",\"token\":\"{tok}\",\"owner\":{{\"host\":\"worker-01\",\"pid\":42,\"start_ticks\":18446744073709551615}}}}"
+                    "{{\"start\":null, \"timens\":null,\"pidns\":\"pid:[4026531836]\",\"boot_id\":null,\"machine_id\":null,\"pid\":42,\"host\":null,\"token\":\"{tok}\",\"xflock\":1}}"
                 );
-                let v2_rec = format!(
-                    "{{\"format\":\"xflock/v2.0\",\"token\":\"{tok}\",\"owner\":{{\"host\":\"worker-01\",\"pid\":42}}}}"
-                );
+                let v2_rec = String::from("{\"xflock\":2}");
+                let start = if cfg!(target_os = "linux") {
+                    "987654"
+                } else {
+                    "null"
+                };
                 let smoke_cases: Vec<(Value, Value)> = vec![
                     // 1-3: token
                     (
@@ -3773,19 +3230,19 @@ mod tests {
                     // 4-7: name
                     (
                         serde_json::json!({"id":"s04","family":"name","input":{"raw":"app.lock"}}),
-                        serde_json::json!({"valid_lock_name":true,"text_non_empty":true,"text_allow_empty":true}),
+                        serde_json::json!({"valid_lock_name":true,"host":true}),
                     ),
                     (
                         serde_json::json!({"id":"s05","family":"name","input":{"raw":"con.lock"}}),
-                        serde_json::json!({"valid_lock_name":false,"text_non_empty":true,"text_allow_empty":true}),
+                        serde_json::json!({"valid_lock_name":false,"host":true}),
                     ),
                     (
                         serde_json::json!({"id":"s06","family":"name","input":{"raw":"my index.lock"}}),
-                        serde_json::json!({"valid_lock_name":false,"text_non_empty":true,"text_allow_empty":true}),
+                        serde_json::json!({"valid_lock_name":false,"host":false}),
                     ),
                     (
                         serde_json::json!({"id":"s07","family":"name","input":{"raw":""}}),
-                        serde_json::json!({"valid_lock_name":false,"text_non_empty":false,"text_allow_empty":true}),
+                        serde_json::json!({"valid_lock_name":false,"host":false}),
                     ),
                     // 8-9: owner_json
                     (
@@ -3793,17 +3250,15 @@ mod tests {
                         serde_json::json!({
                             "valid":true,
                             "unsupported_format":false,
-                            "format":"xflock/v1.0",
                             "token":tok,
-                            "lock_name":Value::Null,
                             "owner":{
-                                "host":"worker-01",
+                                "host":Value::Null,
                                 "pid":42,
                                 "machine_id":Value::Null,
                                 "boot_id":Value::Null,
-                                "pidns":Value::Null,
+                                "pidns":"pid:[4026531836]",
                                 "timens":Value::Null,
-                                "start_ticks_str":"18446744073709551615",
+                                "start_ticks_str":Value::Null,
                                 "create_time":Value::Null
                             }
                         }),
@@ -3876,12 +3331,12 @@ mod tests {
                         serde_json::json!({
                             "id":"s22","family":"serialize",
                             "input":{
-                                "lock_name":"x.lock","token":tok,
-                                "owner":{"host":"é \"q\"","pid":42,"machine_id":Value::Null,"boot_id":Value::Null,"pidns":Value::Null,"timens":Value::Null,"start_ticks_str":"18446744073709551615","create_time":"1700000000.25"}
+                                "token":tok,
+                                "owner":{"host":"worker-01","pid":42,"machine_id":"not one","boot_id":"550E8400-E29B-41D4-A716-446655440000","pidns":Value::Null,"timens":Value::Null,"start_ticks_str":"987654","create_time":Value::Null}
                             }
                         }),
                         serde_json::json!({"written":format!(
-                            "{{\"format\":\"xflock/v1.0\",\"lock_name\":\"x.lock\",\"owner\":{{\"boot_id\":null,\"create_time\":1700000000.25,\"host\":\"é \\\"q\\\"\",\"machine_id\":null,\"pid\":42,\"pidns\":null,\"start_ticks\":18446744073709551615,\"timens\":null}},\"token\":\"{tok}\"}}"
+                            "{{\"xflock\":1,\"token\":\"{tok}\",\"host\":\"worker-01\",\"pid\":42,\"machine_id\":null,\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":null,\"timens\":null,\"start\":{start}}}\n"
                         )}),
                     ),
                     (

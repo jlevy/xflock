@@ -1070,12 +1070,12 @@ fn compute_local_process_identity(pid: u32) -> LocalProcessIdentity {
     let timens = local_timens();
     LocalProcessIdentity {
         pid,
-        boot_id_field: protocol::optional_text_or_none(boot_id.clone()),
+        boot_id_field: boot_id.clone(),
         boot_id,
         procfs_own,
-        pidns_field: protocol::optional_text_or_none(pidns.clone()),
+        pidns_field: pidns.clone(),
         pidns,
-        timens_field: protocol::optional_text_or_none(timens.clone()),
+        timens_field: timens.clone(),
         timens,
         start_ticks,
         create_time: recorded_create_time(linux, create_time, start_ticks),
@@ -1141,13 +1141,8 @@ impl LivenessOps for RealLiveness {
 
     fn build_owner_identity(&self) -> OwnerIdentity {
         let ident = get_local_process_identity();
-        let host_raw = local_host();
-        let host = if protocol::is_text_field(&host_raw, false) {
-            host_raw
-        } else {
-            String::from(protocol::UNKNOWN_HOST_FALLBACK)
-        };
-        let machine_id = protocol::optional_text_or_none(local_machine_id());
+        let host = local_host();
+        let machine_id = local_machine_id();
         OwnerIdentity {
             host,
             pid: ident.pid,
@@ -1201,7 +1196,7 @@ mod tests {
     fn live_owner_identity_passes_wire_validation_and_canonical_boot_id() {
         let liveness = RealLiveness;
         let owner = liveness.build_owner_identity();
-        assert!(protocol::is_text_field(&owner.host, false));
+        assert!(protocol::is_host(&owner.host));
         assert_eq!(owner.pid, std::process::id());
         // On Linux and macOS, local boot_id must be in the canonical exact UUID form Rule 6.2 accepts.
         let plat = PlatformOs::current();
@@ -1742,15 +1737,9 @@ mod tests {
     fn unusual_node_name_falls_back_to_unknown_host() {
         let invalid_hosts = ["", "bad\nhost", "bad\u{202E}bidi", &"x".repeat(256)];
         for bad in invalid_hosts {
-            assert!(!protocol::is_text_field(bad, false));
-            let recorded = if protocol::is_text_field(bad, false) {
-                bad
-            } else {
-                protocol::UNKNOWN_HOST_FALLBACK
-            };
-            assert_eq!(recorded, "(none)");
+            assert!(!protocol::is_host(bad));
             let owner = OwnerIdentity {
-                host: String::from(recorded),
+                host: String::from(bad),
                 pid: std::process::id(),
                 machine_id: local_machine_id(),
                 boot_id: local_boot_id(),

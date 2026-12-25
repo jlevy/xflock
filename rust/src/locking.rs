@@ -1014,11 +1014,8 @@ fn prepare_stage_dir(
     liveness: &dyn LivenessOps,
     clock: &dyn ClockOps,
 ) -> Result<StageOutcome, LockError> {
-    let lock_name = lock_path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let owner = liveness.build_owner_identity();
-    let encoded = protocol::serialize_owner_record(&lock_name, token, &owner);
+    let encoded = protocol::serialize_owner_record(token, &owner);
     let owner_name = protocol::owner_filename(token);
     let locktmp = protocol::locktmp_dir(lock_path);
     let candidate = locktmp.join(format!("stage-{token}"));
@@ -1731,8 +1728,8 @@ fn format_timeout_message(
             };
             let a = if d.starts_with(UNSUPPORTED_FORMAT_DETAIL) {
                 String::from(
-                    "a newer version of xflock may hold this lock: do not remove it; use the same \
-                     version in every process that shares the lock",
+                    "a newer version of xflock holds this lock: do not remove it; upgrade \
+                     xflock in this program",
                 )
             } else {
                 format!(

@@ -669,8 +669,7 @@ fn plant_lock(lock_path: &Path, owner: &OwnerIdentity) -> String {
         })
     );
     std::fs::create_dir_all(lock_path).unwrap();
-    let name = lock_path.file_name().unwrap().to_str().unwrap();
-    let raw = protocol::serialize_owner_record(name, &tok, owner);
+    let raw = protocol::serialize_owner_record(&tok, owner);
     std::fs::write(lock_path.join(protocol::owner_filename(&tok)), raw).unwrap();
     tok
 }
@@ -1373,11 +1372,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             assert_eq!(insp.kind, InspectionKind::Empty);
             // Token mismatch -> unexpected.
             let other_tok = "20261219T143012Z-000001-mismatch0001";
-            let raw = protocol::serialize_owner_record(
-                "target.lock",
-                other_tok,
-                &live.build_owner_identity(),
-            );
+            let raw = protocol::serialize_owner_record(other_tok, &live.build_owner_identity());
             std::fs::write(lock_c.join(protocol::owner_filename(&tok)), raw).unwrap();
             fs.hooks.lock().unwrap().read_regular = None;
             let insp2 = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
@@ -2394,7 +2389,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             std::fs::create_dir_all(&stage).unwrap();
             std::fs::write(
                 stage.join(protocol::owner_filename(tok)),
-                protocol::serialize_owner_record("target.lock", tok, &live.build_owner_identity()),
+                protocol::serialize_owner_record(tok, &live.build_owner_identity()),
             )
             .unwrap();
             // Interrupt pruner right after unlinking owner inside clean-<id>/.
@@ -2435,7 +2430,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             std::fs::create_dir_all(&stage).unwrap();
             std::fs::write(
                 stage.join(protocol::owner_filename(tok)),
-                protocol::serialize_owner_record("target.lock", tok, &live.build_owner_identity()),
+                protocol::serialize_owner_record(tok, &live.build_owner_identity()),
             )
             .unwrap();
             let empty = HashSet::new();
@@ -4573,7 +4568,7 @@ fn native_prune_keeps_sidecars_until_their_retention_ends() {
     let retire = locktmp.join(format!("retire-{}.json", tokens[2]));
     for (sidecar, token) in [(&stage, &tokens[0]), (&clean, &tokens[1])] {
         std::fs::create_dir_all(sidecar).unwrap();
-        let record = protocol::serialize_owner_record("x.lock", token, &owner);
+        let record = protocol::serialize_owner_record(token, &owner);
         std::fs::write(sidecar.join(protocol::owner_filename(token)), record).unwrap();
     }
     std::fs::write(&retire, b"").unwrap();
@@ -4887,74 +4882,52 @@ fn plant_record(lock_path: &Path, raw: &str) -> PathBuf {
     record
 }
 
+/// The record of a dead owner on this machine, with one member replaced.
+fn dead_record(member: &str, value: &str) -> String {
+    let fields = [
+        ("xflock", "1"),
+        ("token", &format!("\"{RECORD_TOKEN}\"") as &str),
+        ("host", "\"fault-host.local\""),
+        ("pid", "99999"),
+        ("machine_id", "null"),
+        ("boot_id", "null"),
+        ("pidns", "null"),
+        ("timens", "null"),
+        ("start", "null"),
+    ];
+    let members: Vec<String> = fields
+        .iter()
+        .map(|&(key, own)| format!("\"{key}\":{}", if key == member { value } else { own }))
+        .collect();
+    format!("{{{}}}\n", members.join(","))
+}
+
 /// Each record names a dead owner, but not in a form that proves it. So nobody may reclaim,
 /// release, or prune it, and the timeout says what is wrong.
 #[test]
 fn malformed_owner_records_are_kept_and_reported() {
-    let record = |format: &str, token: &str, owner: &str| {
-        format!(r#"{{"format":"{format}","token":"{token}","owner":{owner}}}"#)
-    };
-    let good = "xflock/v1.0";
-    let dead = r#"{"host":"worker-01.test","pid":99999}"#;
-    let with_owner = |owner: &str| record(good, RECORD_TOKEN, owner);
-    let digits = "9".repeat(5000);
-    let nested = format!("{}{}", "[".repeat(5000), "]".repeat(5000));
-    let bad_format = "unsupported lock format";
     let bad_owner = "invalid owner in owner-";
     let bad_json = "invalid owner-";
     let cases = [
-        (record("xflock/v2.0", RECORD_TOKEN, dead), bad_format),
+        (dead_record("xflock", "2"), "unsupported lock format"),
+        (dead_record("xflock", "0"), bad_json),
+        (dead_record("xflock", "\"1\""), bad_json),
         (
-            record(&format!("xflock/v{digits}.0"), RECORD_TOKEN, dead),
-            bad_format,
+            dead_record("token", "\"abc_DEF-123\""),
+            "invalid token in owner-",
         ),
-        (
-            record(&format!("xflock/v1.{digits}"), RECORD_TOKEN, dead),
-            bad_format,
-        ),
-        (record(good, "abc_DEF-123", dead), "invalid token in owner-"),
-        (
-            with_owner(dead).replacen('{', &format!(r#"{{"x":{nested},"#), 1),
-            bad_json,
-        ),
-        (nested, bad_json),
-        (
-            format!(r#"{{"format":"{good}","token":"{RECORD_TOKEN}","pid":99999,"host":"h"}}"#),
-            bad_owner,
-        ),
-        (with_owner(r#""not an object""#), bad_owner),
-        (with_owner(r#"{"host":"worker-01.test"}"#), bad_owner),
-        (with_owner(r#"{"pid":99999}"#), bad_owner),
-        (with_owner(r#"{"host":"","pid":99999}"#), bad_owner),
-        (with_owner(r#"{"host":123,"pid":99999}"#), bad_owner),
-        (
-            with_owner(r#"{"host":"worker-01.test","pid":true}"#),
-            bad_owner,
-        ),
-        (with_owner(&dead.replace("99999", &digits)), bad_owner),
-        (
-            with_owner(&dead.replace(
-                "99999",
-                &format!("99999,\"create_time\":1{}", "0".repeat(400)),
-            )),
-            bad_owner,
-        ),
-        (
-            with_owner(&dead.replace("99999", r#"99999,"create_time":"1.0""#)),
-            bad_owner,
-        ),
-        (
-            with_owner(&dead.replace("99999", r#"99999,"start_ticks":-1"#)),
-            bad_owner,
-        ),
-        (
-            with_owner(&dead.replace("99999", r#"99999,"machine_id":123"#)),
-            bad_owner,
-        ),
+        (dead_record("host", "\"\""), bad_owner),
+        (dead_record("host", "123"), bad_owner),
+        (dead_record("pid", "0"), bad_owner),
+        (dead_record("pid", "null"), bad_owner),
+        (dead_record("start", "9007199254740992"), bad_json),
+        (dead_record("start", "\"1\""), bad_owner),
+        (dead_record("machine_id", "123"), bad_owner),
+        (dead_record("boot_id", "\"boot:1700000000\""), bad_owner),
+        (dead_record("pid", "99999")[..40].to_owned(), bad_json),
+        (format!("[{}]", dead_record("pid", "99999")), bad_json),
     ];
-    // The same record in good form is reclaimed.
-    let cases = cases.into_iter().map(|(raw, detail)| (raw, Some(detail)));
-    for (raw, detail) in cases.chain([(with_owner(dead), None)]) {
+    for (raw, detail) in cases {
         let shown = &raw[..raw.len().min(120)];
         let fs = FaultFs::new(PlatformOs::Linux);
         let live = FakeLiveness::new();
@@ -4962,12 +4935,7 @@ fn malformed_owner_records_are_kept_and_reported() {
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("x.lock");
         let path = plant_record(&lock, &raw);
-        let acquired = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock);
-        let Some(detail) = detail else {
-            assert!(acquired.is_ok(), "{acquired:?}");
-            continue;
-        };
-        let err = acquired.unwrap_err();
+        let err = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
         assert!(
             matches!(
                 &err,
@@ -4981,7 +4949,6 @@ fn malformed_owner_records_are_kept_and_reported() {
         assert!(err.to_string().contains(detail), "{shown}: {err}");
         let insp = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
         assert_eq!(insp.kind, InspectionKind::Unexpected, "{shown}");
-        assert!(insp.detail.len() < 200, "{shown}: {}", insp.detail);
         let released = release_xflock_with_ops(&lock, RECORD_TOKEN, &fs, &clock);
         assert!(released.is_err(), "{shown}: {released:?}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "{shown}");
@@ -4998,107 +4965,35 @@ fn malformed_owner_records_are_kept_and_reported() {
 }
 
 #[test]
-fn minimal_and_newer_v1_records_are_valid() {
-    let fs = FaultFs::new(PlatformOs::Linux);
-    let live = FakeLiveness::new();
-    let clock = FakeClock::new();
-    let dir = tempfile::tempdir().unwrap();
-    let lock = dir.path().join("x.lock");
-    let minimal = r#"{"host":"remote.example","pid":4242}"#;
-    let raw = format!(r#"{{"format":"xflock/v1.0","token":"{RECORD_TOKEN}","owner":{minimal}}}"#);
-    plant_record(&lock, &raw);
-    let insp = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
-    assert_eq!(insp.kind, InspectionKind::Valid);
-    let expected = OwnerIdentity {
-        host: String::from("remote.example"),
-        pid: 4242,
-        machine_id: None,
-        boot_id: None,
-        pidns: None,
-        timens: None,
-        start_ticks: None,
-        create_time: None,
-    };
-    assert_eq!(insp.owner(), Some(&expected));
-    assert!(release_xflock_with_ops(&lock, RECORD_TOKEN, &fs, &clock).unwrap());
-
-    // A dead owner that a later 1.x wrote, with members that this version does not know.
-    let owner = r#"{"host":"worker-01.test","pid":99999,"container_name":"w","flag":true}"#;
-    let raw = format!(
-        r#"{{"format":"xflock/v1.1","token":"{RECORD_TOKEN}","meta":{{"tier":2}},"owner":{owner}}}"#
-    );
-    plant_record(&lock, &raw);
-    let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
-    assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
-    assert_dir_empty(dir.path());
-}
-
-#[test]
 fn written_record_has_exactly_the_schema_members() {
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("schema.lock");
     let held = acquire_xflock(&lock, &opts_fast(0)).unwrap();
     let raw = std::fs::read(lock.join(protocol::owner_filename(held.token()))).unwrap();
     let record: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-    let members = |value: &serde_json::Value| -> BTreeSet<String> {
-        value.as_object().unwrap().keys().cloned().collect()
-    };
-    let expected = |names: &[&str]| names.iter().map(ToString::to_string).collect();
+    let members: Vec<&String> = record.as_object().unwrap().keys().collect();
     assert_eq!(
-        members(&record),
-        expected(&["format", "lock_name", "token", "owner"])
+        BTreeSet::from_iter(members),
+        BTreeSet::from_iter(
+            [
+                "xflock",
+                "token",
+                "host",
+                "pid",
+                "machine_id",
+                "boot_id",
+                "pidns",
+                "timens",
+                "start"
+            ]
+            .map(String::from)
+            .iter()
+        )
     );
-    assert_eq!(
-        members(&record["owner"]),
-        expected(&[
-            "pid",
-            "host",
-            "machine_id",
-            "boot_id",
-            "pidns",
-            "timens",
-            "create_time",
-            "start_ticks",
-        ])
-    );
-    assert_eq!(record["format"], "xflock/v1.0");
-    assert_eq!(record["lock_name"], "schema.lock");
+    assert_eq!(record["xflock"], 1);
     assert_eq!(record["token"], held.token());
-    assert_eq!(record["owner"]["pid"], std::process::id());
+    assert_eq!(record["pid"], std::process::id());
     assert!(held.release().unwrap());
-}
-
-#[test]
-fn recorded_lock_name_never_rejects_a_record() {
-    let fs = FaultFs::new(PlatformOs::Linux);
-    let live = FakeLiveness::new();
-    let clock = FakeClock::new();
-    let dir = tempfile::tempdir().unwrap();
-    let lock = dir.path().join("x.lock");
-    let names = [
-        "",
-        r#""lock_name":"","#,
-        r#""lock_name":"a\u0000b.lock","#,
-        r#""lock_name":"a/b.lock","#,
-        r#""lock_name":"a\\b.lock","#,
-        r#""lock_name":"..","#,
-        r#""lock_name":".x.lock.locktmp","#,
-        r#""lock_name":"trailing ","#,
-        r#""lock_name":"nul.lock","#,
-        r#""lock_name":"\ud800","#,
-        r#""lock_name":17,"#,
-    ];
-    for name in names {
-        let owner = r#"{"host":"worker-01.test","pid":99999}"#;
-        let raw =
-            format!(r#"{{"format":"xflock/v1.0",{name}"token":"{RECORD_TOKEN}","owner":{owner}}}"#);
-        plant_record(&lock, &raw);
-        let insp = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
-        assert_eq!(insp.kind, InspectionKind::Valid, "{name}");
-        let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
-        assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
-        assert_dir_empty(dir.path());
-    }
 }
 
 #[test]
@@ -5108,7 +5003,7 @@ fn owner_file_without_a_generated_token_is_unexpected() {
     std::fs::create_dir(&lock).unwrap();
     let entry = lock.join("owner-abc_DEF-123.json");
     let owner = FakeLiveness::new().make_dead_owner();
-    let raw = protocol::serialize_owner_record("x.lock", "abc_DEF-123", &owner);
+    let raw = protocol::serialize_owner_record("abc_DEF-123", &owner);
     std::fs::write(&entry, raw).unwrap();
     let err = acquire_xflock(&lock, &opts_fast(0)).unwrap_err();
     assert!(
