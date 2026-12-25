@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
+from collections.abc import Callable
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -34,6 +35,22 @@ def test_a_bug_in_the_python_reference_cannot_become_an_expected_answer(
     stderr = capsys.readouterr().err
     assert 'GOLDEN: s2b-linux-ticks-older-recycled-dead: expected "dead"' in stderr
     assert 'generated "verified"' in stderr
+
+
+def test_a_reference_that_reads_a_windows_path_differently_stops_the_generator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The expected paths are written by hand, so the reference can only agree or fail."""
+    real = _protocol._anchor_lock_path
+
+    def loses_the_share(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePath:
+        path = real(raw, cwd=cwd, win=win)
+        return PureWindowsPath("C:\\", *path.parts[1:]) if win else path
+
+    monkeypatch.setattr(_protocol, "_anchor_lock_path", loses_the_share)
+    with pytest.raises(ValueError, match="win-path-rooted-in-unc-dir: expected"):
+        generate_vectors.main(["--output-dir", str(tmp_path)])
+    assert list(tmp_path.iterdir()) == []
 
 
 VECTORS: dict[str, dict[str, Any]] = {

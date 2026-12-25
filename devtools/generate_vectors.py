@@ -189,6 +189,102 @@ def _build_tokens_vectors() -> dict[str, Any]:
     )
 
 
+# `(id, input, working directory, expected)`. `expected` is the anchored path, False for a path
+# that must be rejected, or True for a valid one that Python versions spell differently.
+# Written by hand: `_win_lock_path_cases` compares each one with the reference.
+_WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | bool], ...] = (
+    # Rooted: only the drive or share comes from the working directory.
+    ("rooted-in-unc-dir", r"\app.lock", r"\\server\share\dir", r"\\server\share\app.lock"),
+    ("rooted-nested-in-share", r"\sub\app.lock", r"\\server\share", r"\\server\share\sub\app.lock"),
+    ("rooted-in-drive", r"\app.lock", r"C:\work", r"C:\app.lock"),
+    ("rooted-slash-in-drive", "/app.lock", r"C:\work", r"C:\app.lock"),
+    ("rooted-in-verbatim-drive", r"\app.lock", r"\\?\C:\work", r"\\?\C:\app.lock"),
+    (
+        "rooted-in-verbatim-unc-dir",
+        r"\app.lock",
+        r"\\?\UNC\server\share\dir",
+        r"\\?\UNC\server\share\app.lock",
+    ),
+    # Relative.
+    ("relative-in-drive-dir", "app.lock", r"C:\work", r"C:\work\app.lock"),
+    ("relative-in-drive-root", "app.lock", "C:\\", r"C:\app.lock"),
+    ("relative-in-share", "app.lock", r"\\server\share", r"\\server\share\app.lock"),
+    ("relative-in-share-root", "app.lock", "\\\\server\\share\\", r"\\server\share\app.lock"),
+    ("relative-in-unc-dir", "app.lock", r"\\server\share\dir", r"\\server\share\dir\app.lock"),
+    ("relative-in-verbatim-dir", "app.lock", r"\\?\C:\work", r"\\?\C:\work\app.lock"),
+    ("relative-nested", r"sub\app.lock", r"C:\work", r"C:\work\sub\app.lock"),
+    ("relative-nested-slash", "sub/app.lock", r"C:\work", r"C:\work\sub\app.lock"),
+    ("relative-leading-dot", r".\app.lock", r"C:\work", r"C:\work\app.lock"),
+    ("relative-dotdot-is-kept", r"..\app.lock", r"C:\work\x", r"C:\work\x\..\app.lock"),
+    # Relative to the working directory of the same drive.
+    ("drive-relative", "C:app.lock", r"C:\work", r"C:\work\app.lock"),
+    ("drive-relative-nested", r"C:sub\app.lock", r"C:\work", r"C:\work\sub\app.lock"),
+    ("drive-relative-other-case", "c:app.lock", r"C:\work", True),
+    # Absolute: the working directory plays no part.
+    ("absolute-drive", r"C:\app.lock", r"D:\work", r"C:\app.lock"),
+    ("absolute-drive-slash", "C:/app.lock", r"D:\work", r"C:\app.lock"),
+    ("absolute-trailing-separator", "C:\\dir\\app.lock\\", r"D:\work", r"C:\dir\app.lock"),
+    ("absolute-trailing-separators", "C:\\dir\\app.lock\\\\", r"D:\work", r"C:\dir\app.lock"),
+    ("absolute-unc", r"\\server\share\app.lock", r"C:\work", r"\\server\share\app.lock"),
+    ("absolute-unc-slash", "//server/share/app.lock", r"C:\work", r"\\server\share\app.lock"),
+    ("absolute-verbatim-drive", r"\\?\C:\app.lock", r"C:\work", r"\\?\C:\app.lock"),
+    (
+        "absolute-verbatim-unc",
+        r"\\?\UNC\server\share\app.lock",
+        r"C:\work",
+        r"\\?\UNC\server\share\app.lock",
+    ),
+    ("absolute-device-drive", r"\\.\C:\app.lock", r"C:\work", r"\\.\C:\app.lock"),
+    # A share, a drive or a root names no lock.
+    ("invalid-share", r"\\server\share", r"C:\work", False),
+    ("invalid-share-root", "\\\\server\\share\\", r"C:\work", False),
+    ("invalid-verbatim-drive", r"\\?\C:", r"C:\work", False),
+    ("invalid-verbatim-drive-root", "\\\\?\\C:\\", r"C:\work", False),
+    ("invalid-verbatim-share", r"\\?\UNC\server\share", r"C:\work", False),
+    ("invalid-drive", "C:", r"C:\work", False),
+    ("invalid-drive-root", "C:\\", r"C:\work", False),
+    ("invalid-root", "\\", r"C:\work", False),
+    ("invalid-double-root", "\\\\", r"C:\work", False),
+    # Final components that are not lock names.
+    ("invalid-dot-tail", r"C:\dir\.", r"C:\work", False),
+    ("invalid-dotdot-tail", r"C:\dir\..", r"C:\work", False),
+    ("invalid-drive-relative-dot", "C:.", r"C:\work", False),
+    ("invalid-drive-relative-dotdot", "C:..", r"C:\work", False),
+    ("invalid-dos-tail", r"C:\dir\CON.lock", r"C:\work", False),
+    ("invalid-drive-relative-dos-tail", "C:nul.lock", r"C:\work", False),
+)
+
+
+def _win_lock_path_cases() -> list[dict[str, Any]]:
+    cases: list[dict[str, Any]] = []
+    for name, raw, cwd, expected in _WIN_LOCK_PATH_SPECS:
+        actual: str | bool
+        try:
+            path = proto._anchor_lock_path(raw, cwd=lambda cwd=cwd: cwd, win=True)
+            actual = str(path) if path.is_absolute() else False
+        except ValueError:
+            actual = False
+        spelled = actual if isinstance(expected, str) else actual is not False
+        if spelled != expected:
+            raise ValueError(
+                f"win-path-{name}: expected {expected!r}, the reference has {actual!r}"
+            )
+        cases.append(
+            {
+                "id": f"win-path-{name}",
+                "spec_ids": ["XF-NAM-02", "XF-NAM-04"] if "dos-tail" in name else ["XF-NAM-04"],
+                "input": raw,
+                "cwd": cwd,
+                # Rust leaves anchoring to Windows itself, so it can check only these.
+                "cwd_independent": expected is False or name.startswith("absolute-"),
+                "expected": {"valid": True, "anchored": expected}
+                if isinstance(expected, str)
+                else {"valid": expected},
+            }
+        )
+    return cases
+
+
 def _build_names_and_paths_vectors() -> dict[str, Any]:
     raw_text_specs: list[tuple[str, list[str], str]] = [
         ("text-empty", ["XF-NAM-01"], ""),
@@ -398,6 +494,7 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
             "surrogate_codepoint_cases": surrogate_codepoint_cases,
             "lock_name_cases": lock_name_cases,
             "lock_path_cases": lock_path_cases,
+            "win_lock_path_cases": _win_lock_path_cases(),
         },
     )
 

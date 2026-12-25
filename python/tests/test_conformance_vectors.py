@@ -137,6 +137,14 @@ def test_vectors_tokens() -> None:
 
 def test_vectors_names_and_paths() -> None:
     doc = _load_vector_file("names_and_paths.json")
+    # A new family must be wired here, and in the same test of each port.
+    assert {key for key, value in doc.items() if isinstance(value, list)} == {
+        "text_field_cases",
+        "surrogate_codepoint_cases",
+        "lock_name_cases",
+        "lock_path_cases",
+        "win_lock_path_cases",
+    }
 
     for case in doc["text_field_cases"]:
         cid = case["id"]
@@ -165,6 +173,19 @@ def test_vectors_names_and_paths() -> None:
         except ValueError:
             valid = False
         assert valid is case["expected"]["valid"], cid
+
+    for case in doc["win_lock_path_cases"]:
+        cid = case["id"]
+        exp = case["expected"]
+        cwd: str = case["cwd"]
+        try:
+            path = proto._anchor_lock_path(case["input"], cwd=lambda cwd=cwd: cwd, win=True)
+        except ValueError:
+            assert exp["valid"] is False, cid
+        else:
+            assert exp["valid"] is True, cid
+            assert path.is_absolute(), cid
+            assert str(path) == exp.get("anchored", str(path)), cid
 
 
 def test_vectors_owner_records() -> None:
