@@ -1108,14 +1108,17 @@ fn release_leaves_what_replaces_its_lock(
     replaced
 }
 
-/// Runs one acquisition for each call that touches a stage before the publish rename. `on_nth`
-/// runs ahead of that call, with the stage, and can make it fail.
+/// Runs one acquisition for each call that builds or publishes a stage. `on_nth` runs ahead of
+/// that call, with the stage, and can make it fail. If the lock is `held`, the acquisition times
+/// out and leaves the record of the holder. Otherwise `check` judges the result, and nothing is
+/// left behind.
 fn acquire_with_a_fault_at_each_staging_call(
     lock: &Path,
+    held: bool,
     on_nth: fn(&Path) -> Option<io::Error>,
     check: impl Fn(usize, &FaultFs, &FakeClock, Result<XfLock, LockError>),
 ) {
-    let options = opts_fast(500).fsync(true);
+    let options = opts_fast(50).fsync(true);
     for nth in 0.. {
         let (fs, live, clock) = (
             FaultFs::new(PlatformOs::Linux),
@@ -1131,20 +1134,78 @@ fn acquire_with_a_fault_at_each_staging_call(
                 .then(|| on_nth(&stage))
                 .flatten()
         });
+        let holder = held.then(|| plant_lock(lock, &live.build_owner_identity()));
         let result = acquire_xflock_with_ops(lock, &options, &fs, &live, &clock);
+        *fs.hooks.lock().unwrap() = FaultHooks::default();
+        if let Some(holder) = holder {
+            let Err(LockError::Timeout { holder_token, .. }) = &result else {
+                panic!("call {nth}: {result:?}");
+            };
+            assert_eq!(*holder_token, Some(holder.clone()), "call {nth}");
+            assert!(retire_lock(lock, &holder, None, &fs, &clock).unwrap());
+        } else {
+            check(nth, &fs, &clock, result);
+        }
+        assert_dir_empty(lock.parent().unwrap());
         if calls.load(Ordering::Acquire) <= nth {
             assert!(nth > 4, "{nth}");
-            assert!(
-                result
-                    .unwrap()
-                    .release_with_ops(&RealFs, &live, &clock)
-                    .unwrap()
-            );
             return;
         }
+    }
+}
+
+/// The publish rename runs and reports `reported`. From each later call on in turn, `wrong` gives
+/// the errors of the calls that follow. The acquisition then holds the lock, or has removed its
+/// record. If the calls go on failing, it can also say that the record may still be there.
+fn applied_publish_is_never_stranded_silently(
+    lock: &Path,
+    make_fs: fn() -> FaultFs,
+    reported: fn() -> io::Error,
+    wrong: impl Fn(usize) -> Option<io::Error> + Copy + Send + Sync + 'static,
+) {
+    for nth in 0.. {
+        assert!(nth < 500, "the acquisition never ends");
+        let (fs, live, clock) = (make_fs(), FakeLiveness::new(), FakeClock::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let published = Arc::new(AtomicBool::new(false));
+        let (seen, after) = (Arc::clone(&calls), Arc::clone(&published));
+        let fails = Arc::new(move |_: &'static str, _: &Path| {
+            if !after.load(Ordering::Acquire) {
+                return None;
+            }
+            wrong(seen.fetch_add(1, Ordering::AcqRel).checked_sub(nth)?)
+        });
+        let of_rename = Arc::clone(&fails);
+        before_each_call(&fs, move |call, at| fails(call, at));
+        let path = lock.to_path_buf();
+        fs.hooks.lock().unwrap().rename = Some(Box::new(move |from, to, real| {
+            if to == path && !published.load(Ordering::Acquire) {
+                real.rename(from, to).unwrap();
+                published.store(true, Ordering::Release);
+                return Some(Err(reported()));
+            }
+            of_rename("rename", from).map(Err)
+        }));
+        let result = acquire_xflock_with_ops(lock, &opts_fast(0), &fs, &live, &clock);
         *fs.hooks.lock().unwrap() = FaultHooks::default();
-        check(nth, &fs, &clock, result);
-        assert_dir_empty(lock.parent().unwrap());
+        let case = format!("{}, then {:?} from call {nth} on", reported(), wrong(0));
+        let seen = inspect_lock_path(lock, true, None, None, &fs, &clock).unwrap();
+        match result {
+            Ok(held) => {
+                assert_eq!(seen.token(), Some(held.token()), "{case}");
+                assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+            }
+            Err(error) => assert!(
+                seen.token().is_none()
+                    || (wrong(9).is_some() && error.to_string().contains(MAY_HOLD_NOTE)),
+                "{case}: {error}"
+            ),
+        }
+        let _ = std::fs::remove_dir_all(lock);
+        let _ = std::fs::remove_dir_all(protocol::locktmp_dir(lock));
+        if calls.load(Ordering::Acquire) <= nth {
+            break;
+        }
     }
 }
 
@@ -1332,6 +1393,21 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             assert_eq!(*holder_state, LockHolderState::Invalid, "{failure}");
             assert_eq!(RealFs.listdir(&lock).unwrap().len(), 2);
             std::fs::remove_dir_all(&lock).unwrap();
+
+            // A holder releases its own record beside another entry, and only its own.
+            for (theirs, released) in [(true, Some(false)), (false, None)] {
+                let token = plant_lock(&lock, &live.build_owner_identity());
+                let record = lock.join(protocol::owner_filename(&token));
+                if !theirs {
+                    std::fs::rename(&record, lock.join("foreign")).unwrap();
+                }
+                std::fs::write(lock.join("stranger.txt"), "hi").unwrap();
+                let old = new_lock_token(&fs, &clock).unwrap();
+                let result = retire_lock(&lock, &old, None, &fs, &clock);
+                assert_eq!(result.as_ref().ok().copied(), released, "{result:?}");
+                assert_eq!(RealFs.listdir(&lock).unwrap().len(), 2);
+                std::fs::remove_dir_all(&lock).unwrap();
+            }
 
             for err in [err_enoent, err_estale] {
                 for raise in [false, true] {
@@ -2431,8 +2507,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 (|_| Some(err_enospc())) as fn(&Path) -> Option<io::Error>,
                 |_| Some(err_eio()),
             ] {
-                acquire_with_a_fault_at_each_staging_call(&lock, fail, |nth, fs, clock, held| {
-                    match held {
+                acquire_with_a_fault_at_each_staging_call(
+                    &lock,
+                    false,
+                    fail,
+                    |nth, fs, clock, held| match held {
                         Ok(held) => {
                             assert!(
                                 held.release_with_ops(fs, &FakeLiveness::new(), clock)
@@ -2445,8 +2524,8 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                                 "call {nth}: {error:?}"
                             );
                         }
-                    }
-                });
+                    },
+                );
             }
         }),
         ("lost-nfs3-commit-rename", |lock| {
@@ -2629,6 +2708,28 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     }
                 }
             }
+
+            let local: fn() -> FaultFs = || FaultFs::new(PlatformOs::Linux);
+            // Three wrong ENOENT in a row are taken for the truth, here as in a release.
+            let wrong: [fn(usize) -> Option<io::Error>; 5] = [
+                |n| (n < 2).then(err_enoent),
+                |n| (n < 1).then(err_eio),
+                |_| Some(err_eio()),
+                |_| Some(err_eacces()),
+                |n| Some(if n < 2 { err_enoent() } else { err_eio() }),
+            ];
+            for wrong in wrong {
+                for make_fs in [local, FaultFs::nfs, FaultFs::linux_smb, FaultFs::windows] {
+                    for reported in [err_enoent, err_enotempty, err_eacces, err_eio, err_enotdir] {
+                        applied_publish_is_never_stranded_silently(&lock, make_fs, reported, wrong);
+                    }
+                }
+            }
+            // The first look and the one at the rollback are both wrong.
+            for gap in 2..12 {
+                let wrong = move |n| (n < 2 || (gap..gap + 2).contains(&n)).then(err_enoent);
+                applied_publish_is_never_stranded_silently(&lock, FaultFs::nfs, err_enoent, wrong);
+            }
         }),
         ("stage-lost-while-building-restages", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
@@ -2648,21 +2749,29 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
 
-            // A pruner takes the stage away before any one of the calls that build and publish it.
+            // A pruner takes the stage away before any one of the calls that build and publish it,
+            // from a free lock or from a waiter.
             let prune = |stage: &Path| {
                 let _ = std::fs::remove_dir_all(stage);
                 None
             };
-            acquire_with_a_fault_at_each_staging_call(&lock, prune, |nth, fs, clock, held| {
-                let held = held.unwrap_or_else(|error| panic!("call {nth}: {error:?}"));
-                let seen = inspect_lock_path(&lock, true, None, None, fs, clock).unwrap();
-                assert_eq!(seen.token(), Some(held.token()), "call {nth}");
-                assert!(clock.total_slept() < 0.1, "{:?}", clock.sleeps());
-                assert!(
-                    held.release_with_ops(fs, &FakeLiveness::new(), clock)
-                        .unwrap()
+            for held in [false, true] {
+                acquire_with_a_fault_at_each_staging_call(
+                    &lock,
+                    held,
+                    prune,
+                    |nth, fs, clock, held| {
+                        let held = held.unwrap_or_else(|error| panic!("call {nth}: {error:?}"));
+                        let seen = inspect_lock_path(&lock, true, None, None, fs, clock).unwrap();
+                        assert_eq!(seen.token(), Some(held.token()), "call {nth}");
+                        assert!(clock.total_slept() < 0.1, "{:?}", clock.sleeps());
+                        assert!(
+                            held.release_with_ops(fs, &FakeLiveness::new(), clock)
+                                .unwrap()
+                        );
+                    },
                 );
-            });
+            }
         }),
         ("flush-error-never-confused-for-vanished-stage", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
