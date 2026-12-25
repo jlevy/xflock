@@ -1,4 +1,4 @@
-// Tier 3 fault-injection test suite covering all 103 faults in `conformance/faults/catalog.json`
+// Tier 3 fault-injection test suite covering every fault in `conformance/faults/catalog.json`
 // plus native-mapped unit tests for `xflock` Layer 3.
 
 #![allow(
@@ -682,130 +682,17 @@ fn opts_fast(timeout_ms: u64) -> LockOptions {
         .fsync(false)
 }
 
-// ---- Complete Registry of All 103 Faults in `conformance/faults/catalog.json` ----
+// ---- Every Fault of `conformance/faults/catalog.json` ----
 
-const ALL_CATALOG_FAULTS: &[&str] = &[
-    // inspection (4)
-    "timeout-holder-state-contended-or-invalid",
-    "local-stale-inspection-race-absent",
-    "in-flight-inspection-transition-and-mismatches",
-    "inspection-io-error-reports-unknown",
-    // linux_smb (15)
-    "smb-transient-eio-retried-only-on-smb",
-    "smb-synthetic-inode-silly-rename-and-enotdir",
-    "smb-transient-non-dir-lstat-rechecked",
-    "smb-cached-non-dir-acquire",
-    "smb-acquire-waits-out-refused-publish",
-    "smb-leaked-handle-eio-release",
-    "smb-waiter-deferred-single-record-read",
-    "smb-short-timeout-reclaims-dead-immediately",
-    "smb-read-delay-ends-at-deadline",
-    "smb-release-survives-missing-errors-between-refusals",
-    "smb-phantom-locktmp-replaced",
-    "smb-repeated-try-locks-read-once",
-    "smb-refused-reclaim-does-not-reopen-record",
-    "smb-failed-acquire-cleanup-shares-single-limit",
-    "smb-release-rechecks-transient-non-dir-lstat",
-    // nfs_cache (12)
-    "lost-nfs3-commit-rename-with-inspect-estale-eio",
-    "lost-rename-owner-read-estale-eio-reconciles",
-    "nfs4-cached-negative-lookup-sleeps",
-    "lost-nfs3-commit-empty-same-inode-and-retire-errnos",
-    "estale-locktmp-lstat-retry",
-    "inspect-stale-readdir-estale-recovery-and-live-raise",
-    "nfs-negative-dentry-revalidation-ensure-locktmp",
-    "estale-locktmp-dentry",
-    "acquire-recovers-from-stale-cached-locktmp",
-    "release-recovers-from-stale-cached-locktmp",
-    "acquire-recovers-from-stale-cached-lock-path",
-    "existing-locktmp-looks-absent-until-parent-touched",
-    // posix_compat (6)
-    "posix-eacces-eperm-cross-user-hint",
-    "contender-fails-fast-on-other-users-lock",
-    "waiter-fails-fast-when-shutting-out-other-user-holder",
-    "flush-ignores-only-unsupported-errnos",
-    "root-holder-not-shut-out-of-waiter-locktmp",
-    "bsd-nofollow-emlink-eftype-symlink-refusal",
-    // pruning (4)
-    "pruned-stage-dir-refresh-and-recovery",
-    "interrupted-stage-prune-detaches-first",
-    "detach-first-clean-dir-stage-pruning",
-    "owner-mode-0664-retire-max-mtime-ctime",
-    // publish_commit (21)
-    "nfs-close-enospc",
-    "lost-nfs3-commit-rename",
-    "post-commit-base-exception-and-lazy-fs-probe",
-    "post-commit-interrupt",
-    "ambiguous-post-rename-eio-reconciles",
-    "locktmp-concurrent-rmdir-race",
-    "ambiguous-commit-recovery-matrix",
-    "stage-lost-while-building-restages",
-    "flush-error-never-confused-for-vanished-stage",
-    "record-durable-fsync-before-commit",
-    "failed-acquire-unreconciled-names-token",
-    "regular-file-at-lock-skips-cleanup-release",
-    "handoff-flush-dir-open-and-post-commit-interrupt-matrix",
-    "empty-lock-recovery-platform-agnostic-and-win-delete-pending",
-    "commit-posix-ebusy-consecutive-absent-backoff",
-    "failed-empty-dir-rmdir-sleeps-with-jitter",
-    "lost-reply-eexist-enotempty-completes-handoff",
-    "commit-rename-transient-enoent-revalidates-and-retries",
-    "acquire-lost-reply-never-leaves-orphan-lock",
-    "staging-failure-honors-timeout-and-names-cause",
-    "enotdir-after-committed-rename-restage-sleep-and-reentrant-prune",
-    // reclaim_liveness (10)
-    "timeout-uninspectable-pid-never-dead",
-    "timeout-dead-holder-unreclaimed-reason",
-    "aba-two-waiters-reclaim",
-    "linux-hidepid2-and-ntp-btime-immune",
-    "reclaim-denial-distinguishes-own-vs-other-uid",
-    "sticky-parent-cross-user-reclaim-denied",
-    "linux-boot-id-bind-mount-rejected",
-    "linux-timens-enoent-vs-eacces",
-    "win-wait-for-single-object-still-active-259",
-    "sticky-parent-overflowuid",
-    // release_retire (23)
-    "release-unreadable-lock-or-owner-raises-oserror",
-    "displaced-release-symlink-touch-and-stale-fd-order",
-    "operator-release-unwritable-parent-or-erofs",
-    "delayed-self-release-subprocess-preserves-successor",
-    "release-live-path-lstat-eio-propagates-and-retries",
-    "scoped-exit-propagates-release-oserror-preserves-body",
-    "release-vanished-locktmp-recovery-and-exhaustion",
-    "lost-nfs3-retire-rename",
-    "release-retries-transient-denials",
-    "persistent-release-denial-raises-with-hint",
-    "delayed-operator-stale-name-preserves-successor",
-    "release-ordering-zero-open-dir-fds-and-nfs-silly-rename",
-    "retire-lock-caps-retry-window-at-win-retry",
-    "release-successor-before-rmdir-returns-true",
-    "release-full-disk-direct-unlink-fallback",
-    "release-rename-enospc-fallback-and-body-note",
-    "release-succeeds-across-remount-dev-ino",
-    "with-block-wrong-loss-retryable-by-token",
-    "release-receipt-proves-release-after-error",
-    "full-disk-release-survives-one-wrong-enoent",
-    "release-survives-two-wrong-enoent-answers",
-    "full-disk-release-finds-own-rename-receipt",
-    "release-survives-one-wrong-lstat-or-listdir",
-    // windows_compat (8)
-    "win-file-exists-and-eacces-on-non-dir",
-    "win-ntfs-junction-reparse-refused",
-    "win-inspect-transient-oserror-and-size-cap",
-    "win-transient-permission-error-retries",
-    "win-retry-reclaim-monotonicity-and-concurrency",
-    "win-path-alias-retirement-excludes-successor",
-    "win-inspect-transient-permission-error-on-owner-record",
-    "win-read-regular-file-reparse-and-handle-errors",
-];
+/// Gets the path of a lock in an empty directory.
+type FaultHandler = fn(PathBuf);
 
-fn execute_fault(id: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    let lock = dir.path().join("target.lock");
-
-    match id {
-        // ==================== INSPECTION (4) ====================
-        "timeout-holder-state-contended-or-invalid" => {
+/// The handler of every catalog fault. This is the port's only list of them, because the tests
+/// of the packaged crate run without the catalog.
+fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
+    &[
+        // ==================== INSPECTION ====================
+        ("timeout-holder-state-contended-or-invalid", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -835,9 +722,8 @@ fn execute_fault(id: &str) {
                     ..
                 }
             ));
-        }
-
-        "local-stale-inspection-race-absent" => {
+        }),
+        ("local-stale-inspection-race-absent", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -854,9 +740,8 @@ fn execute_fault(id: &str) {
             let insp = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
             assert_eq!(insp.kind, InspectionKind::Absent);
             let _ = tok;
-        }
-
-        "in-flight-inspection-transition-and-mismatches" => {
+        }),
+        ("in-flight-inspection-transition-and-mismatches", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -885,9 +770,8 @@ fn execute_fault(id: &str) {
             fs.hooks.lock().unwrap().read_regular = None;
             let insp2 = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
             assert_eq!(insp2.kind, InspectionKind::Unexpected);
-        }
-
-        "inspection-io-error-reports-unknown" => {
+        }),
+        ("inspection-io-error-reports-unknown", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -909,10 +793,9 @@ fn execute_fault(id: &str) {
                 }
                 other => panic!("expected Timeout(Unknown), got {other:?}"),
             }
-        }
-
-        // ==================== LINUX SMB (15) ====================
-        "smb-transient-eio-retried-only-on-smb" => {
+        }),
+        // ==================== LINUX SMB ====================
+        ("smb-transient-eio-retried-only-on-smb", |lock| {
             // On SMB: transient EIO on retire rename is retried and succeeds.
             let fs_smb = FaultFs::linux_smb();
             let live = FakeLiveness::new();
@@ -932,9 +815,8 @@ fn execute_fault(id: &str) {
             let tok2 = plant_lock(&lock, &live.build_owner_identity());
             fs_local.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eio()))));
             assert!(retire_lock(&lock, &tok2, None, &fs_local, &clock).is_err());
-        }
-
-        "smb-synthetic-inode-silly-rename-and-enotdir" => {
+        }),
+        ("smb-synthetic-inode-silly-rename-and-enotdir", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -966,9 +848,8 @@ fn execute_fault(id: &str) {
                 acquire_xflock_with_ops(&lock, &opts_fast(200), &fs, &live, &clock).unwrap();
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "smb-transient-non-dir-lstat-rechecked" => {
+        }),
+        ("smb-transient-non-dir-lstat-rechecked", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -986,9 +867,8 @@ fn execute_fault(id: &str) {
             }));
             let st = crate::fs::lstat_dir_or_recheck_smb(&fs, &clock, &lock).unwrap();
             assert!(st.is_dir);
-        }
-
-        "smb-cached-non-dir-acquire" => {
+        }),
+        ("smb-cached-non-dir-acquire", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1013,9 +893,8 @@ fn execute_fault(id: &str) {
                     ..
                 }
             ));
-        }
-
-        "smb-acquire-waits-out-refused-publish" => {
+        }),
+        ("smb-acquire-waits-out-refused-publish", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1030,9 +909,8 @@ fn execute_fault(id: &str) {
                 acquire_xflock_with_ops(&lock, &opts_fast(3000), &fs, &live, &clock).unwrap();
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "smb-leaked-handle-eio-release" => {
+        }),
+        ("smb-leaked-handle-eio-release", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1063,9 +941,8 @@ fn execute_fault(id: &str) {
                     .iter()
                     .any(|e| e == &format!("unlink:{}", lock.join(&owner_name).display()))
             );
-        }
-
-        "smb-waiter-deferred-single-record-read" => {
+        }),
+        ("smb-waiter-deferred-single-record-read", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1090,9 +967,8 @@ fn execute_fault(id: &str) {
                 .count();
             // Deferred for 2s, then remembered and read strictly once!
             assert_eq!(read_events, 1);
-        }
-
-        "smb-short-timeout-reclaims-dead-immediately" => {
+        }),
+        ("smb-short-timeout-reclaims-dead-immediately", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1105,9 +981,8 @@ fn execute_fault(id: &str) {
             assert!(clock.total_slept() < 0.5);
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "smb-read-delay-ends-at-deadline" => {
+        }),
+        ("smb-read-delay-ends-at-deadline", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1128,25 +1003,26 @@ fn execute_fault(id: &str) {
                 }
                 other => panic!("expected Timeout, got {other:?}"),
             }
-        }
-
-        "smb-release-survives-missing-errors-between-refusals" => {
-            let fs = FaultFs::linux_smb();
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let tok = plant_lock(&lock, &live.build_owner_identity());
-            let n = AtomicUsize::new(0);
-            fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, _, _| {
-                match n.fetch_add(1, Ordering::AcqRel) {
-                    0 | 2 => Some(Err(err_eio())),
-                    1 => Some(Err(err_enoent())),
-                    _ => None,
-                }
-            }));
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
-        }
-
-        "smb-phantom-locktmp-replaced" => {
+        }),
+        (
+            "smb-release-survives-missing-errors-between-refusals",
+            |lock| {
+                let fs = FaultFs::linux_smb();
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                let tok = plant_lock(&lock, &live.build_owner_identity());
+                let n = AtomicUsize::new(0);
+                fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, _, _| {
+                    match n.fetch_add(1, Ordering::AcqRel) {
+                        0 | 2 => Some(Err(err_eio())),
+                        1 => Some(Err(err_enoent())),
+                        _ => None,
+                    }
+                }));
+                assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+            },
+        ),
+        ("smb-phantom-locktmp-replaced", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1189,9 +1065,8 @@ fn execute_fault(id: &str) {
                 acquire_xflock_with_ops(&lock, &opts_fast(5000), &fs, &live, &clock).unwrap();
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "smb-repeated-try-locks-read-once" => {
+        }),
+        ("smb-repeated-try-locks-read-once", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1206,9 +1081,8 @@ fn execute_fault(id: &str) {
                 .count();
             // First try-lock reads and remembers; subsequent polls reuse cached record.
             assert!(read_count <= 2, "expected bounded reads, got {read_count}");
-        }
-
-        "smb-refused-reclaim-does-not-reopen-record" => {
+        }),
+        ("smb-refused-reclaim-does-not-reopen-record", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1233,9 +1107,8 @@ fn execute_fault(id: &str) {
             assert_eq!(owner_reads, 1);
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "smb-failed-acquire-cleanup-shares-single-limit" => {
+        }),
+        ("smb-failed-acquire-cleanup-shares-single-limit", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1260,9 +1133,8 @@ fn execute_fault(id: &str) {
                 "slept {}",
                 clock.total_slept()
             );
-        }
-
-        "smb-release-rechecks-transient-non-dir-lstat" => {
+        }),
+        ("smb-release-rechecks-transient-non-dir-lstat", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1279,10 +1151,9 @@ fn execute_fault(id: &str) {
                 None
             }));
             assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
-        }
-
-        // ==================== NFS CACHE (12) ====================
-        "lost-nfs3-commit-rename-with-inspect-estale-eio" => {
+        }),
+        // ==================== NFS CACHE ====================
+        ("lost-nfs3-commit-rename-with-inspect-estale-eio", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1312,9 +1183,8 @@ fn execute_fault(id: &str) {
             assert!(matches!(err, LockError::Io { .. }));
             // Outer rollback reconciles the committed orphan lock so nothing is stranded!
             assert!(!lock.exists());
-        }
-
-        "lost-rename-owner-read-estale-eio-reconciles" => {
+        }),
+        ("lost-rename-owner-read-estale-eio-reconciles", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1343,9 +1213,8 @@ fn execute_fault(id: &str) {
             let res = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock);
             assert!(res.is_err());
             assert!(!lock.exists());
-        }
-
-        "nfs4-cached-negative-lookup-sleeps" => {
+        }),
+        ("nfs4-cached-negative-lookup-sleeps", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1353,29 +1222,30 @@ fn execute_fault(id: &str) {
             let _ =
                 acquire_xflock_with_ops(&lock, &opts_fast(100), &fs, &live, &clock).unwrap_err();
             assert_ne!(clock.sleeps().len(), 0);
-        }
-
-        "lost-nfs3-commit-empty-same-inode-and-retire-errnos" => {
-            // Test ENOENT, ESTALE, and EINVAL lost retire rename receipts.
-            for mk_err in [err_enoent, err_estale, err_einval] {
-                let fs = FaultFs::nfs();
-                let live = FakeLiveness::new();
-                let clock = FakeClock::new();
-                let tok = plant_lock(&lock, &live.build_owner_identity());
-                let once = AtomicBool::new(false);
-                fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
-                    if !once.swap(true, Ordering::AcqRel) {
-                        real.rename(src, dst).unwrap();
-                        return Some(Err(mk_err()));
-                    }
-                    None
-                }));
-                assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
-                assert!(!lock.exists());
-            }
-        }
-
-        "estale-locktmp-lstat-retry" => {
+        }),
+        (
+            "lost-nfs3-commit-empty-same-inode-and-retire-errnos",
+            |lock| {
+                // Test ENOENT, ESTALE, and EINVAL lost retire rename receipts.
+                for mk_err in [err_enoent, err_estale, err_einval] {
+                    let fs = FaultFs::nfs();
+                    let live = FakeLiveness::new();
+                    let clock = FakeClock::new();
+                    let tok = plant_lock(&lock, &live.build_owner_identity());
+                    let once = AtomicBool::new(false);
+                    fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
+                        if !once.swap(true, Ordering::AcqRel) {
+                            real.rename(src, dst).unwrap();
+                            return Some(Err(mk_err()));
+                        }
+                        None
+                    }));
+                    assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+                    assert!(!lock.exists());
+                }
+            },
+        ),
+        ("estale-locktmp-lstat-retry", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1393,35 +1263,36 @@ fn execute_fault(id: &str) {
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "inspect-stale-readdir-estale-recovery-and-live-raise" => {
-            let fs = FaultFs::nfs();
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            // Empty dir whose stale READDIR returns a vanished owner that raises ESTALE -> recovers as Absent!
-            std::fs::create_dir(&lock).unwrap();
-            let lock_c = lock.clone();
-            fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
-                if p == lock_c {
-                    return Some(Ok(vec![String::from(
-                        "owner-20261219T143012Z-000001-stale0001.json",
-                    )]));
-                }
-                None
-            }));
-            fs.hooks.lock().unwrap().read_regular =
-                Some(Box::new(|_, _, _| Some(Err(err_estale()))));
-            let insp = inspect_lock_path(&lock, true, None, None, &fs, &clock).unwrap();
-            assert_eq!(insp.kind, InspectionKind::Absent);
-            // Live non-empty dir with ESTALE on owner -> raises ESTALE when raise_on_error=true!
-            let _tok = plant_lock(&lock, &live.build_owner_identity());
-            fs.hooks.lock().unwrap().listdir = None;
-            let err = inspect_lock_path(&lock, true, None, None, &fs, &clock).unwrap_err();
-            assert!(is_estale_error(&err));
-        }
-
-        "nfs-negative-dentry-revalidation-ensure-locktmp" => {
+        }),
+        (
+            "inspect-stale-readdir-estale-recovery-and-live-raise",
+            |lock| {
+                let fs = FaultFs::nfs();
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                // Empty dir whose stale READDIR returns a vanished owner that raises ESTALE -> recovers as Absent!
+                std::fs::create_dir(&lock).unwrap();
+                let lock_c = lock.clone();
+                fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
+                    if p == lock_c {
+                        return Some(Ok(vec![String::from(
+                            "owner-20261219T143012Z-000001-stale0001.json",
+                        )]));
+                    }
+                    None
+                }));
+                fs.hooks.lock().unwrap().read_regular =
+                    Some(Box::new(|_, _, _| Some(Err(err_estale()))));
+                let insp = inspect_lock_path(&lock, true, None, None, &fs, &clock).unwrap();
+                assert_eq!(insp.kind, InspectionKind::Absent);
+                // Live non-empty dir with ESTALE on owner -> raises ESTALE when raise_on_error=true!
+                let _tok = plant_lock(&lock, &live.build_owner_identity());
+                fs.hooks.lock().unwrap().listdir = None;
+                let err = inspect_lock_path(&lock, true, None, None, &fs, &clock).unwrap_err();
+                assert!(is_estale_error(&err));
+            },
+        ),
+        ("nfs-negative-dentry-revalidation-ensure-locktmp", |lock| {
             let fs = FaultFs::nfs();
             let clock = FakeClock::new();
             let locktmp = protocol::locktmp_dir(&lock);
@@ -1446,9 +1317,8 @@ fn execute_fault(id: &str) {
                 ensure_locktmp_dir(&lock, None, &fs, &clock).unwrap(),
                 locktmp
             );
-        }
-
-        "estale-locktmp-dentry" => {
+        }),
+        ("estale-locktmp-dentry", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1465,9 +1335,8 @@ fn execute_fault(id: &str) {
             }));
             assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
             assert!(!lock.exists());
-        }
-
-        "acquire-recovers-from-stale-cached-locktmp" => {
+        }),
+        ("acquire-recovers-from-stale-cached-locktmp", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1492,9 +1361,8 @@ fn execute_fault(id: &str) {
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "release-recovers-from-stale-cached-locktmp" => {
+        }),
+        ("release-recovers-from-stale-cached-locktmp", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1515,9 +1383,8 @@ fn execute_fault(id: &str) {
                 None
             }));
             assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
-        }
-
-        "acquire-recovers-from-stale-cached-lock-path" => {
+        }),
+        ("acquire-recovers-from-stale-cached-lock-path", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1543,37 +1410,38 @@ fn execute_fault(id: &str) {
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "existing-locktmp-looks-absent-until-parent-touched" => {
-            let fs = FaultFs::nfs();
-            let clock = FakeClock::new();
-            let locktmp = protocol::locktmp_dir(&lock);
-            std::fs::create_dir(&locktmp).unwrap();
-            let parent = lock.parent().unwrap().to_path_buf();
-            let touched = Arc::new(AtomicBool::new(false));
-            let touched2 = Arc::clone(&touched);
-            fs.hooks.lock().unwrap().utime = Some(Box::new(move |p, _, _| {
-                if p == parent {
-                    touched.store(true, Ordering::Release);
-                }
-                Some(Ok(()))
-            }));
-            let lt_c = locktmp.clone();
-            fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
-                if p == lt_c && !touched2.load(Ordering::Acquire) {
-                    return Some(Err(err_enoent()));
-                }
-                None
-            }));
-            assert_eq!(
-                ensure_locktmp_dir(&lock, None, &fs, &clock).unwrap(),
-                locktmp
-            );
-        }
-
-        // ==================== POSIX COMPAT (6) ====================
-        "posix-eacces-eperm-cross-user-hint" => {
+        }),
+        (
+            "existing-locktmp-looks-absent-until-parent-touched",
+            |lock| {
+                let fs = FaultFs::nfs();
+                let clock = FakeClock::new();
+                let locktmp = protocol::locktmp_dir(&lock);
+                std::fs::create_dir(&locktmp).unwrap();
+                let parent = lock.parent().unwrap().to_path_buf();
+                let touched = Arc::new(AtomicBool::new(false));
+                let touched2 = Arc::clone(&touched);
+                fs.hooks.lock().unwrap().utime = Some(Box::new(move |p, _, _| {
+                    if p == parent {
+                        touched.store(true, Ordering::Release);
+                    }
+                    Some(Ok(()))
+                }));
+                let lt_c = locktmp.clone();
+                fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
+                    if p == lt_c && !touched2.load(Ordering::Acquire) {
+                        return Some(Err(err_enoent()));
+                    }
+                    None
+                }));
+                assert_eq!(
+                    ensure_locktmp_dir(&lock, None, &fs, &clock).unwrap(),
+                    locktmp
+                );
+            },
+        ),
+        // ==================== POSIX COMPAT ====================
+        ("posix-eacces-eperm-cross-user-hint", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1581,9 +1449,8 @@ fn execute_fault(id: &str) {
             let err =
                 acquire_xflock_with_ops(&lock, &opts_fast(200), &fs, &live, &clock).unwrap_err();
             assert!(err.to_string().contains("same user"), "got: {err}");
-        }
-
-        "contender-fails-fast-on-other-users-lock" => {
+        }),
+        ("contender-fails-fast-on-other-users-lock", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1604,43 +1471,44 @@ fn execute_fault(id: &str) {
             assert!(matches!(err, LockError::Io { .. }));
             assert!(err.to_string().contains("uid 9999"));
             assert!(!protocol::locktmp_dir(&lock).exists());
-        }
-
-        "waiter-fails-fast-when-shutting-out-other-user-holder" => {
-            let fs = FaultFs::new(PlatformOs::Linux);
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let _tok = plant_lock(&lock, &live.build_owner_identity());
-            let lock_c = lock.clone();
-            let lt_c = protocol::locktmp_dir(&lock);
-            fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, real| {
-                let mut st = real.lstat(p).ok()?;
-                if p == lock_c {
-                    st.uid = Some(9999);
-                    st.gid = Some(9999);
-                } else if p == lt_c {
-                    st.uid = Some(1000);
-                    st.gid = Some(1000);
-                    st.mode = 0o700;
-                } else {
-                    st.uid = Some(1000);
-                }
-                Some(Ok(st))
-            }));
-            let err =
-                acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap_err();
-            assert!(err.to_string().contains("could not release it"));
-            // With POSIX ACL xattr present, waiter is NOT blocked.
-            fs.xattrs
-                .lock()
-                .unwrap()
-                .push(String::from("system.posix_acl_access"));
-            let err2 =
-                acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
-            assert!(matches!(err2, LockError::Timeout { .. }));
-        }
-
-        "flush-ignores-only-unsupported-errnos" => {
+        }),
+        (
+            "waiter-fails-fast-when-shutting-out-other-user-holder",
+            |lock| {
+                let fs = FaultFs::new(PlatformOs::Linux);
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                let _tok = plant_lock(&lock, &live.build_owner_identity());
+                let lock_c = lock.clone();
+                let lt_c = protocol::locktmp_dir(&lock);
+                fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, real| {
+                    let mut st = real.lstat(p).ok()?;
+                    if p == lock_c {
+                        st.uid = Some(9999);
+                        st.gid = Some(9999);
+                    } else if p == lt_c {
+                        st.uid = Some(1000);
+                        st.gid = Some(1000);
+                        st.mode = 0o700;
+                    } else {
+                        st.uid = Some(1000);
+                    }
+                    Some(Ok(st))
+                }));
+                let err = acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock)
+                    .unwrap_err();
+                assert!(err.to_string().contains("could not release it"));
+                // With POSIX ACL xattr present, waiter is NOT blocked.
+                fs.xattrs
+                    .lock()
+                    .unwrap()
+                    .push(String::from("system.posix_acl_access"));
+                let err2 =
+                    acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
+                assert!(matches!(err2, LockError::Timeout { .. }));
+            },
+        ),
+        ("flush-ignores-only-unsupported-errnos", |_| {
             assert!(crate::fs::is_fsync_unsupported_errno(&err_einval()));
             assert!(!crate::fs::is_fsync_unsupported_errno(&err_eio()));
             assert!(!crate::fs::is_fsync_unsupported_errno(&err_enospc()));
@@ -1657,9 +1525,8 @@ fn execute_fault(id: &str) {
                     &io::Error::from_raw_os_error(libc::EBADF)
                 ));
             }
-        }
-
-        "root-holder-not-shut-out-of-waiter-locktmp" => {
+        }),
+        ("root-holder-not-shut-out-of-waiter-locktmp", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1684,9 +1551,9 @@ fn execute_fault(id: &str) {
                 acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
             // Proceeds to timeout (NOT permission shutout).
             assert!(matches!(err, LockError::Timeout { .. }));
-        }
-
-        "bsd-nofollow-emlink-eftype-symlink-refusal" => {
+        }),
+        ("bsd-nofollow-emlink-eftype-symlink-refusal", |lock| {
+            let _ = &lock; // Used on some platforms only.
             #[cfg(unix)]
             {
                 let emlink = io::Error::from_raw_os_error(libc::EMLINK);
@@ -1714,10 +1581,9 @@ fn execute_fault(id: &str) {
                 let insp = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
                 assert_eq!(insp.kind, InspectionKind::Unexpected);
             }
-        }
-
-        // ==================== PRUNING (4) ====================
-        "pruned-stage-dir-refresh-and-recovery" => {
+        }),
+        // ==================== PRUNING ====================
+        ("pruned-stage-dir-refresh-and-recovery", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1739,9 +1605,8 @@ fn execute_fault(id: &str) {
             assert!(!ensure_fresh_stage(&mut state, &fs, &live, &clock).unwrap());
             assert!(ensure_fresh_stage(&mut state, &fs, &live, &clock).unwrap());
             let _ = std::fs::remove_dir_all(protocol::locktmp_dir(&lock_c));
-        }
-
-        "interrupted-stage-prune-detaches-first" => {
+        }),
+        ("interrupted-stage-prune-detaches-first", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1781,9 +1646,8 @@ fn execute_fault(id: &str) {
             // Paused acquirer trying to publish original stage-<tok> fails ENOENT, never publishes empty dir!
             assert!(RealFs.rename(&stage, &lock).is_err());
             assert!(!lock.exists());
-        }
-
-        "detach-first-clean-dir-stage-pruning" => {
+        }),
+        ("detach-first-clean-dir-stage-pruning", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1820,9 +1684,8 @@ fn execute_fault(id: &str) {
                 .position(|e| e.starts_with("rmdir:") && e.contains("clean-"))
                 .unwrap();
             assert!(idx_rename < idx_unlink && idx_unlink < idx_rmdir);
-        }
-
-        "owner-mode-0664-retire-max-mtime-ctime" => {
+        }),
+        ("owner-mode-0664-retire-max-mtime-ctime", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1848,10 +1711,9 @@ fn execute_fault(id: &str) {
             };
             assert!(retire_receipt_age_s(&st_fresh_ctime, 1000.0, PlatformOs::Linux) < 300.0);
             assert!(retire_receipt_age_s(&st_fresh_ctime, 1000.0, PlatformOs::Win32) > 300.0);
-        }
-
-        // ==================== PUBLISH / COMMIT (21) ====================
-        "nfs-close-enospc" => {
+        }),
+        // ==================== PUBLISH / COMMIT ====================
+        ("nfs-close-enospc", |lock| {
             // Layer 3 propagation and stage cleanup on space-exhausted write/close failure;
             // direct single checked close(2) without double-close is proven in
             // `fs::tests::unix_checked_close_propagates_enospc_once_without_double_close`.
@@ -1866,9 +1728,8 @@ fn execute_fault(id: &str) {
                 matches!(err, LockError::Io { ref source, .. } if is_space_exhausted_errno(source))
             );
             assert!(!protocol::locktmp_dir(&lock).exists());
-        }
-
-        "lost-nfs3-commit-rename" => {
+        }),
+        ("lost-nfs3-commit-rename", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1885,9 +1746,8 @@ fn execute_fault(id: &str) {
             assert!(lock.join(protocol::owner_filename(lease.token())).is_file());
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "post-commit-base-exception-and-lazy-fs-probe" => {
+        }),
+        ("post-commit-base-exception-and-lazy-fs-probe", |lock| {
             // Uncontended acquire with timeout=0 performs zero probe_fs_now writes and refreshes commit mtime.
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
@@ -1918,9 +1778,8 @@ fn execute_fault(id: &str) {
             }));
             assert!(res.is_err());
             assert!(!lock.exists());
-        }
-
-        "post-commit-interrupt" => {
+        }),
+        ("post-commit-interrupt", |lock| {
             // Post-commit interrupt releases our token; pre-commit interrupt preserves existing holder.
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
@@ -1954,9 +1813,8 @@ fn execute_fault(id: &str) {
                 .is_err()
             );
             assert!(lock.join(protocol::owner_filename(&holder_tok)).is_file());
-        }
-
-        "ambiguous-post-rename-eio-reconciles" => {
+        }),
+        ("ambiguous-post-rename-eio-reconciles", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -1978,9 +1836,8 @@ fn execute_fault(id: &str) {
             fs2.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eio()))));
             assert!(acquire_xflock_with_ops(&lock, &opts_fast(0), &fs2, &live, &clock).is_err());
             assert!(lock.join(protocol::owner_filename(&holder_tok)).is_file());
-        }
-
-        "locktmp-concurrent-rmdir-race" => {
+        }),
+        ("locktmp-concurrent-rmdir-race", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2002,9 +1859,8 @@ fn execute_fault(id: &str) {
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "ambiguous-commit-recovery-matrix" => {
+        }),
+        ("ambiguous-commit-recovery-matrix", |lock| {
             for (commit_on_disk, mk_err) in [
                 (true, err_enoent as fn() -> io::Error),
                 (true, err_eexist),
@@ -2038,9 +1894,8 @@ fn execute_fault(id: &str) {
                     }
                 }
             }
-        }
-
-        "stage-lost-while-building-restages" => {
+        }),
+        ("stage-lost-while-building-restages", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2057,9 +1912,8 @@ fn execute_fault(id: &str) {
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "flush-error-never-confused-for-vanished-stage" => {
+        }),
+        ("flush-error-never-confused-for-vanished-stage", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2074,9 +1928,8 @@ fn execute_fault(id: &str) {
             let err = acquire_xflock_with_ops(&lock, &opts, &fs, &live, &clock).unwrap_err();
             assert!(matches!(err, LockError::Io { .. }));
             assert!(clock.total_slept().abs() < f64::EPSILON);
-        }
-
-        "record-durable-fsync-before-commit" => {
+        }),
+        ("record-durable-fsync-before-commit", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2101,9 +1954,8 @@ fn execute_fault(id: &str) {
             assert!(!fs2.events().iter().any(|e| e.starts_with("fsync_dir:")));
             assert!(retire_lock(&lock, lease2.token(), None, &fs2, &clock).unwrap());
             std::mem::forget(lease2);
-        }
-
-        "failed-acquire-unreconciled-names-token" => {
+        }),
+        ("failed-acquire-unreconciled-names-token", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2122,9 +1974,8 @@ fn execute_fault(id: &str) {
                 msg.contains("token=") && msg.contains("release_xflock("),
                 "got: {msg}"
             );
-        }
-
-        "regular-file-at-lock-skips-cleanup-release" => {
+        }),
+        ("regular-file-at-lock-skips-cleanup-release", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2133,55 +1984,59 @@ fn execute_fault(id: &str) {
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap_err();
             assert!(matches!(err, LockError::NotADirectory { .. }));
             assert!(!fs.events().iter().any(|e| e.contains("retire-")));
-        }
-
-        "handoff-flush-dir-open-and-post-commit-interrupt-matrix" => {
-            let fs = FaultFs::new(PlatformOs::Linux);
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            // Case 1: fsync_dir EIO propagates immediately.
-            fs.hooks.lock().unwrap().fsync_dir = Some(Box::new(|_, _| Some(Err(err_eio()))));
-            let opts = LockOptions::new()
-                .timeout(Duration::from_secs(1))
-                .fsync(true);
-            assert!(matches!(
-                acquire_xflock_with_ops(&lock, &opts, &fs, &live, &clock),
-                Err(LockError::Io { .. })
-            ));
-            // Case 2: Panic during post-commit prune rolls back committed lock cleanly.
-            let fs2 = FaultFs::new(PlatformOs::Linux);
-            let lt = protocol::locktmp_dir(&lock);
-            std::fs::create_dir_all(&lt).unwrap();
-            fs2.hooks.lock().unwrap().scan_dir =
-                Some(Box::new(|_, _, _| panic!("interrupt in prune")));
-            assert!(
-                catch_unwind(AssertUnwindSafe(|| {
-                    acquire_xflock_with_ops(&lock, &opts_fast(500), &fs2, &live, &clock)
-                }))
-                .is_err()
-            );
-            assert!(!lock.exists());
-        }
-
-        "empty-lock-recovery-platform-agnostic-and-win-delete-pending" => {
-            let fs = FaultFs::windows();
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            std::fs::create_dir(&lock).unwrap();
-            let lock_c = lock.clone();
-            // Windows rename onto existing empty dir fails EEXIST -> rmdir clears it even at timeout=0!
-            fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, dst, _| {
-                if dst == lock_c && dst.exists() {
-                    return Some(Err(err_eexist()));
-                }
-                None
-            }));
-            let lease = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
-            assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
-            std::mem::forget(lease);
-        }
-
-        "commit-posix-ebusy-consecutive-absent-backoff" => {
+        }),
+        (
+            "handoff-flush-dir-open-and-post-commit-interrupt-matrix",
+            |lock| {
+                let fs = FaultFs::new(PlatformOs::Linux);
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                // Case 1: fsync_dir EIO propagates immediately.
+                fs.hooks.lock().unwrap().fsync_dir = Some(Box::new(|_, _| Some(Err(err_eio()))));
+                let opts = LockOptions::new()
+                    .timeout(Duration::from_secs(1))
+                    .fsync(true);
+                assert!(matches!(
+                    acquire_xflock_with_ops(&lock, &opts, &fs, &live, &clock),
+                    Err(LockError::Io { .. })
+                ));
+                // Case 2: Panic during post-commit prune rolls back committed lock cleanly.
+                let fs2 = FaultFs::new(PlatformOs::Linux);
+                let lt = protocol::locktmp_dir(&lock);
+                std::fs::create_dir_all(&lt).unwrap();
+                fs2.hooks.lock().unwrap().scan_dir =
+                    Some(Box::new(|_, _, _| panic!("interrupt in prune")));
+                assert!(
+                    catch_unwind(AssertUnwindSafe(|| {
+                        acquire_xflock_with_ops(&lock, &opts_fast(500), &fs2, &live, &clock)
+                    }))
+                    .is_err()
+                );
+                assert!(!lock.exists());
+            },
+        ),
+        (
+            "empty-lock-recovery-platform-agnostic-and-win-delete-pending",
+            |lock| {
+                let fs = FaultFs::windows();
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                std::fs::create_dir(&lock).unwrap();
+                let lock_c = lock.clone();
+                // Windows rename onto existing empty dir fails EEXIST -> rmdir clears it even at timeout=0!
+                fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, dst, _| {
+                    if dst == lock_c && dst.exists() {
+                        return Some(Err(err_eexist()));
+                    }
+                    None
+                }));
+                let lease =
+                    acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+                assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+                std::mem::forget(lease);
+            },
+        ),
+        ("commit-posix-ebusy-consecutive-absent-backoff", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2199,9 +2054,8 @@ fn execute_fault(id: &str) {
                 acquire_xflock_with_ops(&lock, &opts_fast(1000), &fs2, &live, &clock2).unwrap_err();
             assert!(matches!(err2, LockError::Io { .. }));
             assert!(err2.to_string().contains("same user"));
-        }
-
-        "failed-empty-dir-rmdir-sleeps-with-jitter" => {
+        }),
+        ("failed-empty-dir-rmdir-sleeps-with-jitter", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2224,9 +2078,8 @@ fn execute_fault(id: &str) {
                 }
             ));
             assert_ne!(clock.sleeps().len(), 0);
-        }
-
-        "lost-reply-eexist-enotempty-completes-handoff" => {
+        }),
+        ("lost-reply-eexist-enotempty-completes-handoff", |lock| {
             for mk_err in [err_eexist, err_enotempty] {
                 let fs = FaultFs::nfs();
                 let live = FakeLiveness::new();
@@ -2245,26 +2098,27 @@ fn execute_fault(id: &str) {
                 assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
                 std::mem::forget(lease);
             }
-        }
-
-        "commit-rename-transient-enoent-revalidates-and-retries" => {
-            let fs = FaultFs::nfs();
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let n = AtomicUsize::new(0);
-            fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, _, _| {
-                if n.fetch_add(1, Ordering::AcqRel) < 2 {
-                    return Some(Err(err_enoent()));
-                }
-                None
-            }));
-            let lease =
-                acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
-            assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
-            std::mem::forget(lease);
-        }
-
-        "acquire-lost-reply-never-leaves-orphan-lock" => {
+        }),
+        (
+            "commit-rename-transient-enoent-revalidates-and-retries",
+            |lock| {
+                let fs = FaultFs::nfs();
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                let n = AtomicUsize::new(0);
+                fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, _, _| {
+                    if n.fetch_add(1, Ordering::AcqRel) < 2 {
+                        return Some(Err(err_enoent()));
+                    }
+                    None
+                }));
+                let lease =
+                    acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
+                assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+                std::mem::forget(lease);
+            },
+        ),
+        ("acquire-lost-reply-never-leaves-orphan-lock", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2293,9 +2147,8 @@ fn execute_fault(id: &str) {
                 }
                 Err(_) => assert!(!lock.exists()),
             }
-        }
-
-        "staging-failure-honors-timeout-and-names-cause" => {
+        }),
+        ("staging-failure-honors-timeout-and-names-cause", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2318,35 +2171,36 @@ fn execute_fault(id: &str) {
                 }
                 other => panic!("expected Timeout, got {other:?}"),
             }
-        }
-
-        "enotdir-after-committed-rename-restage-sleep-and-reentrant-prune" => {
-            let fs = FaultFs::new(PlatformOs::Linux);
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let lock_c = lock.clone();
-            let once = AtomicBool::new(false);
-            fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
-                if dst == lock_c && !once.swap(true, Ordering::AcqRel) {
-                    real.rename(src, dst).unwrap();
-                    return Some(Err(err_enotdir()));
-                }
-                None
-            }));
-            assert!(matches!(
-                acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock),
-                Err(LockError::NotADirectory { .. })
-            ));
-            // Committed lock was rolled back cleanly!
-            assert!(!lock.exists());
-            // Reentrant prune guard never deadlocks.
-            let table = LAST_PRUNE_MONO.get();
-            let _g1 = table.guard.lock();
-            let _g2 = table.guard.lock();
-        }
-
-        // ==================== RECLAIM / LIVENESS (10) ====================
-        "timeout-uninspectable-pid-never-dead" => {
+        }),
+        (
+            "enotdir-after-committed-rename-restage-sleep-and-reentrant-prune",
+            |lock| {
+                let fs = FaultFs::new(PlatformOs::Linux);
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                let lock_c = lock.clone();
+                let once = AtomicBool::new(false);
+                fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
+                    if dst == lock_c && !once.swap(true, Ordering::AcqRel) {
+                        real.rename(src, dst).unwrap();
+                        return Some(Err(err_enotdir()));
+                    }
+                    None
+                }));
+                assert!(matches!(
+                    acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock),
+                    Err(LockError::NotADirectory { .. })
+                ));
+                // Committed lock was rolled back cleanly!
+                assert!(!lock.exists());
+                // Reentrant prune guard never deadlocks.
+                let table = LAST_PRUNE_MONO.get();
+                let _g1 = table.guard.lock();
+                let _g2 = table.guard.lock();
+            },
+        ),
+        // ==================== RECLAIM / LIVENESS ====================
+        ("timeout-uninspectable-pid-never-dead", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2366,9 +2220,8 @@ fn execute_fault(id: &str) {
                 }
                 other => panic!("expected Timeout(Unknown), got {other:?}"),
             }
-        }
-
-        "timeout-dead-holder-unreclaimed-reason" => {
+        }),
+        ("timeout-dead-holder-unreclaimed-reason", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2396,9 +2249,8 @@ fn execute_fault(id: &str) {
                 }
                 other => panic!("expected Timeout(Dead), got {other:?}"),
             }
-        }
-
-        "aba-two-waiters-reclaim" => {
+        }),
+        ("aba-two-waiters-reclaim", |lock| {
             // Waiter 2 begins retiring `dead_tok`; while Waiter 2 pauses at `rename(owner, retire)`,
             // Waiter 1 reclaims `dead_tok` and installs successor `S`. Waiter 2 resumes, hits ENOENT,
             // re-inspects, returns false, and never evicts successor `S`.
@@ -2433,9 +2285,8 @@ fn execute_fault(id: &str) {
             assert!(lock.join(protocol::owner_filename(&succ_tok)).is_file());
             fs.hooks.lock().unwrap().rename = None;
             assert!(retire_lock(&lock, &succ_tok, None, &fs, &clock).unwrap());
-        }
-
-        "linux-hidepid2-and-ntp-btime-immune" => {
+        }),
+        ("linux-hidepid2-and-ntp-btime-immune", |_| {
             // hidepid=2: /proc/<pid>/stat unavailable -> kill(pid, 0) Alive without start_ticks -> Unverified (never Dead).
             let v1 = protocol::evaluate_pid_probe(
                 PlatformOs::Linux,
@@ -2460,9 +2311,8 @@ fn execute_fault(id: &str) {
                 Some(500),
             );
             assert_eq!(v2, PidIdentityVerdict::Verified);
-        }
-
-        "reclaim-denial-distinguishes-own-vs-other-uid" => {
+        }),
+        ("reclaim-denial-distinguishes-own-vs-other-uid", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2495,9 +2345,8 @@ fn execute_fault(id: &str) {
                 ),
                 ReclaimOutcome::Denied
             );
-        }
-
-        "sticky-parent-cross-user-reclaim-denied" => {
+        }),
+        ("sticky-parent-cross-user-reclaim-denied", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             fs.sticky_parent.store(true, Ordering::Release);
             let live = FakeLiveness::new();
@@ -2510,9 +2359,9 @@ fn execute_fault(id: &str) {
                 ReclaimOutcome::Denied
             );
             assert!(lock.join(protocol::owner_filename(&tok)).is_file());
-        }
-
-        "linux-boot-id-bind-mount-rejected" => {
+        }),
+        ("linux-boot-id-bind-mount-rejected", |lock| {
+            let _ = &lock; // Used on some platforms only.
             let mi_bind = "28 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
                            35 28 0:21 / /proc rw - proc proc rw\n\
                            91 35 0:21 /fake /proc/sys/kernel/random/boot_id ro - proc proc ro\n";
@@ -2556,9 +2405,8 @@ fn execute_fault(id: &str) {
                     ));
                 }
             }
-        }
-
-        "linux-timens-enoent-vs-eacces" => {
+        }),
+        ("linux-timens-enoent-vs-eacces", |_| {
             let live = FakeLiveness::new();
             let mut owner = live.build_owner_identity();
             owner.timens = None;
@@ -2590,9 +2438,8 @@ fn execute_fault(id: &str) {
                 None,
             );
             assert_eq!(d_err.action, LivenessAction::Unknown);
-        }
-
-        "win-wait-for-single-object-still-active-259" => {
+        }),
+        ("win-wait-for-single-object-still-active-259", |_| {
             // WAIT_OBJECT_0 proves exit -> Dead even when exit code would be STILL_ACTIVE (259).
             let dead = protocol::evaluate_pid_probe(
                 PlatformOs::Win32,
@@ -2617,9 +2464,8 @@ fn execute_fault(id: &str) {
                 None,
             );
             assert_eq!(unv, PidIdentityVerdict::Unverified);
-        }
-
-        "sticky-parent-overflowuid" => {
+        }),
+        ("sticky-parent-overflowuid", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             fs.sticky_parent.store(true, Ordering::Release);
             *fs.overflow_uid.lock().unwrap() = Some(65534);
@@ -2632,10 +2478,9 @@ fn execute_fault(id: &str) {
                 reclaim_dead_lock(&lock, &insp, Some(65534), None, &fs, &clock),
                 ReclaimOutcome::Denied
             );
-        }
-
-        // ==================== RELEASE / RETIRE (23) ====================
-        "release-unreadable-lock-or-owner-raises-oserror" => {
+        }),
+        // ==================== RELEASE / RETIRE ====================
+        ("release-unreadable-lock-or-owner-raises-oserror", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2646,37 +2491,38 @@ fn execute_fault(id: &str) {
             fs.hooks.lock().unwrap().read_regular = None;
             fs.hooks.lock().unwrap().listdir = Some(Box::new(|_, _| Some(Err(err_eacces()))));
             assert!(retire_lock(&lock, &tok, None, &fs, &clock).is_err());
-        }
-
-        "displaced-release-symlink-touch-and-stale-fd-order" => {
-            let fs = FaultFs::new(PlatformOs::Linux);
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let succ_tok = plant_lock(&lock, &live.build_owner_identity());
-            let old_tok = "20261219T143012Z-000001-displaced001";
-            assert!(!retire_lock(&lock, old_tok, None, &fs, &clock).unwrap());
-            assert!(lock.join(protocol::owner_filename(&succ_tok)).is_file());
-            // touch_dir_nofollow refuses symlinks.
-            let fake_link = dir.path().join("link_dir");
-            fs.hooks.lock().unwrap().lstat = Some(Box::new(|_, _| {
-                Some(Ok(StatInfo {
-                    is_dir: false,
-                    is_file: false,
-                    is_symlink_or_reparse: true,
-                    dev: 1,
-                    ino: 1,
-                    size: 0,
-                    mtime_s: 0.0,
-                    ctime_s: 0.0,
-                    uid: None,
-                    gid: None,
-                    mode: 0,
-                }))
-            }));
-            assert!(!touch_dir_nofollow(&fs, &fake_link));
-        }
-
-        "operator-release-unwritable-parent-or-erofs" => {
+        }),
+        (
+            "displaced-release-symlink-touch-and-stale-fd-order",
+            |lock| {
+                let fs = FaultFs::new(PlatformOs::Linux);
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                let succ_tok = plant_lock(&lock, &live.build_owner_identity());
+                let old_tok = "20261219T143012Z-000001-displaced001";
+                assert!(!retire_lock(&lock, old_tok, None, &fs, &clock).unwrap());
+                assert!(lock.join(protocol::owner_filename(&succ_tok)).is_file());
+                // touch_dir_nofollow refuses symlinks.
+                let fake_link = lock.with_file_name("link_dir");
+                fs.hooks.lock().unwrap().lstat = Some(Box::new(|_, _| {
+                    Some(Ok(StatInfo {
+                        is_dir: false,
+                        is_file: false,
+                        is_symlink_or_reparse: true,
+                        dev: 1,
+                        ino: 1,
+                        size: 0,
+                        mtime_s: 0.0,
+                        ctime_s: 0.0,
+                        uid: None,
+                        gid: None,
+                        mode: 0,
+                    }))
+                }));
+                assert!(!touch_dir_nofollow(&fs, &fake_link));
+            },
+        ),
+        ("operator-release-unwritable-parent-or-erofs", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2684,86 +2530,91 @@ fn execute_fault(id: &str) {
             fs.hooks.lock().unwrap().mkdir = Some(Box::new(|_, _, _| Some(Err(err_erofs()))));
             assert!(release_xflock_with_ops(&lock, &tok, &fs, &clock).is_err());
             assert!(lock.join(protocol::owner_filename(&tok)).is_file());
-        }
+        }),
+        (
+            "delayed-self-release-subprocess-preserves-successor",
+            |lock| {
+                let fs = FaultFs::new(PlatformOs::Linux);
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                let tok1 = plant_lock(&lock, &live.build_owner_identity());
+                let lock_c = lock.clone();
+                let live_owner = live.build_owner_identity();
+                let succ_tok_slot = Arc::new(Mutex::new(String::new()));
+                let succ_slot2 = Arc::clone(&succ_tok_slot);
+                let once = AtomicBool::new(false);
+                fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
+                    if !once.swap(true, Ordering::AcqRel) {
+                        // Another process reclaims tok1 and publishes successor S right before our rename!
+                        std::fs::remove_dir_all(&lock_c).unwrap();
+                        let s = plant_lock(&lock_c, &live_owner);
+                        *succ_slot2.lock().unwrap() = s;
+                        return Some(real.rename(src, dst));
+                    }
+                    None
+                }));
+                assert!(!retire_lock(&lock, &tok1, None, &fs, &clock).unwrap());
+                let s = succ_tok_slot.lock().unwrap().clone();
+                assert!(lock.join(protocol::owner_filename(&s)).is_file());
+            },
+        ),
+        (
+            "release-live-path-lstat-eio-propagates-and-retries",
+            |lock| {
+                let fs = FaultFs::new(PlatformOs::Linux);
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                let tok = plant_lock(&lock, &live.build_owner_identity());
+                let once = AtomicBool::new(false);
+                let lock_c = lock.clone();
+                fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
+                    if p == lock_c && !once.swap(true, Ordering::AcqRel) {
+                        return Some(Err(err_eio()));
+                    }
+                    None
+                }));
+                assert!(retire_lock(&lock, &tok, None, &fs, &clock).is_err());
+                assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+            },
+        ),
+        (
+            "scoped-exit-propagates-release-oserror-preserves-body",
+            |lock| {
+                let fs = FaultFs::new(PlatformOs::Linux);
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                let lock_c = lock.clone();
+                // Normal exit propagates release OSError.
+                let res: Result<(), WithLockError<&str>> =
+                    with_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock, |_| {
+                        fs.hooks.lock().unwrap().rename =
+                            Some(Box::new(|_, _, _| Some(Err(err_eio()))));
+                        Ok(())
+                    });
+                assert!(matches!(
+                    res,
+                    Err(WithLockError::Release(LockError::Io { .. }))
+                ));
+                fs.hooks.lock().unwrap().rename = None;
+                std::fs::remove_dir_all(&lock_c).unwrap();
 
-        "delayed-self-release-subprocess-preserves-successor" => {
-            let fs = FaultFs::new(PlatformOs::Linux);
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let tok1 = plant_lock(&lock, &live.build_owner_identity());
-            let lock_c = lock.clone();
-            let live_owner = live.build_owner_identity();
-            let succ_tok_slot = Arc::new(Mutex::new(String::new()));
-            let succ_slot2 = Arc::clone(&succ_tok_slot);
-            let once = AtomicBool::new(false);
-            fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
-                if !once.swap(true, Ordering::AcqRel) {
-                    // Another process reclaims tok1 and publishes successor S right before our rename!
-                    std::fs::remove_dir_all(&lock_c).unwrap();
-                    let s = plant_lock(&lock_c, &live_owner);
-                    *succ_slot2.lock().unwrap() = s;
-                    return Some(real.rename(src, dst));
+                // Body error takes precedence when release also fails!
+                let res2: Result<(), WithLockError<&str>> =
+                    with_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock, |_| {
+                        fs.hooks.lock().unwrap().rename =
+                            Some(Box::new(|_, _, _| Some(Err(err_eio()))));
+                        Err("body boom")
+                    });
+                match res2 {
+                    Err(WithLockError::Body {
+                        error,
+                        release: Some(LockError::Io { .. }),
+                    }) => assert_eq!(error, "body boom"),
+                    other => panic!("expected Body error with a release error, got {other:?}"),
                 }
-                None
-            }));
-            assert!(!retire_lock(&lock, &tok1, None, &fs, &clock).unwrap());
-            let s = succ_tok_slot.lock().unwrap().clone();
-            assert!(lock.join(protocol::owner_filename(&s)).is_file());
-        }
-
-        "release-live-path-lstat-eio-propagates-and-retries" => {
-            let fs = FaultFs::new(PlatformOs::Linux);
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let tok = plant_lock(&lock, &live.build_owner_identity());
-            let once = AtomicBool::new(false);
-            let lock_c = lock.clone();
-            fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
-                if p == lock_c && !once.swap(true, Ordering::AcqRel) {
-                    return Some(Err(err_eio()));
-                }
-                None
-            }));
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).is_err());
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
-        }
-
-        "scoped-exit-propagates-release-oserror-preserves-body" => {
-            let fs = FaultFs::new(PlatformOs::Linux);
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let lock_c = lock.clone();
-            // Normal exit propagates release OSError.
-            let res: Result<(), WithLockError<&str>> =
-                with_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock, |_| {
-                    fs.hooks.lock().unwrap().rename =
-                        Some(Box::new(|_, _, _| Some(Err(err_eio()))));
-                    Ok(())
-                });
-            assert!(matches!(
-                res,
-                Err(WithLockError::Release(LockError::Io { .. }))
-            ));
-            fs.hooks.lock().unwrap().rename = None;
-            std::fs::remove_dir_all(&lock_c).unwrap();
-
-            // Body error takes precedence when release also fails!
-            let res2: Result<(), WithLockError<&str>> =
-                with_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock, |_| {
-                    fs.hooks.lock().unwrap().rename =
-                        Some(Box::new(|_, _, _| Some(Err(err_eio()))));
-                    Err("body boom")
-                });
-            match res2 {
-                Err(WithLockError::Body {
-                    error,
-                    release: Some(LockError::Io { .. }),
-                }) => assert_eq!(error, "body boom"),
-                other => panic!("expected Body error with a release error, got {other:?}"),
-            }
-        }
-
-        "release-vanished-locktmp-recovery-and-exhaustion" => {
+            },
+        ),
+        ("release-vanished-locktmp-recovery-and-exhaustion", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2784,9 +2635,8 @@ fn execute_fault(id: &str) {
                 retire_lock(&lock, &tok2, Some(clock.monotonic_s()), &fs, &clock).unwrap_err();
             assert!(err.to_string().contains("vanished during release"));
             assert!(lock.join(protocol::owner_filename(&tok2)).is_file());
-        }
-
-        "lost-nfs3-retire-rename" => {
+        }),
+        ("lost-nfs3-retire-rename", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2802,9 +2652,8 @@ fn execute_fault(id: &str) {
             assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
             assert!(!lock.exists());
             assert!(!protocol::locktmp_dir(&lock).exists());
-        }
-
-        "release-retries-transient-denials" => {
+        }),
+        ("release-retries-transient-denials", |lock| {
             for mk_err in [err_eacces, err_eperm, err_ebusy] {
                 let fs = FaultFs::new(PlatformOs::Linux);
                 let live = FakeLiveness::new();
@@ -2819,9 +2668,8 @@ fn execute_fault(id: &str) {
                 }));
                 assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
             }
-        }
-
-        "persistent-release-denial-raises-with-hint" => {
+        }),
+        ("persistent-release-denial-raises-with-hint", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2830,9 +2678,8 @@ fn execute_fault(id: &str) {
             let err = release_checked_with_ops(&lock, &tok, None, &fs, &clock).unwrap_err();
             assert!(err.to_string().contains("same user"), "got: {err}");
             assert!(lock.join(protocol::owner_filename(&tok)).is_file());
-        }
-
-        "delayed-operator-stale-name-preserves-successor" => {
+        }),
+        ("delayed-operator-stale-name-preserves-successor", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2840,36 +2687,37 @@ fn execute_fault(id: &str) {
             let stale_tok = "20261219T143012Z-000001-staledead01";
             assert!(!release_xflock_with_ops(&lock, stale_tok, &fs, &clock).unwrap());
             assert!(lock.join(protocol::owner_filename(&succ_tok)).is_file());
-        }
-
-        "release-ordering-zero-open-dir-fds-and-nfs-silly-rename" => {
-            let fs = FaultFs::nfs();
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let tok = plant_lock(&lock, &live.build_owner_identity());
-            let lt = protocol::locktmp_dir(&lock);
-            std::fs::create_dir_all(&lt).unwrap();
-            let silly = lt.join(".nfs0000000001");
-            std::fs::write(&silly, b"silly").unwrap();
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
-            let ev = fs.events();
-            let idx_rmdir_lock = ev
-                .iter()
-                .position(|e| e == &format!("rmdir:{}", lock.display()))
-                .unwrap();
-            let idx_unlink_retire = ev
-                .iter()
-                .position(|e| e.starts_with("unlink:") && e.contains("retire-"))
-                .unwrap();
-            let idx_rmdir_lt = ev
-                .iter()
-                .rposition(|e| e == &format!("rmdir:{}", lt.display()))
-                .unwrap();
-            assert!(idx_rmdir_lock < idx_unlink_retire && idx_unlink_retire < idx_rmdir_lt);
-            assert!(silly.is_file(), ".nfs* silly-rename must never be touched");
-        }
-
-        "retire-lock-caps-retry-window-at-win-retry" => {
+        }),
+        (
+            "release-ordering-zero-open-dir-fds-and-nfs-silly-rename",
+            |lock| {
+                let fs = FaultFs::nfs();
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                let tok = plant_lock(&lock, &live.build_owner_identity());
+                let lt = protocol::locktmp_dir(&lock);
+                std::fs::create_dir_all(&lt).unwrap();
+                let silly = lt.join(".nfs0000000001");
+                std::fs::write(&silly, b"silly").unwrap();
+                assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+                let ev = fs.events();
+                let idx_rmdir_lock = ev
+                    .iter()
+                    .position(|e| e == &format!("rmdir:{}", lock.display()))
+                    .unwrap();
+                let idx_unlink_retire = ev
+                    .iter()
+                    .position(|e| e.starts_with("unlink:") && e.contains("retire-"))
+                    .unwrap();
+                let idx_rmdir_lt = ev
+                    .iter()
+                    .rposition(|e| e == &format!("rmdir:{}", lt.display()))
+                    .unwrap();
+                assert!(idx_rmdir_lock < idx_unlink_retire && idx_unlink_retire < idx_rmdir_lt);
+                assert!(silly.is_file(), ".nfs* silly-rename must never be touched");
+            },
+        ),
+        ("retire-lock-caps-retry-window-at-win-retry", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2878,9 +2726,8 @@ fn execute_fault(id: &str) {
             let long_deadline = clock.monotonic_s() + 30.0;
             assert!(retire_lock(&lock, &tok, Some(long_deadline), &fs, &clock).is_err());
             assert!(clock.total_slept() <= 1.2, "slept {}", clock.total_slept());
-        }
-
-        "release-successor-before-rmdir-returns-true" => {
+        }),
+        ("release-successor-before-rmdir-returns-true", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2896,9 +2743,8 @@ fn execute_fault(id: &str) {
                 None
             }));
             assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
-        }
-
-        "release-full-disk-direct-unlink-fallback" => {
+        }),
+        ("release-full-disk-direct-unlink-fallback", |lock| {
             for mk_err in [err_enospc, err_edquot, err_eacces, err_eperm] {
                 let fs = FaultFs::new(PlatformOs::Linux);
                 let live = FakeLiveness::new();
@@ -2914,9 +2760,8 @@ fn execute_fault(id: &str) {
                 assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
                 assert!(!lock.exists());
             }
-        }
-
-        "release-rename-enospc-fallback-and-body-note" => {
+        }),
+        ("release-rename-enospc-fallback-and-body-note", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2958,9 +2803,8 @@ fn execute_fault(id: &str) {
             );
             fail_release.store(false, Ordering::Release);
             let _ = std::fs::remove_dir_all(&lock);
-        }
-
-        "release-succeeds-across-remount-dev-ino" => {
+        }),
+        ("release-succeeds-across-remount-dev-ino", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -2979,9 +2823,8 @@ fn execute_fault(id: &str) {
             }));
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "with-block-wrong-loss-retryable-by-token" => {
+        }),
+        ("with-block-wrong-loss-retryable-by-token", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -3007,9 +2850,8 @@ fn execute_fault(id: &str) {
             wrong_lstat.store(false, Ordering::Release);
             assert!(release_xflock_with_ops(&lock, &lost_tok, &fs, &clock).unwrap());
             assert!(!lock.exists());
-        }
-
-        "release-receipt-proves-release-after-error" => {
+        }),
+        ("release-receipt-proves-release-after-error", |lock| {
             type MakeError = fn() -> io::Error;
             let local: fn() -> FaultFs = || FaultFs::new(PlatformOs::Linux);
             // The error that the applied rename reports, and one for the first receipt read.
@@ -3049,11 +2891,10 @@ fn execute_fault(id: &str) {
                     reported()
                 );
                 assert_eq!(count_events(&fs, "rename:"), 1, "{:?}", reported());
-                assert_dir_empty(dir.path());
+                assert_dir_empty(lock.parent().unwrap());
             }
-        }
-
-        "full-disk-release-survives-one-wrong-enoent" => {
+        }),
+        ("full-disk-release-survives-one-wrong-enoent", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -3074,9 +2915,8 @@ fn execute_fault(id: &str) {
             }));
             assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
             assert!(!lock.exists());
-        }
-
-        "release-survives-two-wrong-enoent-answers" => {
+        }),
+        ("release-survives-two-wrong-enoent-answers", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -3091,9 +2931,8 @@ fn execute_fault(id: &str) {
             }));
             assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
             assert!(!lock.exists());
-        }
-
-        "full-disk-release-finds-own-rename-receipt" => {
+        }),
+        ("full-disk-release-finds-own-rename-receipt", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -3108,9 +2947,8 @@ fn execute_fault(id: &str) {
             }));
             assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
             assert!(!lock.exists());
-        }
-
-        "release-survives-one-wrong-lstat-or-listdir" => {
+        }),
+        ("release-survives-one-wrong-lstat-or-listdir", |lock| {
             // Test 1 wrong lstat ENOENT and 1 wrong empty listdir in turn.
             for mode in 0..2 {
                 let fs = FaultFs::nfs();
@@ -3137,10 +2975,9 @@ fn execute_fault(id: &str) {
                 assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
                 assert!(!lock.exists());
             }
-        }
-
-        // ==================== WINDOWS COMPAT (8) ====================
-        "win-file-exists-and-eacces-on-non-dir" => {
+        }),
+        // ==================== WINDOWS COMPAT ====================
+        ("win-file-exists-and-eacces-on-non-dir", |lock| {
             for mk_err in [err_eexist, err_eacces] {
                 let fs = FaultFs::windows();
                 let live = FakeLiveness::new();
@@ -3154,9 +2991,8 @@ fn execute_fault(id: &str) {
                 assert!(clock.total_slept().abs() < f64::EPSILON);
                 std::fs::remove_file(&lock).unwrap();
             }
-        }
-
-        "win-ntfs-junction-reparse-refused" => {
+        }),
+        ("win-ntfs-junction-reparse-refused", |lock| {
             let fs = FaultFs::windows();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -3175,9 +3011,8 @@ fn execute_fault(id: &str) {
             let err =
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap_err();
             assert!(matches!(err, LockError::NotADirectory { .. }));
-        }
-
-        "win-inspect-transient-oserror-and-size-cap" => {
+        }),
+        ("win-inspect-transient-oserror-and-size-cap", |lock| {
             let fs = FaultFs::windows();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -3213,9 +3048,8 @@ fn execute_fault(id: &str) {
             .unwrap();
             let insp = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
             assert_eq!(insp.kind, InspectionKind::Unexpected);
-        }
-
-        "win-transient-permission-error-retries" => {
+        }),
+        ("win-transient-permission-error-retries", |lock| {
             let fs = FaultFs::windows();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
@@ -3230,9 +3064,8 @@ fn execute_fault(id: &str) {
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
-        }
-
-        "win-retry-reclaim-monotonicity-and-concurrency" => {
+        }),
+        ("win-retry-reclaim-monotonicity-and-concurrency", |lock| {
             // History 1: Transient EACCES during retirement retry while successor S replaces lock
             // -> retry re-inspects, returns false, and never evicts successor S.
             let fs = FaultFs::windows();
@@ -3278,9 +3111,8 @@ fn execute_fault(id: &str) {
             assert!(lease.is_released());
             assert!(!lock.exists());
             std::mem::forget(lease);
-        }
-
-        "win-path-alias-retirement-excludes-successor" => {
+        }),
+        ("win-path-alias-retirement-excludes-successor", |lock| {
             assert!(protocol::validate_lock_path(Path::new("/tmp/foo.")).is_err());
             assert!(protocol::validate_lock_path(Path::new("/tmp/foo ")).is_err());
             assert!(protocol::validate_lock_path(Path::new("/tmp/NUL.lock")).is_err());
@@ -3299,26 +3131,27 @@ fn execute_fault(id: &str) {
                 .unwrap()
             );
             assert!(lock.join(protocol::owner_filename(&succ)).is_file());
-        }
-
-        "win-inspect-transient-permission-error-on-owner-record" => {
-            let fs = FaultFs::windows();
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let tok = plant_lock(&lock, &live.build_owner_identity());
-            let n = AtomicUsize::new(0);
-            fs.hooks.lock().unwrap().read_regular = Some(Box::new(move |_, _, _| {
-                if n.fetch_add(1, Ordering::AcqRel) < 2 {
-                    return Some(Err(err_eacces()));
-                }
-                None
-            }));
-            let insp = inspect_lock_path(&lock, true, Some(&tok), None, &fs, &clock).unwrap();
-            assert_eq!(insp.kind, InspectionKind::Valid);
-            assert_eq!(insp.token(), Some(tok.as_str()));
-        }
-
-        "win-read-regular-file-reparse-and-handle-errors" => {
+        }),
+        (
+            "win-inspect-transient-permission-error-on-owner-record",
+            |lock| {
+                let fs = FaultFs::windows();
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                let tok = plant_lock(&lock, &live.build_owner_identity());
+                let n = AtomicUsize::new(0);
+                fs.hooks.lock().unwrap().read_regular = Some(Box::new(move |_, _, _| {
+                    if n.fetch_add(1, Ordering::AcqRel) < 2 {
+                        return Some(Err(err_eacces()));
+                    }
+                    None
+                }));
+                let insp = inspect_lock_path(&lock, true, Some(&tok), None, &fs, &clock).unwrap();
+                assert_eq!(insp.kind, InspectionKind::Valid);
+                assert_eq!(insp.token(), Some(tok.as_str()));
+            },
+        ),
+        ("win-read-regular-file-reparse-and-handle-errors", |lock| {
             // Layer 3 classification of ReadRegularResult::Invalid (reparse/dir), Oversized,
             // and Win32 EACCES/sharing errors; native Win32 handle checks live in Layer 1
             // (`fs::tests::windows_live_flush_and_read_regular_file`).
@@ -3340,23 +3173,45 @@ fn execute_fault(id: &str) {
                 Some(Box::new(|_, _, _| Some(Err(err_eacces()))));
             let insp3 = inspect_lock_path(&lock, false, None, None, &fs, &clock).unwrap();
             assert_eq!(insp3.kind, InspectionKind::IoError);
-        }
-
-        unknown => panic!("unimplemented fault id in test runner: {unknown:?}"),
-    }
+        }),
+        // ==================== FAILED RELEASE AND EINTR ====================
+        ("retire-rename-failed-handle-retryable", |_| {
+            release_error_leaves_handle_retryable();
+        }),
+        ("eintr-calls-reissued", |_| {
+            native_eintr_wrapper_repeats_every_fallible_call_and_forwards_the_rest();
+            native_eintr_calls_are_reissued();
+        }),
+        ("eintr-publish-rename-applied", |_| {
+            native_eintr_after_applied_publish_rename_reconciles_by_own_token();
+        }),
+        ("eintr-retire-rename-applied", |_| {
+            native_eintr_after_applied_retire_rename_reconciles_by_receipt();
+        }),
+        // Windows has no `EINTR`.
+        #[cfg(unix)]
+        ("eintr-close-issued-once", |lock| {
+            crate::fs::INTERRUPTED_CLOSES.set(Some(0));
+            let held = acquire_xflock(&lock, &opts_fast(0));
+            let closes = crate::fs::INTERRUPTED_CLOSES.take();
+            assert_eq!(closes, Some(1));
+            assert!(held.unwrap().release().unwrap());
+        }),
+        #[cfg(not(unix))]
+        ("eintr-close-issued-once", |_| {}),
+    ]
 }
 
 #[test]
-fn tier3_fault_catalog_all_103_faults() {
+fn tier3_every_catalog_fault_is_handled() {
     let mut executed = BTreeSet::new();
-    for &fid in ALL_CATALOG_FAULTS {
-        assert!(executed.insert(fid), "duplicate fault id {fid:?}");
-        execute_fault(fid);
+    for &(id, handler) in catalog_faults() {
+        assert!(executed.insert(id), "duplicate fault id {id:?}");
+        let dir = tempfile::tempdir().unwrap();
+        handler(dir.path().join("target.lock"));
     }
-    assert_eq!(executed.len(), 103);
 
-    // When conformance/ is present (or XFLOCK_CONFORMANCE_DIR is explicitly set), verify 100%
-    // exact agreement against `conformance/faults/catalog.json`!
+    // Compare with the catalog if it is here, or if XFLOCK_CONFORMANCE_DIR says that it is.
     let catalog_path = if let Ok(explicit) = std::env::var("XFLOCK_CONFORMANCE_DIR") {
         let p = PathBuf::from(&explicit).join("faults/catalog.json");
         assert!(

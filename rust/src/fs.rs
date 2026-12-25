@@ -2004,8 +2004,21 @@ fn checked_close_guard(guard: FdGuard) -> io::Result<()> {
         if rc != 0 {
             return Err(io::Error::last_os_error());
         }
+        #[cfg(test)]
+        if let Some(count) = INTERRUPTED_CLOSES.get() {
+            INTERRUPTED_CLOSES.set(Some(count + 1));
+            return Err(ErrorKind::Interrupted.into());
+        }
         Ok(())
     })
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    /// If set, every checked close on this thread closes its descriptor and then reports
+    /// `EINTR`. The value is their number.
+    pub(crate) static INTERRUPTED_CLOSES: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
