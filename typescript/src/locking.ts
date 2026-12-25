@@ -38,6 +38,7 @@ import {
   makeErrnoError,
   parentIsSticky,
   readRegularFile,
+  renameNoReplace,
   revalidateParentDir,
   throwIfAborted,
   touchDirNofollow,
@@ -907,7 +908,7 @@ function* pruneVerifiedSidecarDirGen(
   const cleanupPath = joinChildPath(locktmp, `clean-${newLockToken()}`);
   try {
     yield* retryWinPermissionGen(ops, () => {
-      ops.fs.rename(entryPath, cleanupPath);
+      renameNoReplace(ops, entryPath, cleanupPath, "EEXIST");
     });
   } catch (err) {
     if (isNotFoundError(err)) {
@@ -2320,7 +2321,12 @@ function* retireLockGen(
 
       try {
         renameTried = true;
-        ops.fs.rename(joinChildPath(lockPath, ownerName), joinChildPath(locktmp, retireName));
+        renameNoReplace(
+          ops,
+          joinChildPath(lockPath, ownerName),
+          joinChildPath(locktmp, retireName),
+          "EEXIST",
+        );
       } catch (err) {
         // No errno proves that the rename did not run, but this attempt's receipt proves that it
         // did, so look for that before anything else. A failed rename also makes an NFS client
@@ -2821,7 +2827,7 @@ function* tryCommitStageGen(
   const stageStat = state.stageStat!;
   try {
     state.renameAttempted = true;
-    ops.fs.rename(stageDir, state.path);
+    renameNoReplace(ops, stageDir, state.path, "ENOTDIR");
     return { outcome: "committed", insp: null };
   } catch (err) {
     if (isNotFoundError(err)) {

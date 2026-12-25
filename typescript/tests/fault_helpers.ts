@@ -131,6 +131,22 @@ export function macosPsLine(createTimeUtc: number, state = "S"): string {
   return `${state}    ${DAYS[d.getUTCDay()]} ${MONTHS[d.getUTCMonth()]} ${day} ${time} ${d.getUTCFullYear()}    \n`;
 }
 
+/**
+ * `fs.renameSync` as it is on Windows, where libuv calls `MoveFileExW` with
+ * `MOVEFILE_REPLACE_EXISTING`: a file or a link to a file at `dst` is replaced, also by a directory.
+ * A directory or a link to one is not.
+ */
+function windowsRename(src: string, dst: string): void {
+  fs.lstatSync(src);
+  if (fs.lstatSync(dst, { throwIfNoEntry: false }) !== undefined && src !== dst) {
+    if (fs.statSync(dst, { throwIfNoEntry: false })?.isDirectory() === true) {
+      throw makeErrnoError("EPERM", "operation not permitted, rename", dst);
+    }
+    fs.unlinkSync(dst);
+  }
+  fs.renameSync(src, dst);
+}
+
 /** What one emulated machine and process look like. */
 interface EmulatedMachine {
   readonly rootDir: string;
@@ -400,7 +416,9 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
             }
           },
         }
-      : rawBaseFs;
+      : process.platform !== "win32" && platform === "win32"
+        ? { ...rawBaseFs, rename: windowsRename }
+        : rawBaseFs;
 
   const host = config.host ?? "fault-host.local";
   const machineIdBytes =

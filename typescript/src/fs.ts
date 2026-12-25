@@ -896,6 +896,38 @@ export function dropStaleDirCache(ops: RuntimeOps, parent: string, ...children: 
   revalidateParentDir(ops, parent);
 }
 
+/**
+ * Rename `src` to `dst`, but refuse with `code` to replace a file or a link on Windows.
+ *
+ * libuv calls `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING` there. It replaces a file or a link to
+ * a file, even by a directory, but no directory.
+ *
+ * Something that another program puts at `dst` between the check and the rename is still replaced.
+ * That cannot let in a second holder: a held lock is a directory with an entry, and no system
+ * replaces one of those. It can only cost a file or a link that appears at `dst` in that moment.
+ */
+export function renameNoReplace(
+  ops: RuntimeOps,
+  src: string,
+  dst: string,
+  code: "ENOTDIR" | "EEXIST",
+): void {
+  if (ops.fs.platform === "win32") {
+    let st: StatInfo | null = null;
+    try {
+      st = ops.fs.lstat(dst);
+    } catch (err) {
+      if (!isNotFoundError(err)) {
+        throw err;
+      }
+    }
+    if (st !== null && (isSymlinkOrReparsePoint(st) || !st.isDirectory)) {
+      throw makeErrnoError(code, "refusing to replace a file or a link", dst);
+    }
+  }
+  ops.fs.rename(src, dst);
+}
+
 export function fsyncIfSupported(ops: RuntimeOps, fd: number): void {
   if (ops.fs.platform === "win32" && ops.fs.flushFileBuffers !== undefined) {
     if (ops.fs.flushFileBuffers(fd)) {
