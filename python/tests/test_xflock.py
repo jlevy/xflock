@@ -9592,7 +9592,7 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
     Review Q15:
     1. `timeout == 0` skips sidecar pruning completely.
     2. `timeout > 0` throttles pruning to at most once per `retention_s / 4` per path/process.
-    3. Streaming `os.scandir()` advances past >64 unprunable expired entries without starving
+    3. The sidecar scan advances past >64 unprunable expired entries without starving
        later prunable expired entries.
     """
     lock_path = tmp_path / "throttled.lock"
@@ -9884,7 +9884,7 @@ def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
        must not cause `_inspect_lock_path` to return `"absent"` or `release()` to raise
        `LockLostError`.
     2. Ephemeral Linux CIFS/SMB silly-rename files (`.__smb*`) inside `<lock>/` must not
-       trigger `_ForeignEntriesLeftoverError` on release or `"unexpected"` on inspection.
+       trigger `ForeignEntriesLeftoverError` on release or `"unexpected"` on inspection.
     3. Transient `NotADirectoryError` (`ENOTDIR`) on Linux SMB `os.rename(stage, lock)` when
        `<lock>` is a real directory or absent retries as contention while real regular files
        still raise `NotADirectoryError`.
@@ -9939,7 +9939,7 @@ def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
     insp_silly = ml._inspect_lock_path(lock_silly)
     assert insp_silly.kind == "valid"
     assert insp_silly.token == lease_silly.token
-    # Release retires `owner-<token>.json` without raising _ForeignEntriesLeftoverError.
+    # Release retires `owner-<token>.json` without raising ForeignEntriesLeftoverError.
     assert lease_silly.release() is True
     assert not (lock_silly / f"owner-{lease_silly.token}.json").exists()
     if lock_silly.exists():
