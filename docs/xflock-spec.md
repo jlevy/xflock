@@ -94,6 +94,7 @@ Before performing filesystem mutations, implementations MUST validate the lock p
    `COM1`–`COM9`, or `LPT1`–`LPT9`.
    This small alphabet means the same thing on every system and file server, and no such
    name is that of a sidecar directory.
+   A hidden lock goes into a hidden directory, such as `.mytool/app.lock`.
    Parent components are not checked.
 
 ## 2. Owner Record JSON Schema and Versioning

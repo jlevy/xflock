@@ -2,7 +2,7 @@
 
 Zero-dependency, `flock`-free advisory directory mutex for Node.js, wire-compatible
 with the Python and Rust `xflock/v1.0` implementations on **Linux and macOS** across
-local disks, VM and container volumes, SMB, FAT/exFAT, and default-option NFSv3/v4
+local disks (also in VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4
 (see [Platform and Implementation Notes](#platform-and-implementation-notes) for its
 limits on Windows).
 

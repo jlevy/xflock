@@ -3,7 +3,7 @@ Zero-dependency, cross-platform advisory directory mutex (`xflock/v1.0`).
 
 Designed for everyday lower-bandwidth cross-process file locking in CLIs, developer tools,
 and coding-agent apps, where local disks and virtualized or network-backed mounts
-(VM/container volumes, SMB, FAT/exFAT, default-option NFSv3/v4) routinely sit behind
+(disks of VMs and containers, SMB, FAT/exFAT, default-option NFSv3/v4) routinely sit behind
 ordinary user paths. For hot local state, prefer SQLite (WAL mode), another transactional
 database, or a single-writer daemon; for dedicated host-local regular files, kernel
 advisory locks (`filelock.FileLock`) are faster.

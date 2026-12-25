@@ -15,7 +15,7 @@ across Python, Rust, and TypeScript.
 ### Features
 
 - **Normative `xflock/v1.0` directory mutex protocol**: Cross-platform, `flock`-free
-  advisory file locking safe across local disks, VM and container volumes, SMB,
+  advisory file locking safe across local disks (also in VMs and containers), SMB,
   FAT/exFAT, and default-option NFSv3/v4, using staged `owner-<token>.json` commits,
   token-named ABA-safe retirement, bounded sidecar pruning, and fail-closed local
   dead-owner reclamation.

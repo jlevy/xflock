@@ -110,7 +110,7 @@ Recommended `.gitignore` entries (for locks named `*.lock`):
   a single-writer daemon; for dedicated host-local regular files, kernel advisory locks
   (`filelock.FileLock`) are faster.
 - **Everyday CLI, dev-tool, and agent-app locking:** Use `xflock` whenever user-chosen
-  paths may span local disks, VM/container volumes, SMB, FAT/exFAT, or NFSv3/v4.
+  paths may span local disks (also in VMs and containers), SMB, FAT/exFAT, or NFSv3/v4.
 
 ## Documentation
 

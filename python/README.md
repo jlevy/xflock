@@ -1,7 +1,7 @@
 # `xflock` (Python)
 
 Zero-dependency, cross-platform, `flock`-free advisory directory mutex safe across local
-disks, VM/container volumes, SMB, FAT/exFAT, and default-option NFSv3/v4.
+disks (also in VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4.
 
 ## Installation
 

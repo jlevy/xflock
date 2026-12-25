@@ -202,7 +202,7 @@ fixes. And the code must stay small enough that one person can understand and ma
 in three languages.
 So work alternates between two kinds of rounds, and neither replaces the other.
 
-**Question the requirement before handling the corner case.** Complexity that is
+**Question the requirement before handling the corner case:** Complexity that is
 inherent to the problem is acceptable: crashes, file servers, and three languages on many
 systems bring enough of it.
 Complexity that comes from a decision in the specification is not: fix the specification.
@@ -218,9 +218,11 @@ So before a fix, ask:
 Lock names are the example.
 They could once be almost any text, which led to rules for Unicode, reserved characters,
 aliases, and lengths. A small set of ASCII characters is enough.
-Before a release, accept less when in doubt: accepting more later breaks nobody.
+Until v0.1.0 is released, accept less when in doubt: accepting more later breaks nobody.
+After that, refusing something that a release accepted is a breaking change: it needs the
+owner's decision and a version number that says so.
 
-**Support only common and reliable file systems.** xflock supports a file system only if
+**Support only common and reliable file systems:** xflock supports a file system only if
 both are true: many people really use it for shared work, and it is reliable under heavy
 concurrent use in the first place, without any lock.
 Every other one is explicitly not supported, and the documentation says so.
@@ -229,34 +231,38 @@ A stable first release comes before a wide one: a file system that passes this r
 still needs much work is excluded from v0.1 and listed as planned.
 Support that already works stays, unless a serious problem is shown.
 
-**Read the source code first.** Go to it early and without hesitation: the server, the
+**Read the source code first:** Go to it early and without hesitation: the server, the
 kernel, the language runtime, the library, in the version that failed.
 It is the first step for a failure that is not obvious, not the last resort after
 documentation, guesses, and more test runs.
 
-**Understand a platform before fixing it.** When a file system, server, or operating system
+**Understand a platform before fixing it:** When a file system, server, or operating system
 causes a second bug, stop and find out how it works and why both bugs exist.
 Then ask whether xflock uses it in a way that invites them, and whether another design
 makes the whole group impossible.
 Handle case by case only what remains: real bugs and real limits of that platform.
 Slow test runs confirm such a model. They do not replace it.
 
-**Compatibility goes one way.** Every released version reads what all earlier versions wrote.
+**Compatibility goes one way:** Every released version reads what all earlier versions wrote.
 An older version does not have to understand what a newer one writes: it treats such a lock
 as held, and says that it needs an upgrade.
+So where several hosts share locks, a release that changes the record must reach all of them
+before the first one writes the new form.
 Do not add rules or code for more than that.
 
-**Fix rounds are quick.** Resolve as many corner cases as possible, each with:
+**Fix rounds are quick:** Resolve as many corner cases as possible, each with:
 
 - a test that fails without the fix;
 - the smallest change, in the place that already owns the rule;
 - no new option, abstraction, or tool that only one case needs.
 
-**A senior review follows each batch of fixes.** The strongest model available, or a senior
+**A senior review follows each batch of fixes:** The strongest model available, or a senior
 engineer, reviews the code as a whole. It must not be the author.
+Where agents may not delegate, a person does it.
 Besides correctness, the review asks:
 
-- What can xflock refuse or drop, so that the code for it goes away?
+- What can xflock refuse or drop, so that the code for it goes away? Which real use would
+  that break?
 - What can be removed, merged, or said in one place?
 - Would a different approach make a whole group of these cases impossible?
 - Can each handled case occur on a supported system, and what harm would it do?
@@ -278,6 +284,8 @@ Its findings are handled like any others: done now, or tracked as a bead with a 
   Do not write code for it.
 
 Never give up safety, or agreement between the three languages, to save code.
+Where a platform makes them differ, the
+[platform matrix](../conformance/fs-policy-matrix.md) says so.
 
 A change is finished when a fix round finds nothing serious and the review after it finds
 nothing worth simplifying.

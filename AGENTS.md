@@ -66,14 +66,16 @@ Recorded 2026-12-24.
 ## Build and Test
 
 ```shell
-make install         # sync Python environment from python/uv.toml
-make lint            # fix-mode lint/format (codespell, ruff, basedpyright)
-make lint-check      # verify-only lint matching CI
-make test            # run pytest against locked python/uv.lock
-make check           # verify-only handoff gate: uv lock --check, lint-check, test
-make build           # offline locked wheel/sdist build into dist/
-make verify-package  # build + sdist hygiene, sdist pytest, isolated venv smoke test
+make install         # install the Python and TypeScript dependencies
+make lint            # lint and format all three languages, and fix what can be fixed
+make lint-check      # the same without changes, as in CI
+make test            # the tests of all three languages
+make check           # handoff gate: lint-check, test, vectors, spec coverage, fuzzer
+make build           # build the three packages into dist/
+make verify-package  # build the packages, and test what is in them
 ```
+
+`make python-check`, `make rust-check`, and `make ts-check` check one language.
 
 `make check` is the required handoff gate; if it passes locally, CI should pass.
 See [docs/development.md](docs/development.md) and
@@ -83,8 +85,9 @@ See [docs/development.md](docs/development.md) and
 
 Iterate until every real corner case is handled, and do not overengineer.
 Complexity that is inherent to the problem is acceptable. Complexity that comes from a
-decision in the specification is not: fix the specification, and refuse the input, option,
-or mode instead of supporting it.
+decision in the specification is not: until v0.1.0 is released, fix the specification, and
+refuse the input, option, or mode instead of supporting it. After that, refusing what a
+release accepted is a breaking change, and the owner decides it.
 Support only file systems that are commonly used and reliable under heavy concurrent use;
 say explicitly that all others are not supported.
 When a failure is not obvious, read the source code of what failed first (server, kernel,
