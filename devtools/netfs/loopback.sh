@@ -218,6 +218,14 @@ CONF
     mount | grep "$base/smb"
 }
 
+# Print how the server stores a name with a colon, one reason for XF-NAM-02. Never fails.
+smb_show_colon_name() {
+    echo "SMB: the directory 'a:b', made through the mount, is on the server:"
+    mkdir "$base/smba/$1/a:b" || true
+    sudo find "$smb/share/$1" -mindepth 1 -printf '%f' | od -An -c || true
+    rmdir "$base/smba/$1/a:b" || true
+}
+
 smb_test() {
     local run="run-${impl}-$$" procs=4 holds=40 noserverino_holds=25
     if [ "$impl" = mixed ]; then
@@ -227,6 +235,7 @@ smb_test() {
     fi
     prepare_drivers
     mkdir -p "$base/smba/$run" "$base/smb_noserverino/$run-ino"
+    smb_show_colon_name "$run"
     harness --self-test-broken-lock "$base/smba/$run" "$base/smbb/$run"
     harness --expect-non-local --processes "$procs" --holds "$holds" --sigkill-seconds 6 \
         "$base/smba/$run" "$base/smbb/$run"
