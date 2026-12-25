@@ -1108,6 +1108,46 @@ fn release_leaves_what_replaces_its_lock(
     replaced
 }
 
+/// Runs one acquisition for each call that touches a stage before the publish rename. `on_nth`
+/// runs ahead of that call, with the stage, and can make it fail.
+fn acquire_with_a_fault_at_each_staging_call(
+    lock: &Path,
+    on_nth: fn(&Path) -> Option<io::Error>,
+    check: impl Fn(usize, &FaultFs, &FakeClock, Result<XfLock, LockError>),
+) {
+    let options = opts_fast(500).fsync(true);
+    for nth in 0.. {
+        let (fs, live, clock) = (
+            FaultFs::new(PlatformOs::Linux),
+            FakeLiveness::new(),
+            FakeClock::new(),
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (seen, locktmp) = (Arc::clone(&calls), protocol::locktmp_dir(lock));
+        before_each_call(&fs, move |_, at| {
+            let entry = at.strip_prefix(&locktmp).ok()?.components().next()?;
+            let stage = locktmp.join(entry);
+            (seen.fetch_add(1, Ordering::AcqRel) == nth)
+                .then(|| on_nth(&stage))
+                .flatten()
+        });
+        let result = acquire_xflock_with_ops(lock, &options, &fs, &live, &clock);
+        if calls.load(Ordering::Acquire) <= nth {
+            assert!(nth > 4, "{nth}");
+            assert!(
+                result
+                    .unwrap()
+                    .release_with_ops(&RealFs, &live, &clock)
+                    .unwrap()
+            );
+            return;
+        }
+        *fs.hooks.lock().unwrap() = FaultHooks::default();
+        check(nth, &fs, &clock, result);
+        assert_dir_empty(lock.parent().unwrap());
+    }
+}
+
 /// The call ends at its timeout and leaves neither a lock nor a note.
 fn assert_applied_publish_is_rolled_back_at_timeout(
     fs: &FaultFs,
@@ -2385,6 +2425,29 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 matches!(err, LockError::Io { ref source, .. } if is_space_exhausted_errno(source))
             );
             assert!(!protocol::locktmp_dir(&lock).exists());
+
+            // The same for any one call that builds or publishes the stage.
+            for fail in [
+                (|_| Some(err_enospc())) as fn(&Path) -> Option<io::Error>,
+                |_| Some(err_eio()),
+            ] {
+                acquire_with_a_fault_at_each_staging_call(&lock, fail, |nth, fs, clock, held| {
+                    match held {
+                        Ok(held) => {
+                            assert!(
+                                held.release_with_ops(fs, &FakeLiveness::new(), clock)
+                                    .unwrap()
+                            );
+                        }
+                        Err(error) => {
+                            assert!(
+                                matches!(error, LockError::Io { .. }),
+                                "call {nth}: {error:?}"
+                            );
+                        }
+                    }
+                });
+            }
         }),
         ("lost-nfs3-commit-rename", |lock| {
             let fs = FaultFs::nfs();
@@ -2584,6 +2647,22 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
             assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
             std::mem::forget(lease);
+
+            // A pruner takes the stage away before any one of the calls that build and publish it.
+            let prune = |stage: &Path| {
+                let _ = std::fs::remove_dir_all(stage);
+                None
+            };
+            acquire_with_a_fault_at_each_staging_call(&lock, prune, |nth, fs, clock, held| {
+                let held = held.unwrap_or_else(|error| panic!("call {nth}: {error:?}"));
+                let seen = inspect_lock_path(&lock, true, None, None, fs, clock).unwrap();
+                assert_eq!(seen.token(), Some(held.token()), "call {nth}");
+                assert!(clock.total_slept() < 0.1, "{:?}", clock.sleeps());
+                assert!(
+                    held.release_with_ops(fs, &FakeLiveness::new(), clock)
+                        .unwrap()
+                );
+            });
         }),
         ("flush-error-never-confused-for-vanished-stage", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
@@ -2600,6 +2679,17 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let err = acquire_xflock_with_ops(&lock, &opts, &fs, &live, &clock).unwrap_err();
             assert!(matches!(err, LockError::Io { .. }));
             assert!(clock.total_slept().abs() < f64::EPSILON);
+
+            // A stage directory that cannot be flushed is not published either.
+            for err in [err_eio, err_enoent] {
+                let (fs, clock) = (FaultFs::new(PlatformOs::Linux), FakeClock::new());
+                fs.hooks.lock().unwrap().fsync_dir = Some(Box::new(move |_, _| Some(Err(err()))));
+                let failure =
+                    acquire_xflock_with_ops(&lock, &opts, &fs, &live, &clock).unwrap_err();
+                assert!(matches!(failure, LockError::Io { .. }), "{failure:?}");
+                assert!(clock.sleeps().is_empty(), "{:?}", clock.sleeps());
+                assert_dir_empty(lock.parent().unwrap());
+            }
         }),
         ("record-durable-fsync-before-commit", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
@@ -5323,6 +5413,39 @@ fn drop_after_failed_release_tries_once_more() {
     assert!(lock.is_dir());
     drop(held);
     assert_dir_empty(dir.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn cleaning_up_a_failed_stage_follows_and_removes_no_symlink() {
+    for replace_stage in [true, false] {
+        let fs = FaultFs::new(PlatformOs::Linux);
+        let dir = tempfile::tempdir().unwrap();
+        let (lock, outside) = (dir.path().join("x.lock"), dir.path().join("outside"));
+        std::fs::create_dir(&outside).unwrap();
+        let (theirs, planted) = (outside.clone(), Arc::new(Mutex::new(PathBuf::new())));
+        let link = Arc::clone(&planted);
+        // The write of the record finds that another process has put a symlink in its way.
+        fs.hooks.lock().unwrap().write_exclusive = Some(Box::new(move |record, _, _, _, _| {
+            let their_file = theirs.join(record.file_name()?);
+            std::fs::write(&their_file, "theirs").unwrap();
+            let (target, at) = if replace_stage {
+                std::fs::remove_dir(record.parent()?).unwrap();
+                (theirs.as_path(), record.parent()?)
+            } else {
+                (their_file.as_path(), record)
+            };
+            std::os::unix::fs::symlink(target, at).unwrap();
+            *link.lock().unwrap() = at.to_path_buf();
+            Some(Err(err_eio()))
+        }));
+        let live = FakeLiveness::new();
+        let failure = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &FakeClock::new());
+        assert!(matches!(failure, Err(LockError::Io { .. })), "{failure:?}");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+        assert!(planted.lock().unwrap().is_symlink());
+        assert!(!lock.exists());
+    }
 }
 
 #[test]
