@@ -144,7 +144,11 @@ def test_dead_holder_check_for_linux_smb(tmp_path: Path, monkeypatch: pytest.Mon
     def on_linux_smb(_path: Path) -> bool:
         return True
 
+    def may_look_into(_path: Path) -> bool:
+        return False
+
     monkeypatch.setattr("xflock._fs._is_linux_smb_filesystem", on_linux_smb)
+    monkeypatch.setattr("xflock._fs._may_look_into", may_look_into)
     verify_network_fs.check_dead_holder_keeps_lock([tmp_path, tmp_path])
     with pytest.raises(SystemExit):
         verify_network_fs.main([str(tmp_path), "--sigkill-seconds", "1"])

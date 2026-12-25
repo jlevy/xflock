@@ -697,6 +697,15 @@
       "python_test": "test_linux_smb_held_lock_is_never_listed_or_opened"
     },
     {
+      "id": "smb-mount-that-fails-statfs-is-not-looked-into",
+      "category": "linux_smb",
+      "spec_ids": ["XF-INS-05", "XF-PUB-07"],
+      "syscall_boundary": "statfs(parent) and statfs(lock) on Linux SMB",
+      "injected_fault": "On Linux SMB, statfs fails for the parent and for <lock> in one check of the file system, at each check in turn: while a waiter waits on a dead holder, and while a holder releases a lock that a foreign entry keeps. Any listing or open of <lock>, or open of a file in it, fails the test.",
+      "expected_outcome": "Each acquire times out with holder state contended and no token, and the dead holder keeps the lock until it is released by its token. Each release returns true and leaves the foreign entry.",
+      "python_test": "test_linux_smb_mount_that_fails_statfs_is_not_looked_into"
+    },
+    {
       "id": "smb-lost-release-settled-by-names",
       "category": "linux_smb",
       "spec_ids": ["XF-INS-05", "XF-RET-01"],

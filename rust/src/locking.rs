@@ -1019,7 +1019,7 @@ pub(crate) fn inspect_lock_path(
         };
 
     let wanted: Vec<String> = tokens.iter().map(|t| protocol::owner_filename(t)).collect();
-    if fs.is_linux_smb_filesystem(lock_path) {
+    if !fs.may_look_into(lock_path) {
         // If one process lists `<lock>`, or opens a record in it, while others publish or release,
         // the kernel of this client can block them all for good (XF-INS-05). So only look for
         // records whose names are known. `lstat` can still show one that is gone, while setting its
@@ -1406,8 +1406,9 @@ fn unlink_retire_receipt(locktmp: &Path, retire_name: &str, fs: &dyn FsOps, cloc
 
 /// Removes `<lock>` after its record was retired, and reports foreign entries that prevent it.
 ///
-/// On Linux SMB, a release that finds `<lock>` not empty does not list it (XF-INS-05). It is usually
-/// the lock of a successor by then, but foreign entries are not reported there.
+/// A release that finds `<lock>` not empty lists it only where `FsOps::may_look_into` allows it
+/// (XF-INS-05). On Linux SMB, it is usually the lock of a successor by then, but foreign entries are
+/// not reported there.
 fn finalize_lock_dir_after_retire(
     path: &Path,
     token: &str,
@@ -1426,7 +1427,7 @@ fn finalize_lock_dir_after_retire(
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => e,
     };
-    if !is_not_empty_error(&err) || fs.is_linux_smb_filesystem(path) {
+    if !is_not_empty_error(&err) || !fs.may_look_into(path) {
         return Ok(());
     }
     let Ok(entries) = fs.listdir(path) else {

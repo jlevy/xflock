@@ -35,6 +35,7 @@ import {
   isSymlinkOrReparsePoint,
   isWindowsSharingError,
   makeErrnoError,
+  mayLookInto,
   readRegularFile,
   renameNoReplace,
   revalidateParentDir,
@@ -1219,7 +1220,7 @@ export function* inspectLockPathGen(
     return makeLockInspection("io_error", { mtime, detail: errorMessage(err) });
   }
 
-  if (isLinuxSmbFilesystem(ops, lockPath)) {
+  if (!mayLookInto(ops, lockPath)) {
     // If one process lists `<lock>`, or opens a record in it, while others publish or release, the
     // kernel of this client can block them all for good (XF-INS-05). So only look for records whose
     // names are known. `lstat` can still show one that is gone, while setting its timestamp asks
@@ -1558,7 +1559,7 @@ function* finalizeLockDirAfterRetireGen(
     if (isNotFoundError(err)) {
       return;
     }
-    if (!isNotEmptyError(err) || isLinuxSmbFilesystem(ops, lockPath)) {
+    if (!isNotEmptyError(err) || !mayLookInto(ops, lockPath)) {
       return;
     }
     let entries: string[];

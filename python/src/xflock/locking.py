@@ -893,7 +893,7 @@ def _inspect_lock_path(
         return _protocol._LockInspection("io_error", mtime, detail=str(exc))
 
     wanted = list(map(_protocol._owner_filename, tokens))
-    if _fs._is_linux_smb_filesystem(lock_path):
+    if not _fs._may_look_into(lock_path):
         # If one process lists `<lock>`, or opens a record in it, while others publish or release,
         # the kernel of this client can block them all for good (XF-INS-05). So only look for
         # records whose names are known. `lstat` can still show one that is gone, while setting
@@ -1164,8 +1164,9 @@ def _finalize_lock_dir_after_retire(
     Remove `<lock>` after retiring `owner-<token>.json`, raising `ForeignEntriesLeftoverError`
     if `<lock>` cannot be removed solely because unexpected foreign entries remain inside it.
 
-    On Linux SMB, a release that finds `<lock>` not empty does not list it (XF-INS-05). It is
-    usually the lock of a successor by then, but foreign entries are not reported there.
+    A release that finds `<lock>` not empty lists it only where `_fs._may_look_into` allows it
+    (XF-INS-05). On Linux SMB, it is usually the lock of a successor by then, but foreign entries
+    are not reported there.
     """
     try:
         if sys.platform == "win32":
@@ -1183,7 +1184,7 @@ def _finalize_lock_dir_after_retire(
             exc.errno in {errno.ENOTEMPTY, errno.EEXIST}
             or getattr(exc, "winerror", None) == _fs._WIN_ERROR_DIR_NOT_EMPTY
         )
-        if not is_not_empty or _fs._is_linux_smb_filesystem(path):
+        if not is_not_empty or not _fs._may_look_into(path):
             return
         try:
             entries = _fs._retry_eintr(os.listdir, path)

@@ -147,6 +147,10 @@ pub(crate) trait FsOps: Send + Sync {
     fn utime_now(&self, path: &Path, follow_symlinks: bool) -> io::Result<()>;
     fn is_verified_local_filesystem(&self, path: &Path) -> bool;
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool;
+    /// Whether the lock directory `path` may be listed, and a record in it opened. Not on a Linux
+    /// SMB mount (XF-INS-05), and not on Linux if `statfs` fails, as it can on a soft SMB mount
+    /// while it reconnects.
+    fn may_look_into(&self, path: &Path) -> bool;
     fn is_linux_fuse_mount(&self, dir: &Path) -> bool;
     /// Whether this user may create and rename entries in the directory `path` (POSIX `access`).
     fn may_write_dir(&self, path: &Path) -> bool;
@@ -263,6 +267,10 @@ impl FsOps for EintrRetry<'_> {
 
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool {
         self.0.is_linux_smb_filesystem(path)
+    }
+
+    fn may_look_into(&self, path: &Path) -> bool {
+        self.0.may_look_into(path)
     }
 
     fn is_linux_fuse_mount(&self, dir: &Path) -> bool {
@@ -1666,6 +1674,22 @@ impl FsOps for RealFs {
         }
     }
 
+    fn may_look_into(&self, path: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let magic = path
+                .parent()
+                .and_then(linux_statfs_magic)
+                .or_else(|| linux_statfs_magic(path));
+            magic.is_some_and(|m| !LINUX_SMB_FS_MAGICS.contains(&m))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = path;
+            true
+        }
+    }
+
     fn is_linux_fuse_mount(&self, dir: &Path) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -1903,6 +1927,18 @@ mod tests {
         std::fs::write(&mountinfo, lines).unwrap();
         let fstype = linux_mount_fstype_at(&mountinfo, dir.path());
         assert_eq!(fstype.as_deref(), Some("9p"));
+    }
+
+    /// A soft SMB mount can fail `statfs` while it reconnects. Then a lock is not looked into.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_lock_is_not_looked_into_where_statfs_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(RealFs.may_look_into(&dir.path().join("x.lock")));
+        // `statfs` fails for the parent and for the lock.
+        let unknown = dir.path().join("gone").join("x.lock");
+        assert!(!RealFs.may_look_into(&unknown));
+        assert!(!RealFs.is_linux_smb_filesystem(&unknown));
     }
 
     #[test]

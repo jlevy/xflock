@@ -300,6 +300,8 @@ On a filesystem not verified as local, a waiter may set the timestamps of `<lock
 - **Linux SMB mounts [`XF-INS-05`]:** On such a mount, implementations MUST NOT list
   `<lock>/` or open a record in it: while others publish or release, that can block the
   kernel of the client for good.
+  If `statfs` on Linux names the file system of neither `<parent>` nor `<lock>/`, as on a
+  soft SMB mount while the client reconnects, they treat the lock in the same way.
   They use only the names that they know, which are `<lock>/` itself and records whose
   `<token>` the caller has.
   So a waiter there reports contention without a holder, and never takes over the lock of a

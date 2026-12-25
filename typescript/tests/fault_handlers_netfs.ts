@@ -605,6 +605,54 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
+  "smb-mount-that-fails-statfs-is-not-looked-into": () => {
+    let calls = 0;
+    let failsAt = 0;
+    // `createFaultRuntime()` fails the test when anything looks into the lock.
+    const rt = createFaultRuntime({
+      linuxSmb: true,
+      fsOverrides: (inner) => ({
+        statfsMagic(p) {
+          calls += 1;
+          // One check asks for the parent, then for `<lock>` itself.
+          return calls === failsAt || calls === failsAt + 1 ? null : inner.statfsMagic(p);
+        },
+      }),
+    });
+    try {
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      const token = writeOwnerFile(lockPath, { owner: { pid: 77777 } });
+      for (failsAt = 1; ; failsAt += 1) {
+        calls = 0;
+        const options = { timeoutMs: 500 };
+        const err = thrownBy(() => acquireXflockSyncWithOps(lockPath, options, rt.ops));
+        expect(err).toBeInstanceOf(LockTimeoutError);
+        expect((err as LockTimeoutError).holderState).toBe("contended");
+        expect((err as LockTimeoutError).holderToken).toBeNull();
+        if (failsAt > calls) {
+          break;
+        }
+      }
+      failsAt = 0;
+      expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
+      // A release does not list a lock that a foreign entry keeps.
+      for (failsAt = 1; ; failsAt += 1) {
+        const held = writeOwnerFile(lockPath);
+        fs.mkdirSync(path.join(lockPath, "junk"));
+        calls = 0;
+        expect(releaseXflockSyncWithOps(lockPath, { token: held }, rt.ops)).toBe(true);
+        expect(fs.readdirSync(lockPath)).toEqual(["junk"]);
+        fs.rmSync(lockPath, { recursive: true });
+        if (failsAt > calls) {
+          break;
+        }
+      }
+      expect(entriesOf(rt.rootDir)).toEqual([]);
+    } finally {
+      rt.cleanup();
+    }
+  },
+
   "smb-lost-release-settled-by-names": () => {
     for (const there of ["nothing", "successor", "cached record"]) {
       const cached = new Map<string, StatInfo>();

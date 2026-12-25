@@ -677,6 +677,20 @@ export function isLinuxSmbFilesystem(ops: RuntimeOps, targetPath: string): boole
   return magic !== null && LINUX_SMB_FS_MAGICS.has(magic);
 }
 
+/**
+ * Whether the lock directory `lockPath` may be listed, and a record in it opened. Not on a Linux SMB
+ * mount (XF-INS-05), and not on Linux if `statfs` fails, as it can on a soft SMB mount while it
+ * reconnects.
+ */
+export function mayLookInto(ops: RuntimeOps, lockPath: string): boolean {
+  if (ops.fs.platform !== "linux") {
+    return true;
+  }
+  let magic = linuxStatfsMagic(ops, parentDirPath(lockPath));
+  magic ??= linuxStatfsMagic(ops, lockPath);
+  return magic !== null && !LINUX_SMB_FS_MAGICS.has(magic);
+}
+
 export function isLinuxFuseMount(ops: RuntimeOps, dir: string): boolean {
   return linuxStatfsMagic(ops, dir) === LINUX_FUSE_FS_MAGIC;
 }

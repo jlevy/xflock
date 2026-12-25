@@ -1466,7 +1466,7 @@ def test_release_lists_a_lock_that_is_not_empty_only_off_smb(
     def is_smb(_path: Path) -> bool:
         return on_smb
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", is_smb)
+    _simulate_linux_smb(monkeypatch, is_smb)
     listed: list[Path] = []
     real_listdir = os.listdir
 
@@ -8209,7 +8209,7 @@ def test_linux_smb_transient_eio_retried_only_on_smb_mounts(
     def _smb_mount(_p: Path) -> bool:
         return True
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _smb_mount)
+    _simulate_linux_smb(monkeypatch, _smb_mount)
 
     assert lease.release() is True
     assert eio_hits == [2]
@@ -8268,7 +8268,7 @@ def test_linux_smb_transient_eio_retried_only_on_smb_mounts(
     def _non_smb_mount(_p: Path) -> bool:
         return False
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _non_smb_mount)
+    _simulate_linux_smb(monkeypatch, _non_smb_mount)
     with pytest.raises(OSError) as exc_info:
         local_lease.release()
     assert exc_info.value.errno == errno.EIO
@@ -8289,7 +8289,7 @@ def test_smb_synthetic_inode_change_and_enotdir_resilience(
        `<lock>` is a real directory or absent retries as contention while real regular files
        still raise `NotADirectoryError`.
     """
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+    _simulate_linux_smb(monkeypatch)
 
     # 1. Mid-inspection st_ino change (like CIFS autodisabling serverino between lstat calls).
     lock_ino = tmp_path / "ino_shift.lock"
@@ -8392,7 +8392,7 @@ def test_linux_smb_transient_non_directory_lstat_is_rechecked(
             raise NotADirectoryError(errno.ENOTDIR, "Not a directory", str(src), None, str(dst))
         real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _smb_mount)
+    _simulate_linux_smb(monkeypatch, _smb_mount)
     monkeypatch.setattr("os.lstat", stale_lstat)
     monkeypatch.setattr("os.rename", fail_enotdir_once)
     with xflock(lock_path, timeout=5.0):
@@ -8418,6 +8418,18 @@ def _always_true(_path: Path) -> bool:
 
 def _never_local(_path: Path) -> bool:
     return False
+
+
+def _simulate_linux_smb(
+    monkeypatch: pytest.MonkeyPatch, on_smb: Callable[[Path], bool] = _always_true
+) -> None:
+    """Make xflock take the answer of `on_smb` for whether a path is on a Linux SMB mount."""
+
+    def may_look_into(path: Path) -> bool:
+        return not on_smb(path)
+
+    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", on_smb)
+    monkeypatch.setattr(_fs, "_may_look_into", may_look_into)
 
 
 def test_refresh_does_not_list_or_touch_a_local_parent(
@@ -8570,7 +8582,7 @@ def test_linux_smb_acquire_waits_out_a_cached_non_directory(
             raise OSError(refusal, os.strerror(refusal), str(src), None, str(dst))
         real_rename(src, dst, **kwargs)
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+    _simulate_linux_smb(monkeypatch)
     monkeypatch.setattr("os.lstat", stale_lstat)
     monkeypatch.setattr("os.rename", refuse_once)
     with xflock(lock_path, timeout=5.0):
@@ -8613,7 +8625,7 @@ def test_linux_smb_locktmp_that_looks_like_a_file_is_rechecked(
         is_wrong = Path(path) == locktmp and time.monotonic() < wrong_until
         return real_lstat(reg_file if is_wrong else path, *args, **kwargs)
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+    _simulate_linux_smb(monkeypatch)
     monkeypatch.setattr(os, "lstat", lstat)
     locktmp.mkdir()
     wrong_until = time.monotonic() + 0.3
@@ -8656,7 +8668,7 @@ def test_linux_smb_acquire_waits_out_a_refused_publish(
             raise PermissionError(errno.EACCES, "Permission denied", str(src), None, str(dst))
         real_rename(src, dst, **kwargs)
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+    _simulate_linux_smb(monkeypatch)
     monkeypatch.setattr("os.rename", rename)
     monkeypatch.setattr(ml.time, "monotonic", lambda: now)
     monkeypatch.setattr(ml.time, "sleep", advance)
@@ -8716,7 +8728,7 @@ def test_linux_smb_release_outlasts_a_leaked_handle(
         assert Path(target) != owner_path
         real_unlink(target, **kwargs)
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+    _simulate_linux_smb(monkeypatch)
     monkeypatch.setattr(_fs, "_WIN_RETRY_S", 0.05)
     monkeypatch.setattr("os.rename", refused_until_freed)
     monkeypatch.setattr("os.unlink", no_unlink_in_place)
@@ -8725,7 +8737,7 @@ def test_linux_smb_release_outlasts_a_leaked_handle(
     assert not lock_path.exists()
 
 
-def _forbid_a_look_into(monkeypatch: pytest.MonkeyPatch, lock_path: Path) -> None:
+def _fail_on_a_look_into(monkeypatch: pytest.MonkeyPatch, lock_path: Path) -> None:
     """Fail the test if anything lists `lock_path`, or opens it or a file in it."""
 
     def guarded(real: Callable[..., Any]) -> Callable[..., Any]:
@@ -8736,10 +8748,15 @@ def _forbid_a_look_into(monkeypatch: pytest.MonkeyPatch, lock_path: Path) -> Non
 
         return call
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
-    monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _never_local)
     for module, name in [(os, "listdir"), (os, "scandir"), (os, "open"), (io, "open")]:
         monkeypatch.setattr(module, name, guarded(getattr(module, name)))
+
+
+def _forbid_a_look_into(monkeypatch: pytest.MonkeyPatch, lock_path: Path) -> None:
+    """Simulate a Linux SMB mount, and fail the test if anything looks into `lock_path`."""
+    _simulate_linux_smb(monkeypatch)
+    monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _never_local)
+    _fail_on_a_look_into(monkeypatch, lock_path)
 
 
 def _leave_dead_lock(lock_path: Path) -> None:
@@ -8784,6 +8801,59 @@ def test_linux_smb_held_lock_is_never_listed_or_opened(
     assert held.release() is True
     monkeypatch.undo()
     assert _entries(tmp_path) == []
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux statfs")
+def test_linux_smb_mount_that_fails_statfs_is_not_looked_into(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A soft SMB mount can fail `statfs` while it reconnects. Whichever check meets that, nobody
+    looks into the lock: a waiter does not take over the lock of a dead holder, and a release does
+    not list a lock that a foreign entry keeps.
+    """
+    lock_path = tmp_path / "held.lock"
+    _leave_dead_lock(lock_path)
+    record = _only_owner_file(lock_path)
+    calls = 0
+    fails: tuple[int, ...] = ()
+
+    def statfs_magic(_path: Path) -> int | None:
+        nonlocal calls
+        calls += 1
+        return None if calls in fails else 0xFE534D42
+
+    now = time.monotonic()
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(ml.time, "monotonic", lambda: now)
+    monkeypatch.setattr(ml.time, "sleep", advance)
+    monkeypatch.setattr(_fs, "_linux_statfs_magic", statfs_magic)
+    _fail_on_a_look_into(monkeypatch, lock_path)
+    for check in itertools.count(1):
+        # The check asks for the parent, then for `<lock>` itself.
+        calls, fails = 0, (check, check + 1)
+        with pytest.raises(LockTimeoutError, match="does not look for the holder") as exc_info:
+            acquire_xflock(lock_path, timeout=0.5)
+        assert (exc_info.value.holder_state, exc_info.value.holder_token) == ("contended", None)
+        if check > calls:
+            break
+    fails = ()
+    assert release_xflock(lock_path, token=record.name[len("owner-") : -len(".json")]) is True
+    for check in itertools.count(1):
+        lease = acquire_xflock(lock_path, timeout=0.0)
+        os.mkdir(lock_path / "junk")
+        calls, fails = 0, (check, check + 1)
+        assert lease.release() is True
+        fails = ()
+        os.rmdir(lock_path / "junk")
+        if check > calls:
+            break
+    monkeypatch.undo()
+    assert _entries(tmp_path) == [lock_path]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
@@ -8849,7 +8919,7 @@ def test_linux_smb_release_survives_missing_file_errors_between_refusals(
             return [owner_path.name]
         return names
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+    _simulate_linux_smb(monkeypatch)
     monkeypatch.setattr("os.rename", failing_rename)
     monkeypatch.setattr("os.listdir", stale_listdir)
     assert handle.release() is not record_is_gone
@@ -8872,7 +8942,7 @@ def test_linux_smb_failed_acquire_shares_one_limit_for_its_cleanup(
     def interrupted(*_args: Any, **_kwargs: Any) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+    _simulate_linux_smb(monkeypatch)
     monkeypatch.setattr(ml, "_SMB_LEAKED_HANDLE_WAIT_S", 0.5)
     monkeypatch.setattr("os.rename", refuse_retire)
     monkeypatch.setattr(ml, "_maybe_prune_expired_sidecars", interrupted)
@@ -8906,7 +8976,7 @@ def test_linux_smb_release_rechecks_transient_non_directory_lstat(
             return real_lstat(reg_file)
         return real_lstat(p, dir_fd=dir_fd)
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _smb_mount)
+    _simulate_linux_smb(monkeypatch, _smb_mount)
 
     # 1. Transient non-dir reading on release() initial inspection recovers cleanly.
     lease = acquire_xflock(lock_path, timeout=5.0)
@@ -10212,7 +10282,7 @@ def test_rollback_unsettled_tokens_skips_inspect_when_lstat_confirms_absent(
         return cast("list[str]", real_listdir(path))
 
     with monkeypatch.context() as patch:
-        patch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+        _simulate_linux_smb(patch)
         patch.setattr(_fs, "_is_verified_local_filesystem", _always_false)
         patch.setattr(time, "monotonic", lambda: now_b1)
         patch.setattr(time, "sleep", sleep_b1)
@@ -10261,7 +10331,7 @@ def test_rollback_unsettled_tokens_skips_inspect_when_lstat_confirms_absent(
         return cast("list[str]", real_listdir(path))
 
     with monkeypatch.context() as patch:
-        patch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+        _simulate_linux_smb(patch)
         patch.setattr(_fs, "_is_verified_local_filesystem", _always_false)
         patch.setattr(time, "monotonic", lambda: now_b2)
         patch.setattr(time, "sleep", sleep_b2)

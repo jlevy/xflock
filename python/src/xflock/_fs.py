@@ -60,6 +60,7 @@ __all__ = (
     "_is_verified_local_filesystem",
     "_lstat_dir_or_recheck_smb",
     "_macos_libc",
+    "_may_look_into",
     "_read_regular_file",
     "_rename_file_exclusive_on_win32",
     "_retry_eintr",
@@ -583,6 +584,20 @@ def _is_linux_smb_filesystem(path: Path) -> bool:
     if magic is None:
         magic = _linux_statfs_magic(path)
     return magic in _LINUX_SMB_FS_MAGICS
+
+
+def _may_look_into(path: Path) -> bool:
+    """
+    Return whether the lock directory `path` may be listed, and a record in it opened. Not on a
+    Linux SMB mount (XF-INS-05), and not on Linux if `statfs` fails, as it can on a soft SMB mount
+    while it reconnects.
+    """
+    if not sys.platform.startswith("linux"):
+        return True
+    magic = _linux_statfs_magic(path.parent)
+    if magic is None:
+        magic = _linux_statfs_magic(path)
+    return magic is not None and magic not in _LINUX_SMB_FS_MAGICS
 
 
 def _is_linux_fuse_mount(directory: Path) -> bool:

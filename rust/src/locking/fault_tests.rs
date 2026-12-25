@@ -209,6 +209,11 @@ struct FaultFs {
     platform: PlatformOs,
     verified_local: AtomicBool,
     linux_smb: AtomicBool,
+    /// The check of the file system with this number, counted from 1, meets a `statfs` that fails,
+    /// as on a soft SMB mount while it reconnects. 0 for none.
+    statfs_fails_at: AtomicUsize,
+    /// How many checks of the file system were made.
+    fs_checks: AtomicUsize,
     /// A FUSE mount: this directory and everything below it.
     linux_fuse: Mutex<Option<PathBuf>>,
     may_write_dir: AtomicBool,
@@ -224,6 +229,8 @@ impl FaultFs {
             platform,
             verified_local: AtomicBool::new(true),
             linux_smb: AtomicBool::new(false),
+            statfs_fails_at: AtomicUsize::new(0),
+            fs_checks: AtomicUsize::new(0),
             linux_fuse: Mutex::new(None),
             may_write_dir: AtomicBool::new(true),
             events: Mutex::new(Vec::new()),
@@ -269,7 +276,7 @@ impl FaultFs {
             .iter()
             .any(|part| Path::new(part).extension().is_some_and(|ext| ext == "lock"));
         assert!(
-            !in_lock || !self.is_linux_smb_filesystem(path) || std::thread::panicking(),
+            !in_lock || !self.linux_smb.load(Ordering::Acquire) || std::thread::panicking(),
             "{call} of {} looks into the lock",
             path.display()
         );
@@ -278,6 +285,12 @@ impl FaultFs {
 
     fn events(&self) -> Vec<String> {
         self.events.lock().unwrap().clone()
+    }
+
+    /// Whether `statfs` answers this check of the file system.
+    fn statfs_answers(&self) -> bool {
+        let check = self.fs_checks.fetch_add(1, Ordering::AcqRel) + 1;
+        check != self.statfs_fails_at.load(Ordering::Acquire)
     }
 }
 
@@ -491,7 +504,11 @@ impl FsOps for FaultFs {
     }
 
     fn is_linux_smb_filesystem(&self, _path: &Path) -> bool {
-        self.linux_smb.load(Ordering::Acquire)
+        self.statfs_answers() && self.linux_smb.load(Ordering::Acquire)
+    }
+
+    fn may_look_into(&self, _path: &Path) -> bool {
+        self.statfs_answers() && !self.linux_smb.load(Ordering::Acquire)
     }
 
     fn is_linux_fuse_mount(&self, dir: &Path) -> bool {
@@ -1756,6 +1773,46 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 assert!(retire_lock(&lock, &token, None, &fs, &clock).unwrap());
                 assert_dir_empty(lock.parent().unwrap());
             }
+        }),
+        ("smb-mount-that-fails-statfs-is-not-looked-into", |lock| {
+            let live = FakeLiveness::new();
+            let token = plant_lock(&lock, &live.make_dead_owner());
+            // `FaultFs` fails the test when anything looks into the lock.
+            let (fs, clock) = (FaultFs::linux_smb(), FakeClock::new());
+            for fails_at in 1.. {
+                fs.fs_checks.store(0, Ordering::Release);
+                fs.statfs_fails_at.store(fails_at, Ordering::Release);
+                let failure = acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock)
+                    .unwrap_err();
+                let LockError::Timeout {
+                    holder_token: None,
+                    holder_state: LockHolderState::Contended,
+                    ..
+                } = &failure
+                else {
+                    panic!("statfs fails at check {fails_at}: {failure:?}");
+                };
+                if fails_at > fs.fs_checks.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+            fs.statfs_fails_at.store(0, Ordering::Release);
+            assert!(release_xflock_with_ops(&lock, &token, &fs, &clock).unwrap());
+            // A release does not list a lock that a foreign entry keeps.
+            for fails_at in 1.. {
+                let token = plant_lock(&lock, &live.make_dead_owner());
+                std::fs::create_dir(lock.join("junk")).unwrap();
+                fs.fs_checks.store(0, Ordering::Release);
+                fs.statfs_fails_at.store(fails_at, Ordering::Release);
+                assert!(release_xflock_with_ops(&lock, &token, &fs, &clock).unwrap());
+                fs.statfs_fails_at.store(0, Ordering::Release);
+                std::fs::remove_dir(lock.join("junk")).unwrap();
+                std::fs::remove_dir(&lock).unwrap();
+                if fails_at > fs.fs_checks.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+            assert_dir_empty(lock.parent().unwrap());
         }),
         ("smb-lost-release-settled-by-names", |lock| {
             for there in ["nothing", "successor", "cached record"] {
@@ -5724,6 +5781,7 @@ fn native_eintr_wrapper_repeats_every_fallible_call_and_forwards_the_rest() {
     assert_eq!(fs.platform_os(), PlatformOs::Win32);
     assert!(!fs.is_verified_local_filesystem(dir.path()));
     assert!(fs.is_linux_smb_filesystem(dir.path()));
+    assert!(!fs.may_look_into(dir.path()));
     assert!(fs.is_linux_fuse_mount(dir.path()));
     assert_eq!(fs.realpath(&at("a")), inner.realpath(&at("a")));
 }
