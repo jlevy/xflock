@@ -1922,7 +1922,10 @@ function* finishAcquisitionGen(ops: RuntimeOps, state: AcquireState): StepGen<Xf
   return lease;
 }
 
-/** Release `token`. If that keeps failing, make `state.error` say so, and return false. */
+/**
+ * Release `token`. If that keeps failing, make `state.error` say so, and return false. If foreign
+ * entries keep `<lock>`, `state.error` names them.
+ */
 function* rollbackTokenGen(
   ops: RuntimeOps,
   state: AcquireState,
@@ -1935,6 +1938,7 @@ function* rollbackTokenGen(
       return yield* releaseCheckedGen(ops, state.path, token, giveUpAtMs);
     } catch (releaseErr) {
       if (releaseErr instanceof ForeignEntriesLeftoverError) {
+        state.error = withReleaseNote(state.error, releaseErr.message, releaseErr);
         return true;
       }
       rethrowIfNonFsError(releaseErr);

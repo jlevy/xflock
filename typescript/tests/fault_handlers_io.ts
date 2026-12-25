@@ -2365,6 +2365,8 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
         expect(getErrnoCode(err)).toBe("ENOSPC");
         expect(renameCount).toBe(3);
         expect(String(err)).not.toContain("may still hold");
+        const leftover = "unexpected foreign entries remain: 'junk.txt'";
+        expect(String(err).includes(leftover)).toBe(mode === "foreign_sibling");
         if (mode === "foreign_sibling") {
           expect(fs.readdirSync(lockPath)).toEqual(["junk.txt"]);
         } else {

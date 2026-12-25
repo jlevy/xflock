@@ -4238,6 +4238,12 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         !err.to_string().contains(MAY_HOLD_NOTE),
                         "unexpected note for {mode}: {err}"
                     );
+                    let leftover = "unexpected foreign entries remain: \"junk.txt\"";
+                    assert_eq!(
+                        err.to_string().contains(leftover),
+                        mode == "foreign_sibling",
+                        "{mode}: {err}"
+                    );
                     if mode == "foreign_sibling" {
                         assert_eq!(RealFs.listdir(&lock).unwrap(), ["junk.txt"]);
                         std::fs::remove_dir_all(&lock).unwrap();

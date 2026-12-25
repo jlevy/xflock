@@ -1942,6 +1942,8 @@ fn find_unsettled_token(
     }
 }
 
+/// Releases `token` if `<lock>` holds it, and returns whether it did, with a note for the caller's
+/// error: that `<lock>` may still hold the token, or which foreign entries keep it.
 fn rollback_token(
     path: &Path,
     token: &str,
@@ -1953,7 +1955,7 @@ fn rollback_token(
     for attempt in 0..ROLLBACK_ATTEMPTS {
         match release_checked_with_ops(path, token, Some(give_up_at), fs, clock) {
             Ok(released) => return (released, None),
-            Err(LockError::ForeignEntriesLeftover { .. }) => return (true, None),
+            Err(LockError::ForeignEntriesLeftover { message, .. }) => return (true, Some(message)),
             Err(err) => {
                 last_err = Some(err);
                 if attempt + 1 < ROLLBACK_ATTEMPTS {

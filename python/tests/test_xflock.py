@@ -10033,7 +10033,8 @@ def test_rollback_unsettled_tokens_finds_earlier_token_with_foreign_sibling(
     """
     When `unsettled_tokens = [T1, T2]` and `<lock>` holds `owner-T1.json` alongside foreign entry
     `junk.txt` (or while `listdir(lock)` raises EIO), rollback discovers T1 via lstat and retires
-    it without stranding T1 or attaching a false 'may still hold' note.
+    it without stranding T1 or attaching a false 'may still hold' note. A note names the foreign
+    entry, which keeps `<lock>`.
     """
     real_rename = os.rename
     real_lstat = os.lstat
@@ -10087,6 +10088,8 @@ def test_rollback_unsettled_tokens_finds_earlier_token_with_foreign_sibling(
         assert rename_count == 3
         notes = getattr(exc_info.value, "__notes__", [])
         assert not any("may still hold" in note for note in notes), notes
+        leftover = "unexpected foreign entries remain: 'junk.txt'"
+        assert [leftover in note for note in notes] == ([True] if mode == "foreign_sibling" else [])
         if mode == "foreign_sibling":
             # T1's owner record was retired cleanly; only the foreign sibling remains.
             assert real_listdir(lock_path) == ["junk.txt"]

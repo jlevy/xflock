@@ -1600,12 +1600,16 @@ def _find_unsettled_token(state: _AcquireState) -> str | None:
 
 
 def _rollback_token(path: Path, token: str, exc: BaseException, *, give_up_at: float) -> bool:
-    """Release `token` if `<lock>` holds it. Returns whether it did."""
+    """
+    Release `token` if `<lock>` holds it. Returns whether it did. Foreign entries that keep
+    `<lock>` until someone removes them are named in a note on `exc`.
+    """
     cleanup_error: OSError | None = None
     for attempt in range(_ROLLBACK_ATTEMPTS):
         try:
             return _release_checked(path, token=token, retry_deadline=give_up_at)
-        except ForeignEntriesLeftoverError:
+        except ForeignEntriesLeftoverError as leftover:
+            exc.add_note(leftover.strerror or str(leftover))
             return True
         except OSError as release_exc:
             cleanup_error = release_exc
