@@ -530,8 +530,8 @@ jobs:
       - name: Run 3-way Layer 0 differential fuzzer
         shell: bash
         run: |
-          uv run --project python --locked python conformance/diff_fuzz.py --count 1200
-          uv run --project python --locked python conformance/diff_fuzz.py --count 120 --self-test-detect-divergence
+          uv run --project python --locked python conformance/diff_fuzz.py --count 1400
+          uv run --project python --locked python conformance/diff_fuzz.py --count 140 --self-test-detect-divergence
 
       - name: Run 3-way packaged Tier 2 parity and interop (Linux and macOS)
         if: runner.os != 'Windows'

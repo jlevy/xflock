@@ -2,10 +2,9 @@
 """
 Seeded 3-way Layer 0 differential fuzzer across Python, Rust, and TypeScript.
 
-Deterministically generates mutated inputs across all 6 `xflock/v1.0` Layer 0 protocol
-families (`token`, `name`, `owner_json`, `hmac`, `proc_mount`, `rule6`), evaluates the
-identical JSONL batch through each selected implementation, and asserts canonical output
-agreement case-by-case.
+Deterministically generates mutated inputs across all `xflock/v1.0` Layer 0 protocol families
+(`ALL_FAMILIES`), evaluates the identical JSONL batch through each selected implementation, and
+asserts canonical output agreement case-by-case.
 
 Python stdlib-only (plus `xflock._protocol` for the Python evaluator).
 """
@@ -44,10 +43,11 @@ ALL_FAMILIES: tuple[str, ...] = (
     "hmac",
     "proc_mount",
     "rule6",
+    "lock_path",
 )
 ALL_LANGS: tuple[str, ...] = ("python", "rust", "typescript")
 DEFAULT_SEED = 20261224
-DEFAULT_COUNT = 1200
+DEFAULT_COUNT = 1400
 
 _SAMPLE_TOKEN = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n"
 _ALT_TOKEN = "20261219T143012Z-000001-0"
@@ -358,6 +358,45 @@ def _make_record_bytes(
     return f'{{"format":{fmt},"token":{token}{extra_top},"owner":{{{owner_body}}}}}'.encode()
 
 
+# Two spellings, in JSON text, of one member name and of two different ones. Escapes are resolved
+# before names are compared; an unpaired surrogate stands for itself.
+_EQUAL_NAMES = (
+    ("a", "a"),
+    ("", ""),
+    ("a", r"\u0061"),
+    ("é", r"\u00E9"),
+    ("\U0001f600", r"\ud83d\ude00"),
+    (r"\ud800", r"\uD800"),
+)
+_DISTINCT_NAMES = (
+    ("a", "A"),
+    ("a", "a "),
+    ("k", "\u212a"),
+    ("é", "e\u0301"),
+    (r"\ud800", r"\ud801"),
+    (r"\ud83d", "\U0001f600"),
+)
+
+
+def _make_name_pair_record(rng: random.Random, token: str) -> bytes:
+    """
+    A record with two members added to one of its objects, with names from the lists above.
+
+    A value can also break the depth limit, which a reader that drops it before it counts misses.
+    """
+    first, second = rng.choice(_EQUAL_NAMES if rng.random() < 0.7 else _DISTINCT_NAMES)
+    values = rng.choices(["1", "2", '"x"', "null", '{"a":1}', "[" * 128 + "]" * 128], k=2)
+    pair = f'"{first}":{values[0]},"{second}":{values[1]}'
+    ext = rng.choice([f"{{{pair}}}", f"[0,{{{pair}}}]", f'{{"b":{{{pair}}}}}'])
+    return rng.choice(
+        [
+            _make_record_bytes(fmt='"xflock/v1.1"', token=f'"{token}"', extra_top=f",{pair}"),
+            _make_record_bytes(token=f'"{token}"', owner_body=f'"host":"h",{pair},"pid":1'),
+            _make_record_bytes(fmt='"xflock/v1.1"', token=f'"{token}"', extra_top=f',"ext":{ext}'),
+        ]
+    )
+
+
 def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     base_for_size = _make_record_bytes()
     pad_64k = 65_536 - len(base_for_size)
@@ -408,7 +447,7 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             _make_record_bytes(fmt='"xflock/v1.1"', extra_top=r',"ext":"\uD800"'),
             _SAMPLE_TOKEN,
         ),
-        # Duplicate keys (last wins).
+        # Duplicate keys.
         (
             _make_record_bytes(owner_body='"host":"h","pid":0,"pid":42'),
             _SAMPLE_TOKEN,
@@ -511,7 +550,7 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             out.append({"raw_hex": raw.hex(), "filename_token": ftok})
 
     while len(out) < n:
-        kind = rng.randint(0, 8)
+        kind = rng.randint(0, 9)
         tok = _rand_valid_token(rng)
         ftok: str | None = rng.choice([tok, tok, None, _ALT_TOKEN])
         if kind == 0:
@@ -644,6 +683,8 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                 ]
             )
         elif kind == 5:
+            raw = _make_name_pair_record(rng, tok)
+        elif kind == 6:
             # Duplicate keys with conflicting validity.
             if rng.random() < 0.5:
                 raw = _make_record_bytes(
@@ -655,7 +696,7 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                     token=f'"{tok}"',
                     owner_body=f'"host":"h","pid":7,"pid":{rng.choice([0, -1, 1.0])}',
                 )
-        elif kind == 6:
+        elif kind == 7:
             # Optional text field mutations (empty, forbidden char, 255 vs 256 chars, int).
             opt_key = rng.choice(["machine_id", "boot_id", "pidns", "timens"])
             val = rng.choice(
@@ -673,7 +714,7 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             raw = _make_record_bytes(
                 token=f'"{tok}"', owner_body=f'"host":"h","pid":1,"{opt_key}":{val}'
             )
-        elif kind == 7:
+        elif kind == 8:
             # 64 KiB boundary variations (65535, 65536, 65537).
             target_len = rng.choice([65_535, 65_536, 65_537, 65_600])
             rec = _make_record_bytes(token=f'"{tok}"')
@@ -1011,6 +1052,28 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     return out
 
 
+def _rand_boot_seconds_pair(rng: random.Random) -> tuple[str, str]:
+    """Two `boot:<seconds>` values close to each other, the first often not spelled canonically."""
+    seconds = rng.choice([0, 9, 100, 1_700_000_000, 999_999_999_999_990])
+    near = str(max(0, seconds + rng.randint(-7, 7)))
+    spelling = rng.choice(
+        [
+            *[near] * 4,
+            f"+{near}",
+            f"-{near}",
+            f" {near}",
+            f"{near}\n",
+            f"0{near}",
+            f"{near}.0",
+            f"{near[:1]}_{near[1:]}",
+            near.translate({ord("0") + d: 0x0660 + d for d in range(10)}),  # Arabic-Indic digits.
+            near.translate({ord("0") + d: 0xFF10 + d for d in range(10)}),  # Fullwidth digits.
+            "",
+        ]
+    )
+    return f"boot:{spelling}", f"boot:{seconds}"
+
+
 def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     curated: list[dict[str, Any]] = [
         # Stage 1: Linux timens "" (TIMENS_UNSUPPORTED) vs None vs matching timens.
@@ -1256,7 +1319,7 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     while len(out) < n:
         op = rng.choices(
             ["scope", "earlier_boot", "pid_probe", "boot_match"],
-            weights=[45, 20, 25, 10],
+            weights=[40, 20, 25, 15],
             k=1,
         )[0]
         if op == "scope":
@@ -1338,12 +1401,16 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                 }
             )
         else:
+            pair = [rng.choice([*boots, "boot:abc", "not-a-uuid"]) for _ in range(2)]
+            if rng.random() < 0.7:
+                pair = list(_rand_boot_seconds_pair(rng))
+                rng.shuffle(pair)
             out.append(
                 {
                     "op": "boot_match",
                     "platform": rng.choice(platforms),
-                    "recorded": rng.choice(boots + ["boot:abc", "not-a-uuid"]),
-                    "current": rng.choice(boots + ["boot:abc", "not-a-uuid"]),
+                    "recorded": pair[0],
+                    "current": pair[1],
                 }
             )
     return out
@@ -1418,7 +1485,7 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
 
 
 def generate_cases(*, seed: int, count: int) -> list[dict[str, Any]]:
-    """Generate `count` deterministic Layer 0 differential fuzz cases across all 6 families."""
+    """Generate `count` deterministic Layer 0 differential fuzz cases across all families."""
     if count <= 0:
         raise ValueError(f"count must be positive, got {count}")
     rng = random.Random(seed)
@@ -1432,7 +1499,7 @@ def generate_cases(*, seed: int, count: int) -> list[dict[str, Any]]:
         "hmac": _gen_hmac_inputs,
         "proc_mount": _gen_proc_mount_inputs,
         "rule6": _gen_rule6_inputs,
-        "lock_path": _gen_lock_path_inputs,  # Not in ALL_FAMILIES: no evaluator has it yet.
+        "lock_path": _gen_lock_path_inputs,
     }
 
     cases: list[dict[str, Any]] = []
@@ -1632,6 +1699,13 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
             }
         raise ValueError(f"unknown rule6 op: {op!r}")
 
+    if family == "lock_path":
+        try:
+            path = _proto._anchor_lock_path(inp["raw"], cwd=lambda: inp["cwd"], win=inp["win"])
+        except ValueError:
+            return {"valid": False, "anchored": None}
+        return {"valid": True, "anchored": str(path)}
+
     raise ValueError(f"unknown family: {family!r}")
 
 
@@ -1793,10 +1867,13 @@ def _langs_for_case(case: dict[str, Any], langs: list[str]) -> list[str]:
     """
     The languages that evaluate `case`: all of them, except that Rust lets the system it runs on
     anchor a path, so it takes only the lock paths that are absolute by the rules of this host.
+    Windows also resolves `..` in them, which the other languages leave in the path.
     """
     if case["family"] == "lock_path":
         inp = case["input"]
-        if inp["win"] != (os.name == "nt") or not PurePath(inp["raw"]).is_absolute():
+        path = PurePath(inp["raw"])
+        win = os.name == "nt"
+        if inp["win"] != win or not path.is_absolute() or (win and ".." in path.parts):
             return [lang for lang in langs if lang != "rust"]
     return langs
 

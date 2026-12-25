@@ -3709,6 +3709,15 @@ mod tests {
                 }
                 other => panic!("unknown rule6 op {other:?}"),
             },
+            // Only paths that are absolute on this host: Rust has no working directory to pass in.
+            "lock_path" => {
+                let raw = inp["raw"].as_str().expect("lock_path.raw");
+                let anchored = validate_lock_path(Path::new(raw)).ok();
+                serde_json::json!({
+                    "valid": anchored.is_some(),
+                    "anchored": anchored.map(|path| path.to_str().expect("UTF-8").to_owned()),
+                })
+            }
             other => panic!("unknown diff_fuzz family {other:?}"),
         }
     }

@@ -27,6 +27,7 @@ import {
   parseOwnerRecordWithDetail,
   parseTokenTimestampUtc,
   unescapeMountinfoPath,
+  validateLockPath,
 } from "../src/protocol.js";
 
 interface DiffFuzzCase {
@@ -290,6 +291,20 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
         }
         default:
           throw new Error(`unknown rule6 op: ${op}`);
+      }
+    }
+
+    case "lock_path": {
+      const raw = asString(inp.raw, "lock_path.raw");
+      const cwd = asString(inp.cwd, "lock_path.cwd");
+      const platform = asBoolean(inp.win, "lock_path.win") ? "win32" : "linux";
+      try {
+        return { valid: true, anchored: validateLockPath(raw, cwd, platform) };
+      } catch (err) {
+        if (err instanceof RangeError) {
+          return { valid: false, anchored: null };
+        }
+        throw err;
       }
     }
 

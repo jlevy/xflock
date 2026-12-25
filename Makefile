@@ -45,8 +45,8 @@ check: python-check rust-check ts-check generate-vectors-check check-spec-covera
 	uv run --project $(PYTHON_DIR) --locked pytest conformance/tests
 
 diff-fuzz:
-	uv run --project $(PYTHON_DIR) --locked python conformance/diff_fuzz.py --count 1200
-	uv run --project $(PYTHON_DIR) --locked python conformance/diff_fuzz.py --count 120 --self-test-detect-divergence
+	uv run --project $(PYTHON_DIR) --locked python conformance/diff_fuzz.py --count 1400
+	uv run --project $(PYTHON_DIR) --locked python conformance/diff_fuzz.py --count 140 --self-test-detect-divergence
 
 verify-release-plan:
 	uv run --project $(PYTHON_DIR) --locked python devtools/verify_release_plan.py
