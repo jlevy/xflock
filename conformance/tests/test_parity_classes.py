@@ -29,7 +29,7 @@ REPO_ROOT = CONFORMANCE_DIR.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from conformance import parity_classes  # noqa: E402
+from conformance import parity_classes, run_conformance  # noqa: E402
 from conformance.parity_classes import (  # noqa: E402
     DECLINED_SCENARIOS,
     DEVIATION_CLASSES,
@@ -38,6 +38,7 @@ from conformance.parity_classes import (  # noqa: E402
     ParitySentinelError,
     assert_parity,
     classify_parity_diff,
+    json_equal_strict,
     validate_declined_scenarios,
 )
 
@@ -215,50 +216,6 @@ def _clean_fixture_for_class(class_name: str) -> tuple[ParityHunk, dict[str, Any
         )
         return hunk, leg_a, leg_b
 
-    if class_name == "rust-drop-nonthrowing-release":
-        rec_py = _step_record(
-            "lost#0",
-            scenario_id="lost-lock-normal-exit-vs-body-exception",
-            step_op="with_lock_drop",
-            ok=False,
-            error_kind="lost",
-            holder_state=None,
-            holder_token=None,
-            released=False,
-            lock_lost=True,
-            exit_code=1,
-            message="lock lost",
-            tree={},
-        )
-        rec_rs = _step_record(
-            "lost#0",
-            scenario_id="lost-lock-normal-exit-vs-body-exception",
-            step_op="with_lock_drop",
-            ok=True,
-            error_kind=None,
-            holder_state=None,
-            holder_token=None,
-            released=False,
-            lock_lost=False,
-            exit_code=0,
-            message="",
-            tree={},
-        )
-        leg_a = _make_leg("python", pid=101, extra_records=[rec_py])
-        leg_b = _make_leg("rust", pid=202, extra_records=[rec_rs])
-        hunk = ParityHunk(
-            record_id="lost#0",
-            kind="step",
-            scenario_id="lost-lock-normal-exit-vs-body-exception",
-            step_op="with_lock_drop",
-            left_surface="python",
-            right_surface="rust",
-            left_payload=dict(rec_py["payload"]),
-            right_payload=dict(rec_rs["payload"]),
-            changed_fields=frozenset({"ok", "error_kind", "lock_lost", "exit_code", "message"}),
-        )
-        return hunk, leg_a, leg_b
-
     raise AssertionError(f"no test fixture registered for deviation class {class_name!r}")
 
 
@@ -280,7 +237,11 @@ def _pollutions_for_class(class_name: str, clean_hunk: ParityHunk) -> list[tuple
             left.update(left_updates)
         if right_updates:
             right.update(right_updates)
-        changed = frozenset(k for k in (set(left) | set(right)) if left.get(k) != right.get(k))
+        changed = frozenset(
+            k
+            for k in (set(left) | set(right))
+            if k not in left or k not in right or not json_equal_strict(left[k], right[k])
+        )
         polluted.append(
             (
                 label,
@@ -317,15 +278,6 @@ def _pollutions_for_class(class_name: str, clean_hunk: ParityHunk) -> list[tuple
         mutate("empty_message", right_updates={"message": ""})
         return polluted
 
-    if class_name == "rust-drop-nonthrowing-release":
-        mutate("altered_tree", right_updates={"tree": {"orphan.lock": {"type": "dir"}}})
-        mutate("altered_holder_state", right_updates={"holder_state": "invalid"})
-        mutate("altered_released", right_updates={"released": True})
-        mutate("altered_left_error_kind", left_updates={"error_kind": "timeout"})
-        mutate("wrong_step_op", step_op="acquire")
-        mutate("non_rust_pair", right_surface="typescript")
-        return polluted
-
     raise AssertionError(f"no pollutions registered for deviation class {class_name!r}")
 
 
@@ -334,7 +286,6 @@ def test_every_registered_deviation_class_has_polluted_fixture_negative_probes()
     assert set(DEVIATION_CLASSES.keys()) == {
         "meta-provenance-header",
         "diagnostic-message-text",
-        "rust-drop-nonthrowing-release",
     }
 
     for class_name, dev_class in DEVIATION_CLASSES.items():
@@ -466,3 +417,64 @@ def test_core_scenarios_has_exact_ids_and_valid_spec_ids(
     monkeypatch.setitem(DECLINED_SCENARIOS, "rust", {"nonexistent-scenario-id"})
     with pytest.raises(ValueError, match="unknown scenario ID"):
         parity_classes.validate_declined_scenarios(ids)
+
+
+def test_parity_and_scenario_expectations_reject_bool_int_and_missing_vs_null(
+    tmp_path: Path,
+) -> None:
+    """Strict JSON comparison rejects bool/int conflation and absent-key vs explicit null."""
+    assert json_equal_strict(True, 1) is False
+    assert json_equal_strict(False, 0) is False
+    assert json_equal_strict({"a": None}, {}) is False
+    assert json_equal_strict({"nested": [True]}, {"nested": [1]}) is False
+
+    # 1. `released: True` vs `released: 1` fails parity even when diagnostic text also differs.
+    rec_py_bool = _step_record("s1#0", released=True, message="Python msg")
+    rec_rs_int = _step_record("s1#0", message="Rust msg")
+    rec_rs_int["payload"]["released"] = 1
+    rep_bool_int = classify_parity_diff(
+        _make_leg("python", extra_records=[rec_py_bool]),
+        _make_leg("rust", extra_records=[rec_rs_int]),
+        active_classes=("meta-provenance-header", "diagnostic-message-text"),
+    )
+    assert rep_bool_int.ok is False
+    assert len(rep_bool_int.unclassified_hunks) == 1
+    assert "released" in rep_bool_int.unclassified_hunks[0].changed_fields
+
+    # Even with identical diagnostic messages, True vs 1 must produce an unclassified hunk.
+    rec_rs_int_same_msg = copy.deepcopy(rec_rs_int)
+    rec_rs_int_same_msg["payload"]["message"] = "Python msg"
+    rep_same_msg = classify_parity_diff(
+        _make_leg("python", extra_records=[rec_py_bool]),
+        _make_leg("rust", extra_records=[rec_rs_int_same_msg]),
+        active_classes=("meta-provenance-header",),
+    )
+    assert rep_same_msg.ok is False
+    assert rep_same_msg.unclassified_hunks[0].changed_fields == frozenset({"released"})
+
+    # 2. Explicit `None` vs absent field fails parity even when diagnostic text also differs.
+    rec_py_null = _step_record("s1#0", holder_token=None, message="Python msg")
+    rec_rs_absent = _step_record("s1#0", holder_token=None, message="Rust msg")
+    del rec_rs_absent["payload"]["holder_token"]
+    rep_null_absent = classify_parity_diff(
+        _make_leg("python", extra_records=[rec_py_null]),
+        _make_leg("rust", extra_records=[rec_rs_absent]),
+        active_classes=("meta-provenance-header", "diagnostic-message-text"),
+    )
+    assert rep_null_absent.ok is False
+    assert len(rep_null_absent.unclassified_hunks) == 1
+    assert "holder_token" in rep_null_absent.unclassified_hunks[0].changed_fields
+
+    # 3. Scenario `check_step_expect` enforces the same strict JSON type and key presence rules.
+    _ = tmp_path
+    with pytest.raises(AssertionError, match="expected released=True"):
+        run_conformance.check_step_expect("[dummy] sc#0", {"released": 1}, {"released": True})
+    with pytest.raises(AssertionError, match="present=False"):
+        run_conformance.check_step_expect("[dummy] sc#0", {}, {"error_kind": None})
+    with pytest.raises(AssertionError, match="present=False"):
+        run_conformance.check_step_expect("[dummy] sc#0", {}, {"holder_token_is_null": True})
+    run_conformance.check_step_expect(
+        "[dummy] sc#0",
+        {"released": True, "holder_token": None},
+        {"released": True, "holder_token_is_null": True},
+    )

@@ -34,6 +34,7 @@ import json
 import logging
 import multiprocessing
 import os
+import queue
 import random
 import shlex
 import shutil
@@ -50,7 +51,7 @@ from collections.abc import Callable, Generator, Sequence
 from dataclasses import asdict, dataclass
 from multiprocessing.process import BaseProcess
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import xflock
 from xflock import _fs
@@ -171,6 +172,28 @@ def _run_driver_once(
     return proc.returncode, dict(json.loads(lines[-1]))
 
 
+def _readline_with_timeout(stream: IO[str], timeout: float) -> str:
+    """Read one line from `stream` with a hard cross-platform wall-clock deadline."""
+    result: queue.Queue[tuple[bool, str | BaseException]] = queue.Queue(maxsize=1)
+
+    def _reader() -> None:
+        try:
+            result.put((True, stream.readline()))
+        except BaseException as exc:  # noqa: BLE001
+            result.put((False, exc))
+
+    threading.Thread(target=_reader, daemon=True).start()
+    try:
+        ok, payload = result.get(timeout=max(0.0, timeout))
+    except queue.Empty as exc:
+        raise TimeoutError(f"driver did not reply within {timeout:.2f}s") from exc
+    if not ok:
+        assert isinstance(payload, BaseException)
+        raise payload
+    assert isinstance(payload, str)
+    return payload
+
+
 def _start_driver_hold(
     driver_argv: tuple[str, ...],
     lock_path: Path,
@@ -179,6 +202,8 @@ def _start_driver_hold(
     poll_interval: float,
     fsync: bool,
     broken_lock: bool = False,
+    reply_timeout: float | None = None,
+    on_spawn: Callable[[subprocess.Popen[str]], None] | None = None,
 ) -> tuple[subprocess.Popen[str], dict[str, Any]]:
     subcmd = "broken-hold" if broken_lock else "hold"
     proc = subprocess.Popen(
@@ -200,31 +225,46 @@ def _start_driver_hold(
         stderr=subprocess.PIPE,
         text=True,
     )
-    assert proc.stdout is not None
-    line = proc.stdout.readline()
-    if not line:
-        stderr = proc.stderr.read() if proc.stderr else ""
-        proc.wait(timeout=5.0)
-        raise RuntimeError(
-            f"driver {subcmd} exited before acquiring (rc={proc.returncode}, stderr={stderr!r})"
-        )
-    ev = dict(json.loads(line))
-    if ev.get("event") != "acquired":
-        proc.wait(timeout=5.0)
-        raise RuntimeError(f"driver {subcmd} failed to acquire: {ev!r}")
-    return proc, ev
+    if on_spawn is not None:
+        on_spawn(proc)
+    try:
+        assert proc.stdout is not None
+        wait_s = max(timeout + 15.0, 30.0) if reply_timeout is None else reply_timeout
+        line = _readline_with_timeout(proc.stdout, wait_s)
+        if not line:
+            stderr = proc.stderr.read() if proc.stderr else ""
+            proc.wait(timeout=5.0)
+            raise RuntimeError(
+                f"driver {subcmd} exited before acquiring (rc={proc.returncode}, stderr={stderr!r})"
+            )
+        ev = dict(json.loads(line))
+        if ev.get("event") != "acquired":
+            proc.wait(timeout=5.0)
+            raise RuntimeError(f"driver {subcmd} failed to acquire: {ev!r}")
+        return proc, ev
+    except BaseException:
+        _cleanup_driver_proc(proc)
+        raise
 
 
-def _release_driver_hold(proc: subprocess.Popen[str]) -> dict[str, Any]:
+def _release_driver_hold(proc: subprocess.Popen[str], *, timeout: float = 15.0) -> dict[str, Any]:
     assert proc.stdin is not None and proc.stdout is not None
-    proc.stdin.write("release\n")
-    proc.stdin.flush()
-    line = proc.stdout.readline()
-    proc.wait(timeout=15.0)
-    if not line:
-        stderr = proc.stderr.read() if proc.stderr else ""
-        raise RuntimeError(f"driver hold exited without release reply (stderr={stderr!r})")
-    return dict(json.loads(line))
+    try:
+        proc.stdin.write("release\n")
+        proc.stdin.flush()
+        line = _readline_with_timeout(proc.stdout, timeout)
+        proc.wait(timeout=max(1.0, timeout))
+        if not line:
+            stderr = proc.stderr.read() if proc.stderr else ""
+            raise RuntimeError(f"driver hold exited without release reply (stderr={stderr!r})")
+        return dict(json.loads(line))
+    except BaseException:
+        _cleanup_driver_proc(proc)
+        raise
+
+
+start_driver_hold = _start_driver_hold
+release_driver_hold = _release_driver_hold
 
 
 def _cleanup_driver_proc(proc: subprocess.Popen[str]) -> None:
@@ -372,6 +412,16 @@ def _driver_overlap_worker(
         if stop_event.is_set():
             return intervals, None
         proc: subprocess.Popen[str] | None = None
+
+        def _register_proc(spawned: subprocess.Popen[str]) -> None:
+            nonlocal proc
+            proc = spawned
+            with active_lock:
+                active_procs.append(spawned)
+            if stop_event.is_set():
+                with contextlib.suppress(OSError):
+                    spawned.kill()
+
         try:
             proc, _ev = _start_driver_hold(
                 driver_argv,
@@ -380,9 +430,8 @@ def _driver_overlap_worker(
                 poll_interval=0.01,
                 fsync=fsync,
                 broken_lock=broken_lock,
+                on_spawn=_register_proc,
             )
-            with active_lock:
-                active_procs.append(proc)
             enter = time.monotonic()
             time.sleep(hold_seconds)
             leave = time.monotonic()

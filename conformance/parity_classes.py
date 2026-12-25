@@ -28,6 +28,7 @@ __all__ = (
     "assert_parity",
     "classify_parity_diff",
     "default_active_classes",
+    "json_equal_strict",
     "validate_declined_scenarios",
 )
 
@@ -111,6 +112,39 @@ def _match_meta_provenance_header(hunk: ParityHunk) -> bool:
     return bool(hunk.changed_fields) and hunk.changed_fields <= _META_ALLOWED_KEYS
 
 
+def json_equal_strict(left: Any, right: Any) -> bool:
+    """
+    Compare two JSON values strictly by runtime type and exact key presence.
+
+    Unlike Python's `==`, `True != 1`, `False != 0`, and a missing mapping key never
+    equals an explicit `None` value.
+    """
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, Mapping):
+        left_map = cast("Mapping[Any, Any]", left)
+        right_map = cast("Mapping[Any, Any]", right)
+        if len(left_map) != len(right_map):
+            return False
+        for key, left_val in left_map.items():
+            if key not in right_map or not json_equal_strict(left_val, right_map[key]):
+                return False
+        return True
+    if isinstance(left, list):
+        left_seq = cast("list[Any]", left)
+        right_seq = cast("list[Any]", right)
+        if len(left_seq) != len(right_seq):
+            return False
+        return all(json_equal_strict(a, b) for a, b in zip(left_seq, right_seq, strict=True))
+    if isinstance(left, tuple):
+        left_tup = cast("tuple[Any, ...]", left)
+        right_tup = cast("tuple[Any, ...]", right)
+        if len(left_tup) != len(right_tup):
+            return False
+        return all(json_equal_strict(a, b) for a, b in zip(left_tup, right_tup, strict=True))
+    return bool(left == right)
+
+
 def _match_diagnostic_message_text(hunk: ParityHunk) -> bool:
     """
     Match ONLY free-text `message` differences on a step record when every semantic field
@@ -126,50 +160,6 @@ def _match_diagnostic_message_text(hunk: ParityHunk) -> bool:
     )
 
 
-_RUST_DROP_ALLOWED_DIFF_KEYS: frozenset[str] = frozenset(
-    {"ok", "error_kind", "lock_lost", "exit_code", "message"}
-)
-
-
-def _match_rust_drop_nonthrowing_release(hunk: ParityHunk) -> bool:
-    """
-    Match Rust's panic-safe `Drop::drop` non-throwing release behavior on explicit RAII
-    `with_lock_drop` unwind steps when the non-Rust surface raises `LockLostError`,
-    provided `tree`, `holder_state`, `holder_token`, and `released` are identical.
-    """
-    if hunk.kind != "step" or hunk.step_op != "with_lock_drop":
-        return False
-    surfaces = {hunk.left_surface, hunk.right_surface}
-    if "rust" not in surfaces or len(surfaces) != 2:
-        return False
-    if not hunk.changed_fields or not (hunk.changed_fields <= _RUST_DROP_ALLOWED_DIFF_KEYS):
-        return False
-    if hunk.left_payload.get("tree") != hunk.right_payload.get("tree"):
-        return False
-    if hunk.left_payload.get("holder_state") != hunk.right_payload.get("holder_state"):
-        return False
-    if hunk.left_payload.get("released") != hunk.right_payload.get("released"):
-        return False
-
-    rust_side = hunk.left_payload if hunk.left_surface == "rust" else hunk.right_payload
-    other_side = hunk.right_payload if hunk.left_surface == "rust" else hunk.left_payload
-
-    rust_clean = (
-        rust_side.get("ok") is True
-        and rust_side.get("error_kind") is None
-        and rust_side.get("lock_lost") is False
-        and rust_side.get("exit_code") == 0
-    )
-    other_lost = (
-        other_side.get("ok") is False
-        and other_side.get("error_kind") == "lost"
-        and other_side.get("lock_lost") is True
-        and isinstance(other_side.get("exit_code"), int)
-        and other_side.get("exit_code") != 0
-    )
-    return rust_clean and other_lost
-
-
 DEVIATION_CLASSES: dict[str, DeviationClass] = {
     "meta-provenance-header": DeviationClass(
         name="meta-provenance-header",
@@ -180,11 +170,6 @@ DEVIATION_CLASSES: dict[str, DeviationClass] = {
         name="diagnostic-message-text",
         description="Host-language wording differences in non-empty `message` with identical semantics and tree.",
         matcher=_match_diagnostic_message_text,
-    ),
-    "rust-drop-nonthrowing-release": DeviationClass(
-        name="rust-drop-nonthrowing-release",
-        description="Rust RAII `Drop::drop` non-throwing unwind cleanup versus throwing `LockLostError`.",
-        matcher=_match_rust_drop_nonthrowing_release,
     ),
 }
 
@@ -212,14 +197,12 @@ def default_active_classes(
     right_surface: str,
     *,
     include_diagnostic_text: bool = True,
-    include_rust_drop: bool = False,
 ) -> tuple[str, ...]:
     """Return the active deviation classes expected for comparing two surfaces."""
+    _ = (left_surface, right_surface)
     classes = ["meta-provenance-header"]
     if include_diagnostic_text:
         classes.append("diagnostic-message-text")
-    if include_rust_drop and "rust" in {left_surface, right_surface}:
-        classes.append("rust-drop-nonthrowing-release")
     return tuple(classes)
 
 
@@ -262,7 +245,9 @@ def _index_records(leg: Mapping[str, Any], label: str) -> dict[str, dict[str, An
 
 def _changed_keys(left: Mapping[str, Any], right: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(
-        k for k in (set(left.keys()) | set(right.keys())) if left.get(k) != right.get(k)
+        k
+        for k in (set(left.keys()) | set(right.keys()))
+        if k not in left or k not in right or not json_equal_strict(left[k], right[k])
     )
 
 
@@ -372,7 +357,9 @@ def classify_parity_diff(
         entry_b = rec_b[rid]
         left_payload = dict(entry_a.get("payload", {}))
         right_payload = dict(entry_b.get("payload", {}))
-        if left_payload == right_payload and entry_a.get("kind") == entry_b.get("kind"):
+        if json_equal_strict(left_payload, right_payload) and entry_a.get("kind") == entry_b.get(
+            "kind"
+        ):
             continue
         scen = entry_a.get("scenario_id") or entry_b.get("scenario_id")
         op = entry_a.get("step_op") or entry_b.get("step_op")

@@ -134,9 +134,9 @@
       "id": "win-retry-reclaim-monotonicity-and-concurrency",
       "category": "windows_compat",
       "spec_ids": ["XF-RET-01", "XF-PUB-07"],
-      "syscall_boundary": "rename(owner, retire) under Windows retry + concurrent release",
-      "injected_fault": "Windows retry during release/reclaim encounters transient PermissionError while a successor replaces the lock; concurrent handle releases race.",
-      "expected_outcome": "Re-inspection during retry never evicts successor; concurrent release calls serialize so at most one returns True.",
+      "syscall_boundary": "rename(owner, retire) under Windows retry + concurrent same-handle release",
+      "injected_fault": "Two distinct histories: (1) Windows retry during release/reclaim encounters transient PermissionError while a successor replaces the lock; (2) concurrent release() calls race on the same handle.",
+      "expected_outcome": "Both histories must be independently asserted: (1) re-inspection during retry never evicts the successor and returns False; (2) concurrent same-handle release calls serialize so at most one returns True.",
       "python_test": "test_release_and_reclaim_monotonicity_under_windows_retry_and_concurrency"
     },
     {
@@ -557,9 +557,9 @@
       "id": "win-read-regular-file-reparse-and-handle-errors",
       "category": "windows_compat",
       "spec_ids": ["XF-PUB-03", "XF-JSN-01", "XF-INS-01"],
-      "syscall_boundary": "CreateFileW / GetFileInformationByHandle / ReadFile / CloseHandle",
-      "injected_fault": "Mock Win32 handles returning reparse point flag, directory flag, oversized file, ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, and short reads.",
-      "expected_outcome": "Reparse points and directories return invalid, oversized returns oversized, Win32 errors map accurately, and handles always close.",
+      "syscall_boundary": "read_regular_file classification (invalid reparse/dir, oversized, EACCES/sharing errors); native Win32 handle checks live in Layer 1 on Windows-capable ports",
+      "injected_fault": "Owner read returns classified reparse/directory invalid, oversized (>64 KiB), ERROR_ACCESS_DENIED, or ERROR_SHARING_VIOLATION; ports claiming full Windows v1 support also test CreateFileW/GetFileInformationByHandle/ReadFile/CloseHandle in Layer 1.",
+      "expected_outcome": "Layer 3 inspection fails closed on invalid/oversized reads without evicting and propagates Win32 permission/sharing I/O errors; Layer 1 Win32 handle tests prove reparse/directory/oversized classification and guaranteed CloseHandle.",
       "python_test": "test_win_read_regular_file_kernel32_handle_verification_and_error_mapping"
     },
     {

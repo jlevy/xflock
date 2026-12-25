@@ -29,7 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -759,14 +759,13 @@ _FS_OPS = frozenset(
 )
 
 
-def _check_expect(
-    ctx: _ScenarioContext,
-    scenario_id: str,
-    step_idx: int,
+def check_step_expect(
+    prefix: str,
     actual: dict[str, Any],
     expect: dict[str, Any],
+    *,
+    vars_map: Mapping[str, str] | None = None,
 ) -> None:
-    prefix = f"[{ctx.driver.name}] {scenario_id}#{step_idx}"
     if expect.get("allow_appledouble_self_heal"):
         ok_val = actual.get("ok")
         if ok_val is True:
@@ -779,9 +778,11 @@ def _check_expect(
                 )
         else:
             raise AssertionError(f"{prefix}: missing bool `ok` in {actual}")
-        if (
-            "handle_released" in expect
-            and actual.get("handle_released") != expect["handle_released"]
+        if "handle_released" in expect and (
+            "handle_released" not in actual
+            or not parity_classes.json_equal_strict(
+                actual["handle_released"], expect["handle_released"]
+            )
         ):
             raise AssertionError(
                 f"{prefix}: expected handle_released={expect['handle_released']!r}, got {actual}"
@@ -799,21 +800,27 @@ def _check_expect(
         "second_release",
         "early_release",
     ):
-        if key in expect and actual.get(key) != expect[key]:
+        if key in expect and (
+            key not in actual or not parity_classes.json_equal_strict(actual[key], expect[key])
+        ):
             raise AssertionError(
-                f"{prefix}: expected {key}={expect[key]!r}, got {actual.get(key)!r} (full={actual})"
+                f"{prefix}: expected {key}={expect[key]!r}, got {actual.get(key)!r} "
+                f"(present={key in actual}, full={actual})"
             )
 
     if "holder_token_var" in expect:
-        want_tok = ctx.vars[str(expect["holder_token_var"])]
-        if actual.get("holder_token") != want_tok:
+        want_tok = (vars_map or {})[str(expect["holder_token_var"])]
+        if "holder_token" not in actual or not parity_classes.json_equal_strict(
+            actual["holder_token"], want_tok
+        ):
             raise AssertionError(
                 f"{prefix}: expected holder_token={want_tok!r}, got {actual.get('holder_token')!r}"
             )
     if expect.get("holder_token_is_null"):
-        if actual.get("holder_token") is not None:
+        if "holder_token" not in actual or actual["holder_token"] is not None:
             raise AssertionError(
-                f"{prefix}: expected holder_token=None, got {actual.get('holder_token')!r}"
+                f"{prefix}: expected holder_token=None, got {actual.get('holder_token')!r} "
+                f"(present={'holder_token' in actual})"
             )
 
     msg = str(actual.get("message", ""))
@@ -829,6 +836,21 @@ def _check_expect(
             raise AssertionError(
                 f"{prefix}: message not printable or too long (len={len(msg)}): {msg!r}"
             )
+
+
+def _check_expect(
+    ctx: _ScenarioContext,
+    scenario_id: str,
+    step_idx: int,
+    actual: dict[str, Any],
+    expect: dict[str, Any],
+) -> None:
+    check_step_expect(
+        f"[{ctx.driver.name}] {scenario_id}#{step_idx}",
+        actual,
+        expect,
+        vars_map=ctx.vars,
+    )
 
 
 def _normalize_step_payload(
@@ -1436,7 +1458,7 @@ def main(argv: list[str] | None = None) -> int:
                 leg_a, leg_b = legs[i], legs[j]
                 id_a = _stable_identity_fields(leg_a["identity"])
                 id_b = _stable_identity_fields(leg_b["identity"])
-                if id_a != id_b:
+                if not parity_classes.json_equal_strict(id_a, id_b):
                     raise parity_classes.ParityError(
                         f"live identity mismatch between {leg_a['meta']['surface']!r} and "
                         f"{leg_b['meta']['surface']!r}: {id_a!r} != {id_b!r}"

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source_file": "python/tests/test_xflock.py",
-  "test_count": 195,
+  "test_count": 196,
   "tests": [
     {
       "name": "test_locking_is_zero_dependency_stdlib_only",
@@ -1367,6 +1367,13 @@
       "parametrized": false,
       "uses_monkeypatch": false,
       "summary": "strif-ka9m cross-language wire parity:"
+    },
+    {
+      "name": "test_parse_owner_record_portable_json_depth_and_unknown_bigint_budget",
+      "file": "python/tests/test_xflock.py",
+      "parametrized": false,
+      "uses_monkeypatch": false,
+      "summary": "XF-JSN-01 portable budget: container depth <= 128 and arbitrary-length unknown ints."
     }
   ]
 }

@@ -19,6 +19,7 @@ import collections
 import contextlib
 import json
 import os
+import queue
 import random
 import shlex
 import signal
@@ -31,7 +32,7 @@ import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, TextIO, final
+from typing import IO, Any, TextIO, final
 
 import xflock
 from xflock import _fs
@@ -147,6 +148,28 @@ def _run_driver_once(
     return proc.returncode, dict(json.loads(lines[-1]))
 
 
+def _readline_with_timeout(stream: IO[str], timeout: float) -> str:
+    """Read one line from `stream` with a hard cross-platform wall-clock deadline."""
+    result: queue.Queue[tuple[bool, str | BaseException]] = queue.Queue(maxsize=1)
+
+    def _reader() -> None:
+        try:
+            result.put((True, stream.readline()))
+        except BaseException as exc:  # noqa: BLE001
+            result.put((False, exc))
+
+    threading.Thread(target=_reader, daemon=True).start()
+    try:
+        ok, payload = result.get(timeout=max(0.0, timeout))
+    except queue.Empty as exc:
+        raise TimeoutError(f"driver did not reply within {timeout:.2f}s") from exc
+    if not ok:
+        assert isinstance(payload, BaseException)
+        raise payload
+    assert isinstance(payload, str)
+    return payload
+
+
 def _start_driver_hold(
     driver_argv: tuple[str, ...],
     lock_path: Path,
@@ -154,6 +177,7 @@ def _start_driver_hold(
     timeout: float,
     poll_interval: float = 0.02,
     broken_lock: bool = False,
+    reply_timeout: float | None = None,
 ) -> tuple[subprocess.Popen[str], dict[str, Any]]:
     subcmd = "broken-hold" if broken_lock else "hold"
     proc = subprocess.Popen(
@@ -173,31 +197,40 @@ def _start_driver_hold(
         stderr=subprocess.PIPE,
         text=True,
     )
-    assert proc.stdout is not None
-    line = proc.stdout.readline()
-    if not line:
-        stderr = proc.stderr.read() if proc.stderr else ""
-        proc.wait(timeout=5.0)
-        raise RuntimeError(
-            f"driver {subcmd} exited before acquiring (rc={proc.returncode}, stderr={stderr!r})"
-        )
-    ev = dict(json.loads(line))
-    if ev.get("event") != "acquired":
-        proc.wait(timeout=5.0)
-        raise RuntimeError(f"driver {subcmd} failed to acquire: {ev!r}")
-    return proc, ev
+    try:
+        assert proc.stdout is not None
+        wait_s = max(timeout + 15.0, 30.0) if reply_timeout is None else reply_timeout
+        line = _readline_with_timeout(proc.stdout, wait_s)
+        if not line:
+            stderr = proc.stderr.read() if proc.stderr else ""
+            proc.wait(timeout=5.0)
+            raise RuntimeError(
+                f"driver {subcmd} exited before acquiring (rc={proc.returncode}, stderr={stderr!r})"
+            )
+        ev = dict(json.loads(line))
+        if ev.get("event") != "acquired":
+            proc.wait(timeout=5.0)
+            raise RuntimeError(f"driver {subcmd} failed to acquire: {ev!r}")
+        return proc, ev
+    except BaseException:
+        _cleanup_driver_proc(proc)
+        raise
 
 
-def _release_driver_hold(proc: subprocess.Popen[str]) -> dict[str, Any]:
+def _release_driver_hold(proc: subprocess.Popen[str], *, timeout: float = 15.0) -> dict[str, Any]:
     assert proc.stdin is not None and proc.stdout is not None
-    proc.stdin.write("release\n")
-    proc.stdin.flush()
-    line = proc.stdout.readline()
-    proc.wait(timeout=15.0)
-    if not line:
-        stderr = proc.stderr.read() if proc.stderr else ""
-        raise RuntimeError(f"driver hold exited without release reply (stderr={stderr!r})")
-    return dict(json.loads(line))
+    try:
+        proc.stdin.write("release\n")
+        proc.stdin.flush()
+        line = _readline_with_timeout(proc.stdout, timeout)
+        proc.wait(timeout=max(1.0, timeout))
+        if not line:
+            stderr = proc.stderr.read() if proc.stderr else ""
+            raise RuntimeError(f"driver hold exited without release reply (stderr={stderr!r})")
+        return dict(json.loads(line))
+    except BaseException:
+        _cleanup_driver_proc(proc)
+        raise
 
 
 def _cleanup_driver_proc(proc: subprocess.Popen[str]) -> None:

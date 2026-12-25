@@ -4512,6 +4512,37 @@
           "status": "shared"
         }
       }
+    },
+    {
+      "python_test": "test_parse_owner_record_portable_json_depth_and_unknown_bigint_budget",
+      "disposition": "shared",
+      "tier": "tier1_vector",
+      "spec_ids": [
+        "XF-JSN-01",
+        "XF-JSN-02"
+      ],
+      "conformance_refs": [
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-valid-v1.1-depth-128-arrays"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-invalid-v1.1-depth-129-arrays"
+        },
+        {
+          "kind": "vector",
+          "ref": "owner_records:rec-valid-v1.1-unknown-4301-digit-int"
+        }
+      ],
+      "targets": {
+        "rust": {
+          "status": "shared"
+        },
+        "typescript": {
+          "status": "shared"
+        }
+      }
     }
   ]
 }

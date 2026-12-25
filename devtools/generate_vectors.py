@@ -634,6 +634,41 @@ def _build_owner_records_vectors() -> dict[str, Any]:
             None,
             0,
         ),
+        # Portable XF-JSN-01 reader budget: depth <= 128 accepted, depth 129 rejected,
+        # and arbitrary-length RFC 8259 integers in ignored unknown fields accepted.
+        (
+            "rec-valid-v1.1-depth-128-arrays",
+            ["XF-JSN-01", "XF-JSN-02"],
+            _SAMPLE_TOKEN,
+            _make_record_json(
+                fmt='"xflock/v1.1"',
+                extra_top=',"ext":' + ("[" * 127) + "1" + ("]" * 127),
+            ),
+            None,
+            0,
+        ),
+        (
+            "rec-invalid-v1.1-depth-129-arrays",
+            ["XF-JSN-01", "XF-JSN-02"],
+            _SAMPLE_TOKEN,
+            _make_record_json(
+                fmt='"xflock/v1.1"',
+                extra_top=',"ext":' + ("[" * 128) + "1" + ("]" * 128),
+            ),
+            None,
+            0,
+        ),
+        (
+            "rec-valid-v1.1-unknown-4301-digit-int",
+            ["XF-JSN-01", "XF-JSN-02"],
+            _SAMPLE_TOKEN,
+            _make_record_json(
+                fmt='"xflock/v1.1"',
+                extra_top=',"big":' + ("9" * 4301),
+            ),
+            None,
+            0,
+        ),
         # Format version rejections.
         (
             "rec-invalid-format-v2.0",
