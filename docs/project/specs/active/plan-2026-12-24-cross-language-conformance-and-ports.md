@@ -132,9 +132,8 @@ Four architectural conclusions follow directly from this profile:
    zero-Python startup, minimal memory, and native RAII/`tokio` ergonomics from a
    first-class `rust/` crate. TypeScript (`Open Question 1`) has real Node.js/libuv OS
    gaps—unsafe Windows `MOVEFILE_REPLACE_EXISTING` rename semantics and macOS
-   `F_FULLFSYNC` (~10–40 ms per `fsync`, 10–20× slower than `fsync(2)`)—giving a thin
-   optional `napi-rs` helper a genuine correctness and latency case that PyO3 lacks in
-   Python.
+   `F_FULLFSYNC` (~10–40 ms per `fsync`, 10–20× slower than `fsync(2)`). A separate native
+   package would therefore have a correctness and latency case that PyO3 lacks in Python.
 
 ### Why Naive Porting Fails
 
@@ -636,8 +635,8 @@ Targeted tests closing every remaining gap outside single-host local tests:
     without deadlocking the single-threaded event loop (and define `acquireXflockSync`
     vs. `acquireXflock` interaction explicitly).
   - Verify async `acquireXflock` executes short single-attempt filesystem steps and
-    sleeps on non-blocking async timers (`setTimeout` with `AbortSignal`), never
-    starving libuv’s default 4-thread pool (`UV_THREADPOOL_SIZE=4`).
+    sleeps on async timers (`setTimeout` with `AbortSignal`), never starving libuv’s
+    default 4-thread pool (`UV_THREADPOOL_SIZE=4`).
 - **Foreign-sibling and non-UTF-8 edge matrix:** AppleDouble (`._*`), `.DS_Store`,
   `Thumbs.db`, `.nfs*`, and non-UTF-8 POSIX paths (valid on Unix parent paths in Rust
   `OsStr`, while strict UTF-8 lock-name validation enforced per `XF-NAM-*`).
@@ -746,7 +745,7 @@ xflock/
 │   ├── network-fs-qa.md
 │   └── publishing.md
 ├── CHANGELOG.md                          # Added in Phase 4 for release-notes extraction
-├── VERSION                               # Or Cargo.toml authority (Open Question 3)
+├── VERSION                               # Version authority (Open Question 3)
 └── Makefile                              # Unified root entry point: make check, ...
 ```
 
@@ -761,19 +760,20 @@ using idiomatic option types and units in each language:
 
 | Concept | Python (`xflock`) | Rust (`xflock`) | TypeScript (`xflock`) |
 | --- | --- | --- | --- |
-| Scoped lock | `with xflock(path, **opts) as lock:` | `with_xflock(path, opts, \|lock\| ...)` (closure returning `Result<T, LockError>`, matching Python `__exit__` `LockLostError` and body-error preservation) plus `XfLock::acquire` RAII | `await withXflock(path, opts, fn)` and `withXflockSync(path, opts, fn)` (plus `Symbol.dispose` and `Symbol.asyncDispose` with explicit `lock.release()`) |
+| Scoped lock | `with xflock(path, **opts) as lock:` | `with_xflock(path, opts, \|lock\| ...)` (closure returning `Result<T, E>`; result `Result<T, WithLockError<E>>` with `Acquire`, `Body { error, release }`, and `Release`, matching Python `__exit__` `LockLostError` and body-error preservation) plus RAII with `acquire_xflock` | `await withXflock(path, opts, fn)` and `withXflockSync(path, opts, fn)` (plus `Symbol.dispose` and `Symbol.asyncDispose` with explicit `lock.release()`) |
 | Split acquire and option units | `acquire_xflock(path, *, timeout: float = 30.0, poll_interval: float = 0.05, reclaim_dead: bool = True, make_parents: bool = False, fsync: bool = True) -> XfLock` (seconds) | `acquire_xflock(path: impl AsRef<Path>, opts: LockOptions) -> Result<XfLock, LockError>` (`timeout: Duration` default `Duration::from_secs(30)`, `poll_interval: Duration` default `Duration::from_millis(50)`) | `acquireXflock(path, opts?: LockOptions): Promise<XfLock>` and `acquireXflockSync(path, opts?): XfLock` (`timeoutMs = 30_000`, `pollIntervalMs = 50`, `reclaimDead = true`, `makeParents = false`, `fsync = true`, optional `signal?: AbortSignal`) |
 | Operator release | `release_xflock(path, *, token: str) -> bool` | `release_xflock(path: impl AsRef<Path>, token: &str) -> Result<bool, LockError>` | `releaseXflock(path, { token }): Promise<boolean>` and `releaseXflockSync(path, { token }): boolean` |
-| Handle | `XfLock` (`lock_path`, `token`, `released`, `release()`) | `XfLock` (non-generic; `lock_path()`, `token()`, `is_released()`, consuming `release(self) -> Result<bool, LockError>`, panic-safe `Drop`) | `XfLock` (`lockPath`, `token`, `released`, `release()`, `releaseSync()`) |
-| Error taxonomy | `LockTimeoutError` (`lock_path`, `holder_token`, `holder_state`), `LockLostError` (`lock_path`, `token`), stdlib `ValueError` / `FileNotFoundError` / `NotADirectoryError` / `OSError` | Typed `LockError` enum (`Timeout { lock_path, holder_token, holder_state }`, `Lost { lock_path, token }`, `InvalidInput`, `NotADirectory`, `ParentNotFound`, `Io`) | `LockTimeoutError` (`lockPath`, `holderToken`, `holderState`), `LockLostError` (`lockPath`, `token`), `RangeError` / `TypeError` / Node `ErrnoException` |
-| Runtime dependencies | 0 (stdlib only) | `libc` (Unix) and narrow `windows-sys` features (Windows) only; 0 other runtime crates | 0 for pure Node.js (or optional platform `napi-rs` packages if Option A is chosen in [Open Question 1](#open-questions)) |
+| Handle | `XfLock` (`lock_path`, `token`, `released`, `release()`) | `XfLock` (non-generic; `lock_path()`, `token()`, `is_released()`, `release(&self) -> Result<bool, LockError>`, panic-safe `Drop`) | `XfLock` (`lockPath`, `token`, `released`, `release()`, `releaseSync()`) |
+| Error taxonomy | `LockTimeoutError` (`lock_path`, `holder_token`, `holder_state`), `LockLostError` (`lock_path`, `token`), `ForeignEntriesLeftoverError` (`lock_path`, `entries`), stdlib `ValueError` / `FileNotFoundError` / `NotADirectoryError` / `OSError` | Typed `LockError` enum (`Timeout { lock_path, holder_token, holder_state }`, `Lost { lock_path, token }`, `InvalidInput`, `NotADirectory`, `ParentNotFound`, `WrongProcess`, `ForeignEntriesLeftover`, `Io`) | `LockTimeoutError` (`lockPath`, `holderToken`, `holderState`), `LockLostError` (`lockPath`, `token`), `ForeignEntriesLeftoverError` (`lockPath`, `entries`), `RangeError` / `TypeError` / Node `ErrnoException` |
+| Runtime dependencies | 0 (stdlib only) | `libc` (Unix) and narrow `windows-sys` features (Windows) only; 0 other runtime crates | 0 (Node.js built-ins only; see [Open Question 1](#open-questions)) |
 
-*Note on Rust `Drop` vs. `with_xflock` and `release(self)`:* Rust `Drop::drop` cannot
+*Note on Rust `Drop` vs. `with_xflock` and `release(&self)`:* Rust `Drop::drop` cannot
 return a `Result` and must never panic (panicking during unwind aborts the process).
-Rust therefore provides `with_xflock(...)` and explicit consuming `lock.release() ->
-Result<bool, LockError>` for exact parity with Python’s normal context-manager exit
-(`LockLostError` and release `Io` errors), while `Drop` performs best-effort cleanup on
-early return or unwind—classified explicitly in `conformance/parity_classes.py`.
+Rust therefore provides `with_xflock(...)` and explicit
+`lock.release() -> Result<bool, LockError>` for exact parity with Python’s normal
+context-manager exit (`LockLostError` and release `Io` errors), while `Drop` performs
+best-effort cleanup on early return or unwind—classified explicitly in
+`conformance/parity_classes.py`.
 
 #### Unified Quality and Supply-Chain Floor Across All Ecosystems
 
@@ -865,16 +865,16 @@ against Tiers 1–4.
   `proc_pidinfo`, Windows `OpenProcess`/`GetProcessTimes`/`WaitForSingleObject`, and
   `pthread_atfork` atomic `FORK_GEN` with `ForkSafe<T>`.
 - [x] Implement `rust/src/locking.rs` (`#![forbid(unsafe_code)]`) and `rust/src/lib.rs`
-  (Layer 3) with non-generic public `XfLock`, `with_xflock(...)`, consuming
-  `release(self) -> Result<bool, LockError>`, and panic-safe `Drop`.
+  (Layer 3) with non-generic public `XfLock`, `with_xflock(...)`,
+  `release(&self) -> Result<bool, LockError>`, and panic-safe `Drop`.
 - [x] Implement Rust’s `#[cfg(test)]` fault-catalog runner (`rust/src/locking.rs` /
   `rust/src/locking/fault_tests.rs` covering 100% of `conformance/faults/catalog.json`
   via `FaultFs`), `proptest` randomized state-machine fuzzer, black-box integration
   tests in `rust/tests/`, and packaged-crate conformance driver
   (`xflock-conformance-driver`). Add module provenance headers (`// Port of Python: ...`),
-  run the `pub(crate)` visibility and `HACK:`/`FIXME:` audit, refresh
-  `conformance/test-mapping/rust-tests.json` and `test-mapping.json` to `Missing: 0` for
-  Rust, and verify `cargo llvm-cov --locked --fail-under-lines 90`.
+  run the `pub(crate)` visibility and `HACK:`/`FIXME:` audit, fill in the `rust` entries
+  of `conformance/test-mapping/test-mapping.json`, and verify
+  `cargo llvm-cov --locked --fail-under-lines 90`.
 - [x] Wire Rust into root `Makefile`, `ci.yml` (Linux/macOS/Windows native tests, MSRV
   `1.85` test job, strict cross-target clippy, pinned `cargo-deny`, `rustdoc`, pinned
   `cargo-llvm-cov`, `check_test_mapping.py`, packaged-crate smoke test, Python↔Rust live
@@ -896,19 +896,21 @@ implement the TypeScript package and complete the full 3-way interop capstone (`
   with internal `FsOps`/`ClockOps` injection seam), `liveness.ts` (Layer 2), and
   `locking.ts`/`index.ts` (Layer 3 with `withXflock`, `acquireXflock`,
   `acquireXflockSync`, `releaseXflock`, `releaseXflockSync`, `AbortSignal` cancellation
-  via `GeneratorAbort`, and non-blocking libuv timer loops).
+  via `GeneratorAbort`, and `setTimeout` waits between polls).
 - [x] Pass 100% of Tier 1 JSON vectors and Tier 3 `conformance/faults/catalog.json`, add
   async/`AbortSignal`/event-loop/`worker_threads` torture tests and seeded property and
   state-machine fuzzing, verify Vitest v8 coverage (≥90% line and ≥80% branch on
   platform-neutral `protocol.ts`/`locking.ts` per OS and merged multi-OS full-package
-  coverage), add module provenance headers and `HACK:`/`FIXME:` audit, refresh
-  `conformance/test-mapping/ts-tests.json` and `test-mapping.json` to `Missing: 0` for
-  TypeScript, and wire the packed-tarball conformance driver (`conformance_driver.mjs`).
+  coverage), add module provenance headers and `HACK:`/`FIXME:` audit, fill in the
+  `typescript` entries of `conformance/test-mapping/test-mapping.json`, and wire the
+  packed-tarball conformance driver (`conformance_driver.mjs`).
 - [x] Complete `xf-obj2` capstone: enable full **3-way Python↔Rust↔TypeScript parity**,
   seeded 3-way differential Layer 0 fuzzing (`conformance/diff_fuzz.py`), 6-pair live
   interop (contention, `SIGKILL` reclaim, operator release, ABA refusal, mixed-case
   aliasing, `v1.1` forward compatibility), and 3-way `--impl mixed` runs in
-  `verify-network-fs.yml`.
+  `verify-network-fs.yml`. The runs on Windows include TypeScript, which declines the
+  scenarios that pure Node cannot pass there (`DECLINED_SCENARIOS` in
+  `conformance/parity_classes.py`).
 
 ### Phase 4: Synchronized Multi-Channel Releases and Tier 5 Hardening (`xf-5z8h`, `xf-gk07`)
 
@@ -917,11 +919,11 @@ Unify release orchestration across PyPI, crates.io, and npm following
 remaining Tier 5 outer-tier proofs.
 
 - [x] Add root `VERSION`, root `CHANGELOG.md`, and single-version release verifier
-  (`devtools/verify_release_plan.py`) enforcing exact version agreement across root
-  `VERSION`, Git tag `vX.Y.Z`, `rust/Cargo.toml`, `typescript/package.json` (and
-  `typescript/src/index.ts`), Python `uv-dynamic-versioning`, and `CHANGELOG.md`,
-  separating immutable SHA-256 artifact manifests from per-channel publication evidence
-  (`release-engineering-rules`).
+  (`devtools/verify_release_plan.py`; `devtools/set_version.py` writes the copies)
+  enforcing exact version agreement across root `VERSION`, Git tag `vX.Y.Z`,
+  `rust/Cargo.toml`, `rust/Cargo.lock`, `typescript/package.json`, Python
+  `uv-dynamic-versioning`, and `CHANGELOG.md`, separating immutable SHA-256 artifact
+  manifests from per-channel publication evidence (`release-engineering-rules`).
 - [x] Evolve `.github/workflows/publish.yml` into a unified rehearse-and-publish
   workflow (`release.yml`), updating `python/tests/test_docs_and_workflows.py` to match
   its exact trigger and guard contract:
@@ -934,10 +936,10 @@ remaining Tier 5 outer-tier proofs.
   - **Publish mode (`push` tag `v*` on `main`, or `workflow_dispatch` with
     `publish=true` on a verified `v*` tag on `main`):** Promotes exact verified artifact
     bytes for PyPI (OIDC), npm (OIDC provenance), and GitHub Releases; executes
-    checkout-pinned `cargo publish --locked` for crates.io (documenting that Cargo
-    repackages from the verified commit per `rust-release-rules`); recovers transient
-    single-channel failures via GitHub Actions’ **Re-run failed jobs** against the
-    original 7-day retained `release-dist` artifact and manifest digest (never
+    checkout-pinned `cargo publish --locked --no-verify` for crates.io, after the crate
+    packaged from the verified commit has the same SHA-256 as the verified one; recovers
+    transient single-channel failures via GitHub Actions’ **Re-run failed jobs** against
+    the original 7-day retained `release-dist` artifact and manifest digest (never
     rebuilding a fresh artifact identity).
 - [x] Add Tier 5 outer-tier tests: Windows native NTFS junction (`mklink /J`) and `\\?\`
   >260-char CI tests, AppleDouble `._*` foreign-sibling matrix, and optional Linux
@@ -974,12 +976,14 @@ general-testing-rules` and `ci-and-gates-rules`:
    - `devtools/check_spec_coverage.py` asserts that a vector, scenario, or fault cites
      every `XF-*` requirement. `devtools/check_test_mapping.py` asserts that every active
      port handles every `catalog.json` fault, that every Python reference test in
-     `test_xflock.py` has a disposition, and that no port test is switched off.
+     `test_xflock.py` and `test_tier5_hardening.py` has a disposition, and that no port
+     test is switched off.
    - `conformance/run_conformance.py` fails on empty scenario lists, missing drivers,
      identical surface provenance sentinels, or an empty provenance-seeded diff.
 3. **Deterministic inner loop, bounded outer loops:**
    - All property tests, differential Layer 0 fuzzers, and state-machine fuzzers use
-     pinned seeds in CI and print the reproducer seed on failure.
+     pinned seeds in CI and print the reproducer seed on failure. Pushes to `main` also
+     run the differential fuzzer with a new seed.
    - No `sleep()`-based synchronization between test actors (use pipes, ready lines,
      barriers, or injected clocks); every concurrent test and workflow job carries an
      explicit, measurement-backed timeout.
@@ -1007,10 +1011,10 @@ All three ecosystems ship together as a **synchronized multi-language `v0.1.0`**
 one-time registry Trusted Publisher setup (`xf-gk07`) is complete:
 
 1. **GitHub `release` Environment and Rehearsal (`xf-gk07`):** Configure the protected
-   `release` GitHub Environment on `jlevy/xflock`, uncomment `environment: release` on
-   the four privileged jobs in `.github/workflows/release.yml`, and run a `release.yml`
-   rehearsal (`workflow_dispatch`, `publish=false`) on `main` (exercising 3-way
-   conformance and the live multi-host QEMU VM suite).
+   `release` GitHub Environment on `jlevy/xflock`, in which the four privileged jobs of
+   `.github/workflows/release.yml` run, and run a `release.yml` rehearsal
+   (`workflow_dispatch`, `publish=false`) on `main` (exercising 3-way conformance and
+   the live multi-host QEMU VM suite).
 2. **Registry Bootstrap for `v0.1.0`:**
    - **PyPI:** Register `jlevy/xflock` as a PyPI Pending Trusted Publisher bound to
      workflow `release.yml` and environment `release` (zero bootstrap token needed).
@@ -1029,27 +1033,27 @@ one-time registry Trusted Publisher setup (`xf-gk07`) is complete:
 ## Open Questions
 
 1. **TypeScript Windows and macOS low-level syscall strategy (`xf-zdkt` — tentative
-   resolution: Option B first, pure zero-dependency Node.js `>= 20`):**
+   resolution: Option B, pure zero-dependency Node.js `>= 20`):**
    - *Resolution (tentative under `decisions: tentative`; awaits final user sign-off):*
-     Ship **Option B** first—pure zero-dependency TypeScript (`engines.node >= 20`)
-     behind the internal Layer 1 `FsOps` seam. Linux uses pure `node:fs` (`/proc`,
-     `statfs`, `O_NOFOLLOW | O_NONBLOCK`, cached `getconf CLK_TCK`); macOS uses live
-     `/usr/sbin/ioreg`, `/usr/sbin/sysctl`, `/bin/df -P -l --` cross-checked with
-     `/sbin/mount`, and `/bin/ps` for live identity, local-FS verification, and zombie
-     detection; Windows reads cached `reg.exe` (`MachineGuid`) and documents explicit
-     fail-closed boundaries in `conformance/fs-policy-matrix.md` and
-     `conformance/parity_classes.py` (`fs.renameSync` delegates to libuv `MoveFileExW`,
-     liveness returns `"unknown"` without calling `process.kill(pid, 0)`). An optional
-     `napi-rs` Layer 1 backend remains cleanly pluggable later without changing the
-     public API.
+     Ship **Option B**—pure zero-dependency TypeScript (`engines.node >= 20`). Linux
+     uses pure `node:fs` (`/proc`, `statfs`, `O_NOFOLLOW | O_NONBLOCK`, cached
+     `getconf CLK_TCK`); macOS uses live `/usr/sbin/ioreg`, `/usr/sbin/sysctl`,
+     `/bin/df -P -l --` cross-checked with `/sbin/mount`, and `/bin/ps` for live
+     identity, local-FS verification, and zombie detection; Windows reads `MachineGuid`
+     with `reg.exe` once per acquire and documents its limits in
+     `conformance/fs-policy-matrix.md` and `conformance/parity_classes.py`
+     (`fs.renameSync` delegates to libuv `MoveFileExW`, liveness returns `"unknown"`
+     without calling `process.kill(pid, 0)`). These limits are properties of the
+     pure-Node package. If Windows users come to need reclaim or single-winner release,
+     that will be a separate native package.
 2. **Package names on crates.io and npm (resolved):** All three ecosystems use the
    unscoped package name `xflock`.
 3. **Version authority file (`xf-x4ze` — tentative resolution: root `VERSION`):**
    - *Resolution (tentative under `decisions: tentative`; awaits final user sign-off):*
      Use a language-neutral root [`VERSION`](../../../../VERSION) file as the single
      source of truth enforced by `devtools/verify_release_plan.py` against Git tag
-     `vX.Y.Z`, `rust/Cargo.toml`, `typescript/package.json`, `typescript/src/index.ts`,
-     Python `uv-dynamic-versioning`, and `CHANGELOG.md`.
+     `vX.Y.Z`, `rust/Cargo.toml`, `rust/Cargo.lock`, `typescript/package.json`, Python
+     `uv-dynamic-versioning`, and `CHANGELOG.md`.
 4. **Python `v0.1.0` timing (resolved):** Cut a **synchronized multi-language `v0.1.0`**
    release across PyPI, crates.io, and npm once the full three-language conformance
    suite, differential fuzzing, Tier 5 hardening, and unified `release.yml` workflow
