@@ -885,6 +885,8 @@ fn path_to_cstring(path: &Path) -> io::Result<std::ffi::CString> {
 
 #[cfg(unix)]
 fn fsync_fd_if_supported(fd: libc::c_int) -> io::Result<()> {
+    #[cfg(test)]
+    tests::FSYNC_CALLS.with(|calls| calls.set(calls.get() + 1));
     #[expect(
         unsafe_code,
         reason = "Direct POSIX fsync(2) avoids macOS F_FULLFSYNC latency"
@@ -1008,6 +1010,18 @@ fn linux_mount_fstype(path: &Path) -> Option<String> {
     let raw = std::fs::read("/proc/self/mountinfo").ok()?;
     let text = String::from_utf8_lossy(&raw);
     protocol::parse_linux_mountinfo_fstype(&text, &mount_id)
+}
+
+/// Whether both `statfs` and `mountinfo` name a local file system.
+#[cfg(target_os = "linux")]
+fn is_verified_local_linux_with(
+    path: &Path,
+    magic: impl Fn(&Path) -> Option<u64>,
+    fstype: impl Fn(&Path) -> Option<String>,
+) -> bool {
+    magic(path)
+        .filter(|magic| protocol::LINUX_LOCAL_FS_MAGICS.contains(magic))
+        .is_some_and(|magic| protocol::is_linux_local_fs(Some(magic), fstype(path).as_deref()))
 }
 
 #[cfg(windows)]
@@ -1719,15 +1733,7 @@ impl FsOps for RealFs {
     fn is_verified_local_filesystem(&self, path: &Path) -> bool {
         #[cfg(target_os = "linux")]
         {
-            let fs_magic = linux_statfs_magic(path);
-            let Some(magic) = fs_magic else {
-                return false;
-            };
-            if !protocol::LINUX_LOCAL_FS_MAGICS.contains(&magic) {
-                return false;
-            }
-            let fstype = linux_mount_fstype(path);
-            protocol::is_linux_local_fs(Some(magic), fstype.as_deref())
+            is_verified_local_linux_with(path, linux_statfs_magic, linux_mount_fstype)
         }
         #[cfg(target_os = "macos")]
         {
@@ -1964,6 +1970,12 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
+    thread_local! {
+        /// Number of `fsync` calls that `RealFs` made on this thread.
+        pub(super) static FSYNC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(unix)]
     #[test]
     fn unix_checked_close_propagates_enospc_once_without_double_close() {
         let dir = tempfile::tempdir().unwrap();
@@ -1998,6 +2010,80 @@ mod tests {
         let fcntl_rc = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         assert_eq!(fcntl_rc, -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_fsync_and_close_report_errors() {
+        // No descriptor can have this number, so the calls touch no other test's descriptor.
+        let fsync_err = fsync_fd_if_supported(i32::MAX).unwrap_err();
+        assert_eq!(fsync_err.raw_os_error(), Some(libc::EBADF));
+        let close_err = checked_close_guard(FdGuard::new(i32::MAX)).unwrap_err();
+        assert_eq!(close_err.raw_os_error(), Some(libc::EBADF));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_staged_write_is_flushed_only_on_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let flushes = |write: &dyn Fn()| {
+            let before = FSYNC_CALLS.get();
+            write();
+            FSYNC_CALLS.get() - before
+        };
+        for (name, fsync) in [("a", true), ("b", false)] {
+            let path = dir.path().join(name);
+            let write = || {
+                RealFs
+                    .write_exclusive_file(&path, b"x", 0o664, fsync)
+                    .unwrap();
+            };
+            assert_eq!(flushes(&write), usize::from(fsync), "fsync={fsync}");
+        }
+        let flush_dir = || assert!(RealFs.fsync_dir_if_supported(dir.path()).unwrap());
+        assert_eq!(flushes(&flush_dir), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_parent_sticky_bit_is_read_from_disk() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        for (mode, sticky) in [(0o1777, true), (0o755, false)] {
+            std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(mode)).unwrap();
+            assert_eq!(
+                RealFs.parent_is_sticky(&dir.path().join("x.lock")),
+                sticky,
+                "{mode:o}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_local_magic_needs_a_local_mount_type() {
+        const EXT4: u64 = 0xEF53;
+        const NFS: u64 = 0x6969;
+        let verified = |magic, fstype: Option<&str>| {
+            is_verified_local_linux_with(
+                Path::new("/x"),
+                |_| Some(magic),
+                |_| fstype.map(str::to_owned),
+            )
+        };
+        assert!(verified(EXT4, Some("ext4")));
+        assert!(!verified(EXT4, Some("nfs4")));
+        assert!(!verified(EXT4, None));
+        assert!(!verified(NFS, Some("ext4")));
+        let no_mount_lookup = |_: &Path| unreachable!("the magic number decides");
+        for magic in [Some(NFS), None] {
+            assert!(!is_verified_local_linux_with(
+                Path::new("/x"),
+                |_| magic,
+                no_mount_lookup
+            ));
+        }
     }
 
     #[cfg(unix)]
