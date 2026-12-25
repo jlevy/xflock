@@ -4,6 +4,9 @@
 # here can be run by hand: see docs/network-fs-qa.md. Runs on lock-related PRs, on demand,
 # weekly, and as a pre-release gate called from release.yml. The slower multi-host job is
 # skipped on PRs.
+#
+# The runner image and the Node.js version are those of release.yml. The kernel that a multi-host
+# run tests is that of its virtual machines (devtools/netfs/multihost_lab.py).
 
 name: Verify Network Filesystems (NFS & SMB)
 
@@ -47,7 +50,7 @@ env:
 jobs:
   nfs-loopback:
     name: Loopback NFSv4.2, NFSv4.1, and NFSv3 (two client caches, 3 languages)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     # Provisional bound for apt nfs-kernel-server setup + Python and 3-language mixed dual-mount NFSv4.2/4.1/3 runs.
@@ -90,7 +93,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "24.24.0"
 
       - name: Install TypeScript dependencies (frozen)
         working-directory: typescript
@@ -111,7 +114,7 @@ jobs:
 
   smb-loopback:
     name: Loopback SMB 3.0 (two client caches and noserverino, 3 languages)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     # Provisional bound for apt samba setup + Python and 3-language mixed dual-mount SMB 3.0 & noserverino runs.
@@ -154,7 +157,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "24.24.0"
 
       - name: Install TypeScript dependencies (frozen)
         working-directory: typescript
@@ -175,7 +178,7 @@ jobs:
 
   disk-formats:
     name: Local disk formats (btrfs, xfs, FAT, tmpfs, overlayfs, 3 languages)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     # Provisional bound for disk format setup + Python and 3-language mixed btrfs/xfs/FAT/tmpfs/overlayfs runs.
@@ -218,7 +221,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "24.24.0"
 
       - name: Install TypeScript dependencies (frozen)
         working-directory: typescript
@@ -241,7 +244,7 @@ jobs:
     name: Multi-host NFS and 9p (separate VMs)
     # Slow, so not part of PR CI. Runs before releases, weekly, and on demand.
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     timeout-minutes: 45

@@ -175,7 +175,7 @@ pinned-directory-fd and path-based layers:
 - **Live-executed network-filesystem CI (`verify-network-fs.yml`):** Runs on PRs
   touching lock or harness files, on a weekly schedule, and as a pre-release gate in
   `release.yml` without slowing down everyday `ci.yml` runs.
-  On Ubuntu 24.04 against real Linux kernel `nfsd` and Samba 4.19,
+  On Ubuntu 26.04 against the real Linux kernel `nfsd` and Samba,
   [`devtools/verify_network_fs.py`](../devtools/verify_network_fs.py) verifies five live
   mounts with distinct kernel superblocks:
   - **Default-option NFSv4.2** across two client caches (`nosharecache`; one host, so

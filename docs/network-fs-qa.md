@@ -125,7 +125,7 @@ sudo python3 devtools/netfs/multihost_lab.py run all
 ```
 
 `build` is needed once and takes a few minutes.
-It installs the current Ubuntu 24.04 hardware-enablement kernel.
+It installs Ubuntu 24.04 in the VMs, with its current hardware-enablement kernel.
 NFS client behavior changes between kernels, so test another with
 `build --kernel linux-image-virtual` and a separate `--lab-dir`. KVM is used when
 `/dev/kvm` is available.

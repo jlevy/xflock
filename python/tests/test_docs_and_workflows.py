@@ -240,20 +240,27 @@ def test_all_workflows_pin_every_action_to_full_commit_sha():
     assert total_refs >= 10
 
 
+def _check_one_image_and_node_version(*workflow_texts: str) -> None:
+    """The rehearsal, the release and the network checks before it must run on the same ones."""
+    text = "\n".join(map(_without_comment_lines, workflow_texts))
+    runners = set(re.findall(r"^\s+runs-on:\s*(.+)$", text, re.MULTILINE))
+    assert len(runners) == 1 and re.fullmatch(r"ubuntu-\d\d\.\d\d", min(runners)), (
+        f"every job of a release must run on one explicit Ubuntu image, got {sorted(runners)}"
+    )
+    node_versions = set(re.findall(r"^\s+node-version:\s*(.+)$", text, re.MULTILINE))
+    assert len(node_versions) == 1 and re.fullmatch(r'"\d+\.\d+\.\d+"', min(node_versions)), (
+        f"a release must use one exact Node.js version, got {sorted(node_versions)}"
+    )
+
+
 def _check_release_workflow(workflow_text: str) -> None:
     text = _without_comment_lines(workflow_text)
     disabled = _DISABLES_A_CHECK_RE.findall(text)
     assert not disabled, f"release.yml must not contain {disabled}"
     sections = _split_workflow_top_level_sections(text)
 
-    # The rehearsal and the release must run on the same image and the same Node.js version.
-    runners = set(re.findall(r"^\s+runs-on:\s*(.+)$", text, re.MULTILINE))
-    assert len(runners) == 1 and re.fullmatch(r"ubuntu-\d\d\.\d\d", min(runners)), (
-        f"every release.yml job must run on one explicit Ubuntu image, got {sorted(runners)}"
-    )
-    node_versions = set(re.findall(r"^\s+node-version:\s*(.+)$", text, re.MULTILINE))
-    assert len(node_versions) == 1 and re.fullmatch(r'"\d+\.\d+\.\d+"', min(node_versions)), (
-        f"release.yml must use one exact Node.js version, got {sorted(node_versions)}"
+    _check_one_image_and_node_version(
+        text, VERIFY_NETWORK_FS_WORKFLOW_PATH.read_text(encoding="utf-8")
     )
 
     # Top-level permissions must be strictly deny-all (`permissions: {}`).
@@ -524,6 +531,20 @@ def test_release_workflow_check_covers_every_job_that_can_write(job_id: str, old
     assert old in block
     with pytest.raises((AssertionError, ValueError)):
         _check_release_workflow(text.replace(block, block.replace(old, new, 1), 1))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("    runs-on: ubuntu-26.04", "    runs-on: ubuntu-24.04"),
+        ('node-version: "24.24.0"', 'node-version: "24"'),
+    ],
+)
+def test_the_network_checks_must_use_the_image_and_node_version_of_a_release(old: str, new: str):
+    text = VERIFY_NETWORK_FS_WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert old in text
+    with pytest.raises(AssertionError, match="release must|must run on one"):
+        _check_one_image_and_node_version(text.replace(old, new, 1))
 
 
 def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_build():
