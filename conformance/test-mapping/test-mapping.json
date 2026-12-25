@@ -334,6 +334,9 @@
       "native": {
         "typescript": [
           "typescript/tests/protocol.test.ts::unrepresentable_linux_start_time_is_alive_without_a_start_time"
+        ],
+        "rust": [
+          "rust/src/protocol.rs::proc_stat_start_time_out_of_range_is_unknown_and_never_judged"
         ]
       }
     },
@@ -690,6 +693,9 @@
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::prune_reads_a_bounded_number_of_names"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::native_prune_reads_a_bounded_number_of_names"
         ]
       }
     },

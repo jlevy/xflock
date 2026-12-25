@@ -3452,6 +3452,38 @@ fn native_prune_expired_sidecars_caps_work_and_drains() {
     );
 }
 
+/// A huge `.locktmp/` of names that xflock ignores does not slow down every acquire.
+#[test]
+fn native_prune_reads_a_bounded_number_of_names() {
+    let limit = MAX_PRUNE_CANDIDATES_PER_ACQUIRE * MAX_PRUNE_SCAN_MULTIPLIER;
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let lt = protocol::locktmp_dir(&lock);
+    std::fs::create_dir(&lt).unwrap();
+    for i in 0..2 * limit {
+        std::fs::write(lt.join(format!(".nfs{i:08x}")), b"").unwrap();
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (counter, scanned) = (Arc::clone(&reads), lt.clone());
+    fs.hooks.lock().unwrap().scan_dir = Some(Box::new(move |path, max_scan, real| {
+        assert_eq!(path, scanned);
+        let entries = std::fs::read_dir(path).unwrap().inspect(|_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let names = crate::fs::first_entry_names(entries, max_scan);
+        let real_names = real.scan_dir_names(path, max_scan).unwrap();
+        assert_eq!(real_names.len(), names.as_ref().unwrap().len());
+        Some(names)
+    }));
+    let held = acquire_xflock_with_ops(&lock, &opts_fast(1000), &fs, &live, &clock).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), limit);
+    assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+    assert_eq!(std::fs::read_dir(&lt).unwrap().count(), 2 * limit);
+}
+
 #[test]
 fn native_prune_keeps_sidecars_until_their_retention_ends() {
     let fs = FaultFs::new(PlatformOs::Linux);

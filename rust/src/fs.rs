@@ -1117,6 +1117,22 @@ fn win_flush_handle(handle: windows_sys::Win32::Foundation::HANDLE) -> io::Resul
     }
 }
 
+/// The names of the first `max_scan` entries. Later entries are not even read.
+pub(crate) fn first_entry_names(
+    entries: impl Iterator<Item = io::Result<std::fs::DirEntry>>,
+    max_scan: usize,
+) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in entries.take(max_scan) {
+        match entry {
+            Ok(e) => names.push(e.file_name().to_string_lossy().into_owned()),
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(names)
+}
+
 impl FsOps for RealFs {
     fn platform_os(&self) -> PlatformOs {
         PlatformOs::current()
@@ -1253,15 +1269,7 @@ impl FsOps for RealFs {
         let iter = std::fs::read_dir(to_win_verbatim_path(path))?;
         #[cfg(not(windows))]
         let iter = std::fs::read_dir(path)?;
-        let mut names = Vec::new();
-        for entry in iter.take(max_scan) {
-            match entry {
-                Ok(e) => names.push(e.file_name().to_string_lossy().into_owned()),
-                Err(err) if err.kind() == ErrorKind::NotFound => {}
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(names)
+        first_entry_names(iter, max_scan)
     }
 
     fn write_exclusive_file(
