@@ -322,50 +322,6 @@
         ]
       }
     },
-    "test_earlier_boot_rule_takes_only_rfc4122_boot_uuids": {
-      "covered_by": [
-        "vector:liveness_rule6:exact-boot-linux-lower-uuid",
-        "vector:liveness_rule6:exact-boot-linux-fallback-false",
-        "vector:liveness_rule6:s1-earlier-boot-rejected-non-uuid-boot-fallback"
-      ],
-      "native": {
-        "typescript": [
-          "typescript/tests/liveness_rules.test.ts::earlier_boot_rule_takes_only_rfc4122_boot_uuids"
-        ],
-        "rust": [
-          "rust/src/liveness.rs::earlier_boot_takes_only_rfc4122_boot_uuids"
-        ]
-      }
-    },
-    "test_this_boot_written_another_way_never_proves_a_live_owner_dead": {
-      "covered_by": [
-        "vector:liveness_rule6:boot-match-exact-mixed-case",
-        "vector:liveness_rule6:s1-linux-same-boot-uuid-case-insensitive"
-      ],
-      "native": {
-        "typescript": [
-          "typescript/tests/liveness_rules.test.ts::this_boot_written_another_way_never_proves_a_live_owner_dead"
-        ],
-        "rust": [
-          "rust/src/liveness.rs::this_boot_written_another_way_never_proves_a_live_owner_dead"
-        ]
-      }
-    },
-    "test_boot_seconds_grammar_is_exact_ascii_digits": {
-      "covered_by": [
-        "vector:liveness_rule6:boot-match-seconds-minus-5",
-        "vector:liveness_rule6:boot-match-seconds-minus-6-false",
-        "vector:liveness_rule6:boot-match-seconds-plus-sign-false",
-        "vector:liveness_rule6:boot-match-seconds-leading-space-false",
-        "vector:liveness_rule6:boot-match-seconds-underscore-false",
-        "vector:liveness_rule6:boot-match-seconds-leading-zero-false",
-        "vector:liveness_rule6:boot-match-seconds-arabic-indic-digits-false",
-        "vector:liveness_rule6:boot-match-seconds-trailing-newline-false",
-        "vector:liveness_rule6:boot-match-seconds-15-digits-plus-5",
-        "vector:liveness_rule6:boot-match-seconds-16-digits-false",
-        "vector:liveness_rule6:boot-match-seconds-outside-grammar-identical"
-      ]
-    },
     "test_local_boot_id_is_in_the_canonical_form_rule_6_2_takes": {
       "native": {
         "typescript": [
@@ -379,8 +335,7 @@
     "test_earlier_boot_rule_needs_a_specific_host_name": {
       "covered_by": [
         "vector:liveness_rule6:s1-earlier-boot-rejected-generic-localhost",
-        "vector:liveness_rule6:s1-earlier-boot-rejected-generic-LOCALHOST-upper",
-        "vector:liveness_rule6:s1-earlier-boot-rejected-generic-none-fallback"
+        "vector:liveness_rule6:s1-earlier-boot-rejected-generic-LOCALHOST-upper"
       ],
       "native": {
         "typescript": [
@@ -431,7 +386,7 @@
     },
     "test_windows_scopes_pid_probes_by_machine_id_not_by_boot": {
       "covered_by": [
-        "vector:liveness_rule6:s1-win32-same-machine-different-boot-probes",
+        "vector:liveness_rule6:s1-win32-same-machine-probes-without-a-boot-id",
         "vector:liveness_rule6:s1-win32-null-machine-id-fails-closed"
       ],
       "native": {
@@ -443,9 +398,9 @@
         ]
       }
     },
-    "test_windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate": {
+    "test_windows_reclaims_a_dead_owner_without_a_boot_id": {
       "covered_by": [
-        "vector:liveness_rule6:s1-win32-same-machine-different-boot-probes",
+        "vector:liveness_rule6:s1-win32-same-machine-probes-without-a-boot-id",
         "vector:liveness_rule6:s2b-win32-probe-dead"
       ],
       "native": {
@@ -453,7 +408,7 @@
           "excluded": "Pure Node cannot open a process or read its creation time on Windows, so the TypeScript package judges no holder dead there and reclaims no lock."
         },
         "rust": [
-          "rust/src/locking/fault_tests.rs::windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate"
+          "rust/src/locking/fault_tests.rs::windows_reclaims_a_dead_owner_without_a_boot_id"
         ]
       }
     },
@@ -661,14 +616,13 @@
         ]
       }
     },
-    "test_q16_process_identity_cached_per_fork_generation_and_ticks_skip_btime": {
+    "test_q16_process_identity_cached_per_fork_generation": {
       "native": {
         "typescript": [
-          "typescript/tests/xflock.test.ts::process_identity_cached_and_start_ticks_skips_btime"
+          "typescript/tests/xflock.test.ts::process_identity_is_cached"
         ],
         "rust": [
-          "rust/src/liveness.rs::identity_cache_invalidates_on_fork_generation_bump",
-          "rust/src/locking/fault_tests.rs::native_process_identity_cached_and_ticks_skip_btime"
+          "rust/src/liveness.rs::identity_cache_invalidates_on_fork_generation_bump"
         ]
       }
     },

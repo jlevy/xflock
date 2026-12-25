@@ -121,13 +121,13 @@
       "python_test": "test_lease_release_raises_oserror_on_unreadable_lock_and_owner_file"
     },
     {
-      "id": "linux-hidepid2-and-ntp-btime-immune",
+      "id": "linux-hidepid2-is-alive",
       "category": "reclaim_liveness",
       "spec_ids": ["XF-LIV-06", "XF-LIV-04"],
-      "syscall_boundary": "open(/proc/<pid>/stat) / kill(pid, 0) / /proc/stat btime",
-      "injected_fault": "Linux /proc/<pid>/stat raises ENOENT (hidepid=2) while kill(pid, 0) returns 0/EPERM; /proc/stat btime jumps forward under NTP.",
-      "expected_outcome": "ENOENT falls through to kill(pid, 0) keeping live process alive; exact start_ticks match stays immune to btime steps.",
-      "python_test": "test_linux_hidepid2_and_ntp_btime_step_immune"
+      "syscall_boundary": "open(/proc/<pid>/stat) / kill(pid, 0)",
+      "injected_fault": "Linux /proc/<pid>/stat raises ENOENT (hidepid=2) while kill(pid, 0) returns 0, EPERM, or ESRCH.",
+      "expected_outcome": "ENOENT falls through to kill(pid, 0): a hidden process is alive, and only ESRCH proves death.",
+      "python_test": "test_linux_hidepid2_is_alive_and_start_ticks_decide_reuse"
     },
     {
       "id": "win-retry-reclaim-monotonicity-and-concurrency",

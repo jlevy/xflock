@@ -24,7 +24,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 CONFORMANCE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = CONFORMANCE_DIR.parent
@@ -362,31 +362,23 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
 
 
 def _gen_serialize_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
-    """
-    The fields of an owner record to write. A `create_time` is the text of a float, because the JSON
-    reader of the Rust evaluator does not round every number to the nearest float.
-    """
+    """The process of an owner record to write, with texts that no record can hold."""
     texts = ["worker-01.example", _UUID_A, _UUID_A_UPPER, "a b", "é", "", "x" * 255, "x" * 256]
-    out: list[dict[str, Any]] = []
-    while len(out) < n:
-        create_time = rng.choice([None, 1_700_000_000.0, 1_700_000_000.25, rng.uniform(1.0, 2e9)])
-        ticks = rng.choice([None, 0, 2**53 - 1, 2**53, rng.randint(0, 2**53 - 1)])
-        out.append(
-            {
-                "token": _rand_valid_token(rng),
-                "owner": {
-                    "host": rng.choice(texts),
-                    "pid": rng.choice([1, 0x7FFF_FFFF, 0xFFFF_FFFF, rng.randint(1, 100_000)]),
-                    "machine_id": rng.choice([None, _MACHINE_A, *texts]),
-                    "boot_id": rng.choice([None, "boot:1700000000", *texts]),
-                    "pidns": rng.choice([None, _INIT_PIDNS, *texts]),
-                    "timens": rng.choice([None, _TIMENS_A, *texts]),
-                    "start_ticks_str": None if ticks is None else str(ticks),
-                    "create_time": None if create_time is None else repr(create_time),
-                },
-            }
-        )
-    return out
+    return [
+        {
+            "token": _rand_valid_token(rng),
+            "owner": {
+                "host": rng.choice([None, name["raw"], *texts]),
+                "pid": rng.choice([1, 0x7FFF_FFFF, 0xFFFF_FFFF, rng.randint(1, 100_000)]),
+                "machine_id": rng.choice([None, _MACHINE_A, *texts]),
+                "boot_id": rng.choice([None, *texts]),
+                "pidns": rng.choice([None, _INIT_PIDNS, *texts]),
+                "timens": rng.choice([None, _TIMENS_A, *texts]),
+                "start": rng.choice([None, 0, 2**53 - 1, rng.randint(0, 2**53 - 1)]),
+            },
+        }
+        for name in _gen_name_inputs(rng, n)
+    ]
 
 
 def _gen_hmac_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
@@ -519,59 +511,41 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         {
             "op": "proc_stat",
             "raw": _make_proc_stat_line("my (app) v2) final", "R", "4", "500"),
-            "clk_tck": 100,
-            "boot_time_s": 1_700_000_000,
         },
         {
             "op": "proc_stat",
             "raw": _make_proc_stat_line("line1\nline2", "S", "1", "12345"),
-            "clk_tck": 100,
-            "boot_time_s": 1_700_000_000,
         },
         {
             "op": "proc_stat",
             "raw": _make_proc_stat_line("z1", "Z", "1", "100"),
-            "clk_tck": 100,
-            "boot_time_s": 1_700_000_000,
         },
         {
             "op": "proc_stat",
             "raw": _make_proc_stat_line("z2", "Z", "2", "100"),
-            "clk_tck": 100,
-            "boot_time_s": 1_700_000_000,
         },
         {
             "op": "proc_stat",
             "raw": _make_proc_stat_line("zbad", "Z", "bad", "100"),
-            "clk_tck": 100,
-            "boot_time_s": 1_700_000_000,
         },
         {
             "op": "proc_stat",
             "raw": _make_proc_stat_line("deadX", "X", "1", "100"),
-            "clk_tck": 100,
-            "boot_time_s": 1_700_000_000,
         },
         {
             "op": "proc_stat",
             "raw": _make_proc_stat_line("deadx", "x", "1", "100"),
-            "clk_tck": 100,
-            "boot_time_s": 1_700_000_000,
         },
         {
             "op": "proc_stat",
             "raw": _make_proc_stat_line("badticks", "S", "1", "notanint"),
-            "clk_tck": 100,
-            "boot_time_s": 1_700_000_000,
         },
         {
             "op": "proc_stat",
-            "raw": _make_proc_stat_line("bigticks", "S", "1", "18446744073709551615"),
-            "clk_tck": 100,
-            "boot_time_s": None,
+            "raw": _make_proc_stat_line("bigticks", "S", "1", "9007199254740991"),
         },
-        {"op": "proc_stat", "raw": "no rparen here", "clk_tck": 100, "boot_time_s": 1_700_000_000},
-        {"op": "proc_stat", "raw": "42 (short) S 0 0 0\n", "clk_tck": 100, "boot_time_s": None},
+        {"op": "proc_stat", "raw": "no rparen here"},
+        {"op": "proc_stat", "raw": "42 (short) S 0 0 0\n"},
         {"op": "nstgid", "status": "Name:\tpython\nNStgid:\t42\n", "pid": 42},
         {"op": "nstgid", "status": "Name:\tpython\nNStgid:\t12345\t1\n", "pid": 1},
         {"op": "nstgid", "status": "Name:\tevil\rNStgid:\t42\nNStgid:\t99\t42\n", "pid": 42},
@@ -628,8 +602,8 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                         "0",
                         "1",
                         str(rng.randint(10, 10_000_000)),
-                        str(rng.randint(2**53, 2**64 - 1)),
-                        str(2**64 - 1),
+                        str(2**53 - 1),
+                        str(2**53),
                         str(2**64),
                         "9" * 5000,
                         "bad_ticks",
@@ -643,11 +617,7 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                     trailing_fields=rng.choice([0, 1, 3]),
                 )
                 raw = _confuse_separators(rng, raw)
-            clk_tck = rng.choice([0, -1, 100, 250, 1000])
-            btime_s = rng.choice(
-                [None, 0, 1_700_000_000, rng.randint(1_500_000_000, 1_900_000_000)]
-            )
-            out.append({"op": "proc_stat", "raw": raw, "clk_tck": clk_tck, "boot_time_s": btime_s})
+            out.append({"op": "proc_stat", "raw": raw})
         elif op == "nstgid":
             pid = rng.choice([1, 42, 9999, rng.randint(1, 100_000)])
             spoof_sep = rng.choice(["\r", "\u2028", "\u0085"])
@@ -670,7 +640,7 @@ def _gen_proc_mount_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         elif op == "btime":
             variant = rng.randint(0, 5)
             if variant <= 2:
-                seconds = [0, rng.randint(1_000_000_000, 2_000_000_000), 10**15 - 1, 10**15]
+                seconds = [0, rng.randint(1_000_000_000, 2_000_000_000), 2**53 - 1, 2**53]
                 bt = _respell(rng, str(rng.choice(seconds)))
                 ws = rng.choice([" ", "   ", " \t"])
                 line = _confuse_separators(rng, f"btime{ws}{bt}\n")
@@ -801,248 +771,70 @@ def _gen_local_fs_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     return out
 
 
-def _rand_boot_seconds_pair(rng: random.Random) -> tuple[str, str]:
-    """Two `boot:<seconds>` values close to each other, the first often not spelled canonically."""
-    seconds = rng.choice([0, 9, 100, 1_700_000_000, 999_999_999_999_997])
-    near = str(max(0, seconds + rng.randint(-7, 7)))
-    spelling = rng.choice([*[near] * 4, *_other_spellings(near)])
-    return f"boot:{spelling}", f"boot:{seconds}"
-
-
-# JSON has no such numbers, so a case has them as text.
-_NON_FINITE = ("NaN", "Infinity", "-Infinity")
-
-
 def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
+    linux_owner = {
+        "host": "worker-01",
+        "pid": 42,
+        "machine_id": _MACHINE_A,
+        "boot_id": _UUID_A,
+        "pidns": _INIT_PIDNS,
+        "timens": _TIMENS_A,
+        "start": 500,
+    }
+    linux_local = {
+        "platform": "linux",
+        "host": "worker-01",
+        "machine_id": _MACHINE_A,
+        "pidns": _INIT_PIDNS,
+        "boot_id": _UUID_A,
+        "timens": _TIMENS_A,
+    }
+    # Large PIDs exist only on Windows.
+    mac_owner = linux_owner | {"pid": 0x8000_0000, "pidns": None, "timens": None}
+    mac_local = linux_local | {"platform": "darwin", "pidns": None, "timens": None}
+    scopes: list[tuple[dict[str, Any], dict[str, Any]]] = [
+        # A Linux kernel without time namespaces, and one that does not show them.
+        (linux_owner | {"timens": None}, linux_local | {"timens": ""}),
+        (linux_owner | {"timens": None}, linux_local | {"timens": None}),
+        # An earlier boot, also with a generic host name.
+        (linux_owner, linux_local | {"boot_id": _UUID_B}),
+        (
+            linux_owner | {"host": "localhost"},
+            linux_local | {"host": "localhost", "boot_id": _UUID_B},
+        ),
+        (mac_owner, mac_local),
+        (mac_owner | {"boot_id": None}, mac_local | {"platform": "win32", "boot_id": None}),
+    ]
     curated: list[dict[str, Any]] = [
-        # Stage 1: Linux timens "" (TIMENS_UNSUPPORTED) vs None vs matching timens.
-        {
-            "op": "scope",
-            "owner": {
-                "host": "worker-01",
-                "pid": 42,
-                "machine_id": _MACHINE_A,
-                "boot_id": _UUID_A,
-                "pidns": _INIT_PIDNS,
-                "timens": None,
-                "start_ticks_str": "500",
-                "create_time": None,
-            },
-            "local": {
-                "platform": "linux",
-                "host": "worker-01",
-                "machine_id": _MACHINE_A,
-                "pidns": _INIT_PIDNS,
-                "boot_id": _UUID_A,
-                "timens": "",
-            },
-            "token_utc": 1_700_000_000.0,
-        },
-        {
-            "op": "scope",
-            "owner": {
-                "host": "worker-01",
-                "pid": 42,
-                "machine_id": _MACHINE_A,
-                "boot_id": _UUID_A,
-                "pidns": _INIT_PIDNS,
-                "timens": None,
-                "start_ticks_str": "500",
-                "create_time": None,
-            },
-            "local": {
-                "platform": "linux",
-                "host": "worker-01",
-                "machine_id": _MACHINE_A,
-                "pidns": _INIT_PIDNS,
-                "boot_id": _UUID_A,
-                "timens": None,
-            },
-            "token_utc": 1_700_000_000.0,
-        },
-        # Stage 1: Linux earlier boot check vs non-initial pidns vs generic host.
-        {
-            "op": "scope",
-            "owner": {
-                "host": "worker-01",
-                "pid": 42,
-                "machine_id": _MACHINE_A,
-                "boot_id": _UUID_A,
-                "pidns": _INIT_PIDNS,
-                "timens": _TIMENS_A,
-                "start_ticks_str": "500",
-                "create_time": 1_700_000_000.0,
-            },
-            "local": {
-                "platform": "linux",
-                "host": "worker-01",
-                "machine_id": _MACHINE_A,
-                "pidns": _INIT_PIDNS,
-                "boot_id": _UUID_B,
-                "timens": _TIMENS_A,
-            },
-            "token_utc": 1_700_000_000.0,
-        },
-        {
-            "op": "scope",
-            "owner": {
-                "host": "localhost",
-                "pid": 42,
-                "machine_id": _MACHINE_A,
-                "boot_id": _UUID_A,
-                "pidns": _INIT_PIDNS,
-                "timens": _TIMENS_A,
-                "start_ticks_str": "500",
-                "create_time": 1_700_000_000.0,
-            },
-            "local": {
-                "platform": "linux",
-                "host": "localhost",
-                "machine_id": _MACHINE_A,
-                "pidns": _INIT_PIDNS,
-                "boot_id": _UUID_B,
-                "timens": _TIMENS_A,
-            },
-            "token_utc": 1_700_000_000.0,
-        },
-        # Stage 1: Windows high PID > 2^31 - 1 vs POSIX rejection.
-        {
-            "op": "scope",
-            "owner": {
-                "host": "win-01",
-                "pid": 0x8000_0000,
-                "machine_id": _MACHINE_B,
-                "boot_id": "boot:1700000000",
-                "pidns": None,
-                "timens": None,
-                "start_ticks_str": None,
-                "create_time": 1_700_000_000.0,
-            },
-            "local": {
-                "platform": "win32",
-                "host": "win-01",
-                "machine_id": _MACHINE_B,
-                "pidns": None,
-                "boot_id": "boot:1700009999",
-                "timens": None,
-            },
-            "token_utc": 1_700_000_000.0,
-        },
-        {
-            "op": "scope",
-            "owner": {
-                "host": "mac-01",
-                "pid": 0x8000_0000,
-                "machine_id": _MACHINE_B,
-                "boot_id": _UUID_A,
-                "pidns": None,
-                "timens": None,
-                "start_ticks_str": None,
-                "create_time": 1_700_000_000.0,
-            },
-            "local": {
-                "platform": "darwin",
-                "host": "mac-01",
-                "machine_id": _MACHINE_B,
-                "pidns": None,
-                "boot_id": _UUID_A_UPPER,
-                "timens": None,
-            },
-            "token_utc": 1_700_000_000.0,
-        },
-        # Stage 2a: earlier_boot margin boundaries & non-local FS.
-        {
-            "op": "earlier_boot",
-            "is_verified_local_fs": True,
-            "boot_time_utc": 1_700_000_100.0,
-            "token_utc": 1_700_000_039.999,
-        },
-        {
-            "op": "earlier_boot",
-            "is_verified_local_fs": True,
-            "boot_time_utc": 1_700_000_100.0,
-            "token_utc": 1_700_000_040.0,
-        },
-        {
-            "op": "earlier_boot",
-            "is_verified_local_fs": False,
-            "boot_time_utc": 1_700_000_100.0,
-            "token_utc": 1_700_000_000.0,
-        },
-        # Stage 2b: Linux create_time-only never-dead vs darwin/win32 dead.
-        {
-            "op": "pid_probe",
-            "platform": "linux",
-            "outcome": {
-                "state": "alive",
-                "actual_create_time": 2000.0,
-                "actual_start_ticks_str": None,
-            },
-            "expected_create_time": 1000.0,
-            "expected_start_ticks_str": None,
-        },
-        {
-            "op": "pid_probe",
-            "platform": "darwin",
-            "outcome": {
-                "state": "alive",
-                "actual_create_time": 2000.0,
-                "actual_start_ticks_str": None,
-            },
-            "expected_create_time": 1000.0,
-            "expected_start_ticks_str": None,
-        },
-        {
-            "op": "pid_probe",
-            "platform": "linux",
-            "outcome": {
-                "state": "alive",
-                "actual_create_time": None,
-                "actual_start_ticks_str": "18446744073709551615",
-            },
-            "expected_create_time": None,
-            "expected_start_ticks_str": "18446744073709551614",
-        },
-        # Boot ID matching boundaries.
-        {
-            "op": "boot_match",
-            "platform": "linux",
-            "recorded": _UUID_A,
-            "current": _UUID_A_UPPER,
-        },
-        {
-            "op": "boot_match",
-            "platform": "darwin",
-            "recorded": "boot:1700000000",
-            "current": "boot:1700000005",
-        },
-        {
-            "op": "boot_match",
-            "platform": "darwin",
-            "recorded": "boot:1700000000",
-            "current": "boot:1700000006",
-        },
-        # At most 15 digits are a number of seconds.
-        {
-            "op": "boot_match",
-            "platform": "darwin",
-            "recorded": "boot:999999999999999",
-            "current": "boot:1000000000000000",
-        },
-        # A `create_time` at both ends of the tolerance.
+        *(
+            {"op": "scope", "owner": owner, "local": local, "token_utc": 1_700_000_000.0}
+            for owner, local in scopes
+        ),
+        # The margin of an earlier boot, and a file system that is not local.
+        *(
+            {
+                "op": "earlier_boot",
+                "is_verified_local_fs": is_local,
+                "boot_time_utc": 1_700_000_100.0,
+                "token_utc": token_utc,
+            }
+            for is_local, token_utc in (
+                (True, 1_700_000_039.999),
+                (True, 1_700_000_040.0),
+                (False, 1_700_000_000.0),
+            )
+        ),
+        # Both ends of the tolerance.
         *(
             {
                 "op": "pid_probe",
-                "platform": "darwin",
-                "outcome": {
-                    "state": "alive",
-                    "actual_create_time": 1_700_000_000.0,
-                    "actual_start_ticks_str": None,
-                },
-                "expected_create_time": 1_700_000_000.0 + difference,
-                "expected_start_ticks_str": None,
+                "platform": platform,
+                "state": "alive",
+                "actual_start": 1_700_000_000_000,
+                "expected_start": 1_700_000_000_000 + difference,
             }
-            for difference in (-1.0, 1.0)
+            for platform in ("linux", "darwin", "win32")
+            for difference in (-1001, -1000, -1, 0, 1, 1000, 1001)
         ),
     ]
     out: list[dict[str, Any]] = []
@@ -1052,56 +844,31 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         out.extend(rng.sample(curated, k=min(n // 2, len(curated))))
 
     platforms = ["linux", "darwin", "win32", "other"]
-    hosts = ["worker-01", "worker-02", "localhost", "LOCALHOST", "(none)", "", "bad\nhost"]
+    hosts = ["worker-01", "worker-02", "localhost", "LOCALHOST"]
     mids = [_MACHINE_A, _MACHINE_B, None]
-    boots = [
-        _UUID_A,
-        _UUID_A_UPPER,
-        _UUID_B,
-        "boot:1700000000",
-        "boot:1700000005",
-        "boot:1700000006",
-        None,
-    ]
+    boots = [_UUID_A, _UUID_B, None]
     pidnss = [_INIT_PIDNS, _OTHER_PIDNS, None]
     local_timenss = [_TIMENS_A, _TIMENS_B, "", None]
     owner_timenss = [_TIMENS_A, _TIMENS_B, None]
-    pids = [0, 1, 42, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF]
-    ticks_choices: list[str | None] = [
-        None,
-        "0",
-        "100",
-        "101",
-        "9007199254740993",
-        "9007199254740994",
-        "18446744073709551615",
-    ]
+    pids = [1, 42, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFF]
+    starts = [None, 0, 100, 101, 2**53 - 2, 2**53 - 1]
 
     while len(out) < n:
         op = rng.choices(
-            ["scope", "earlier_boot", "pid_probe", "boot_match"],
-            weights=[40, 20, 25, 15],
-            k=1,
+            ["scope", "earlier_boot", "pid_probe", "boot_id"], weights=[45, 20, 25, 10], k=1
         )[0]
         if op == "scope":
             plat = rng.choice(platforms)
-            same_host = rng.random() < 0.75
-            lhost = rng.choice(hosts)
-            ohost = lhost if same_host else rng.choice(hosts)
+            lhost = rng.choice([*hosts, ""])
+            ohost = lhost or None if rng.random() < 0.75 else rng.choice([*hosts, None])
             lmid = rng.choice(mids)
             omid = lmid if rng.random() < 0.8 else rng.choice(mids)
-            lpidns = (
-                rng.choice(pidnss) if plat == "linux" else rng.choice([None, None, _INIT_PIDNS])
-            )
+            lpidns = rng.choice(pidnss) if plat == "linux" else None
             opidns = lpidns if rng.random() < 0.8 else rng.choice(pidnss)
             lboot = rng.choice(boots)
             oboot = lboot if rng.random() < 0.5 else rng.choice(boots)
             ltimens = rng.choice(local_timenss) if plat == "linux" else None
-            otimens = (
-                (None if ltimens == "" else ltimens)
-                if rng.random() < 0.7
-                else rng.choice(owner_timenss)
-            )
+            otimens = (ltimens or None) if rng.random() < 0.7 else rng.choice(owner_timenss)
             out.append(
                 {
                     "op": "scope",
@@ -1112,10 +879,7 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                         "boot_id": oboot,
                         "pidns": opidns,
                         "timens": otimens,
-                        "start_ticks_str": rng.choice(ticks_choices),
-                        "create_time": rng.choice(
-                            [None, 1_700_000_000.0, 1_700_000_500.25, rng.choice(_NON_FINITE)]
-                        ),
+                        "start": rng.choice(starts),
                     },
                     "local": {
                         "platform": plat,
@@ -1125,64 +889,38 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                         "boot_id": lboot,
                         "timens": ltimens,
                     },
-                    "token_utc": rng.choice(
-                        [None, 1_700_000_000.0, 1_699_999_000.5, rng.choice(_NON_FINITE)]
-                    ),
+                    "token_utc": rng.choice([None, 1_700_000_000.0, 1_699_999_000.5]),
                 }
             )
         elif op == "earlier_boot":
             bt = rng.choice([None, 1_700_000_100.0, 2_000_000_000.0])
-            if bt is None:
-                tu = rng.choice([None, 1_699_999_000.0])
-            else:
-                delta = rng.choice([-3600.0, -60.5, -60.001, -60.0, -59.999, 0.0, 30.0, None])
-                tu = None if delta is None else bt + delta
-            if rng.random() < 0.25:
-                bt = rng.choice([bt, *_NON_FINITE])
-                tu = rng.choice([tu, *_NON_FINITE])
+            delta = rng.choice([-3600.0, -60.5, -60.001, -60.0, -59.999, 0.0, 30.0, None])
             out.append(
                 {
                     "op": "earlier_boot",
                     "is_verified_local_fs": rng.choice([True, False]),
                     "boot_time_utc": bt,
-                    "token_utc": tu,
+                    "token_utc": None if delta is None else (bt or 1_700_000_100.0) + delta,
                 }
             )
         elif op == "pid_probe":
-            plat = rng.choice(platforms)
-            state = rng.choices(["alive", "dead", "unknown"], weights=[75, 15, 10], k=1)[0]
-            base_ct = 1_700_000_000.0
-            act_ct = rng.choice([None, base_ct, base_ct, base_ct, rng.choice(_NON_FINITE)])
-            exp_delta = rng.choice([None, -5.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 5.0])
-            exp_ct = None if exp_delta is None else base_ct + exp_delta
-            if rng.random() < 0.15:
-                exp_ct = rng.choice(_NON_FINITE)
+            actual = rng.choice([*starts, 1_700_000_000_000])
+            near = max(0, (actual or 0) + rng.randint(-1500, 1500))
             out.append(
                 {
                     "op": "pid_probe",
-                    "platform": plat,
-                    "outcome": {
-                        "state": state,
-                        "actual_create_time": act_ct,
-                        "actual_start_ticks_str": rng.choice(ticks_choices),
-                    },
-                    "expected_create_time": exp_ct,
-                    "expected_start_ticks_str": rng.choice(ticks_choices),
+                    "platform": rng.choice(platforms),
+                    "state": rng.choices(["alive", "dead", "unknown"], weights=[75, 15, 10])[0],
+                    "actual_start": actual,
+                    "expected_start": rng.choice([*starts, near, near, near]),
                 }
             )
         else:
-            pair = [rng.choice([*boots, "boot:abc", "not-a-uuid"]) for _ in range(2)]
-            if rng.random() < 0.7:
-                pair = list(_rand_boot_seconds_pair(rng))
-                rng.shuffle(pair)
-            out.append(
-                {
-                    "op": "boot_match",
-                    "platform": rng.choice(platforms),
-                    "recorded": pair[0],
-                    "current": pair[1],
-                }
-            )
+            uuid = rng.choice([_UUID_A, _UUID_A_UPPER])
+            other = ["", f"{uuid}0", uuid[1:], f"é{uuid[1:]}", f"{{{uuid}}}", "boot:1700000000"]
+            raw = rng.choice([uuid, uuid, *other])
+            space = [*rng.choices(["", "\n", " ", "\t"], k=2)]
+            out.append({"op": "boot_id", "raw": f"{space[0]}{raw}{space[1]}"})
     return out
 
 
@@ -1307,27 +1045,6 @@ def generate_cases(*, seed: int, count: int) -> list[dict[str, Any]]:
 # ---- In-Process Python Layer 0 Evaluator ----
 
 
-def _parse_opt_int(raw: Any) -> int | None:
-    return int(raw) if isinstance(raw, str) else None
-
-
-def _parse_opt_float(raw: Any) -> float | None:
-    return None if raw is None else float(raw)
-
-
-def _owner_fields(raw: dict[str, Any]) -> dict[str, object]:
-    return {
-        "host": str(raw["host"]),
-        "pid": int(raw["pid"]),
-        "machine_id": raw["machine_id"],
-        "boot_id": raw["boot_id"],
-        "pidns": raw["pidns"],
-        "timens": raw["timens"],
-        "start_ticks": _parse_opt_int(raw["start_ticks_str"]),
-        "create_time": _parse_opt_float(raw["create_time"]),
-    }
-
-
 def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
     """Evaluate one Layer 0 fuzz case directly against `xflock._protocol`."""
     family = str(case["family"])
@@ -1342,10 +1059,7 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
 
     if family == "name":
         raw = str(inp["raw"])
-        return {
-            "valid_lock_name": _proto._is_valid_lock_name(raw),
-            "host": _proto._is_host(raw),
-        }
+        return {"valid_lock_name": _proto._is_valid_lock_name(raw)}
 
     if family == "file_name":
         recognizers = {
@@ -1358,7 +1072,7 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
         return {kind: match and match.group(1) for kind, match in found.items()}
 
     if family == "serialize":
-        written = _proto._serialize_owner_record(inp["token"], _owner_fields(inp["owner"]))
+        written = _proto._serialize_owner_record(inp["token"], inp["owner"])
         return {"written": written.decode()}
 
     if family == "owner_json":
@@ -1370,24 +1084,7 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
                 "valid": False,
                 "unsupported_format": detail.startswith(_proto._UNSUPPORTED_FORMAT_DETAIL),
             }
-        owner = cast("dict[str, Any]", info["owner"])
-        ticks = owner["start_ticks"]
-        ct = owner["create_time"]
-        return {
-            "valid": True,
-            "unsupported_format": False,
-            "token": str(info["token"]),
-            "owner": {
-                "host": owner["host"],
-                "pid": int(owner["pid"]),
-                "machine_id": owner["machine_id"],
-                "boot_id": owner["boot_id"],
-                "pidns": owner["pidns"],
-                "timens": owner["timens"],
-                "start_ticks_str": str(ticks) if ticks is not None else None,
-                "create_time": float(ct) if ct is not None else None,
-            },
-        }
+        return {"valid": True, "unsupported_format": False, "record": info}
 
     if family == "hmac":
         op = str(inp["op"])
@@ -1425,21 +1122,8 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
     if family == "proc_mount":
         op = str(inp["op"])
         if op == "proc_stat":
-            parsed = _proto._parse_linux_proc_stat(
-                str(inp["raw"]),
-                clk_tck=int(inp["clk_tck"]),
-                boot_time_s=cast("int | None", inp["boot_time_s"]),
-            )
-            if parsed is None:
-                return {"parsed": None}
-            alive, ct, ticks = parsed
-            return {
-                "parsed": {
-                    "alive": alive,
-                    "create_time": ct,
-                    "start_ticks_str": str(ticks) if ticks is not None else None,
-                }
-            }
+            parsed = _proto._parse_linux_proc_stat(inp["raw"])
+            return {"parsed": parsed and {"alive": parsed[0], "start": parsed[1]}}
         if op == "nstgid":
             return {"result": _proto._nstgid_names_only(str(inp["status"]), int(inp["pid"]))}
         if op == "btime":
@@ -1472,54 +1156,29 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
     if family == "rule6":
         op = str(inp["op"])
         if op == "scope":
-            loc = cast("dict[str, Any]", inp["local"])
-            local = _proto._LocalLivenessScope(
-                platform=cast("_proto._PlatformOS", loc["platform"]),
-                host=str(loc["host"]),
-                machine_id=cast("str | None", loc["machine_id"]),
-                pidns=cast("str | None", loc["pidns"]),
-                boot_id=cast("str | None", loc["boot_id"]),
-                timens=cast("str | None", loc["timens"]),
+            action = _proto._evaluate_liveness_scope(
+                inp["owner"],
+                _proto._LocalLivenessScope(**inp["local"]),
+                token_utc=inp["token_utc"],
             )
-            dec = _proto._evaluate_liveness_scope(
-                _owner_fields(inp["owner"]),
-                local,
-                token_utc=_parse_opt_float(inp["token_utc"]),
-            )
-            return {
-                "action": dec.action,
-                "need_create_time": dec.need_create_time,
-            }
+            return {"action": action}
         if op == "earlier_boot":
             verdict = _proto._evaluate_earlier_boot(
-                is_verified_local_fs=bool(inp["is_verified_local_fs"]),
-                boot_time_utc=_parse_opt_float(inp["boot_time_utc"]),
-                token_utc=_parse_opt_float(inp["token_utc"]),
+                is_verified_local_fs=inp["is_verified_local_fs"],
+                boot_time_utc=inp["boot_time_utc"],
+                token_utc=inp["token_utc"],
             )
             return {"verdict": verdict}
         if op == "pid_probe":
-            out_raw = cast("dict[str, Any]", inp["outcome"])
-            outcome = _proto._PidProbeOutcome(
-                state=cast("Literal['alive', 'dead', 'unknown']", out_raw["state"]),
-                actual_create_time=_parse_opt_float(out_raw["actual_create_time"]),
-                actual_start_ticks=_parse_opt_int(out_raw["actual_start_ticks_str"]),
-            )
             verdict = _proto._evaluate_pid_probe(
-                cast("_proto._PlatformOS", inp["platform"]),
-                outcome,
-                expected_create_time=_parse_opt_float(inp["expected_create_time"]),
-                expected_start_ticks=_parse_opt_int(inp["expected_start_ticks_str"]),
+                inp["platform"],
+                inp["state"],
+                actual_start=inp["actual_start"],
+                expected_start=inp["expected_start"],
             )
             return {"verdict": verdict}
-        if op == "boot_match":
-            plat = cast("_proto._PlatformOS", inp["platform"])
-            rec = cast("str | None", inp["recorded"])
-            cur = cast("str | None", inp["current"])
-            return {
-                "matched": _proto._boot_ids_match(rec, cur),
-                "recorded_exact": rec is not None and _proto._is_exact_boot_id_for_os(rec, plat),
-                "current_exact": cur is not None and _proto._is_exact_boot_id_for_os(cur, plat),
-            }
+        if op == "boot_id":
+            return {"boot_id": _proto._normalize_boot_id(inp["raw"])}
         raise ValueError(f"unknown rule6 op: {op!r}")
 
     if family == "lock_path":
@@ -1638,7 +1297,7 @@ def evaluate_typescript_batch(input_jsonl: Path, work_dir: Path) -> list[dict[st
 # ---- Canonical Normalization & Cross-Language Comparison ----
 
 
-_FLOAT_FIELD_NAMES = frozenset({"timestamp_utc", "create_time"})
+_FLOAT_FIELD_NAMES = frozenset({"timestamp_utc"})
 
 
 def normalize_output(value: object, *, field_name: str | None = None) -> Any:

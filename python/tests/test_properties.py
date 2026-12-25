@@ -90,19 +90,10 @@ def test_property_windows_device_names_always_rejected(base: str, ext: str, lowe
 @settings(max_examples=150, derandomize=True)
 @given(
     token=_VALID_TOKENS,
-    major=st.integers(min_value=2, max_value=999_999),
-    minor=st.integers(min_value=0, max_value=999),
+    version=st.integers(min_value=2),
 )
-def test_property_unsupported_major_versions_fail_closed(
-    token: str, major: int, minor: int
-) -> None:
-    raw = json.dumps(
-        {
-            "format": f"xflock/v{major}.{minor}",
-            "token": token,
-            "owner": {"host": "worker-01", "pid": 42},
-        }
-    ).encode("utf-8")
+def test_property_newer_record_versions_fail_closed(token: str, version: int) -> None:
+    raw = json.dumps({"xflock": version, "token": token, "pid": 42}).encode("utf-8")
     assert proto._parse_owner_record(raw, filename_token=token) is None
 
 
@@ -119,23 +110,18 @@ def test_property_machine_id_hmac_always_32_lowercase_hex(raw_bytes: bytes) -> N
 
 @settings(max_examples=150, derandomize=True)
 @given(
-    expected_ct=st.floats(
-        min_value=10.0, max_value=4_000_000_000.0, allow_nan=False, allow_infinity=False
-    ),
-    actual_ct=st.floats(
-        min_value=10.0, max_value=4_000_000_000.0, allow_nan=False, allow_infinity=False
-    ),
+    platform=st.sampled_from(["linux", "darwin", "win32"]),
+    expected=st.none() | st.integers(min_value=0, max_value=5000),
+    actual=st.none() | st.integers(min_value=0, max_value=5000),
 )
-def test_property_linux_rule6_create_time_only_never_returns_dead(
-    expected_ct: float, actual_ct: float
+def test_property_only_an_earlier_recorded_start_proves_a_reused_pid(
+    platform: proto._PlatformOS, expected: int | None, actual: int | None
 ) -> None:
     verdict = proto._evaluate_pid_probe(
-        "linux",
-        proto._PidProbeOutcome("alive", actual_create_time=actual_ct, actual_start_ticks=None),
-        expected_create_time=expected_ct,
-        expected_start_ticks=None,
+        platform, "alive", actual_start=actual, expected_start=expected
     )
-    assert verdict != "dead"
+    if verdict == "dead":
+        assert expected is not None and actual is not None and expected < actual
 
 
 @settings(max_examples=150, derandomize=True)

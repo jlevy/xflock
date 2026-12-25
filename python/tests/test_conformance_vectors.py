@@ -15,7 +15,7 @@ import subprocess
 import sys
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import pytest
 
@@ -41,10 +41,6 @@ def _load_vector_file(name: str) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return cast("dict[str, Any]", data)
-
-
-def _parse_optional_u64_str(raw: str | None) -> int | None:
-    return int(raw) if raw is not None else None
 
 
 def test_vector_files_metadata_and_global_id_uniqueness() -> None:
@@ -211,19 +207,11 @@ def test_vectors_owner_records() -> None:
             assert detail.startswith(proto._UNSUPPORTED_FORMAT_DETAIL) is exp["newer_version"], cid
             continue
         assert info is not None, f"{cid}: {detail!r}"
-        read = cast("dict[str, object]", info["owner"])
-        owner = dict(read)
-        # `start` is in the unit of the system that reads it.
-        ticks, seconds = owner.pop("start_ticks"), owner.pop("create_time")
-        start = exp.pop("start")
-        if sys.platform.startswith("linux"):
-            assert (ticks, seconds) == (start, None), cid
-        else:
-            assert (ticks, seconds) == (None, None if start is None else start / 1000), cid
-        assert owner == exp, cid
+        assert {name: info[name] for name in exp} == exp, cid
         # What a writer writes, every reader reads as the same record.
-        written = proto._serialize_owner_record(str(info["token"]), read)
-        assert proto._parse_owner_record(written) == info, cid
+        written = proto._serialize_owner_record(info["token"], info)
+        read = proto._parse_owner_record(written)
+        assert read is not None and {name: read[name] for name in exp} == exp, cid
 
 
 def test_vectors_hmac_machine_id() -> None:
@@ -288,23 +276,9 @@ def test_vectors_proc_and_mountinfo() -> None:
 
     for case in doc["proc_stat_cases"]:
         cid = case["id"]
-        actual = proto._parse_linux_proc_stat(
-            case["raw"],
-            clk_tck=case["clk_tck"],
-            boot_time_s=case["boot_time_s"],
-        )
+        actual = proto._parse_linux_proc_stat(case["raw"])
         exp = case["expected"]
-        if exp is None:
-            assert actual is None, cid
-        else:
-            assert actual is not None, cid
-            alive, ct, ticks = actual
-            assert alive is exp["alive"], cid
-            if exp["create_time"] is None:
-                assert ct is None, cid
-            else:
-                assert ct == pytest.approx(exp["create_time"], rel=0.0, abs=1e-9), cid
-            assert ticks == _parse_optional_u64_str(exp["start_ticks_str"]), cid
+        assert actual == (None if exp is None else (exp["alive"], exp["start"])), cid
 
     for case in doc["mountinfo_unescape_cases"]:
         assert proto._unescape_mountinfo_path(case["raw"]) == case["expected"], case["id"]
@@ -339,34 +313,13 @@ def test_vectors_proc_and_mountinfo() -> None:
 def test_vectors_liveness_rule6() -> None:
     doc = _load_vector_file("liveness_rule6.json")
 
-    for case in doc["boot_id_cases"]:
-        assert proto._boot_ids_match(case["recorded"], case["current"]) is case["expected"], case[
-            "id"
-        ]
-
-    for case in doc["exact_boot_id_cases"]:
-        platform = cast("proto._PlatformOS", case["platform"])
-        assert proto._is_exact_boot_id_for_os(case["value"], platform) is case["expected"], case[
-            "id"
-        ]
+    for case in doc["local_boot_id_cases"]:
+        assert proto._normalize_boot_id(case["raw"]) == case["expected"], case["id"]
 
     for case in doc["stage1_scope_cases"]:
-        cid = case["id"]
-        raw_owner = dict(case["owner"])
-        ticks_str = cast("str | None", raw_owner.pop("start_ticks_str"))
-        raw_owner["start_ticks"] = _parse_optional_u64_str(ticks_str)
-        loc = case["local"]
-        local = proto._LocalLivenessScope(
-            platform=cast("proto._PlatformOS", loc["platform"]),
-            host=loc["host"],
-            machine_id=loc["machine_id"],
-            pidns=loc["pidns"],
-            boot_id=loc["boot_id"],
-            timens=loc["timens"],
-        )
-        decision = proto._evaluate_liveness_scope(raw_owner, local, token_utc=case["token_utc"])
-        assert decision.action == case["expected"]["action"], cid
-        assert decision.need_create_time is case["expected"]["need_create_time"], cid
+        local = proto._LocalLivenessScope(**case["local"])
+        decision = proto._evaluate_liveness_scope(case["owner"], local, token_utc=case["token_utc"])
+        assert decision == case["expected"], case["id"]
 
     for case in doc["stage2a_earlier_boot_cases"]:
         cid = case["id"]
@@ -379,16 +332,10 @@ def test_vectors_liveness_rule6() -> None:
 
     for case in doc["stage2b_pid_probe_cases"]:
         cid = case["id"]
-        out = case["outcome"]
-        outcome = proto._PidProbeOutcome(
-            state=cast('Literal["alive", "dead", "unknown"]', out["state"]),
-            actual_create_time=out["actual_create_time"],
-            actual_start_ticks=_parse_optional_u64_str(out["actual_start_ticks_str"]),
-        )
         verdict = proto._evaluate_pid_probe(
-            cast("proto._PlatformOS", case["platform"]),
-            outcome,
-            expected_create_time=case["expected_create_time"],
-            expected_start_ticks=_parse_optional_u64_str(case["expected_start_ticks_str"]),
+            case["platform"],
+            case["state"],
+            actual_start=case["actual_start"],
+            expected_start=case["expected_start"],
         )
         assert verdict == case["expected_verdict"], cid

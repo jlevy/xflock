@@ -1350,16 +1350,14 @@ def _judge_holder_at_timeout(insp: _protocol._LockInspection, lock_path: Path) -
         return "invalid"
     if insp.kind != "valid" or insp.token is None:
         return "contended"
-    owner = insp.owner
-    if owner is None:
-        return "unknown"
+    owner = insp.info or {}
     liveness = _liveness._probe_owner_liveness(owner, lock_path=lock_path, token=insp.token)
     if liveness is None:
         return "unknown"
     if liveness is False:
         return "dead"
-    pid = owner.get("pid")
-    identity = _liveness._pid_identity(pid, **_liveness._owner_pid_probe_args(owner))
+    pid = owner["pid"]
+    identity = _liveness._pid_identity(pid, owner["start"])
     if identity == "verified":
         return "self" if pid == os.getpid() else "running"
     if identity == "dead":
@@ -1401,11 +1399,9 @@ def _format_timeout_message(
                 f"(see Operator Recovery in {_protocol._REFERENCE_URL})"
             )
     elif verdict != "contended" and insp.token is not None:
-        owner = insp.owner or {}
-        host = owner.get("host")
-        shown_host = host if isinstance(host, str) else "?"
+        owner = insp.info or {}
         detail = (
-            f"held by pid={owner.get('pid', '?')} host={shown_host!r} token={insp.token} "
+            f"held by pid={owner['pid']} host={owner['host'] or '?'!r} token={insp.token} "
             f"age={max(0.0, now_s - insp.mtime):.1f}s"
         )
         release = f"release_xflock({str(lock_path)!r}, token={insp.token!r})"
@@ -2474,8 +2470,8 @@ def _handle_contention(
 
     if (
         state.reclaim_dead
-        and insp.owner is not None
-        and _liveness._probe_owner_liveness(insp.owner, lock_path=state.path, token=insp.token)
+        and insp.info is not None
+        and _liveness._probe_owner_liveness(insp.info, lock_path=state.path, token=insp.token)
         is False
     ):
         outcome = _reclaim_dead_lock(
@@ -2491,7 +2487,7 @@ def _handle_contention(
                 log.warning(
                     "Cannot reclaim lock %s from dead owner pid=%s: permission denied (%s)",
                     state.path,
-                    insp.owner.get("pid"),
+                    insp.info["pid"],
                     _protocol._CROSS_USER_HINT,
                 )
         elif outcome == "reclaimed":

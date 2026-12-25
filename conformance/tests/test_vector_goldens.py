@@ -31,13 +31,13 @@ def test_a_bug_in_the_python_reference_cannot_become_an_expected_answer(
 
     def reuse_check_accepts_older_ticks(*args: Any, **kwargs: Any) -> Any:
         verdict = real(*args, **kwargs)
-        return "verified" if verdict == "dead" and args[1].state == "alive" else verdict
+        return "verified" if verdict == "dead" and args[1] == "alive" else verdict
 
     monkeypatch.setattr(_protocol, "_evaluate_pid_probe", reuse_check_accepts_older_ticks)
     assert generate_vectors.main(["--output-dir", str(tmp_path)]) == 1
     assert list(tmp_path.iterdir()) == []
     stderr = capsys.readouterr().err
-    assert 'GOLDEN: s2b-linux-ticks-older-recycled-dead: expected "dead"' in stderr
+    assert 'GOLDEN: s2b-linux-older-recycled-dead: expected "dead"' in stderr
     assert 'generated "verified"' in stderr
 
 
@@ -48,7 +48,7 @@ def test_a_bug_in_the_python_reference_cannot_become_an_expected_answer(
         ("_RECORD_VERSION", 2, "rec-newer-version"),
         ("_LINUX_MACHINE_ID_RE", re.compile(rb"^[0-9a-fA-F]{32}$"), "linux-mid-invalid-uppercase"),
         ("_MACOS_MNT_LOCAL", 0x4000, "macos-fs-apfs-local"),
-        ("_MAX_START_TICKS", 2**64 - 2, "stat-ticks-u64-max"),
+        ("_START_TOLERANCE_MS", 1001, "s2b-darwin-1001ms-earlier-dead"),
         *[
             ("_GENERIC_HOST_NAMES", GENERIC - {name}, f"s1-earlier-boot-rejected-generic-{suffix}")
             for name, suffix in (

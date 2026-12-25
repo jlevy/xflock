@@ -93,7 +93,7 @@ UNJUDGING_DRIVER = """
 import contextlib, io, runpy, sys
 from xflock import _liveness
 
-_liveness._process_identity_times = lambda *a, **k: (None, None)
+_liveness._platform_pid_info = lambda pid: (True, None)
 if sys.argv[1] != "identity":  # which reports a reclaim after a reboot as a local file system
     _liveness._probe_owner_liveness = lambda *a, **k: None
 sys.argv = [DRIVER, *sys.argv[1:]]

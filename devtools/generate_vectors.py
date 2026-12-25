@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import sys
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -731,10 +732,9 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             ["XF-LIV-03"],
             "intr 0\rbtime 999\nbtime 1700000123\n",
         ),
-        # The grammar of `<seconds>` in a `boot:<seconds>` value: `0|[1-9][0-9]{0,14}`.
         ("btime-space-and-tab-separators", ["XF-LIV-01"], "btime \t1700000000 \t\n"),
-        ("btime-15-digits", ["XF-LIV-01"], "btime 999999999999999\n"),
-        ("btime-16-digits", ["XF-LIV-01"], "btime 1000000000000000\n"),
+        ("btime-largest", ["XF-LIV-01"], "btime 9007199254740991\n"),
+        ("btime-2-pow-53", ["XF-LIV-01"], "btime 9007199254740992\n"),
         # A clock that was before 1970 at boot, as an unsigned 64-bit number.
         ("btime-before-1970", ["XF-LIV-01"], "btime 18446744073709551000\n"),
         ("btime-zero", ["XF-LIV-01"], "btime 0\n"),
@@ -758,119 +758,67 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
         for cid, sids, text in btime_specs
     ]
 
-    proc_stat_specs: list[tuple[str, list[str], str, int, int | None]] = [
+    proc_stat_specs: list[tuple[str, list[str], str]] = [
         (
             "stat-running-normal",
             ["XF-LIV-04", "XF-LIV-06"],
             _make_proc_stat(1234, "python3", "S", "1", "12345"),
-            100,
-            1700000000,
         ),
         (
             "stat-comm-spaces-and-nested-parens",
             ["XF-LIV-04", "XF-LIV-06"],
             _make_proc_stat(42, "my (app) v2) final", "R", "4", "500"),
-            100,
-            1700000000,
         ),
         (
             "stat-comm-with-cr",
             ["XF-LIV-06"],
             _make_proc_stat(42, "evil\rname", "S", "1", "250"),
-            100,
-            1700000000,
         ),
         (
             "stat-dead-state-X",
             ["XF-LIV-06"],
             _make_proc_stat(42, "proc", "X", "1", "100"),
-            100,
-            1700000000,
         ),
         (
             "stat-dead-state-x",
             ["XF-LIV-06"],
             _make_proc_stat(42, "proc", "x", "1", "100"),
-            100,
-            1700000000,
         ),
         (
             "stat-zombie-single-thread-dead",
             ["XF-LIV-04", "XF-LIV-06"],
             _make_proc_stat(42, "proc", "Z", "1", "100"),
-            100,
-            1700000000,
         ),
         (
             "stat-zombie-zero-threads-dead",
             ["XF-LIV-04", "XF-LIV-06"],
             _make_proc_stat(42, "proc", "Z", "0", "100"),
-            100,
-            1700000000,
         ),
         (
             "stat-zombie-multi-thread-alive",
             ["XF-LIV-04", "XF-LIV-06"],
             _make_proc_stat(42, "proc", "Z", "2", "100"),
-            100,
-            1700000000,
         ),
         (
             "stat-zombie-malformed-threads",
             ["XF-LIV-04", "XF-LIV-05"],
             _make_proc_stat(42, "proc", "Z", "bad", "100"),
-            100,
-            1700000000,
         ),
         (
-            "stat-clk-tck-zero-no-create-time",
-            ["XF-LIV-04"],
-            _make_proc_stat(42, "proc", "S", "1", "12345"),
-            0,
-            1700000000,
-        ),
-        (
-            "stat-btime-none-no-create-time",
-            ["XF-LIV-04"],
-            _make_proc_stat(42, "proc", "S", "1", "12345"),
-            100,
-            None,
-        ),
-        (
-            "stat-ticks-above-2pow53",
+            "stat-ticks-largest",
             ["XF-JSN-03", "XF-LIV-04"],
-            _make_proc_stat(42, "proc", "S", "1", "9007199254740993"),
-            100,
-            None,
+            _make_proc_stat(42, "proc", "S", "1", "9007199254740991"),
         ),
         (
-            "stat-ticks-above-2pow53-with-create-time",
-            ["XF-LIV-04"],
-            _make_proc_stat(42, "proc", "S", "1", "9007199254740993"),
-            100,
-            1700000000,
-        ),
-        (
-            "stat-ticks-u64-max",
+            "stat-ticks-2-pow-53",
             ["XF-JSN-03", "XF-LIV-04"],
-            _make_proc_stat(42, "proc", "S", "1", "18446744073709551615"),
-            100,
-            None,
-        ),
-        (
-            "stat-ticks-above-u64-max",
-            ["XF-JSN-03", "XF-LIV-04"],
-            _make_proc_stat(42, "proc", "S", "1", "18446744073709551616"),
-            100,
-            None,
+            _make_proc_stat(42, "proc", "S", "1", "9007199254740992"),
         ),
         *(
             (
                 f"stat-ticks-{cid}",
                 ["XF-LIV-04"],
                 _make_proc_stat(42, "proc", "S", "1", ticks),
-                100,
-                1700000000,
             )
             for cid, ticks in (
                 ("400-digits", "9" * 400),
@@ -886,8 +834,6 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
                 f"stat-zombie-threads-{cid}",
                 ["XF-LIV-04", "XF-LIV-06"],
                 _make_proc_stat(42, "proc", "Z", threads, "100"),
-                100,
-                1700000000,
             )
             for cid, threads in (
                 ("plus-sign", "+1"),
@@ -900,15 +846,11 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             "stat-tab-and-repeated-separators",
             ["XF-LIV-04"],
             _make_proc_stat(42, "proc", "S", "1", "500").replace(") S 0 0", ") \t S\t0  0"),
-            100,
-            1700000000,
         ),
         (
             "stat-no-separator-after-comm",
             ["XF-LIV-04"],
             _make_proc_stat(42, "proc", "S", "1", "500").replace(") S", ")S"),
-            100,
-            1700000000,
         ),
         *(
             (
@@ -916,8 +858,6 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
                 ["XF-LIV-05"],
                 # 20 fields if `other` separates two of them, else 19.
                 f"42 (proc) S {'0 ' * 17}1{other}500",
-                100,
-                1700000000,
             )
             for cid, other in (
                 ("cr", "\r"),
@@ -928,39 +868,19 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
                 ("bom", "\ufeff"),
             )
         ),
-        ("stat-missing-rparen", ["XF-LIV-05"], "42 (broken S 1 2 3", 100, 1700000000),
-        ("stat-too-few-fields", ["XF-LIV-05"], "42 (proc) S 1 2 3\n", 100, 1700000000),
+        ("stat-missing-rparen", ["XF-LIV-05"], "42 (broken S 1 2 3"),
+        ("stat-too-few-fields", ["XF-LIV-05"], "42 (proc) S 1 2 3\n"),
         (
             "stat-malformed-ticks",
             ["XF-LIV-05"],
             _make_proc_stat(42, "proc", "S", "1", "notint"),
-            100,
-            1700000000,
         ),
     ]
     proc_stat_cases: list[dict[str, Any]] = []
-    for cid, sids, raw, clk_tck, btime in proc_stat_specs:
-        parsed = proto._parse_linux_proc_stat(raw, clk_tck=clk_tck, boot_time_s=btime)
-        exp: dict[str, Any] | None
-        if parsed is None:
-            exp = None
-        else:
-            alive, ct, ticks = parsed
-            exp = {
-                "alive": alive,
-                "create_time": ct,
-                "start_ticks_str": str(ticks) if ticks is not None else None,
-            }
-        proc_stat_cases.append(
-            {
-                "id": cid,
-                "spec_ids": sids,
-                "raw": raw,
-                "clk_tck": clk_tck,
-                "boot_time_s": btime,
-                "expected": exp,
-            }
-        )
+    for cid, sids, raw in proc_stat_specs:
+        parsed = proto._parse_linux_proc_stat(raw)
+        exp = None if parsed is None else {"alive": parsed[0], "start": parsed[1]}
+        proc_stat_cases.append({"id": cid, "spec_ids": sids, "raw": raw, "expected": exp})
 
     unescape_specs: list[tuple[str, list[str], str]] = [
         ("unescape-plain", ["XF-LIV-03"], "/proc/sys/kernel/random/boot_id"),
@@ -1147,123 +1067,41 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
     )
 
 
-def _owner_dict(
-    *,
-    host: str = "worker-01",
-    pid: object = 1234,
-    machine_id: str | None = _MACHINE_A,
-    boot_id: str | None = _UUID_A,
-    pidns: str | None = _INIT_PIDNS,
-    timens: str | None = _TIMENS_A,
-    start_ticks: int | None = 5000,
-    create_time: float | None = 1700000000.0,
-) -> dict[str, object]:
-    return {
-        "host": host,
-        "pid": pid,
-        "machine_id": machine_id,
-        "boot_id": boot_id,
-        "pidns": pidns,
-        "timens": timens,
-        "start_ticks": start_ticks,
-        "create_time": create_time,
-    }
-
-
-def _serialize_owner_for_vector(owner: dict[str, object]) -> dict[str, Any]:
-    out = dict(owner)
-    raw_ticks = out.pop("start_ticks", None)
-    assert raw_ticks is None or isinstance(raw_ticks, int)
-    out["start_ticks_str"] = str(raw_ticks) if raw_ticks is not None else None
-    return out
+_LINUX_OWNER: dict[str, object] = {
+    "host": "worker-01",
+    "pid": 1234,
+    "machine_id": _MACHINE_A,
+    "boot_id": _UUID_A,
+    "pidns": _INIT_PIDNS,
+    "timens": _TIMENS_A,
+    "start": 5000,
+}
+_MAC_OWNER = _LINUX_OWNER | {
+    "host": "mac-01",
+    "machine_id": _MACHINE_B,
+    "pidns": None,
+    "timens": None,
+    "start": 1_700_000_000_000,
+}
+_WIN_OWNER = _MAC_OWNER | {"host": "win-01", "boot_id": None}
 
 
 def _build_liveness_rule6_vectors() -> dict[str, Any]:
-    boot_match_specs: list[tuple[str, list[str], str | None, str | None]] = [
-        ("boot-match-exact-same-case", ["XF-LIV-01"], _UUID_A, _UUID_A),
-        ("boot-match-exact-mixed-case", ["XF-LIV-01"], _UUID_A, _UUID_A_UPPER),
-        ("boot-match-different-uuid", ["XF-LIV-01"], _UUID_A, _UUID_B),
-        (
-            "boot-match-fallback-exact",
-            ["XF-LIV-01"],
-            "boot:1700000000",
-            "boot:1700000000",
-        ),
-        (
-            "boot-match-fallback-plus-5s",
-            ["XF-LIV-01"],
-            "boot:1700000000",
-            "boot:1700000005",
-        ),
-        (
-            "boot-match-fallback-minus-5s",
-            ["XF-LIV-01"],
-            "boot:1700000000",
-            "boot:1699999995",
-        ),
-        (
-            "boot-match-fallback-plus-6s-false",
-            ["XF-LIV-01"],
-            "boot:1700000000",
-            "boot:1700000006",
-        ),
-        (
-            "boot-match-fallback-minus-6s-false",
-            ["XF-LIV-01"],
-            "boot:1700000000",
-            "boot:1699999994",
-        ),
-        ("boot-match-fallback-invalid-int", ["XF-LIV-01"], "boot:abc", "boot:1700000000"),
-        ("boot-match-uuid-vs-fallback", ["XF-LIV-01"], _UUID_A, "boot:1700000000"),
-        # `<seconds>` is `0|[1-9][0-9]{0,14}`. Lenient integer parsers accept several of these.
-        *(
-            (f"boot-match-seconds-{name}", ["XF-LIV-01"], recorded, current)
-            for name, recorded, current in (
-                ("minus-5", "boot:95", "boot:100"),
-                ("minus-6-false", "boot:94", "boot:100"),
-                ("plus-sign-false", "boot:+100", "boot:100"),
-                ("leading-space-false", "boot: 100", "boot:100"),
-                ("underscore-false", "boot:1_00", "boot:100"),
-                ("leading-zero-false", "boot:0100", "boot:100"),
-                ("arabic-indic-digits-false", "boot:\u0661\u0660\u0660", "boot:100"),
-                ("trailing-newline-false", "boot:100\n", "boot:100"),
-                ("15-digits-plus-5", "boot:999999999999994", "boot:999999999999999"),
-                ("16-digits-false", "boot:1000000000000000", "boot:999999999999999"),
-                ("outside-grammar-identical", "boot:+100", "boot:+100"),
-            )
-        ),
-        ("boot-match-none-left", ["XF-LIV-01"], None, _UUID_A),
-        ("boot-match-none-both", ["XF-LIV-01"], None, None),
+    local_boot_specs = [
+        ("local-boot-linux", f"{_UUID_A}\n"),
+        ("local-boot-macos-uppercase", _UUID_A_UPPER),
+        ("local-boot-empty", ""),
+        ("local-boot-not-a-uuid", "not-a-uuid"),
+        ("local-boot-seconds", "boot:1700000000"),
     ]
-    boot_id_cases = [
+    local_boot_id_cases = [
         {
             "id": cid,
-            "spec_ids": sids,
-            "recorded": rec,
-            "current": cur,
-            "expected": proto._boot_ids_match(rec, cur),
+            "spec_ids": ["XF-LIV-01", "XF-LIV-02"],
+            "raw": raw,
+            "expected": proto._normalize_boot_id(raw),
         }
-        for cid, sids, rec, cur in boot_match_specs
-    ]
-
-    exact_boot_specs: list[tuple[str, list[str], str, proto._PlatformOS]] = [
-        ("exact-boot-linux-lower-uuid", ["XF-LIV-02"], _UUID_A, "linux"),
-        ("exact-boot-linux-upper-uuid", ["XF-LIV-02"], _UUID_A_UPPER, "linux"),
-        ("exact-boot-darwin-uuid", ["XF-LIV-02"], _UUID_A, "darwin"),
-        ("exact-boot-win32-uuid-false", ["XF-LIV-02"], _UUID_A, "win32"),
-        ("exact-boot-other-uuid-false", ["XF-LIV-02"], _UUID_A, "other"),
-        ("exact-boot-linux-fallback-false", ["XF-LIV-02"], "boot:1700000000", "linux"),
-        ("exact-boot-linux-non-uuid-false", ["XF-LIV-02"], "not-a-uuid", "linux"),
-    ]
-    exact_boot_id_cases = [
-        {
-            "id": cid,
-            "spec_ids": sids,
-            "value": val,
-            "platform": plat,
-            "expected": proto._is_exact_boot_id_for_os(val, plat),
-        }
-        for cid, sids, val, plat in exact_boot_specs
+        for cid, raw in local_boot_specs
     ]
 
     linux_local = proto._LocalLivenessScope(
@@ -1274,314 +1112,186 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         boot_id=_UUID_A,
         timens=_TIMENS_A,
     )
-    darwin_local = proto._LocalLivenessScope(
-        platform="darwin",
-        host="mac-01",
-        machine_id=_MACHINE_B,
-        pidns=None,
-        boot_id=_UUID_A,
-        timens=None,
-    )
-    win_local = proto._LocalLivenessScope(
-        platform="win32",
-        host="win-01",
-        machine_id=_MACHINE_B,
-        pidns=None,
-        boot_id="boot:1700000000",
-        timens=None,
-    )
+    mac_local = proto._LocalLivenessScope("darwin", "mac-01", _MACHINE_B, boot_id=_UUID_A)
+    win_local = proto._LocalLivenessScope("win32", "win-01", _MACHINE_B)
+    now, before = 1700000000.0, 1699990000.0
 
-    stage1_specs: list[
-        tuple[str, list[str], dict[str, object], proto._LocalLivenessScope, float | None]
-    ] = [
-        # Linux happy paths + lazy need_create_time flag.
-        (
-            "s1-linux-same-boot-with-ticks-lazy-ct-false",
-            ["XF-LIV-01", "XF-LIV-04"],
-            _owner_dict(),
-            linux_local,
-            1700000000.0,
-        ),
-        (
-            "s1-linux-same-boot-uuid-case-insensitive",
-            ["XF-LIV-01"],
-            _owner_dict(boot_id=_UUID_A_UPPER),
-            linux_local,
-            1700000000.0,
-        ),
-        (
-            "s1-linux-same-boot-no-ticks-with-ct-needs-ct",
-            ["XF-LIV-01", "XF-LIV-04"],
-            _owner_dict(start_ticks=None, create_time=1700000000.0),
-            linux_local,
-            1700000000.0,
-        ),
-        (
-            "s1-linux-same-boot-no-ticks-no-ct-lazy-false",
-            ["XF-LIV-01"],
-            _owner_dict(start_ticks=None, create_time=None),
-            linux_local,
-            1700000000.0,
-        ),
+    # `(id, spec IDs, changes of the owner, changes of the local scope, token time)`.
+    linux_specs: list[tuple[str, list[str], dict[str, object], dict[str, Any], float | None]] = [
+        ("s1-linux-same-boot", ["XF-LIV-01", "XF-LIV-04"], {}, {}, now),
+        ("s1-linux-same-boot-no-start", ["XF-LIV-01"], {"start": None}, {}, now),
         (
             "s1-linux-non-init-pidns-same-boot-probes",
             ["XF-LIV-01"],
-            _owner_dict(pidns=_OTHER_PIDNS),
-            proto._LocalLivenessScope(
-                "linux", "worker-01", _MACHINE_A, _OTHER_PIDNS, _UUID_A, _TIMENS_A
-            ),
-            1700000000.0,
+            {"pidns": _OTHER_PIDNS},
+            {"pidns": _OTHER_PIDNS},
+            now,
         ),
         # Linux timens handling: unsupported ("") vs unreadable (None) vs mismatch.
         (
             "s1-linux-timens-unsupported-matches-null",
             ["XF-LIV-01", "XF-JSN-09"],
-            _owner_dict(timens=None),
-            proto._LocalLivenessScope(
-                "linux", "worker-01", _MACHINE_A, _INIT_PIDNS, _UUID_A, _NO_TIMENS_SUPPORT
-            ),
-            1700000000.0,
+            {"timens": None},
+            {"timens": _NO_TIMENS_SUPPORT},
+            now,
         ),
         (
             "s1-linux-timens-unsupported-rejects-non-null",
             ["XF-LIV-01", "XF-JSN-09"],
-            _owner_dict(timens=_TIMENS_A),
-            proto._LocalLivenessScope(
-                "linux", "worker-01", _MACHINE_A, _INIT_PIDNS, _UUID_A, _NO_TIMENS_SUPPORT
-            ),
-            1700000000.0,
+            {},
+            {"timens": _NO_TIMENS_SUPPORT},
+            now,
         ),
         (
             "s1-linux-timens-eacces-none-fails-closed",
             ["XF-LIV-01", "XF-LIV-05", "XF-JSN-09"],
-            _owner_dict(timens=None),
-            proto._LocalLivenessScope("linux", "worker-01", _MACHINE_A, _INIT_PIDNS, _UUID_A, None),
-            1700000000.0,
+            {"timens": None},
+            {"timens": None},
+            now,
         ),
         (
             "s1-linux-timens-mismatch-fails-closed",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(timens=_TIMENS_B),
-            linux_local,
-            1700000000.0,
+            {"timens": _TIMENS_B},
+            {},
+            now,
         ),
         # Linux pidns & scope rejections.
         (
             "s1-linux-both-pidns-none-fails-closed",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(pidns=None),
-            proto._LocalLivenessScope("linux", "worker-01", _MACHINE_A, None, _UUID_A, _TIMENS_A),
-            1700000000.0,
+            {"pidns": None},
+            {"pidns": None},
+            now,
         ),
         (
             "s1-linux-pidns-mismatch-fails-closed",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(pidns=_OTHER_PIDNS),
-            linux_local,
-            1700000000.0,
+            {"pidns": _OTHER_PIDNS},
+            {},
+            now,
+        ),
+        *(
+            (
+                f"s1-linux-both-{name.replace('_', '-')}-none-fails-closed",
+                ["XF-LIV-01", "XF-LIV-05"],
+                {name: None},
+                {name: None},
+                now,
+            )
+            for name in ("host", "boot_id")
         ),
         (
             "s1-host-mismatch-unknown",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(host="worker-02"),
-            linux_local,
-            1700000000.0,
+            {"host": "worker-02"},
+            {},
+            now,
         ),
-        (
-            "s1-local-host-invalid-unknown",
-            ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(host="worker-01"),
-            proto._LocalLivenessScope("linux", "", _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A),
-            1700000000.0,
-        ),
+        ("s1-local-host-empty-unknown", ["XF-LIV-01", "XF-LIV-05"], {}, {"host": ""}, now),
         (
             "s1-machine-id-mismatch-unknown",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(machine_id=_MACHINE_B),
-            linux_local,
-            1700000000.0,
+            {"machine_id": _MACHINE_B},
+            {},
+            now,
         ),
         (
             "s1-posix-pid-out-of-range-unknown",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(pid=_MAX_POSIX_PID + 1),
-            linux_local,
-            1700000000.0,
+            {"pid": _MAX_POSIX_PID + 1},
+            {},
+            now,
         ),
         # Earlier-boot check routing (Rule 6.2).
-        (
-            "s1-linux-earlier-boot-eligible",
-            ["XF-LIV-02"],
-            _owner_dict(boot_id=_UUID_B),
-            linux_local,
-            1699990000.0,
-        ),
-        (
-            "s1-darwin-earlier-boot-eligible",
-            ["XF-LIV-02"],
-            _owner_dict(
-                host="mac-01",
-                machine_id=_MACHINE_B,
-                boot_id=_UUID_B,
-                pidns=None,
-                timens=None,
-                start_ticks=None,
-            ),
-            darwin_local,
-            1699990000.0,
-        ),
+        ("s1-linux-earlier-boot-eligible", ["XF-LIV-02"], {"boot_id": _UUID_B}, {}, before),
         (
             "s1-linux-earlier-boot-rejected-non-init-pidns",
             ["XF-LIV-02", "XF-LIV-05"],
-            _owner_dict(boot_id=_UUID_B, pidns=_OTHER_PIDNS),
-            proto._LocalLivenessScope(
-                "linux", "worker-01", _MACHINE_A, _OTHER_PIDNS, _UUID_A, _TIMENS_A
-            ),
-            1699990000.0,
+            {"boot_id": _UUID_B, "pidns": _OTHER_PIDNS},
+            {"pidns": _OTHER_PIDNS},
+            before,
         ),
-        (
-            "s1-earlier-boot-rejected-generic-localhost",
-            ["XF-LIV-02"],
-            _owner_dict(host="localhost", boot_id=_UUID_B),
-            proto._LocalLivenessScope(
-                "linux", "localhost", _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
-            ),
-            1699990000.0,
-        ),
-        (
-            "s1-earlier-boot-rejected-generic-LOCALHOST-upper",
-            ["XF-LIV-02"],
-            _owner_dict(host="LOCALHOST", boot_id=_UUID_B),
-            proto._LocalLivenessScope(
-                "linux", "LOCALHOST", _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
-            ),
-            1699990000.0,
-        ),
-        *[
+        *(
             (
-                f"s1-earlier-boot-rejected-generic-{host.replace('.', '-')}",
+                f"s1-earlier-boot-rejected-generic-{name}",
                 ["XF-LIV-02"],
-                _owner_dict(host=host, boot_id=_UUID_B),
-                proto._LocalLivenessScope(
-                    "linux", host, _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
-                ),
-                1699990000.0,
+                {"host": host, "boot_id": _UUID_B},
+                {"host": host},
+                before,
             )
-            for host in ("localhost.localdomain", "localhost6", "localhost6.localdomain6")
-        ],
-        (
-            "s1-earlier-boot-rejected-generic-none-fallback",
-            ["XF-LIV-02"],
-            _owner_dict(host="(none)", boot_id=_UUID_B),
-            proto._LocalLivenessScope(
-                "linux", "(none)", _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
-            ),
-            1699990000.0,
+            for name, host in (
+                ("localhost", "localhost"),
+                ("LOCALHOST-upper", "LOCALHOST"),
+                ("localhost-localdomain", "localhost.localdomain"),
+                ("localhost6", "localhost6"),
+                ("localhost6-localdomain6", "localhost6.localdomain6"),
+            )
         ),
         (
             "s1-earlier-boot-rejected-null-machine-id",
             ["XF-LIV-02", "XF-LIV-05"],
-            _owner_dict(machine_id=None, boot_id=_UUID_B),
-            proto._LocalLivenessScope("linux", "worker-01", None, _INIT_PIDNS, _UUID_A, _TIMENS_A),
-            1699990000.0,
-        ),
-        (
-            "s1-earlier-boot-rejected-non-uuid-boot-fallback",
-            ["XF-LIV-02"],
-            _owner_dict(boot_id="boot:1600000000"),
-            linux_local,
-            1699990000.0,
+            {"machine_id": None, "boot_id": _UUID_B},
+            {"machine_id": None},
+            before,
         ),
         (
             "s1-earlier-boot-rejected-null-token-utc",
             ["XF-TOK-02", "XF-LIV-02", "XF-LIV-05"],
-            _owner_dict(boot_id=_UUID_B),
-            linux_local,
+            {"boot_id": _UUID_B},
+            {},
             None,
         ),
+    ]
+    stage1_specs: list[
+        tuple[str, list[str], dict[str, object], proto._LocalLivenessScope, float | None]
+    ] = [
+        *(
+            (cid, sids, _LINUX_OWNER | owner, replace(linux_local, **local), token_utc)
+            for cid, sids, owner, local, token_utc in linux_specs
+        ),
         # macOS & Windows Stage 1 cases.
+        ("s1-darwin-same-boot-probes", ["XF-LIV-01", "XF-LIV-07"], _MAC_OWNER, mac_local, now),
         (
-            "s1-darwin-same-boot-probes-needs-ct",
-            ["XF-LIV-01", "XF-LIV-07"],
-            _owner_dict(
-                host="mac-01",
-                machine_id=_MACHINE_B,
-                boot_id=_UUID_A,
-                pidns=None,
-                timens=None,
-                start_ticks=None,
-            ),
-            darwin_local,
-            1700000000.0,
+            "s1-darwin-earlier-boot-eligible",
+            ["XF-LIV-02"],
+            _MAC_OWNER | {"boot_id": _UUID_B},
+            mac_local,
+            before,
         ),
         (
             "s1-darwin-non-null-pidns-unknown",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(
-                host="mac-01",
-                machine_id=_MACHINE_B,
-                boot_id=_UUID_A,
-                pidns=_INIT_PIDNS,
-                timens=None,
-                start_ticks=None,
-            ),
-            darwin_local,
-            1700000000.0,
+            _MAC_OWNER | {"pidns": _INIT_PIDNS},
+            mac_local,
+            now,
         ),
         (
-            "s1-win32-same-machine-different-boot-probes",
+            "s1-win32-same-machine-probes-without-a-boot-id",
             ["XF-LIV-01", "XF-LIV-07"],
-            _owner_dict(
-                host="win-01",
-                pid=3_000_000_000,
-                machine_id=_MACHINE_B,
-                boot_id="boot:1600000000",
-                pidns=None,
-                timens=None,
-                start_ticks=None,
-            ),
+            _WIN_OWNER | {"pid": 3_000_000_000},
             win_local,
-            1700000000.0,
+            now,
         ),
         (
             "s1-win32-null-machine-id-fails-closed",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(
-                host="win-01",
-                machine_id=None,
-                boot_id="boot:1700000000",
-                pidns=None,
-                timens=None,
-                start_ticks=None,
-            ),
-            proto._LocalLivenessScope("win32", "win-01", None, None, "boot:1700000000", None),
-            1700000000.0,
+            _WIN_OWNER | {"machine_id": None},
+            replace(win_local, machine_id=None),
+            now,
         ),
     ]
-
-    stage1_scope_cases: list[dict[str, Any]] = []
-    for cid, sids, owner, local, token_utc in stage1_specs:
-        decision = proto._evaluate_liveness_scope(owner, local, token_utc=token_utc)
-        stage1_scope_cases.append(
-            {
-                "id": cid,
-                "spec_ids": sids,
-                "owner": _serialize_owner_for_vector(owner),
-                "local": {
-                    "platform": local.platform,
-                    "host": local.host,
-                    "machine_id": local.machine_id,
-                    "pidns": local.pidns,
-                    "boot_id": local.boot_id,
-                    "timens": local.timens,
-                },
-                "token_utc": token_utc,
-                "expected": {
-                    "action": decision.action,
-                    "need_create_time": decision.need_create_time,
-                },
-            }
-        )
+    stage1_scope_cases = [
+        {
+            "id": cid,
+            "spec_ids": sids,
+            "owner": owner,
+            "local": asdict(local),
+            "token_utc": token_utc,
+            "expected": proto._evaluate_liveness_scope(owner, local, token_utc=token_utc),
+        }
+        for cid, sids, owner, local, token_utc in stage1_specs
+    ]
 
     boot_t = 1700000000.0
     stage2a_specs: list[tuple[str, list[str], bool, float | None, float | None]] = [
@@ -1633,307 +1343,80 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         for cid, sids, local_fs, btime, tutc in stage2a_specs
     ]
 
+    linux, mac, win = ["XF-LIV-04"], ["XF-LIV-07"], ["XF-LIV-07"]
+    no_proof = ["XF-LIV-05", "XF-LIV-06"]
+    # `(id, spec IDs, platform, state of the PID, its start time, recorded start time)`.
     stage2b_specs: list[
         tuple[
             str,
             list[str],
             proto._PlatformOS,
             Literal["alive", "dead", "unknown"],
-            float | None,
             int | None,
-            float | None,
             int | None,
         ]
     ] = [
         # Dead / unknown probe states.
-        ("s2b-linux-probe-dead", ["XF-LIV-06"], "linux", "dead", None, None, 1000.0, 500),
-        ("s2b-darwin-probe-dead", ["XF-LIV-06"], "darwin", "dead", None, None, 1000.0, None),
-        ("s2b-win32-probe-dead", ["XF-LIV-06"], "win32", "dead", None, None, 1000.0, None),
+        ("s2b-linux-probe-dead", ["XF-LIV-06"], "linux", "dead", None, 500),
+        ("s2b-darwin-probe-dead", ["XF-LIV-06"], "darwin", "dead", None, 1_000_000),
+        ("s2b-win32-probe-dead", ["XF-LIV-06"], "win32", "dead", None, 1_000_000),
+        ("s2b-linux-probe-unknown", no_proof, "linux", "unknown", None, 500),
+        # Linux counts exact clock ticks.
+        ("s2b-linux-equal-verified", linux, "linux", "alive", 500, 500),
+        ("s2b-linux-zero-equal-verified", linux, "linux", "alive", 0, 0),
+        ("s2b-linux-older-recycled-dead", linux, "linux", "alive", 501, 500),
+        ("s2b-linux-newer-future-unknown", [*linux, "XF-LIV-05"], "linux", "alive", 499, 500),
+        ("s2b-linux-largest-recycled-dead", linux, "linux", "alive", 2**53 - 1, 2**53 - 2),
+        # macOS and Windows compare milliseconds with a tolerance of 1 s.
+        ("s2b-darwin-equal-verified", mac, "darwin", "alive", 1_000_000, 1_000_000),
+        ("s2b-darwin-1000ms-earlier-verified", mac, "darwin", "alive", 1_000_000, 999_000),
+        ("s2b-darwin-1000ms-later-verified", mac, "darwin", "alive", 1_000_000, 1_001_000),
+        ("s2b-darwin-1001ms-earlier-dead", mac, "darwin", "alive", 1_000_000, 998_999),
         (
-            "s2b-linux-probe-unknown",
-            ["XF-LIV-05", "XF-LIV-06"],
-            "linux",
-            "unknown",
-            None,
-            None,
-            1000.0,
-            500,
-        ),
-        # Linux start_ticks exact comparison (including 0 and u64 > 2^53).
-        ("s2b-linux-ticks-equal-verified", ["XF-LIV-04"], "linux", "alive", None, 500, None, 500),
-        ("s2b-linux-ticks-zero-equal-verified", ["XF-LIV-04"], "linux", "alive", None, 0, None, 0),
-        (
-            "s2b-linux-ticks-older-recycled-dead",
-            ["XF-LIV-04"],
-            "linux",
-            "alive",
-            None,
-            501,
-            None,
-            500,
-        ),
-        (
-            "s2b-linux-ticks-newer-future-unknown",
-            ["XF-LIV-04", "XF-LIV-05"],
-            "linux",
-            "alive",
-            None,
-            499,
-            None,
-            500,
-        ),
-        (
-            "s2b-linux-ticks-u64-max-equal-verified",
-            ["XF-JSN-03", "XF-LIV-04"],
-            "linux",
-            "alive",
-            None,
-            18446744073709551615,
-            None,
-            18446744073709551615,
-        ),
-        (
-            "s2b-linux-ticks-u64-max-recycled-dead",
-            ["XF-JSN-03", "XF-LIV-04"],
-            "linux",
-            "alive",
-            None,
-            18446744073709551615,
-            None,
-            18446744073709551614,
-        ),
-        # Linux reader rule: start_ticks=None + create_time NEVER returns "dead"!
-        (
-            "s2b-linux-ct-only-within-1s-verified",
-            ["XF-LIV-04"],
-            "linux",
-            "alive",
-            1000.0,
-            500,
-            1000.5,
-            None,
-        ),
-        (
-            "s2b-linux-ct-only-exact-1s-verified",
-            ["XF-LIV-04"],
-            "linux",
-            "alive",
-            1000.0,
-            500,
-            999.0,
-            None,
-        ),
-        (
-            "s2b-linux-ct-only-older-never-dead",
-            ["XF-LIV-04", "XF-LIV-05"],
-            "linux",
-            "alive",
-            2000.0,
-            500,
-            1000.0,
-            None,
-        ),
-        (
-            "s2b-linux-ct-only-newer-unknown",
-            ["XF-LIV-04", "XF-LIV-05"],
-            "linux",
-            "alive",
-            1000.0,
-            500,
-            2000.0,
-            None,
-        ),
-        # macOS create_time ±1.0s boundary.
-        (
-            "s2b-darwin-ct-exact-verified",
-            ["XF-LIV-07"],
+            "s2b-darwin-1001ms-later-unknown",
+            [*mac, "XF-LIV-05"],
             "darwin",
             "alive",
-            1000.0,
-            None,
-            1000.0,
-            None,
+            1_000_000,
+            1_001_001,
         ),
+        ("s2b-win32-1000ms-earlier-verified", win, "win32", "alive", 1_000_000, 999_000),
+        ("s2b-win32-1001ms-earlier-dead", win, "win32", "alive", 1_000_000, 998_999),
         (
-            "s2b-darwin-ct-minus-1s-boundary-verified",
-            ["XF-LIV-07"],
-            "darwin",
-            "alive",
-            1000.0,
-            None,
-            999.0,
-            None,
-        ),
-        (
-            "s2b-darwin-ct-plus-1s-boundary-verified",
-            ["XF-LIV-07"],
-            "darwin",
-            "alive",
-            1000.0,
-            None,
-            1001.0,
-            None,
-        ),
-        (
-            "s2b-darwin-ct-earlier-1.001s-dead",
-            ["XF-LIV-07"],
-            "darwin",
-            "alive",
-            1000.0,
-            None,
-            998.999,
-            None,
-        ),
-        (
-            "s2b-darwin-ct-later-1.001s-unknown",
-            ["XF-LIV-07", "XF-LIV-05"],
-            "darwin",
-            "alive",
-            1000.0,
-            None,
-            1001.001,
-            None,
-        ),
-        # Windows create_time ±1.0s boundary.
-        (
-            "s2b-win32-ct-within-1s-verified",
-            ["XF-LIV-07"],
+            "s2b-win32-1001ms-later-unknown",
+            [*win, "XF-LIV-05"],
             "win32",
             "alive",
-            1000.0,
-            None,
-            1000.9,
-            None,
-        ),
-        (
-            "s2b-win32-ct-earlier-1.001s-dead",
-            ["XF-LIV-07"],
-            "win32",
-            "alive",
-            1000.0,
-            None,
-            998.999,
-            None,
-        ),
-        (
-            "s2b-win32-ct-later-1.001s-unknown",
-            ["XF-LIV-07", "XF-LIV-05"],
-            "win32",
-            "alive",
-            1000.0,
-            None,
-            1001.001,
-            None,
+            1_000_000,
+            1_001_001,
         ),
         # Alive but uninspectable (EPERM / hidepid=2 / ERROR_ACCESS_DENIED) -> unverified.
-        (
-            "s2b-linux-eperm-alive-unverified",
-            ["XF-LIV-05", "XF-LIV-06"],
-            "linux",
-            "alive",
-            None,
-            None,
-            1000.0,
-            500,
-        ),
-        (
-            "s2b-darwin-eperm-alive-unverified",
-            ["XF-LIV-05", "XF-LIV-06"],
-            "darwin",
-            "alive",
-            None,
-            None,
-            1000.0,
-            None,
-        ),
-        (
-            "s2b-win32-access-denied-unverified",
-            ["XF-LIV-05", "XF-LIV-06"],
-            "win32",
-            "alive",
-            None,
-            None,
-            1000.0,
-            None,
-        ),
-        (
-            "s2b-linux-record-lacks-start-unverified",
-            ["XF-LIV-05"],
-            "linux",
-            "alive",
-            1000.0,
-            500,
-            None,
-            None,
-        ),
-        (
-            "s2b-other-platform-dead-pid",
-            ["XF-LIV-05"],
-            "other",
-            "dead",
-            None,
-            None,
-            None,
-            None,
-        ),
-        (
-            "s2b-other-platform-alive-unverified",
-            ["XF-LIV-05"],
-            "other",
-            "alive",
-            None,
-            None,
-            1000.0,
-            None,
-        ),
+        ("s2b-linux-eperm-alive-unverified", no_proof, "linux", "alive", None, 500),
+        ("s2b-darwin-eperm-alive-unverified", no_proof, "darwin", "alive", None, 1_000_000),
+        ("s2b-win32-access-denied-unverified", no_proof, "win32", "alive", None, 1_000_000),
+        ("s2b-linux-record-lacks-start-unverified", no_proof, "linux", "alive", 500, None),
+        ("s2b-darwin-record-lacks-start-unverified", no_proof, "darwin", "alive", 500, None),
     ]
-
-    stage2b_pid_probe_cases: list[dict[str, Any]] = []
-    for (
-        cid,
-        sids,
-        plat,
-        state,
-        actual_ct,
-        actual_ticks,
-        exp_ct,
-        exp_ticks,
-    ) in stage2b_specs:
-        outcome = proto._PidProbeOutcome(
-            state=state,
-            actual_create_time=actual_ct,
-            actual_start_ticks=actual_ticks,
-        )
-        verdict = proto._evaluate_pid_probe(
-            plat,
-            outcome,
-            expected_create_time=exp_ct,
-            expected_start_ticks=exp_ticks,
-        )
-        stage2b_pid_probe_cases.append(
-            {
-                "id": cid,
-                "spec_ids": sids,
-                "platform": plat,
-                "outcome": {
-                    "state": state,
-                    "actual_create_time": actual_ct,
-                    "actual_start_ticks_str": str(actual_ticks)
-                    if actual_ticks is not None
-                    else None,
-                },
-                "expected_create_time": exp_ct,
-                "expected_start_ticks_str": str(exp_ticks) if exp_ticks is not None else None,
-                "expected_verdict": verdict,
-            }
-        )
+    stage2b_pid_probe_cases = [
+        {
+            "id": cid,
+            "spec_ids": sids,
+            "platform": plat,
+            "state": state,
+            "actual_start": actual,
+            "expected_start": expected,
+            "expected_verdict": proto._evaluate_pid_probe(
+                plat, state, actual_start=actual, expected_start=expected
+            ),
+        }
+        for cid, sids, plat, state, actual, expected in stage2b_specs
+    ]
 
     return _envelope(
         "liveness_rule6",
-        "Two-stage lazy pure Rule 6 liveness truth table: boot IDs, Stage 1 scope/routing, Stage 2a earlier-boot 60s margin, and Stage 2b PID-reuse verdicts.",
+        "Two-stage lazy pure Rule 6 liveness truth table: the local boot ID, Stage 1 scope/routing, Stage 2a earlier-boot 60s margin, and Stage 2b PID-reuse verdicts.",
         {
-            "boot_id_cases": boot_id_cases,
-            "exact_boot_id_cases": exact_boot_id_cases,
+            "local_boot_id_cases": local_boot_id_cases,
             "stage1_scope_cases": stage1_scope_cases,
             "stage2a_earlier_boot_cases": stage2a_earlier_boot_cases,
             "stage2b_pid_probe_cases": stage2b_pid_probe_cases,

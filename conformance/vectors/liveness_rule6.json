@@ -3,284 +3,57 @@
   "generator": "devtools/generate_vectors.py",
   "source_commit": "xflock/v1.0",
   "domain": "liveness_rule6",
-  "description": "Two-stage lazy pure Rule 6 liveness truth table: boot IDs, Stage 1 scope/routing, Stage 2a earlier-boot 60s margin, and Stage 2b PID-reuse verdicts.",
-  "boot_id_cases": [
+  "description": "Two-stage lazy pure Rule 6 liveness truth table: the local boot ID, Stage 1 scope/routing, Stage 2a earlier-boot 60s margin, and Stage 2b PID-reuse verdicts.",
+  "local_boot_id_cases": [
     {
-      "id": "boot-match-exact-same-case",
+      "id": "local-boot-linux",
       "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "550e8400-e29b-41d4-a716-446655440000",
-      "current": "550e8400-e29b-41d4-a716-446655440000",
-      "expected": true
-    },
-    {
-      "id": "boot-match-exact-mixed-case",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "550e8400-e29b-41d4-a716-446655440000",
-      "current": "550E8400-E29B-41D4-A716-446655440000",
-      "expected": true
-    },
-    {
-      "id": "boot-match-different-uuid",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "550e8400-e29b-41d4-a716-446655440000",
-      "current": "661f9511-f3ac-52e5-b827-557766551111",
-      "expected": false
-    },
-    {
-      "id": "boot-match-fallback-exact",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:1700000000",
-      "current": "boot:1700000000",
-      "expected": true
-    },
-    {
-      "id": "boot-match-fallback-plus-5s",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:1700000000",
-      "current": "boot:1700000005",
-      "expected": true
-    },
-    {
-      "id": "boot-match-fallback-minus-5s",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:1700000000",
-      "current": "boot:1699999995",
-      "expected": true
-    },
-    {
-      "id": "boot-match-fallback-plus-6s-false",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:1700000000",
-      "current": "boot:1700000006",
-      "expected": false
-    },
-    {
-      "id": "boot-match-fallback-minus-6s-false",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:1700000000",
-      "current": "boot:1699999994",
-      "expected": false
-    },
-    {
-      "id": "boot-match-fallback-invalid-int",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:abc",
-      "current": "boot:1700000000",
-      "expected": false
-    },
-    {
-      "id": "boot-match-uuid-vs-fallback",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "550e8400-e29b-41d4-a716-446655440000",
-      "current": "boot:1700000000",
-      "expected": false
-    },
-    {
-      "id": "boot-match-seconds-minus-5",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:95",
-      "current": "boot:100",
-      "expected": true
-    },
-    {
-      "id": "boot-match-seconds-minus-6-false",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:94",
-      "current": "boot:100",
-      "expected": false
-    },
-    {
-      "id": "boot-match-seconds-plus-sign-false",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:+100",
-      "current": "boot:100",
-      "expected": false
-    },
-    {
-      "id": "boot-match-seconds-leading-space-false",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot: 100",
-      "current": "boot:100",
-      "expected": false
-    },
-    {
-      "id": "boot-match-seconds-underscore-false",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:1_00",
-      "current": "boot:100",
-      "expected": false
-    },
-    {
-      "id": "boot-match-seconds-leading-zero-false",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:0100",
-      "current": "boot:100",
-      "expected": false
-    },
-    {
-      "id": "boot-match-seconds-arabic-indic-digits-false",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:\u0661\u0660\u0660",
-      "current": "boot:100",
-      "expected": false
-    },
-    {
-      "id": "boot-match-seconds-trailing-newline-false",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:100\n",
-      "current": "boot:100",
-      "expected": false
-    },
-    {
-      "id": "boot-match-seconds-15-digits-plus-5",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:999999999999994",
-      "current": "boot:999999999999999",
-      "expected": true
-    },
-    {
-      "id": "boot-match-seconds-16-digits-false",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:1000000000000000",
-      "current": "boot:999999999999999",
-      "expected": false
-    },
-    {
-      "id": "boot-match-seconds-outside-grammar-identical",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": "boot:+100",
-      "current": "boot:+100",
-      "expected": true
-    },
-    {
-      "id": "boot-match-none-left",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": null,
-      "current": "550e8400-e29b-41d4-a716-446655440000",
-      "expected": false
-    },
-    {
-      "id": "boot-match-none-both",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "recorded": null,
-      "current": null,
-      "expected": false
-    }
-  ],
-  "exact_boot_id_cases": [
-    {
-      "id": "exact-boot-linux-lower-uuid",
-      "spec_ids": [
+        "XF-LIV-01",
         "XF-LIV-02"
       ],
-      "value": "550e8400-e29b-41d4-a716-446655440000",
-      "platform": "linux",
-      "expected": true
+      "raw": "550e8400-e29b-41d4-a716-446655440000\n",
+      "expected": "550e8400-e29b-41d4-a716-446655440000"
     },
     {
-      "id": "exact-boot-linux-upper-uuid",
+      "id": "local-boot-macos-uppercase",
       "spec_ids": [
+        "XF-LIV-01",
         "XF-LIV-02"
       ],
-      "value": "550E8400-E29B-41D4-A716-446655440000",
-      "platform": "linux",
-      "expected": true
+      "raw": "550E8400-E29B-41D4-A716-446655440000",
+      "expected": "550e8400-e29b-41d4-a716-446655440000"
     },
     {
-      "id": "exact-boot-darwin-uuid",
+      "id": "local-boot-empty",
       "spec_ids": [
+        "XF-LIV-01",
         "XF-LIV-02"
       ],
-      "value": "550e8400-e29b-41d4-a716-446655440000",
-      "platform": "darwin",
-      "expected": true
+      "raw": "",
+      "expected": null
     },
     {
-      "id": "exact-boot-win32-uuid-false",
+      "id": "local-boot-not-a-uuid",
       "spec_ids": [
+        "XF-LIV-01",
         "XF-LIV-02"
       ],
-      "value": "550e8400-e29b-41d4-a716-446655440000",
-      "platform": "win32",
-      "expected": false
+      "raw": "not-a-uuid",
+      "expected": null
     },
     {
-      "id": "exact-boot-other-uuid-false",
+      "id": "local-boot-seconds",
       "spec_ids": [
+        "XF-LIV-01",
         "XF-LIV-02"
       ],
-      "value": "550e8400-e29b-41d4-a716-446655440000",
-      "platform": "other",
-      "expected": false
-    },
-    {
-      "id": "exact-boot-linux-fallback-false",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "value": "boot:1700000000",
-      "platform": "linux",
-      "expected": false
-    },
-    {
-      "id": "exact-boot-linux-non-uuid-false",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "value": "not-a-uuid",
-      "platform": "linux",
-      "expected": false
+      "raw": "boot:1700000000",
+      "expected": null
     }
   ],
   "stage1_scope_cases": [
     {
-      "id": "s1-linux-same-boot-with-ticks-lazy-ct-false",
+      "id": "s1-linux-same-boot",
       "spec_ids": [
         "XF-LIV-01",
         "XF-LIV-04"
@@ -292,8 +65,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -304,72 +76,10 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "need_pid_probe",
-        "need_create_time": false
-      }
+      "expected": "need_pid_probe"
     },
     {
-      "id": "s1-linux-same-boot-uuid-case-insensitive",
-      "spec_ids": [
-        "XF-LIV-01"
-      ],
-      "owner": {
-        "host": "worker-01",
-        "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-        "boot_id": "550E8400-E29B-41D4-A716-446655440000",
-        "pidns": "pid:[4026531836]",
-        "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
-      },
-      "local": {
-        "platform": "linux",
-        "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-        "pidns": "pid:[4026531836]",
-        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-        "timens": "time:[4026531834]"
-      },
-      "token_utc": 1700000000.0,
-      "expected": {
-        "action": "need_pid_probe",
-        "need_create_time": false
-      }
-    },
-    {
-      "id": "s1-linux-same-boot-no-ticks-with-ct-needs-ct",
-      "spec_ids": [
-        "XF-LIV-01",
-        "XF-LIV-04"
-      ],
-      "owner": {
-        "host": "worker-01",
-        "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-        "pidns": "pid:[4026531836]",
-        "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": null
-      },
-      "local": {
-        "platform": "linux",
-        "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-        "pidns": "pid:[4026531836]",
-        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-        "timens": "time:[4026531834]"
-      },
-      "token_utc": 1700000000.0,
-      "expected": {
-        "action": "need_pid_probe",
-        "need_create_time": true
-      }
-    },
-    {
-      "id": "s1-linux-same-boot-no-ticks-no-ct-lazy-false",
+      "id": "s1-linux-same-boot-no-start",
       "spec_ids": [
         "XF-LIV-01"
       ],
@@ -380,8 +90,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       },
       "local": {
         "platform": "linux",
@@ -392,10 +101,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "need_pid_probe",
-        "need_create_time": false
-      }
+      "expected": "need_pid_probe"
     },
     {
       "id": "s1-linux-non-init-pidns-same-boot-probes",
@@ -409,8 +115,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026532200]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -421,10 +126,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "need_pid_probe",
-        "need_create_time": false
-      }
+      "expected": "need_pid_probe"
     },
     {
       "id": "s1-linux-timens-unsupported-matches-null",
@@ -439,8 +141,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": null,
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -451,10 +152,7 @@
         "timens": ""
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "need_pid_probe",
-        "need_create_time": false
-      }
+      "expected": "need_pid_probe"
     },
     {
       "id": "s1-linux-timens-unsupported-rejects-non-null",
@@ -469,8 +167,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -481,10 +178,7 @@
         "timens": ""
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-linux-timens-eacces-none-fails-closed",
@@ -500,8 +194,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": null,
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -512,10 +205,7 @@
         "timens": null
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-linux-timens-mismatch-fails-closed",
@@ -530,8 +220,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026532201]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -542,10 +231,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-linux-both-pidns-none-fails-closed",
@@ -560,8 +246,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": null,
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -572,10 +257,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-linux-pidns-mismatch-fails-closed",
@@ -590,8 +272,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026532200]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -602,10 +283,59 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
+    },
+    {
+      "id": "s1-linux-both-host-none-fails-closed",
+      "spec_ids": [
+        "XF-LIV-01",
+        "XF-LIV-05"
+      ],
+      "owner": {
+        "host": null,
+        "pid": 1234,
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
+        "pidns": "pid:[4026531836]",
+        "timens": "time:[4026531834]",
+        "start": 5000
+      },
+      "local": {
+        "platform": "linux",
+        "host": null,
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "pidns": "pid:[4026531836]",
+        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
+        "timens": "time:[4026531834]"
+      },
+      "token_utc": 1700000000.0,
+      "expected": "unknown"
+    },
+    {
+      "id": "s1-linux-both-boot-id-none-fails-closed",
+      "spec_ids": [
+        "XF-LIV-01",
+        "XF-LIV-05"
+      ],
+      "owner": {
+        "host": "worker-01",
+        "pid": 1234,
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "boot_id": null,
+        "pidns": "pid:[4026531836]",
+        "timens": "time:[4026531834]",
+        "start": 5000
+      },
+      "local": {
+        "platform": "linux",
+        "host": "worker-01",
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "pidns": "pid:[4026531836]",
+        "boot_id": null,
+        "timens": "time:[4026531834]"
+      },
+      "token_utc": 1700000000.0,
+      "expected": "unknown"
     },
     {
       "id": "s1-host-mismatch-unknown",
@@ -620,8 +350,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -632,13 +361,10 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
-      "id": "s1-local-host-invalid-unknown",
+      "id": "s1-local-host-empty-unknown",
       "spec_ids": [
         "XF-LIV-01",
         "XF-LIV-05"
@@ -650,8 +376,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -662,10 +387,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-machine-id-mismatch-unknown",
@@ -680,8 +402,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -692,10 +413,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-posix-pid-out-of-range-unknown",
@@ -710,8 +428,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -722,10 +439,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-linux-earlier-boot-eligible",
@@ -739,8 +453,7 @@
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -751,39 +464,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1699990000.0,
-      "expected": {
-        "action": "need_earlier_boot_check",
-        "need_create_time": false
-      }
-    },
-    {
-      "id": "s1-darwin-earlier-boot-eligible",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "owner": {
-        "host": "mac-01",
-        "pid": 1234,
-        "machine_id": "187a414fec730e88463cc477533e4a54",
-        "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
-        "pidns": null,
-        "timens": null,
-        "create_time": 1700000000.0,
-        "start_ticks_str": null
-      },
-      "local": {
-        "platform": "darwin",
-        "host": "mac-01",
-        "machine_id": "187a414fec730e88463cc477533e4a54",
-        "pidns": null,
-        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-        "timens": null
-      },
-      "token_utc": 1699990000.0,
-      "expected": {
-        "action": "need_earlier_boot_check",
-        "need_create_time": false
-      }
+      "expected": "need_earlier_boot_check"
     },
     {
       "id": "s1-linux-earlier-boot-rejected-non-init-pidns",
@@ -798,8 +479,7 @@
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026532200]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -810,10 +490,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1699990000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-earlier-boot-rejected-generic-localhost",
@@ -827,8 +504,7 @@
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -839,10 +515,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1699990000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-earlier-boot-rejected-generic-LOCALHOST-upper",
@@ -856,8 +529,7 @@
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -868,10 +540,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1699990000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-earlier-boot-rejected-generic-localhost-localdomain",
@@ -885,8 +554,7 @@
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -897,10 +565,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1699990000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-earlier-boot-rejected-generic-localhost6",
@@ -914,8 +579,7 @@
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -926,10 +590,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1699990000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-earlier-boot-rejected-generic-localhost6-localdomain6",
@@ -943,8 +604,7 @@
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -955,39 +615,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1699990000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
-    },
-    {
-      "id": "s1-earlier-boot-rejected-generic-none-fallback",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "owner": {
-        "host": "(none)",
-        "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-        "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
-        "pidns": "pid:[4026531836]",
-        "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
-      },
-      "local": {
-        "platform": "linux",
-        "host": "(none)",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-        "pidns": "pid:[4026531836]",
-        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-        "timens": "time:[4026531834]"
-      },
-      "token_utc": 1699990000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-earlier-boot-rejected-null-machine-id",
@@ -1002,8 +630,7 @@
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -1014,39 +641,7 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": 1699990000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
-    },
-    {
-      "id": "s1-earlier-boot-rejected-non-uuid-boot-fallback",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "owner": {
-        "host": "worker-01",
-        "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-        "boot_id": "boot:1600000000",
-        "pidns": "pid:[4026531836]",
-        "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
-      },
-      "local": {
-        "platform": "linux",
-        "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-        "pidns": "pid:[4026531836]",
-        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-        "timens": "time:[4026531834]"
-      },
-      "token_utc": 1699990000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
       "id": "s1-earlier-boot-rejected-null-token-utc",
@@ -1062,8 +657,7 @@
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
-        "create_time": 1700000000.0,
-        "start_ticks_str": "5000"
+        "start": 5000
       },
       "local": {
         "platform": "linux",
@@ -1074,13 +668,10 @@
         "timens": "time:[4026531834]"
       },
       "token_utc": null,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
-      "id": "s1-darwin-same-boot-probes-needs-ct",
+      "id": "s1-darwin-same-boot-probes",
       "spec_ids": [
         "XF-LIV-01",
         "XF-LIV-07"
@@ -1092,8 +683,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": null,
         "timens": null,
-        "create_time": 1700000000.0,
-        "start_ticks_str": null
+        "start": 1700000000000
       },
       "local": {
         "platform": "darwin",
@@ -1104,10 +694,32 @@
         "timens": null
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "need_pid_probe",
-        "need_create_time": true
-      }
+      "expected": "need_pid_probe"
+    },
+    {
+      "id": "s1-darwin-earlier-boot-eligible",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "owner": {
+        "host": "mac-01",
+        "pid": 1234,
+        "machine_id": "187a414fec730e88463cc477533e4a54",
+        "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
+        "pidns": null,
+        "timens": null,
+        "start": 1700000000000
+      },
+      "local": {
+        "platform": "darwin",
+        "host": "mac-01",
+        "machine_id": "187a414fec730e88463cc477533e4a54",
+        "pidns": null,
+        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
+        "timens": null
+      },
+      "token_utc": 1699990000.0,
+      "expected": "need_earlier_boot_check"
     },
     {
       "id": "s1-darwin-non-null-pidns-unknown",
@@ -1122,8 +734,7 @@
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": null,
-        "create_time": 1700000000.0,
-        "start_ticks_str": null
+        "start": 1700000000000
       },
       "local": {
         "platform": "darwin",
@@ -1134,13 +745,10 @@
         "timens": null
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     },
     {
-      "id": "s1-win32-same-machine-different-boot-probes",
+      "id": "s1-win32-same-machine-probes-without-a-boot-id",
       "spec_ids": [
         "XF-LIV-01",
         "XF-LIV-07"
@@ -1149,25 +757,21 @@
         "host": "win-01",
         "pid": 3000000000,
         "machine_id": "187a414fec730e88463cc477533e4a54",
-        "boot_id": "boot:1600000000",
+        "boot_id": null,
         "pidns": null,
         "timens": null,
-        "create_time": 1700000000.0,
-        "start_ticks_str": null
+        "start": 1700000000000
       },
       "local": {
         "platform": "win32",
         "host": "win-01",
         "machine_id": "187a414fec730e88463cc477533e4a54",
         "pidns": null,
-        "boot_id": "boot:1700000000",
+        "boot_id": null,
         "timens": null
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "need_pid_probe",
-        "need_create_time": true
-      }
+      "expected": "need_pid_probe"
     },
     {
       "id": "s1-win32-null-machine-id-fails-closed",
@@ -1179,25 +783,21 @@
         "host": "win-01",
         "pid": 1234,
         "machine_id": null,
-        "boot_id": "boot:1700000000",
+        "boot_id": null,
         "pidns": null,
         "timens": null,
-        "create_time": 1700000000.0,
-        "start_ticks_str": null
+        "start": 1700000000000
       },
       "local": {
         "platform": "win32",
         "host": "win-01",
         "machine_id": null,
         "pidns": null,
-        "boot_id": "boot:1700000000",
+        "boot_id": null,
         "timens": null
       },
       "token_utc": 1700000000.0,
-      "expected": {
-        "action": "unknown",
-        "need_create_time": false
-      }
+      "expected": "unknown"
     }
   ],
   "stage2a_earlier_boot_cases": [
@@ -1286,13 +886,9 @@
         "XF-LIV-06"
       ],
       "platform": "linux",
-      "outcome": {
-        "state": "dead",
-        "actual_create_time": null,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1000.0,
-      "expected_start_ticks_str": "500",
+      "state": "dead",
+      "actual_start": null,
+      "expected_start": 500,
       "expected_verdict": "dead"
     },
     {
@@ -1301,13 +897,9 @@
         "XF-LIV-06"
       ],
       "platform": "darwin",
-      "outcome": {
-        "state": "dead",
-        "actual_create_time": null,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1000.0,
-      "expected_start_ticks_str": null,
+      "state": "dead",
+      "actual_start": null,
+      "expected_start": 1000000,
       "expected_verdict": "dead"
     },
     {
@@ -1316,13 +908,9 @@
         "XF-LIV-06"
       ],
       "platform": "win32",
-      "outcome": {
-        "state": "dead",
-        "actual_create_time": null,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1000.0,
-      "expected_start_ticks_str": null,
+      "state": "dead",
+      "actual_start": null,
+      "expected_start": 1000000,
       "expected_verdict": "dead"
     },
     {
@@ -1332,290 +920,155 @@
         "XF-LIV-06"
       ],
       "platform": "linux",
-      "outcome": {
-        "state": "unknown",
-        "actual_create_time": null,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1000.0,
-      "expected_start_ticks_str": "500",
+      "state": "unknown",
+      "actual_start": null,
+      "expected_start": 500,
       "expected_verdict": null
     },
     {
-      "id": "s2b-linux-ticks-equal-verified",
+      "id": "s2b-linux-equal-verified",
       "spec_ids": [
         "XF-LIV-04"
       ],
       "platform": "linux",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": null,
-        "actual_start_ticks_str": "500"
-      },
-      "expected_create_time": null,
-      "expected_start_ticks_str": "500",
+      "state": "alive",
+      "actual_start": 500,
+      "expected_start": 500,
       "expected_verdict": "verified"
     },
     {
-      "id": "s2b-linux-ticks-zero-equal-verified",
+      "id": "s2b-linux-zero-equal-verified",
       "spec_ids": [
         "XF-LIV-04"
       ],
       "platform": "linux",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": null,
-        "actual_start_ticks_str": "0"
-      },
-      "expected_create_time": null,
-      "expected_start_ticks_str": "0",
+      "state": "alive",
+      "actual_start": 0,
+      "expected_start": 0,
       "expected_verdict": "verified"
     },
     {
-      "id": "s2b-linux-ticks-older-recycled-dead",
+      "id": "s2b-linux-older-recycled-dead",
       "spec_ids": [
         "XF-LIV-04"
       ],
       "platform": "linux",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": null,
-        "actual_start_ticks_str": "501"
-      },
-      "expected_create_time": null,
-      "expected_start_ticks_str": "500",
+      "state": "alive",
+      "actual_start": 501,
+      "expected_start": 500,
       "expected_verdict": "dead"
     },
     {
-      "id": "s2b-linux-ticks-newer-future-unknown",
+      "id": "s2b-linux-newer-future-unknown",
       "spec_ids": [
         "XF-LIV-04",
         "XF-LIV-05"
       ],
       "platform": "linux",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": null,
-        "actual_start_ticks_str": "499"
-      },
-      "expected_create_time": null,
-      "expected_start_ticks_str": "500",
+      "state": "alive",
+      "actual_start": 499,
+      "expected_start": 500,
       "expected_verdict": null
     },
     {
-      "id": "s2b-linux-ticks-u64-max-equal-verified",
+      "id": "s2b-linux-largest-recycled-dead",
       "spec_ids": [
-        "XF-JSN-03",
         "XF-LIV-04"
       ],
       "platform": "linux",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": null,
-        "actual_start_ticks_str": "18446744073709551615"
-      },
-      "expected_create_time": null,
-      "expected_start_ticks_str": "18446744073709551615",
-      "expected_verdict": "verified"
-    },
-    {
-      "id": "s2b-linux-ticks-u64-max-recycled-dead",
-      "spec_ids": [
-        "XF-JSN-03",
-        "XF-LIV-04"
-      ],
-      "platform": "linux",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": null,
-        "actual_start_ticks_str": "18446744073709551615"
-      },
-      "expected_create_time": null,
-      "expected_start_ticks_str": "18446744073709551614",
+      "state": "alive",
+      "actual_start": 9007199254740991,
+      "expected_start": 9007199254740990,
       "expected_verdict": "dead"
     },
     {
-      "id": "s2b-linux-ct-only-within-1s-verified",
-      "spec_ids": [
-        "XF-LIV-04"
-      ],
-      "platform": "linux",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 1000.0,
-        "actual_start_ticks_str": "500"
-      },
-      "expected_create_time": 1000.5,
-      "expected_start_ticks_str": null,
-      "expected_verdict": "verified"
-    },
-    {
-      "id": "s2b-linux-ct-only-exact-1s-verified",
-      "spec_ids": [
-        "XF-LIV-04"
-      ],
-      "platform": "linux",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 1000.0,
-        "actual_start_ticks_str": "500"
-      },
-      "expected_create_time": 999.0,
-      "expected_start_ticks_str": null,
-      "expected_verdict": "verified"
-    },
-    {
-      "id": "s2b-linux-ct-only-older-never-dead",
-      "spec_ids": [
-        "XF-LIV-04",
-        "XF-LIV-05"
-      ],
-      "platform": "linux",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 2000.0,
-        "actual_start_ticks_str": "500"
-      },
-      "expected_create_time": 1000.0,
-      "expected_start_ticks_str": null,
-      "expected_verdict": null
-    },
-    {
-      "id": "s2b-linux-ct-only-newer-unknown",
-      "spec_ids": [
-        "XF-LIV-04",
-        "XF-LIV-05"
-      ],
-      "platform": "linux",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 1000.0,
-        "actual_start_ticks_str": "500"
-      },
-      "expected_create_time": 2000.0,
-      "expected_start_ticks_str": null,
-      "expected_verdict": null
-    },
-    {
-      "id": "s2b-darwin-ct-exact-verified",
+      "id": "s2b-darwin-equal-verified",
       "spec_ids": [
         "XF-LIV-07"
       ],
       "platform": "darwin",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 1000.0,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1000.0,
-      "expected_start_ticks_str": null,
+      "state": "alive",
+      "actual_start": 1000000,
+      "expected_start": 1000000,
       "expected_verdict": "verified"
     },
     {
-      "id": "s2b-darwin-ct-minus-1s-boundary-verified",
+      "id": "s2b-darwin-1000ms-earlier-verified",
       "spec_ids": [
         "XF-LIV-07"
       ],
       "platform": "darwin",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 1000.0,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 999.0,
-      "expected_start_ticks_str": null,
+      "state": "alive",
+      "actual_start": 1000000,
+      "expected_start": 999000,
       "expected_verdict": "verified"
     },
     {
-      "id": "s2b-darwin-ct-plus-1s-boundary-verified",
+      "id": "s2b-darwin-1000ms-later-verified",
       "spec_ids": [
         "XF-LIV-07"
       ],
       "platform": "darwin",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 1000.0,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1001.0,
-      "expected_start_ticks_str": null,
+      "state": "alive",
+      "actual_start": 1000000,
+      "expected_start": 1001000,
       "expected_verdict": "verified"
     },
     {
-      "id": "s2b-darwin-ct-earlier-1.001s-dead",
+      "id": "s2b-darwin-1001ms-earlier-dead",
       "spec_ids": [
         "XF-LIV-07"
       ],
       "platform": "darwin",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 1000.0,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 998.999,
-      "expected_start_ticks_str": null,
+      "state": "alive",
+      "actual_start": 1000000,
+      "expected_start": 998999,
       "expected_verdict": "dead"
     },
     {
-      "id": "s2b-darwin-ct-later-1.001s-unknown",
+      "id": "s2b-darwin-1001ms-later-unknown",
       "spec_ids": [
         "XF-LIV-07",
         "XF-LIV-05"
       ],
       "platform": "darwin",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 1000.0,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1001.001,
-      "expected_start_ticks_str": null,
+      "state": "alive",
+      "actual_start": 1000000,
+      "expected_start": 1001001,
       "expected_verdict": null
     },
     {
-      "id": "s2b-win32-ct-within-1s-verified",
+      "id": "s2b-win32-1000ms-earlier-verified",
       "spec_ids": [
         "XF-LIV-07"
       ],
       "platform": "win32",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 1000.0,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1000.9,
-      "expected_start_ticks_str": null,
+      "state": "alive",
+      "actual_start": 1000000,
+      "expected_start": 999000,
       "expected_verdict": "verified"
     },
     {
-      "id": "s2b-win32-ct-earlier-1.001s-dead",
+      "id": "s2b-win32-1001ms-earlier-dead",
       "spec_ids": [
         "XF-LIV-07"
       ],
       "platform": "win32",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 1000.0,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 998.999,
-      "expected_start_ticks_str": null,
+      "state": "alive",
+      "actual_start": 1000000,
+      "expected_start": 998999,
       "expected_verdict": "dead"
     },
     {
-      "id": "s2b-win32-ct-later-1.001s-unknown",
+      "id": "s2b-win32-1001ms-later-unknown",
       "spec_ids": [
         "XF-LIV-07",
         "XF-LIV-05"
       ],
       "platform": "win32",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 1000.0,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1001.001,
-      "expected_start_ticks_str": null,
+      "state": "alive",
+      "actual_start": 1000000,
+      "expected_start": 1001001,
       "expected_verdict": null
     },
     {
@@ -1625,13 +1078,9 @@
         "XF-LIV-06"
       ],
       "platform": "linux",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": null,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1000.0,
-      "expected_start_ticks_str": "500",
+      "state": "alive",
+      "actual_start": null,
+      "expected_start": 500,
       "expected_verdict": "unverified"
     },
     {
@@ -1641,13 +1090,9 @@
         "XF-LIV-06"
       ],
       "platform": "darwin",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": null,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1000.0,
-      "expected_start_ticks_str": null,
+      "state": "alive",
+      "actual_start": null,
+      "expected_start": 1000000,
       "expected_verdict": "unverified"
     },
     {
@@ -1657,58 +1102,33 @@
         "XF-LIV-06"
       ],
       "platform": "win32",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": null,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1000.0,
-      "expected_start_ticks_str": null,
+      "state": "alive",
+      "actual_start": null,
+      "expected_start": 1000000,
       "expected_verdict": "unverified"
     },
     {
       "id": "s2b-linux-record-lacks-start-unverified",
       "spec_ids": [
-        "XF-LIV-05"
+        "XF-LIV-05",
+        "XF-LIV-06"
       ],
       "platform": "linux",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": 1000.0,
-        "actual_start_ticks_str": "500"
-      },
-      "expected_create_time": null,
-      "expected_start_ticks_str": null,
+      "state": "alive",
+      "actual_start": 500,
+      "expected_start": null,
       "expected_verdict": "unverified"
     },
     {
-      "id": "s2b-other-platform-dead-pid",
+      "id": "s2b-darwin-record-lacks-start-unverified",
       "spec_ids": [
-        "XF-LIV-05"
+        "XF-LIV-05",
+        "XF-LIV-06"
       ],
-      "platform": "other",
-      "outcome": {
-        "state": "dead",
-        "actual_create_time": null,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": null,
-      "expected_start_ticks_str": null,
-      "expected_verdict": "dead"
-    },
-    {
-      "id": "s2b-other-platform-alive-unverified",
-      "spec_ids": [
-        "XF-LIV-05"
-      ],
-      "platform": "other",
-      "outcome": {
-        "state": "alive",
-        "actual_create_time": null,
-        "actual_start_ticks_str": null
-      },
-      "expected_create_time": 1000.0,
-      "expected_start_ticks_str": null,
+      "platform": "darwin",
+      "state": "alive",
+      "actual_start": 500,
+      "expected_start": null,
       "expected_verdict": "unverified"
     }
   ]

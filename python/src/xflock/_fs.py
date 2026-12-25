@@ -222,8 +222,6 @@ def _win_kernel32() -> Any | None:
         k32 = win_dll("kernel32", use_last_error=True)
         c_uint32_p = ct.POINTER(ct.c_uint32)
         c_uint64_p = ct.POINTER(ct.c_uint64)
-        k32.GetTickCount64.argtypes = []
-        k32.GetTickCount64.restype = ct.c_uint64
         k32.OpenProcess.argtypes = [ct.c_uint32, ct.c_int, ct.c_uint32]
         k32.OpenProcess.restype = ct.c_void_p
         k32.WaitForSingleObject.argtypes = [ct.c_void_p, ct.c_uint32]

@@ -24,7 +24,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import FrameType, SimpleNamespace
 from typing import Any, Literal, NoReturn, cast, final
@@ -94,19 +94,19 @@ def _operator_release(lock_path: Path) -> bool:
     return release_xflock(lock_path, token=token)
 
 
-def _dead_owner_identity(**overrides: object) -> dict[str, object]:
-    owner: dict[str, object] = {
-        "pid": 2147483647,
+def _dead_owner_record(token: str | None = None, **overrides: object) -> dict[str, object]:
+    """A valid owner record of a process that does not exist on this host."""
+    return {
+        "xflock": 1,
+        "token": token if token is not None else _protocol._new_lock_token(),
         "host": platform.node(),
+        "pid": 2147483647,
+        "machine_id": _liveness._local_machine_id(),
         "boot_id": _liveness._local_boot_id(),
         "pidns": _liveness._local_pidns(),
         "timens": _liveness._local_timens() or None,
-        "machine_id": _liveness._local_machine_id(),
-        "create_time": 1.0,
-        "start_ticks": None,
-    }
-    owner.update(overrides)
-    return owner
+        "start": 1,
+    } | overrides
 
 
 def _write_owner_record(
@@ -122,46 +122,15 @@ def _write_owner_record(
         )
         filename = f"{LOCK_OWNER_FILE_PREFIX}{tok}.json"
     rec_path = lock_path / filename
-    rec_path.write_text(json.dumps(_wire(payload)), encoding="utf-8")
+    rec_path.write_text(json.dumps(payload), encoding="utf-8")
     return rec_path
 
 
-def _wire(payload: dict[str, object]) -> dict[str, object]:
-    """Turn `{"token", "owner": {...}}`, as the tests build records, into the record on disk."""
-    owner = payload.get("owner")
-    if not isinstance(owner, dict):
-        return payload
-    owner = cast("dict[str, object]", owner)
-    rec: dict[str, object] = {k: v for k, v in payload.items() if k not in {"owner", "lock_name"}}
-    rec.pop("format", None)
-    rec = {"xflock": payload.get("xflock", 1), **rec}
-    for key in ("host", "pid", "machine_id", "boot_id", "pidns", "timens"):
-        if key in owner or key not in {"host", "pid"}:
-            rec[key] = owner.get(key)
-    if sys.platform.startswith("linux"):
-        rec["start"] = owner.get("start_ticks")
-    else:
-        created = owner.get("create_time")
-        rec["start"] = round(created * 1000) if isinstance(created, (int, float)) else None
-    for key, value in owner.items():
-        if key not in rec and key not in {"start_ticks", "create_time"}:
-            rec[key] = value
-    return rec
-
-
-def _dead_owner_record(
-    token: str | None = None,
-    *,
-    lock_name: str = "resource.lock",
-    owner_overrides: Mapping[str, object] | None = None,
-) -> dict[str, object]:
-    """A schema-valid `owner-<token>.json` record whose owner is a dead local PID."""
-    return {
-        "format": LOCK_FORMAT_VERSION,
-        "lock_name": lock_name,
-        "token": token if token is not None else _protocol._new_lock_token(),
-        "owner": _dead_owner_identity(**(owner_overrides or {})),
-    }
+def _start_of(pid: int) -> int:
+    """The start time of a live process, as its record has it."""
+    info = _liveness._platform_pid_info(pid)
+    assert info is not None and info[1] is not None
+    return info[1]
 
 
 def _subproc_env() -> dict[str, str]:
@@ -436,9 +405,7 @@ def test_split_lease_times_out_with_rich_holder_diagnostics(tmp_path: Path) -> N
     # A holder that cannot be proven dead (here, on another host) is the operator's case:
     # the message says so and names the token-bound release, never a bare "remove it".
     remote = _tok("diagnostics-remote")
-    _write_owner_record(
-        lock_path, _dead_owner_record(remote, owner_overrides={"host": "elsewhere.example"})
-    )
+    _write_owner_record(lock_path, _dead_owner_record(remote, host="elsewhere.example"))
     with pytest.raises(LockTimeoutError) as exc_info:
         acquire_xflock(lock_path, timeout=0.0)
     msg = str(exc_info.value)
@@ -486,29 +453,16 @@ def test_timeout_says_running_only_for_a_verified_holder(tmp_path: Path) -> None
     """
     "Running" needs a live process with the holder's PID and recorded start time; then no
     release call is offered. A live process with the holder's PID whose start cannot be
-    checked (null start times, or a process this reader cannot inspect) could not be told
+    checked (no recorded one, or a process this reader cannot inspect) could not be told
     apart from a reused PID, so the holder could not be proven dead and the release call
     is named.
     """
     lock_path = tmp_path / "verified.lock"
     child = _start_idle_child()
     try:
-        own = _liveness._build_owner_identity()
-        child_ct, child_ticks = _liveness._process_identity_times(child.pid)
         token = _tok("verified-running")
-        _write_owner_record(
-            lock_path,
-            _dead_owner_record(
-                token,
-                lock_name=lock_path.name,
-                owner_overrides={
-                    **own,
-                    "pid": child.pid,
-                    "create_time": child_ct,
-                    "start_ticks": child_ticks,
-                },
-            ),
-        )
+        record = _dead_owner_record(token, pid=child.pid, start=_start_of(child.pid))
+        _write_owner_record(lock_path, record)
         with pytest.raises(LockTimeoutError) as exc_info:
             acquire_xflock(lock_path, timeout=0.0)
         msg = str(exc_info.value)
@@ -518,16 +472,9 @@ def test_timeout_says_running_only_for_a_verified_holder(tmp_path: Path) -> None
         assert exc_info.value.holder_state == "running"
         assert _operator_release(lock_path) is True
 
-        # The same live PID with null start times (a writer that could not compute them).
-        token = _tok("unverified-null-times")
-        _write_owner_record(
-            lock_path,
-            _dead_owner_record(
-                token,
-                lock_name=lock_path.name,
-                owner_overrides={**own, "pid": child.pid, "create_time": None, "start_ticks": None},
-            ),
-        )
+        # The same live PID without a start time (a writer that could not read it).
+        token = _tok("unverified-null-start")
+        _write_owner_record(lock_path, _dead_owner_record(token, pid=child.pid, start=None))
         with pytest.raises(LockTimeoutError) as exc_info:
             acquire_xflock(lock_path, timeout=0.0)
         msg = str(exc_info.value)
@@ -556,8 +503,8 @@ def test_timeout_cannot_prove_dead_a_holder_pid_it_cannot_inspect(
     hidden_pid = 2147483646
     real_info, real_kill = _liveness._platform_pid_info, os.kill
 
-    def hidden_info(pid: int, **kwargs: object) -> object:
-        return None if pid == hidden_pid else real_info(pid, **kwargs)
+    def hidden_info(pid: int) -> object:
+        return None if pid == hidden_pid else real_info(pid)
 
     def eperm_kill(pid: int, sig: int) -> None:
         if pid == hidden_pid:
@@ -567,14 +514,7 @@ def test_timeout_cannot_prove_dead_a_holder_pid_it_cannot_inspect(
     monkeypatch.setattr(_liveness, "_platform_pid_info", hidden_info)
     monkeypatch.setattr(os, "kill", eperm_kill)
     token = _tok("hidden-holder")
-    _write_owner_record(
-        lock_path,
-        _dead_owner_record(
-            token,
-            lock_name=lock_path.name,
-            owner_overrides={"pid": hidden_pid, "create_time": 1.0, "start_ticks": 1},
-        ),
-    )
+    _write_owner_record(lock_path, _dead_owner_record(token, pid=hidden_pid))
     with pytest.raises(LockTimeoutError) as exc_info:
         acquire_xflock(lock_path, timeout=0.0)
     msg = str(exc_info.value)
@@ -602,7 +542,7 @@ def test_timeout_names_why_a_dead_holder_was_not_reclaimed(
         ("failed", "was not reclaimed before the timeout: retry"),
     ]:
         token = _tok(f"dead-not-reclaimed-{outcome}")
-        _write_owner_record(lock_path, _dead_owner_record(token, lock_name=lock_path.name))
+        _write_owner_record(lock_path, _dead_owner_record(token))
 
         def fixed_outcome(*_args: object, _outcome: str = outcome, **_kwargs: object) -> str:
             return _outcome
@@ -834,7 +774,7 @@ def test_windows_ntfs_junction_reparse_point_refused_everywhere(
     target = tmp_path / "victim_target"
     target.mkdir()
     victim_tok = _tok("victim-tok")
-    victim_owner = _write_owner_record(target, _dead_owner_record(victim_tok, lock_name="res.lock"))
+    victim_owner = _write_owner_record(target, _dead_owner_record(victim_tok))
 
     junction_lock = tmp_path / "res.lock"
     junction_lock.symlink_to(target, target_is_directory=True)
@@ -989,15 +929,11 @@ def test_windows_inspect_transient_oserror_race_and_owner_size_cap(
 def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> None:
     """Verify real stdlib process liveness (self, exited child, zombie, recycled, EPERM, scope)."""
     lock_path = tmp_path / "scoped.lock"
-    my_create_time, my_start_ticks = _liveness._process_identity_times(os.getpid())
-    assert my_create_time is not None
-    assert _liveness._local_boot_id() is not None
-    assert _liveness._probe_local_pid(os.getpid(), expected_create_time=my_create_time) is True
+    my_start = _start_of(os.getpid())
+    assert _liveness._pid_identity(os.getpid(), my_start) == "verified"
 
     # 1. Dead same-scope PID with reclaim_dead=False -> NEVER reclaimed.
-    _write_owner_record(
-        lock_path, _dead_owner_record(_tok("dead-no-reclaim"), lock_name=lock_path.name)
-    )
+    _write_owner_record(lock_path, _dead_owner_record(_tok("dead-no-reclaim")))
     with pytest.raises(LockTimeoutError):
         acquire_xflock(lock_path, timeout=0.0, reclaim_dead=False)
     assert lock_path.is_dir()
@@ -1015,161 +951,47 @@ def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> No
     )
     assert child.stdout is not None and child.stdin is not None
     assert child.stdout.readline().strip() == "ready"
-    child_ct, child_ticks = _liveness._process_identity_times(child.pid)
-    assert (
-        _liveness._probe_local_pid(
-            child.pid, expected_create_time=child_ct, expected_start_ticks=child_ticks
-        )
-        is True
-    )
+    child_start = _start_of(child.pid)
+    assert _liveness._pid_identity(child.pid, child_start) == "verified"
     # Signal child to exit WITHOUT reaping it yet (zombie state on POSIX / exited handle on Windows).
     child.stdin.close()
     deadline = time.monotonic() + 5.0
-    while (
-        _liveness._probe_local_pid(
-            child.pid, expected_create_time=child_ct, expected_start_ticks=child_ticks
-        )
-        is True
-    ):
+    while _liveness._pid_identity(child.pid, child_start) == "verified":
         assert time.monotonic() < deadline, "child did not exit in time"
         time.sleep(0.01)
-    assert (
-        _liveness._probe_local_pid(
-            child.pid, expected_create_time=child_ct, expected_start_ticks=child_ticks
-        )
-        is False
-    )
-    _write_owner_record(
-        lock_path,
-        {
-            "format": LOCK_FORMAT_VERSION,
-            "token": _tok("exited-child-tok"),
-            "lock_name": lock_path.name,
-            "owner": {
-                "host": platform.node(),
-                "boot_id": _liveness._local_boot_id(),
-                "pidns": _liveness._local_pidns(),
-                "timens": _liveness._local_timens() or None,
-                "machine_id": _liveness._local_machine_id(),
-                "pid": child.pid,
-                "create_time": child_ct,
-                "start_ticks": child_ticks,
-            },
-        },
-    )
+    assert _liveness._pid_identity(child.pid, child_start) == "dead"
+    record = _dead_owner_record(_tok("exited-child-tok"), pid=child.pid, start=child_start)
+    _write_owner_record(lock_path, record)
     try:
         lease = acquire_xflock(lock_path, timeout=0.0)
         assert lease.release() is True
     finally:
         child.stdout.close()
         child.wait(timeout=5.0)
-    assert (
-        _liveness._probe_local_pid(
-            child.pid, expected_create_time=child_ct, expected_start_ticks=child_ticks
-        )
-        is False
-    )
+    assert _liveness._pid_identity(child.pid, child_start) == "dead"
 
     # 4. Live same-scope PID -> NEVER evicted by age even if backdated hours.
-    _write_owner_record(
-        lock_path,
-        {
-            "format": LOCK_FORMAT_VERSION,
-            "token": _tok("live-local-1"),
-            "lock_name": lock_path.name,
-            "owner": {
-                "host": platform.node(),
-                "boot_id": _liveness._local_boot_id(),
-                "pidns": _liveness._local_pidns(),
-                "timens": _liveness._local_timens() or None,
-                "machine_id": _liveness._local_machine_id(),
-                "pid": os.getpid(),
-                "create_time": my_create_time,
-                "start_ticks": None,
-            },
-        },
-    )
+    record = _dead_owner_record(_tok("live-local-1"), pid=os.getpid(), start=my_start)
+    _write_owner_record(lock_path, record)
     old = time.time() - 7200
     os.utime(lock_path, (old, old))
     with pytest.raises(LockTimeoutError):
         acquire_xflock(lock_path, timeout=0.0)
     assert _operator_release(lock_path) is True
 
-    # 5. Recycled PID: on Linux `start_ticks` proves reuse (while `create_time`-only fails closed
-    #    as unknown due to NTP `btime` shifts); on macOS/Windows `create_time` proves reuse.
-    if sys.platform.startswith("linux"):
-        _write_owner_record(
-            lock_path,
-            {
-                "format": LOCK_FORMAT_VERSION,
-                "token": _tok("recycled-pid-ct-only"),
-                "lock_name": lock_path.name,
-                "owner": {
-                    "host": platform.node(),
-                    "boot_id": _liveness._local_boot_id(),
-                    "pidns": _liveness._local_pidns(),
-                    "timens": _liveness._local_timens() or None,
-                    "machine_id": _liveness._local_machine_id(),
-                    "pid": os.getpid(),
-                    "create_time": my_create_time - 30.0,
-                    "start_ticks": None,
-                },
-            },
-        )
-        with pytest.raises(LockTimeoutError) as ct_only_exc:
-            acquire_xflock(lock_path, timeout=0.0)
-        assert ct_only_exc.value.holder_state == "unknown"
-        assert _operator_release(lock_path) is True
-        if my_start_ticks is not None and my_start_ticks > 0:
-            _write_owner_record(
-                lock_path,
-                {
-                    "format": LOCK_FORMAT_VERSION,
-                    "token": _tok("recycled-pid-ticks"),
-                    "lock_name": lock_path.name,
-                    "owner": {
-                        "host": platform.node(),
-                        "boot_id": _liveness._local_boot_id(),
-                        "pidns": _liveness._local_pidns(),
-                        "timens": _liveness._local_timens() or None,
-                        "machine_id": _liveness._local_machine_id(),
-                        "pid": os.getpid(),
-                        "create_time": my_create_time - 30.0,
-                        "start_ticks": my_start_ticks - 1,
-                    },
-                },
-            )
-            lease = acquire_xflock(lock_path, timeout=0.0)
-            assert lease.release() is True
-    else:
-        _write_owner_record(
-            lock_path,
-            {
-                "format": LOCK_FORMAT_VERSION,
-                "token": _tok("recycled-pid-1"),
-                "lock_name": lock_path.name,
-                "owner": {
-                    "host": platform.node(),
-                    "boot_id": _liveness._local_boot_id(),
-                    "pidns": _liveness._local_pidns(),
-                    "timens": _liveness._local_timens() or None,
-                    "machine_id": _liveness._local_machine_id(),
-                    "pid": os.getpid(),
-                    "create_time": my_create_time - 30.0,
-                    "start_ticks": None,
-                },
-            },
-        )
-        lease = acquire_xflock(lock_path, timeout=0.0)
-        assert lease.release() is True
+    # 5. Recycled PID: an earlier start time than the live process has proves reuse.
+    record = _dead_owner_record(
+        _tok("recycled-pid"), pid=os.getpid(), start=max(0, my_start - 30_000)
+    )
+    _write_owner_record(lock_path, record)
+    lease = acquire_xflock(lock_path, timeout=0.0)
+    assert lease.release() is True
 
-    # 6. Other-user live PID (PID 1 on POSIX, EPERM) -> fail-closed alive (True).
+    # 6. Other-user live PID (PID 1 on POSIX, EPERM) -> fail-closed alive.
     if sys.platform in {"darwin", "linux"}:
-        assert _liveness._probe_local_pid(1) is True
+        assert _liveness._pid_identity(1, None) == "unverified"
 
-    # 7. Mismatched host, machine id, pidns, or time namespace, or a boot that is not
-    # provably an earlier boot of this machine (a `boot:<seconds>` fallback) -> unknown
-    # (fail closed). Windows compares no boot id (its machine id scopes the probe).
+    # 7. Mismatched host, machine id, pidns, or time namespace -> unknown (fail closed).
     scope_cases: list[tuple[str, dict[str, object]]] = [
         ("remote-host", {"host": "other-host.example"}),
         ("other-machine", {"machine_id": "f" * 32}),
@@ -1178,9 +1000,7 @@ def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> No
     if sys.platform.startswith("linux"):
         scope_cases.append(("other-timens", {"timens": "time:[9999999999]"}))
     for label, overrides in scope_cases:
-        record = _dead_owner_record(
-            _tok(f"scope-{label}"), lock_name=lock_path.name, owner_overrides=overrides
-        )
+        record = _dead_owner_record(_tok(f"scope-{label}"), **overrides)
         _write_owner_record(lock_path, record)
         with pytest.raises(LockTimeoutError):
             acquire_xflock(lock_path, timeout=0.0)
@@ -1190,88 +1010,21 @@ def test_reclaim_dead_policy_and_live_host_stdlib_liveness(tmp_path: Path) -> No
 def test_stdlib_liveness_edge_cases_and_linux_proc_stat_parser(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Validate malformed/out-of-range PIDs, Linux /proc/pid/stat parsing, unsupported OS, boot_id."""
-    bad_pids: tuple[object, ...] = (
-        True,
-        False,
-        0,
-        -10,
-        "1234",
-        1234.0,
-        {},
-        (1 << 32) + os.getpid(),
-    )
-    for bad_pid in bad_pids:
-        assert _liveness._probe_local_pid(bad_pid) is None
-        bad_owner = _dead_owner_identity(pid=bad_pid)
-        assert _liveness._probe_owner_liveness(bad_owner) is None
-
+    """Validate Linux /proc/pid/stat parsing, an unsupported OS, and a missing scope."""
     # Linux /proc/<pid>/stat parser handles spaces and nested parentheses inside (comm).
     tricky_stat = "1234 (my (weird) proc) S " + " ".join(["0"] * 18) + " 500 0 0"
-    assert _liveness._parse_linux_proc_stat(tricky_stat, clk_tck=100, boot_time_s=1000) == (
-        True,
-        1005.0,
-        500,
-    )
+    assert _protocol._parse_linux_proc_stat(tricky_stat) == (True, 500)
     zombie_stat = "1234 (defunct (1)) Z " + " ".join(["0"] * 18) + " 500 0 0"
-    assert _liveness._parse_linux_proc_stat(zombie_stat, clk_tck=100, boot_time_s=1000) == (
-        False,
-        None,
-        None,
-    )
+    assert _protocol._parse_linux_proc_stat(zombie_stat) == (False, None)
 
-    # Unsupported OS fails closed (returns None, never False).
+    # An unsupported OS proves nothing.
     monkeypatch.setattr(sys, "platform", "plan9")
-    assert _liveness._probe_local_pid(os.getpid()) is None
+    assert _liveness._pid_identity(os.getpid(), 1) is None
     monkeypatch.undo()
-
-    # Boot ID comparison: +-5s tolerance for boot:<int>, case-insensitive equality for RFC 4122 UUIDs.
-    assert _liveness._boot_ids_match("boot:1700000000", "boot:1700000001") is True
-    assert _liveness._boot_ids_match("boot:1700000000", "boot:1700000005") is True
-    assert _liveness._boot_ids_match("boot:1700000000", "boot:1700000006") is False
-    assert (
-        _liveness._boot_ids_match(
-            "11111111-2222-3333-4444-555555555555", "11111111-2222-3333-4444-555555555555"
-        )
-        is True
-    )
-    assert (
-        _liveness._boot_ids_match(
-            "11111111-2222-3333-4444-abcdefabcdef", "11111111-2222-3333-4444-ABCDEFABCDEF"
-        )
-        is True
-    )
-    assert (
-        _liveness._boot_ids_match(
-            "11111111-2222-3333-4444-555555555555", "aaaaaaaa-2222-3333-4444-555555555555"
-        )
-        is False
-    )
-    assert (
-        _liveness._boot_ids_match("boot:1700000000", "11111111-2222-3333-4444-555555555555")
-        is False
-    )
 
     # Missing boot_id or Linux pidns fails closed instead of probing local PIDs.
     lock_path = tmp_path / "strict.lock"
-    _write_owner_record(
-        lock_path,
-        {
-            "format": LOCK_FORMAT_VERSION,
-            "token": _tok("missing-pidns"),
-            "lock_name": lock_path.name,
-            "owner": {
-                "host": platform.node(),
-                "boot_id": _liveness._local_boot_id(),
-                "pidns": None,
-                "timens": _liveness._local_timens() or None,
-                "machine_id": _liveness._local_machine_id(),
-                "pid": 2147483647,
-                "create_time": 100.0,
-                "start_ticks": None,
-            },
-        },
-    )
+    _write_owner_record(lock_path, _dead_owner_record(_tok("missing-pidns"), pidns=None))
 
     def init_pidns() -> str:
         return "pid:[4026531836]"
@@ -1283,24 +1036,8 @@ def test_stdlib_liveness_edge_cases_and_linux_proc_stat_parser(
         acquire_xflock(lock_path, timeout=0.0)
     assert _operator_release(lock_path) is True
 
-    _write_owner_record(
-        lock_path,
-        {
-            "format": LOCK_FORMAT_VERSION,
-            "token": _tok("missing-boot"),
-            "lock_name": lock_path.name,
-            "owner": {
-                "host": platform.node(),
-                "boot_id": None,
-                "pidns": "pid:[4026531836]",
-                "timens": _liveness._local_timens() or None,
-                "machine_id": _liveness._local_machine_id(),
-                "pid": 2147483647,
-                "create_time": 100.0,
-                "start_ticks": None,
-            },
-        },
-    )
+    missing_boot = _dead_owner_record(_tok("missing-boot"), boot_id=None, pidns=init_pidns())
+    _write_owner_record(lock_path, missing_boot)
     if sys.platform == "win32":
         lease = acquire_xflock(lock_path, timeout=0.0)
         assert lease.release() is True
@@ -1315,22 +1052,18 @@ def test_sidecar_retention_and_scaled_flat_sidecar_pruning(tmp_path: Path) -> No
     locktmp = _locktmp(lock_path)
     locktmp.mkdir()
     dead_tok = _protocol._new_lock_token()
-    _write_owner_record(lock_path, _dead_owner_record(dead_tok, lock_name="resource.lock"))
+    _write_owner_record(lock_path, _dead_owner_record(dead_tok))
     old = time.time() - 3600
     os.utime(lock_path, (old, old))
 
     stage_tok = _protocol._new_lock_token()
     expired_stage = locktmp / f"stage-{stage_tok}"
-    _write_owner_record(expired_stage, _dead_owner_record(stage_tok, lock_name="resource.lock"))
+    _write_owner_record(expired_stage, _dead_owner_record(stage_tok))
     cleanup_id = _protocol._new_lock_token()
     expired_cleanup = locktmp / f"clean-{cleanup_id}"
-    _write_owner_record(
-        expired_cleanup, _dead_owner_record(_tok("cleanuptok"), lock_name="resource.lock")
-    )
+    _write_owner_record(expired_cleanup, _dead_owner_record(_tok("cleanuptok")))
     unrelated_rel = tmp_path / ".resource.lock.rel-oldrel"
-    unrelated_file = _write_owner_record(
-        unrelated_rel, _dead_owner_record(_tok("oldrel"), lock_name="resource.lock")
-    )
+    unrelated_file = _write_owner_record(unrelated_rel, _dead_owner_record(_tok("oldrel")))
     expired_mtime = time.time() - (_protocol._SIDECAR_RETENTION_S + 60)
     for sidecar in (expired_stage, expired_cleanup, unrelated_rel):
         os.utime(sidecar, (expired_mtime, expired_mtime))
@@ -1354,11 +1087,11 @@ def test_sidecar_retention_and_scaled_flat_sidecar_pruning(tmp_path: Path) -> No
 
     kept_tok = _protocol._new_lock_token()
     long_kept = locktmp / f"stage-{kept_tok}"
-    _write_owner_record(long_kept, _dead_owner_record(kept_tok, lock_name="resource.lock"))
+    _write_owner_record(long_kept, _dead_owner_record(kept_tok))
     os.utime(long_kept, (time.time() - 400, time.time() - 400))
     exp_tok = _protocol._new_lock_token()
     long_expired = locktmp / f"stage-{exp_tok}"
-    _write_owner_record(long_expired, _dead_owner_record(exp_tok, lock_name="resource.lock"))
+    _write_owner_record(long_expired, _dead_owner_record(exp_tok))
     os.utime(long_expired, (time.time() - 950, time.time() - 950))
 
     ml._LAST_PRUNE_MONO.clear()
@@ -1730,7 +1463,6 @@ def test_windows_ctypes_ffi_signatures_64bit_handles_and_last_error(
     @final
     class _FakeKernel32:
         def __init__(self) -> None:
-            self.GetTickCount64 = _FakeFn(lambda: 123_456_000)
             self.OpenProcess = _FakeFn(self._open_process)
             self.WaitForSingleObject = _FakeFn(_wait_timeout)
             self.GetExitCodeProcess = _FakeFn(self._get_exit_code)
@@ -1793,11 +1525,10 @@ def test_windows_ctypes_ffi_signatures_64bit_handles_and_last_error(
     monkeypatch.setattr(ctypes, "set_last_error", _fake_set_last_error, raising=False)
     monkeypatch.setattr(ctypes, "get_last_error", lambda: last_error_box[0], raising=False)
     _fs._win_kernel32.cache_clear()
-    _liveness._local_boot_id.cache_clear()
     try:
-        # 1. Boot ID uses isolated WinDLL with explicit restype/argtypes.
-        boot = _liveness._local_boot_id()
-        assert boot is not None and boot.startswith("boot:")
+        # 1. An active 64-bit handle gives the start time in Unix milliseconds and is closed. The
+        #    DLL is an isolated WinDLL with explicit restype/argtypes.
+        assert _liveness._platform_pid_info(4242) == (True, 1_700_000_000_500)
         assert windll_init_args == [("kernel32", True)]
         assert fake_k32.OpenProcess.restype is ctypes.c_void_p
         assert fake_k32.WaitForSingleObject.argtypes == [ctypes.c_void_p, ctypes.c_uint32]
@@ -1806,33 +1537,26 @@ def test_windows_ctypes_ffi_signatures_64bit_handles_and_last_error(
         assert fake_k32.GetFileInformationByHandle.restype is ctypes.c_int
         assert fake_k32.ReadFile.restype is ctypes.c_int
         assert fake_k32.CloseHandle.argtypes == [ctypes.c_void_p]
-        assert fake_k32.GetTickCount64.restype is ctypes.c_uint64
         assert fake_k32.FlushFileBuffers.argtypes == [ctypes.c_void_p]
         assert fake_k32.FlushFileBuffers.restype is ctypes.c_int
 
-        # 2. Active 64-bit handle -> (True, create_time, None) and CloseHandle called.
-        info = _liveness._platform_pid_info(4242)
-        assert info is not None
-        assert info[0] is True
-        assert info[1] is not None and abs(info[1] - 1700000000.5) < 1e-3
-        assert info[2] is None
         assert closed_handles == [win_handle]
         assert set_last_error_calls[-1] == 0
 
-        # 3. Non-STILL_ACTIVE exit code -> dead (False, None, None).
+        # 2. Non-STILL_ACTIVE exit code -> dead.
         exit_code_box[0] = 0
-        assert _liveness._platform_pid_info(4242) == (False, None, None)
+        assert _liveness._platform_pid_info(4242) == (False, None)
         assert closed_handles[-1] == win_handle
 
-        # 4. ERROR_ACCESS_DENIED (5) -> fail-closed alive (True, None, None).
+        # 3. ERROR_ACCESS_DENIED (5) -> fail-closed alive.
         open_mode[0] = "access_denied"
-        assert _liveness._platform_pid_info(4242) == (True, None, None)
+        assert _liveness._platform_pid_info(4242) == (True, None)
 
-        # 5. ERROR_INVALID_PARAMETER (87) -> dead (False, None, None).
+        # 4. ERROR_INVALID_PARAMETER (87) -> dead.
         open_mode[0] = "invalid_param"
-        assert _liveness._platform_pid_info(4242) == (False, None, None)
+        assert _liveness._platform_pid_info(4242) == (False, None)
 
-        # 6. CloseHandle runs in finally even on exception.
+        # 5. CloseHandle runs in finally even on exception.
         open_mode[0] = "exit_code_raises"
         before = len(closed_handles)
         with pytest.raises(RuntimeError, match="boom"):
@@ -1841,11 +1565,12 @@ def test_windows_ctypes_ffi_signatures_64bit_handles_and_last_error(
         assert closed_handles[-1] == win_handle
     finally:
         _fs._win_kernel32.cache_clear()
-        _liveness._local_boot_id.cache_clear()
 
 
-def test_linux_hidepid2_and_ntp_btime_step_immune(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Linux /proc hidepid=2 falls through to os.kill(pid, 0) and start_ticks resists NTP steps."""
+def test_linux_hidepid2_is_alive_and_start_ticks_decide_reuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Linux /proc hidepid=2 falls through to os.kill(pid, 0), and clock ticks tell a reused PID."""
     real_read_text = Path.read_text
     btime_box = [1000]
     proc_stat_box: list[str | BaseException] = [FileNotFoundError("hidden by hidepid=2")]
@@ -1861,58 +1586,44 @@ def test_linux_hidepid2_and_ntp_btime_step_immune(monkeypatch: pytest.MonkeyPatc
             return val
         return real_read_text(self, *args, **kwargs)
 
-    def _fake_sysconf(_name: str | int) -> int:
-        return 100
-
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
         _liveness, "_procfs_is_own_pidns", lambda: True
     )  # a /proc of our own PID ns
     monkeypatch.setattr(Path, "read_text", fake_read_text)
-    monkeypatch.setattr(os, "sysconf", _fake_sysconf, raising=False)
 
-    # 1. hidepid=2: ENOENT on /proc/<pid>/stat + EPERM on os.kill -> True (fail-closed alive).
+    # 1. hidepid=2: ENOENT on /proc/<pid>/stat + EPERM on os.kill -> alive (fail closed).
     def kill_eperm(_pid: int, _sig: int) -> None:
         raise PermissionError("EPERM")
 
     monkeypatch.setattr(os, "kill", kill_eperm)
-    assert _liveness._probe_local_pid(4242) is True
+    assert _liveness._pid_identity(4242, 500) == "unverified"
 
-    # 2. ENOENT + os.kill succeeds -> True.
+    # 2. ENOENT + os.kill succeeds -> alive.
     def kill_ok(_pid: int, _sig: int) -> None:
         return None
 
     monkeypatch.setattr(os, "kill", kill_ok)
-    assert _liveness._probe_local_pid(4242) is True
+    assert _liveness._pid_identity(4242, 500) == "unverified"
 
-    # 3. ENOENT + ESRCH -> False (proven dead).
+    # 3. ENOENT + ESRCH -> proven dead.
     def kill_esrch(_pid: int, _sig: int) -> None:
         raise ProcessLookupError("ESRCH")
 
     monkeypatch.setattr(os, "kill", kill_esrch)
-    assert _liveness._probe_local_pid(4242) is False
+    assert _liveness._pid_identity(4242, 500) == "dead"
 
     # 4. linux_boot_time_s is NOT cached across calls.
     assert _liveness._linux_boot_time_s() == 1000
     btime_box[0] = 1005
     assert _liveness._linux_boot_time_s() == 1005
 
-    # 5. NTP +5s btime shift does not evict live holder with matching start_ticks.
+    # 5. Equal ticks are the same process, fewer recorded ones a reused PID, and a recorded start
+    #    after the live one is impossible, so it is unknown.
     proc_stat_box[0] = "4242 (daemon) S " + " ".join(["0"] * 18) + " 500 0 0"
-    assert (
-        _liveness._probe_local_pid(4242, expected_create_time=1005.0, expected_start_ticks=500)
-        is True
-    )
-    # A recycled PID (the recorded owner started before the live process) is dead.
-    assert (
-        _liveness._probe_local_pid(4242, expected_create_time=1004.0, expected_start_ticks=499)
-        is False
-    )
-    # A recorded start after the live process started is impossible, so it is unknown.
-    assert (
-        _liveness._probe_local_pid(4242, expected_create_time=1010.0, expected_start_ticks=999)
-        is None
-    )
+    assert _liveness._pid_identity(4242, 500) == "verified"
+    assert _liveness._pid_identity(4242, 499) == "dead"
+    assert _liveness._pid_identity(4242, 501) is None
 
 
 def test_release_and_reclaim_monotonicity_under_windows_retry_and_concurrency(
@@ -1958,9 +1669,7 @@ def test_release_and_reclaim_monotonicity_under_windows_retry_and_concurrency(
     assert h2_box[0].release() is True
 
     # 2. Windows PermissionError retry on _reclaim_dead_lock re-inspects and does NOT evict the successor.
-    _write_owner_record(
-        lock_path, _dead_owner_record(_tok("dead-win-retry"), lock_name=lock_path.name)
-    )
+    _write_owner_record(lock_path, _dead_owner_record(_tok("dead-win-retry")))
     dead_snap = ml._inspect_lock_path(lock_path)
     h2_q: list[XfLock] = []
     q_injected = False
@@ -2167,7 +1876,7 @@ def test_pruner_preserves_unrelated_dirs_and_independent_live_locks(
     # 2. Aged locktmp/stage-<id>/ with valid v1.0 owner file + extra payload.txt -> survives.
     gen_with_extra_tok = _protocol._new_lock_token()
     hex_with_extra = locktmp / f"stage-{gen_with_extra_tok}"
-    extra_rec = _dead_owner_record(gen_with_extra_tok, lock_name="data.lock")
+    extra_rec = _dead_owner_record(gen_with_extra_tok)
     extra_owner = _write_owner_record(hex_with_extra, extra_rec)
     (hex_with_extra / "payload.txt").write_text("keep me", encoding="utf-8")
     os.utime(hex_with_extra, (old_mtime, old_mtime))
@@ -2315,10 +2024,10 @@ def test_linux_dual_unknown_pidns_fails_closed_without_probing_pid(
     probe_called = False
     kill_called = False
 
-    def fail_probe(*_args: object, **_kwargs: object) -> bool | None:
+    def fail_probe(*_args: object) -> str:
         nonlocal probe_called
         probe_called = True
-        raise AssertionError("probe_local_pid must not run when Linux pidns is unknown")
+        raise AssertionError("the PID probe must not run when Linux pidns is unknown")
 
     def fail_kill(*_args: object, **_kwargs: object) -> None:
         nonlocal kill_called
@@ -2332,7 +2041,7 @@ def test_linux_dual_unknown_pidns_fails_closed_without_probing_pid(
         return None
 
     monkeypatch.setattr(_liveness, "_local_pidns", no_pidns)
-    monkeypatch.setattr(_liveness, "_probe_local_pid", fail_probe)
+    monkeypatch.setattr(_liveness, "_pid_identity", fail_probe)
     monkeypatch.setattr(os, "kill", fail_kill)
 
     owner_obj: dict[str, object] = {
@@ -2340,23 +2049,24 @@ def test_linux_dual_unknown_pidns_fails_closed_without_probing_pid(
         "machine_id": _liveness._local_machine_id(),
         "boot_id": "11111111-2222-3333-4444-555555555555",
         "pidns": None,
+        "timens": None,
         "pid": 2147483647,
-        "create_time": 1.0,
+        "start": 1,
     }
     assert _liveness._probe_owner_liveness(owner_obj) is None
     assert probe_called is False
     assert kill_called is False
 
-    # On non-Linux (e.g. macOS), both pidns=None still proceeds to _probe_local_pid.
+    # On non-Linux (e.g. macOS), both pidns=None still proceeds to the PID probe.
     non_linux_probed: list[object] = []
 
-    def _record_probe(pid: object, **_kw: object) -> bool:
+    def _record_probe(pid: int, _start: int | None) -> str:
         non_linux_probed.append(pid)
-        return False
+        return "dead"
 
     monkeypatch.setattr(sys, "platform", "darwin")
     owner_obj["machine_id"] = _liveness._local_machine_id()
-    monkeypatch.setattr(_liveness, "_probe_local_pid", _record_probe)
+    monkeypatch.setattr(_liveness, "_pid_identity", _record_probe)
     assert _liveness._probe_owner_liveness(owner_obj) is False
     assert non_linux_probed == [2147483647]
 
@@ -2694,9 +2404,7 @@ def test_non_self_release_propagates_oserror_on_unwritable_parent_or_erofs(
     if sys.platform != "win32" and (geteuid is None or geteuid() != 0):
         ro_parent = tmp_path / "ro_parent"
         ro_lock = ro_parent / "ro.lock"
-        owner_p = _write_owner_record(
-            ro_lock, _dead_owner_record(_tok("ro-parent-tok"), lock_name=ro_lock.name)
-        )
+        owner_p = _write_owner_record(ro_lock, _dead_owner_record(_tok("ro-parent-tok")))
         ro_lock.chmod(0o555)
         ro_parent.chmod(0o555)
         try:
@@ -2710,9 +2418,7 @@ def test_non_self_release_propagates_oserror_on_unwritable_parent_or_erofs(
         assert not ro_lock.exists()
 
     lock_path = tmp_path / "erofs.lock"
-    owner_p = _write_owner_record(
-        lock_path, _dead_owner_record(_tok("erofs-tok"), lock_name=lock_path.name)
-    )
+    owner_p = _write_owner_record(lock_path, _dead_owner_record(_tok("erofs-tok")))
     real_rename = os.rename
 
     def fail_retire_rename(
@@ -2959,11 +2665,7 @@ def test_pruner_preserves_unrelated_entries(tmp_path: Path, reclaim_dead: bool) 
     # 1. Sibling outside .locktmp/: intact.
     sibling_report = tmp_path / ".data.lock.stage-report"
     sibling_tok = _protocol._new_lock_token()
-    sibling_payload: dict[str, object] = {
-        "format": LOCK_FORMAT_VERSION,
-        "token": sibling_tok,
-        "owner": {"host": "local", "pid": os.getpid()},
-    }
+    sibling_payload = _dead_owner_record(sibling_tok, pid=os.getpid(), start=None)
     sibling_file = _write_owner_record(sibling_report, sibling_payload)
     os.utime(sibling_report, (old_mtime, old_mtime))
 
@@ -2985,22 +2687,12 @@ def test_pruner_preserves_unrelated_entries(tmp_path: Path, reclaim_dead: bool) 
     # 4. Expired stage-<id>/ and retire-<id>.json -> pruned.
     expired_tok = _protocol._new_lock_token()
     expired_stage_dir = locktmp / f"stage-{expired_tok}"
-    expired_stage_file = _write_owner_record(
-        expired_stage_dir,
-        {
-            "format": LOCK_FORMAT_VERSION,
-            "token": expired_tok,
-            "owner": {"host": "local", "pid": os.getpid()},
-        },
-    )
+    expired_stage_file = _write_owner_record(expired_stage_dir, _dead_owner_record(expired_tok))
     os.utime(expired_stage_dir, (old_mtime, old_mtime))
 
     retired_tok = _protocol._new_lock_token()
     expired_retire = locktmp / f"retire-{_protocol._new_lock_token()}.json"
-    expired_retire.write_text(
-        json.dumps(_wire({"token": retired_tok, "owner": {"host": "local", "pid": os.getpid()}})),
-        encoding="utf-8",
-    )
+    expired_retire.write_text(json.dumps(_dead_owner_record(retired_tok)), encoding="utf-8")
     os.utime(expired_retire, (old_mtime, old_mtime))
 
     with xflock(lock_path, timeout=0.5, reclaim_dead=reclaim_dead):
@@ -3150,9 +2842,7 @@ def test_locktmp_ephemeral_lifecycle_symlink_refusal_and_timestamped_base36_toke
     assert locktmp.is_symlink()
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
-    _write_owner_record(
-        lock_path, _dead_owner_record(_protocol._new_lock_token(), lock_name="ephem.lock")
-    )
+    _write_owner_record(lock_path, _dead_owner_record(_protocol._new_lock_token()))
     with pytest.raises(NotADirectoryError):
         _operator_release(lock_path)
     assert locktmp.is_symlink()
@@ -3955,7 +3645,7 @@ def test_non_generated_token_is_unexpected_and_fails_closed(
     lock_a = tmp_path / "grammar_name.lock"
     _write_owner_record(
         lock_a,
-        _dead_owner_record("abc_DEF-123", lock_name=lock_a.name),
+        _dead_owner_record("abc_DEF-123"),
         filename="owner-abc_DEF-123.json",
     )
     with pytest.raises(LockTimeoutError, match="unexpected entry"):
@@ -3963,10 +3653,10 @@ def test_non_generated_token_is_unexpected_and_fails_closed(
     assert lock_a.is_dir()
     assert not _locktmp(lock_a).exists()
 
-    # Valid filename with non-generated token inside JSON body fails with "invalid token".
+    # Valid filename with non-generated token inside JSON body fails with "unreadable".
     lock_b = tmp_path / "grammar_body.lock"
-    _write_owner_record(lock_b, _dead_owner_record("abc_DEF-123", lock_name=lock_b.name))
-    with pytest.raises(LockTimeoutError, match="invalid token"):
+    _write_owner_record(lock_b, _dead_owner_record("abc_DEF-123"))
+    with pytest.raises(LockTimeoutError, match="unreadable owner-"):
         acquire_xflock(lock_b, timeout=0.0)
     assert lock_b.is_dir()
     assert not _locktmp(lock_b).exists()
@@ -4594,13 +4284,10 @@ def test_foreign_procfs_makes_local_liveness_unknown(
 ) -> None:
     """Under a /proc of another PID namespace, nothing is read from it and nothing is reclaimed."""
     lock_path = tmp_path / "foreign_proc.lock"
-    _write_owner_record(
-        lock_path, _dead_owner_record(_tok("foreign-proc"), lock_name=lock_path.name)
-    )
+    _write_owner_record(lock_path, _dead_owner_record(_tok("foreign-proc")))
     monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: False)
-    assert _liveness._platform_pid_info(os.getpid()) is None
     owner = _liveness._build_owner_identity()
-    assert (owner["pidns"], owner["create_time"], owner["start_ticks"]) == (None, None, None)
+    assert (owner["pidns"], owner["start"]) == (None, None)
     with pytest.raises(LockTimeoutError):
         acquire_xflock(lock_path, timeout=0.0)
     monkeypatch.undo()
@@ -4608,14 +4295,14 @@ def test_foreign_procfs_makes_local_liveness_unknown(
 
 
 def test_unrepresentable_linux_start_time_is_alive_without_a_start_time() -> None:
-    """A `starttime` too large for a float counts as unparsable instead of raising."""
+    """A `starttime` too large for a record counts as unparsable."""
 
     def stat_line(starttime: int) -> str:
         return f"42 (sleep) {' '.join(['S', *['0'] * 18, str(starttime)])}"
 
     parse = _protocol._parse_linux_proc_stat
-    assert parse(stat_line(500), clk_tck=100, boot_time_s=1000) == (True, 1005.0, 500)
-    assert parse(stat_line(10**400), clk_tck=100, boot_time_s=1000) == (True, None, None)
+    assert parse(stat_line(500)) == (True, 500)
+    assert parse(stat_line(10**400)) == (True, None)
 
 
 def test_zombie_thread_group_leader_with_live_threads_is_alive() -> None:
@@ -4626,20 +4313,10 @@ def test_zombie_thread_group_leader_with_live_threads_is_alive() -> None:
         fields = ["0"] * 16 + [str(num_threads), "0", "500", "0", "0"]
         return f"1234 (leader) {state} " + " ".join(fields)
 
-    assert _liveness._parse_linux_proc_stat(stat_line("Z", 2), clk_tck=100, boot_time_s=1000) == (
-        True,
-        1005.0,
-        500,
-    )
-    for threads in (0, 1):
-        assert _liveness._parse_linux_proc_stat(
-            stat_line("Z", threads), clk_tck=100, boot_time_s=1000
-        ) == (False, None, None)
-    assert _liveness._parse_linux_proc_stat(stat_line("X", 3), clk_tck=100, boot_time_s=1000) == (
-        False,
-        None,
-        None,
-    )
+    parse = _protocol._parse_linux_proc_stat
+    assert parse(stat_line("Z", 2)) == (True, 500)
+    for state, threads in (("Z", 0), ("Z", 1), ("X", 3)):
+        assert parse(stat_line(state, threads)) == (False, None)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
@@ -4869,7 +4546,7 @@ def test_release_whose_rename_reply_is_lost_reports_the_release(
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("node", ["", "bell\x07host", "bidi\u202eoverride", "h" * 256])
+@pytest.mark.parametrize("node", ["", "(none)", "bell\x07host", "bidi\u202eoverride", "h" * 256])
 def test_unusual_node_name_is_recorded_as_unknown_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, node: str
 ) -> None:
@@ -4879,8 +4556,7 @@ def test_unusual_node_name_is_recorded_as_unknown_host(
     lease = acquire_xflock(lock_path, timeout=1.0)
     info = json.loads(_owner_file(lock_path, lease.token).read_text(encoding="utf-8"))
     assert info["host"] is None
-    owner = _protocol._parse_owner_record(json.dumps(info).encode())["owner"]
-    assert _liveness._probe_owner_liveness(owner) is None
+    assert _liveness._probe_owner_liveness(info) is None
     assert lease.release() is True
     assert list(tmp_path.iterdir()) == []
 
@@ -4989,7 +4665,7 @@ def test_reclaim_denial_names_cross_user_only_for_another_users_lock(
 ) -> None:
     """A denied reclaim of this user's dead lock is transient; of another user's, it is not."""
     lock_path = tmp_path / "reclaim_denied.lock"
-    _write_owner_record(lock_path, _dead_owner_record(_tok("q-denied"), lock_name=lock_path.name))
+    _write_owner_record(lock_path, _dead_owner_record(_tok("q-denied")))
     insp = ml._inspect_lock_path(lock_path)
     real_rename = os.rename
     denials = 0
@@ -5066,7 +4742,7 @@ def _earlier_boot_tok(suffix: str) -> str:
 
 
 @pytest.mark.skipif(
-    (_liveness._local_boot_id() or "boot:").startswith("boot:"),
+    _liveness._local_boot_id() is None,
     reason="needs an exact kernel boot id",
 )
 def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
@@ -5087,15 +4763,13 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
     live_pid_overrides: dict[str, object] = {
         "boot_id": _EARLIER_BOOT_ID,
         "pid": os.getpid(),
-        "create_time": None,
-        "start_ticks": None,
+        "start": None,
     }
     _write_owner_record(
         lock_path,
         _dead_owner_record(
             _earlier_boot_tok("reboot"),
-            lock_name=lock_path.name,
-            owner_overrides=live_pid_overrides,
+            **live_pid_overrides,
         ),
     )
     if not _fs._is_verified_local_filesystem(lock_path):
@@ -5105,16 +4779,14 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
     assert lease.release() is True
 
     # Not provable: another machine id (a second machine with this host name), another
-    # PID namespace, or a `boot:<seconds>` fallback on either side.
+    # PID namespace.
     for label, overrides in [
         ("reboot-other-machine", {**live_pid_overrides, "machine_id": "f" * 32}),
         ("reboot-other-pidns", {**live_pid_overrides, "pidns": "pid:[9999999999]"}),
     ]:
         _write_owner_record(
             lock_path,
-            _dead_owner_record(
-                _earlier_boot_tok(label), lock_name=lock_path.name, owner_overrides=overrides
-            ),
+            _dead_owner_record(_earlier_boot_tok(label), **overrides),
         )
         with pytest.raises(LockTimeoutError):
             acquire_xflock(lock_path, timeout=0.0)
@@ -5130,8 +4802,7 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
             lock_path,
             _dead_owner_record(
                 _earlier_boot_tok("reboot-unknown-machine"),
-                lock_name=lock_path.name,
-                owner_overrides={**live_pid_overrides, "machine_id": None},
+                **{**live_pid_overrides, "machine_id": None},
             ),
         )
         with pytest.raises(LockTimeoutError):
@@ -5144,8 +4815,7 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
         lock_path,
         _dead_owner_record(
             _earlier_boot_tok("reboot-generic-host"),
-            lock_name=lock_path.name,
-            owner_overrides={**live_pid_overrides, "host": "localhost"},
+            **{**live_pid_overrides, "host": "localhost"},
         ),
     )
     with pytest.raises(LockTimeoutError):
@@ -5183,7 +4853,7 @@ def test_earlier_boot_rule_decision_table(
     """Rule 6.2 proves an earlier boot only where PID namespaces mean the same across boots."""
     del label
 
-    def probe_must_not_run(*_args: object, **_kwargs: object) -> bool:
+    def probe_must_not_run(*_args: object) -> str:
         raise AssertionError("a boot mismatch is decided without probing the PID")
 
     def pidns() -> str | None:
@@ -5195,7 +4865,7 @@ def test_earlier_boot_rule_decision_table(
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: "11111111-2222-4333-8444-555555555555")
     monkeypatch.setattr(_liveness, "_local_pidns", pidns)
     monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
-    monkeypatch.setattr(_liveness, "_probe_local_pid", probe_must_not_run)
+    monkeypatch.setattr(_liveness, "_pid_identity", probe_must_not_run)
     monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _always_local_fs)
     monkeypatch.setattr(_liveness, "_get_current_boot_time_utc", lambda: 1_700_000_000.0)
     owner: dict[str, object] = {
@@ -5205,8 +4875,7 @@ def test_earlier_boot_rule_decision_table(
         "boot_id": _EARLIER_BOOT_ID,
         "pidns": recorded_pidns,
         "timens": None,
-        "create_time": None,
-        "start_ticks": None,
+        "start": None,
     }
     assert (
         _liveness._probe_owner_liveness(owner, lock_path=tmp_path, token=_EARLIER_BOOT_TOKEN)
@@ -5214,207 +4883,16 @@ def test_earlier_boot_rule_decision_table(
     )
 
 
-_LINUX_BOOT_ID = "0f1e2d3c-4b5a-4697-8a8b-9c0d1e2f3a4b"
-_MACOS_BOOT_ID = _LINUX_BOOT_ID.upper()
-
-
-@pytest.mark.parametrize(
-    ("label", "platform_name", "local_boot_id", "recorded_boot_id", "expected"),
-    [
-        # Another boot in hyphenated RFC 4122 UUID form (any hex case) proves the owner dead.
-        ("linux-other-boot", "linux", _LINUX_BOOT_ID, _EARLIER_BOOT_ID, False),
-        ("linux-other-boot-upper", "linux", _LINUX_BOOT_ID, _EARLIER_BOOT_ID.upper(), False),
-        (
-            "macos-other-boot",
-            "darwin",
-            _MACOS_BOOT_ID,
-            "A1B2C3D4-0000-4000-8000-00000000000F",
-            False,
-        ),
-        ("macos-other-boot-lower", "darwin", _MACOS_BOOT_ID, _EARLIER_BOOT_ID, False),
-        ("linux-reader-upper-case", "linux", _LINUX_BOOT_ID.upper(), _EARLIER_BOOT_ID, False),
-        ("macos-reader-lower-case", "darwin", _LINUX_BOOT_ID, _EARLIER_BOOT_ID, False),
-        # Same boot in opposite letter case normalizes equal and proceeds to PID probe.
-        ("linux-same-boot-upper", "linux", _LINUX_BOOT_ID, _LINUX_BOOT_ID.upper(), "probe"),
-        ("macos-same-boot-lower", "darwin", _MACOS_BOOT_ID, _LINUX_BOOT_ID, "probe"),
-        # Non-RFC-4122 forms (no hyphens, braces, other prefixes, fallback) remain unknown.
-        ("linux-no-hyphens", "linux", _LINUX_BOOT_ID, _LINUX_BOOT_ID.replace("-", ""), None),
-        ("linux-braces", "linux", _LINUX_BOOT_ID, f"{{{_LINUX_BOOT_ID}}}", None),
-        ("linux-other-prefix", "linux", _LINUX_BOOT_ID, "btime:1766150796", None),
-        ("linux-boot-fallback", "linux", _LINUX_BOOT_ID, "boot:1766150796", None),
-        ("macos-no-hyphens", "darwin", _MACOS_BOOT_ID, _MACOS_BOOT_ID.replace("-", ""), None),
-    ],
-)
-def test_earlier_boot_rule_takes_only_rfc4122_boot_uuids(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    label: str,
-    platform_name: str,
-    local_boot_id: str,
-    recorded_boot_id: str,
-    expected: bool | str | None,
-) -> None:
-    """
-    Spec v1.0 Rule 6.2: exact boot IDs are case-insensitive hyphenated RFC 4122 UUIDs
-    normalized `.lower()` before comparison; non-UUID forms (no hyphens, braces, fallback)
-    fail closed as unknown.
-    """
-    del label
-    probed: list[object] = []
-
-    def record_probe(pid: object, **_kwargs: object) -> bool:
-        probed.append(pid)
-        return True
-
-    linux = platform_name == "linux"
-
-    def pidns() -> str | None:
-        return _liveness._INITIAL_PIDNS if linux else None
-
-    monkeypatch.setattr(sys, "platform", platform_name)
-    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
-    monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
-    monkeypatch.setattr(_liveness, "_local_boot_id", lambda: local_boot_id)
-    monkeypatch.setattr(_liveness, "_local_pidns", pidns)
-    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
-    monkeypatch.setattr(
-        _liveness, "_local_timens", lambda: _liveness._TIMENS_UNSUPPORTED if linux else None
-    )
-    monkeypatch.setattr(_liveness, "_probe_local_pid", record_probe)
-    monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _always_local_fs)
-    monkeypatch.setattr(_liveness, "_get_current_boot_time_utc", lambda: 1_700_000_000.0)
-    owner: dict[str, object] = {
-        "pid": 4242,
-        "host": "worker-01.example",
-        "machine_id": "a" * 32,
-        "boot_id": recorded_boot_id,
-        "pidns": _liveness._INITIAL_PIDNS if linux else None,
-        "timens": None,
-        "create_time": None,
-        "start_ticks": None,
-    }
-    verdict = _liveness._probe_owner_liveness(owner, lock_path=tmp_path, token=_EARLIER_BOOT_TOKEN)
-    if expected == "probe":
-        assert verdict is True
-        assert probed == [4242]
-    else:
-        assert verdict is expected
-        assert probed == []
-
-
-@pytest.mark.skipif(
-    (_liveness._local_boot_id() or "boot:").startswith("boot:"),
-    reason="needs an exact kernel boot id",
-)
-def test_this_boot_written_another_way_never_proves_a_live_owner_dead(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """
-    This process's own record is alive in either RFC 4122 hex case, unknown in any non-UUID
-    form, and dead only for a different RFC 4122 UUID with an earlier-boot token on local FS.
-    """
-    current = _liveness._local_boot_id()
-    assert isinstance(current, str)
-    assert _liveness._is_exact_boot_id(current), current
-    if sys.platform.startswith("linux"):
-
-        def initial_pidns() -> str:
-            return _liveness._INITIAL_PIDNS
-
-        monkeypatch.setattr(_liveness, "_local_pidns", initial_pidns)
-        monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
-    # A known machine id and a specific host name, so that only the boot id decides.
-    monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
-    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
-    if not _fs._is_verified_local_filesystem(tmp_path):
-        monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _always_local_fs)
-    owner = _liveness._build_owner_identity()
-    assert owner["boot_id"] == current
-    assert (
-        _liveness._probe_owner_liveness(owner, lock_path=tmp_path, token=_EARLIER_BOOT_TOKEN)
-        is True
-    )
-    # Case-only rewrite still matches the current boot and probes alive.
-    assert (
-        _liveness._probe_owner_liveness(
-            {**owner, "boot_id": current.swapcase()},
-            lock_path=tmp_path,
-            token=_EARLIER_BOOT_TOKEN,
-        )
-        is True
-    )
-    non_uuid_rewrites = {
-        current.replace("-", ""),
-        f"{{{current}}}",
-        "btime:1766150796",
-    } - {current}
-    for rewritten in sorted(non_uuid_rewrites):
-        assert (
-            _liveness._probe_owner_liveness(
-                {**owner, "boot_id": rewritten},
-                lock_path=tmp_path,
-                token=_EARLIER_BOOT_TOKEN,
-            )
-            is None
-        ), rewritten
-    # Another boot in RFC 4122 UUID form (either case) proves that the owner exited when the token
-    # precedes this boot on a verified local filesystem.
-    other = "00000000-0000-4000-8000-000000000000"
-    assert (
-        _liveness._probe_owner_liveness(
-            {**owner, "boot_id": other}, lock_path=tmp_path, token=_EARLIER_BOOT_TOKEN
-        )
-        is False
-    )
-    assert (
-        _liveness._probe_owner_liveness(
-            {**owner, "boot_id": other.upper()}, lock_path=tmp_path, token=_EARLIER_BOOT_TOKEN
-        )
-        is False
-    )
-
-
-def test_boot_seconds_grammar_is_exact_ascii_digits() -> None:
-    """Two `boot:<seconds>` values match within 5 s only if both satisfy the grammar (XF-LIV-01)."""
-    match = _protocol._boot_ids_match
-    max_15 = 999_999_999_999_999
-    for near in ("boot:95", "boot:100", "boot:105"):
-        assert match(near, "boot:100") is True, near
-        assert match("boot:100", near) is True, near
-    assert match(f"boot:{max_15 - 5}", f"boot:{max_15}") is True
-    assert match("boot:0", "boot:5") is True
-    for no_match in (
-        "boot:94",
-        "boot:106",
-        "boot:+100",
-        "boot:-100",
-        "boot: 100",
-        "boot:100 ",
-        "boot:100\n",
-        "boot:1_00",
-        "boot:0100",
-        "boot:\u0661\u0660\u0660",
-        "boot:100.0",
-        "boot:",
-        "100",
-    ):
-        assert match(no_match, "boot:100") is False, repr(no_match)
-        assert match("boot:100", no_match) is False, repr(no_match)
-    # 16 digits exceed the grammar, also for the smallest difference.
-    assert match(f"boot:{max_15 + 1}", f"boot:{max_15}") is False
-    assert match(f"boot:{max_15 + 1}", f"boot:{max_15 + 2}") is False
-    # Identical strings match, whatever they contain.
-    assert match("boot:+100", "boot:+100") is True
+_BOOT_ID = "0f1e2d3c-4b5a-4697-8a8b-9c0d1e2f3a4b"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no exact boot id")
 def test_local_boot_id_is_in_the_canonical_form_rule_6_2_takes() -> None:
     """The writer records this platform's boot id in the form the reader takes as exact."""
     current = _liveness._local_boot_id()
-    if current is None or current.startswith("boot:"):
-        pytest.skip(f"no exact kernel boot id here: {current!r}")
-    assert _liveness._is_exact_boot_id(current), current
+    if current is None:
+        pytest.skip("no kernel boot id here")
+    assert _protocol._normalize_boot_id(current) == current
 
 
 @pytest.mark.parametrize(
@@ -5425,34 +4903,20 @@ def test_local_boot_id_is_in_the_canonical_form_rule_6_2_takes() -> None:
         ("localhost", False),
         ("LOCALHOST.localdomain", False),
         ("localhost6.localdomain6", False),
-        ("(none)", False),
-        ("(NONE)", False),
     ],
 )
 def test_earlier_boot_rule_needs_a_specific_host_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str, expected: bool
 ) -> None:
     """
-    Review N5: an empty host, and the generic names that unrelated machines share (among
-    them `(none)`, the kernel's default node name), never prove an earlier boot.
+    Review N5: an unknown host, and the generic names that unrelated machines share, never
+    prove an earlier boot.
     """
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _always_local_fs)
     monkeypatch.setattr(_liveness, "_get_current_boot_time_utc", lambda: 1_700_000_000.0)
-    assert (
-        _protocol._earlier_boot_preconditions_met(
-            platform="linux",
-            host=host,
-            machine_id="a" * 32,
-            pidns=_liveness._INITIAL_PIDNS,
-            recorded_boot_id=_EARLIER_BOOT_ID,
-            current_boot_id=_LINUX_BOOT_ID,
-            token_utc=_protocol._parse_token_timestamp_utc(_EARLIER_BOOT_TOKEN),
-        )
-        is expected
-    )
 
-    def probe_must_not_run(*_args: object, **_kwargs: object) -> bool:
+    def probe_must_not_run(*_args: object) -> str:
         raise AssertionError("a boot mismatch is decided without probing the PID")
 
     def initial_pidns() -> str:
@@ -5460,19 +4924,18 @@ def test_earlier_boot_rule_needs_a_specific_host_name(
 
     monkeypatch.setattr(_liveness, "_local_host", lambda: host)
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
-    monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _LINUX_BOOT_ID)
+    monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", initial_pidns)
     monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
-    monkeypatch.setattr(_liveness, "_probe_local_pid", probe_must_not_run)
+    monkeypatch.setattr(_liveness, "_pid_identity", probe_must_not_run)
     owner: dict[str, object] = {
         "pid": 4242,
-        "host": host,
+        "host": host or None,
         "machine_id": "a" * 32,
         "boot_id": _EARLIER_BOOT_ID,
         "pidns": _liveness._INITIAL_PIDNS,
         "timens": None,
-        "create_time": None,
-        "start_ticks": None,
+        "start": None,
     }
     assert _liveness._probe_owner_liveness(
         owner, lock_path=tmp_path, token=_EARLIER_BOOT_TOKEN
@@ -5485,9 +4948,9 @@ def test_container_still_reclaims_a_dead_owner_of_its_own_boot(
     """In a non-initial PID namespace, the same boot's owners are still probed and reclaimed."""
     probed: list[object] = []
 
-    def record_probe(pid: object, **_kwargs: object) -> bool:
+    def record_probe(pid: int, _start: int | None) -> str:
         probed.append(pid)
-        return False
+        return "dead"
 
     def pidns() -> str:
         return _CONTAINER_PIDNS
@@ -5499,7 +4962,7 @@ def test_container_still_reclaims_a_dead_owner_of_its_own_boot(
     monkeypatch.setattr(_liveness, "_local_pidns", pidns)
     monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(_liveness, "_local_timens", lambda: "time:[4026531834]")
-    monkeypatch.setattr(_liveness, "_probe_local_pid", record_probe)
+    monkeypatch.setattr(_liveness, "_pid_identity", record_probe)
     owner: dict[str, object] = {
         "pid": 4242,
         "host": "worker-01.example",
@@ -5507,8 +4970,7 @@ def test_container_still_reclaims_a_dead_owner_of_its_own_boot(
         "boot_id": _EARLIER_BOOT_ID,
         "pidns": _CONTAINER_PIDNS,
         "timens": "time:[4026531834]",
-        "create_time": None,
-        "start_ticks": None,
+        "start": None,
     }
     assert _liveness._probe_owner_liveness(owner) is False
     assert probed == [4242]
@@ -5791,12 +5253,12 @@ def test_same_named_machine_never_takes_a_live_lock(
 def test_windows_scopes_pid_probes_by_machine_id_not_by_boot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Windows has no exact boot id: a known, equal machine id scopes `(pid, create_time)`."""
+    """Windows has no exact boot id: a known, equal machine id scopes the PID."""
     probed: list[object] = []
 
-    def record_probe(pid: object, **_kwargs: object) -> bool:
+    def record_probe(pid: int, _start: int | None) -> str:
         probed.append(pid)
-        return False
+        return "dead"
 
     def machine_a() -> str:
         return "a" * 32
@@ -5807,23 +5269,18 @@ def test_windows_scopes_pid_probes_by_machine_id_not_by_boot(
     def no_pidns() -> None:
         return None
 
-    def current_boot() -> str:
-        return "boot:2000000000"
-
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(_liveness, "_local_machine_id", machine_a)
     monkeypatch.setattr(_liveness, "_local_pidns", no_pidns)
-    monkeypatch.setattr(_liveness, "_local_boot_id", current_boot)
-    monkeypatch.setattr(_liveness, "_probe_local_pid", record_probe)
+    monkeypatch.setattr(_liveness, "_pid_identity", record_probe)
     owner: dict[str, object] = {
         "pid": 1234,
         "host": platform.node(),
         "machine_id": "a" * 32,
-        "boot_id": "boot:1000",  # an earlier boot, or the same boot across a clock step
+        "boot_id": None,
         "pidns": None,
         "timens": None,
-        "create_time": 5.0,
-        "start_ticks": None,
+        "start": 5000,
     }
     assert _liveness._probe_owner_liveness(owner) is False
     assert probed == [1234]
@@ -5836,29 +5293,17 @@ def test_windows_scopes_pid_probes_by_machine_id_not_by_boot(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows liveness rule")
-def test_windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate(
-    tmp_path: Path,
-) -> None:
-    """A dead owner whose `boot:<seconds>` differs (a reboot or a clock step) is reclaimed."""
+def test_windows_reclaims_a_dead_owner_without_a_boot_id(tmp_path: Path) -> None:
+    """The machine id and the PID decide, because a Windows record has no boot id."""
     assert _liveness._local_machine_id() is not None
+    assert _liveness._local_boot_id() is None
     lock_path = tmp_path / "winboot.lock"
-    _write_owner_record(
-        lock_path,
-        _dead_owner_record(
-            _tok("win-other-boot"), lock_name=lock_path.name, owner_overrides={"boot_id": "boot:1"}
-        ),
-    )
+    _write_owner_record(lock_path, _dead_owner_record(_tok("win-other-boot")))
     lease = acquire_xflock(lock_path, timeout=0.0)
     assert lease.release() is True
-    # A live PID with no recorded creation time is never reclaimed.
-    _write_owner_record(
-        lock_path,
-        _dead_owner_record(
-            _tok("win-live"),
-            lock_name=lock_path.name,
-            owner_overrides={"boot_id": "boot:1", "pid": os.getpid(), "create_time": None},
-        ),
-    )
+    # A live PID with no recorded start time is never reclaimed.
+    record = _dead_owner_record(_tok("win-live"), pid=os.getpid(), start=None)
+    _write_owner_record(lock_path, record)
     with pytest.raises(LockTimeoutError):
         acquire_xflock(lock_path, timeout=0.0)
     assert _operator_release(lock_path) is True
@@ -6808,7 +6253,7 @@ def test_guard_2_detach_first_clean_dir_on_expired_stage_pruning(
     locktmp.mkdir()
     tok = _protocol._new_lock_token()
     stage_dir = locktmp / f"stage-{tok}"
-    _write_owner_record(stage_dir, _dead_owner_record(tok, lock_name=lock_path.name))
+    _write_owner_record(stage_dir, _dead_owner_record(tok))
     old = time.time() - 10_000
     os.utime(_owner_file(stage_dir, tok), (old, old))
     os.utime(stage_dir, (old, old))
@@ -6869,9 +6314,7 @@ def test_guard_3_owner_file_mode_0664_and_retire_receipt_max_mtime_ctime_aging(
     locktmp.mkdir()
     tok = _protocol._new_lock_token()
     retire_file = locktmp / f"retire-{_protocol._new_lock_token()}.json"
-    retire_file.write_text(
-        json.dumps(_wire(_dead_owner_record(tok, lock_name=lock_path.name))), encoding="utf-8"
-    )
+    retire_file.write_text(json.dumps(_dead_owner_record(tok)), encoding="utf-8")
     ancient = time.time() - 86_400.0
     os.utime(retire_file, (ancient, ancient))
     st = os.lstat(retire_file)
@@ -7102,7 +6545,7 @@ def test_guard_6_in_flight_inspection_transition_and_mismatches(
     - If `owner-<tok>.json` vanishes between `listdir` and `open` while `<lock>` is live,
       inspection re-lists to `"empty"` (or `"absent"`), NEVER `"unexpected"`.
     - Stale READDIR cache still listing the vanished entry triggers safe `os.rmdir(<lock>)`.
-    - Filename-token mismatch, `lock_name` mismatch, and multi-entry dirs are `"unexpected"`.
+    - A filename-token mismatch and a multi-entry directory are `"unexpected"`.
     """
     # 1. In-flight transition: owner file retired right between listdir and open -> "empty".
     lock_a = tmp_path / "inflight.lock"
@@ -7151,16 +6594,16 @@ def test_guard_6_in_flight_inspection_transition_and_mismatches(
     tok_body = _protocol._new_lock_token()
     _write_owner_record(
         lock_c,
-        _dead_owner_record(tok_body, lock_name=lock_c.name),
+        _dead_owner_record(tok_body),
         filename=f"{LOCK_OWNER_FILE_PREFIX}{tok_file}.json",
     )
     insp_c = ml._inspect_lock_path(lock_c)
-    assert insp_c.kind == "unexpected" and "token mismatch" in insp_c.detail
+    assert insp_c.kind == "unexpected" and "unreadable" in insp_c.detail
     shutil.rmtree(lock_c)
 
     # 4. Two entries in lock directory -> "unexpected".
     lock_e = tmp_path / "two_entries.lock"
-    _write_owner_record(lock_e, _dead_owner_record(lock_name=lock_e.name))
+    _write_owner_record(lock_e, _dead_owner_record())
     (lock_e / "extra.txt").write_text("junk", encoding="utf-8")
     insp_e = ml._inspect_lock_path(lock_e)
     assert insp_e.kind == "unexpected" and "2 entries" in insp_e.detail
@@ -7285,7 +6728,7 @@ def test_guard_9_sticky_parent_cross_user_reclaim_guard(
 
     lock_path = sticky_dir / "other.lock"
     tok = _protocol._new_lock_token()
-    _write_owner_record(lock_path, _dead_owner_record(tok, lock_name=lock_path.name))
+    _write_owner_record(lock_path, _dead_owner_record(tok))
     insp = ml._inspect_lock_path(lock_path)
     rename_called = [False]
     real_rename = os.rename
@@ -7434,7 +6877,7 @@ def test_retire_lock_caps_retry_window_at_win_retry_s_and_yields_to_poll_interva
     """
     lock_path = tmp_path / "capped_retire.lock"
     dead_token = _protocol._new_lock_token()
-    _write_owner_record(lock_path, _dead_owner_record(dead_token, lock_name=lock_path.name))
+    _write_owner_record(lock_path, _dead_owner_record(dead_token))
 
     now = [1000.0]
     sleeps: list[float] = []
@@ -7875,35 +7318,34 @@ def test_linux_timens_distinguishes_enoent_from_eacces_and_prefers_thread_self(
 
     probed: list[object] = []
 
-    def record_probe(pid: object, **_kwargs: object) -> bool:
+    def record_probe(pid: int, _start: int | None) -> str:
         probed.append(pid)
-        return False
+        return "dead"
 
     def fake_pidns() -> str:
         return _liveness._INITIAL_PIDNS
 
-    def fake_times(_pid: int, **_kw: object) -> tuple[None, None]:
-        return None, None
+    def fake_info(_pid: int) -> tuple[bool, None]:
+        return True, None
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr("os.readlink", fake_readlink)
     monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
-    monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _LINUX_BOOT_ID)
+    monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", fake_pidns)
     monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
-    monkeypatch.setattr(_liveness, "_process_identity_times", fake_times)
-    monkeypatch.setattr(_liveness, "_probe_local_pid", record_probe)
+    monkeypatch.setattr(_liveness, "_platform_pid_info", fake_info)
+    monkeypatch.setattr(_liveness, "_pid_identity", record_probe)
 
     base_owner: dict[str, object] = {
         "pid": 4242,
         "host": "worker-01.example",
         "machine_id": "a" * 32,
-        "boot_id": _LINUX_BOOT_ID,
+        "boot_id": _BOOT_ID,
         "pidns": _liveness._INITIAL_PIDNS,
         "timens": None,
-        "create_time": None,
-        "start_ticks": None,
+        "start": None,
     }
 
     # (a) EACCES on /proc/thread-self/ns/time does NOT fall back and fails closed even for timens=None.
@@ -7990,7 +7432,6 @@ def test_win_read_regular_file_kernel32_handle_verification_and_error_mapping(
     @final
     class _FakeKernel32:
         def __init__(self) -> None:
-            self.GetTickCount64 = _FakeFn(_noop_one)
             self.OpenProcess = _FakeFn(_noop_zero)
             self.WaitForSingleObject = _FakeFn(_noop_zero)
             self.GetExitCodeProcess = _FakeFn(_noop_zero)
@@ -8163,7 +7604,6 @@ def test_win_wait_for_single_object_detects_exit_code_259_and_handles_synchroniz
     @final
     class _FakeKernel32:
         def __init__(self) -> None:
-            self.GetTickCount64 = _FakeFn(_noop_one)
             self.OpenProcess = _FakeFn(self._open_process)
             self.WaitForSingleObject = _FakeFn(self._wait)
             self.GetExitCodeProcess = _FakeFn(self._get_exit_code)
@@ -8222,7 +7662,7 @@ def test_win_wait_for_single_object_detects_exit_code_259_and_handles_synchroniz
     _fs._win_kernel32.cache_clear()
     try:
         # 1. Exited process with literal exit code 259 (STILL_ACTIVE) is proven dead via WAIT_OBJECT_0.
-        assert _liveness._platform_pid_info(4242) == (False, None, None)
+        assert _liveness._platform_pid_info(4242) == (False, None)
         assert open_accesses == [
             _liveness._WIN_PROCESS_QUERY_LIMITED_INFORMATION | _liveness._WIN_SYNCHRONIZE
         ]
@@ -8234,9 +7674,7 @@ def test_win_wait_for_single_object_detects_exit_code_259_and_handles_synchroniz
         open_accesses.clear()
         wait_calls.clear()
         mode["deny_sync"] = True
-        info = _liveness._platform_pid_info(4242)
-        assert info is not None and info[0] is True
-        assert info[1] is not None and abs(info[1] - 1700000000.5) < 1e-3
+        assert _liveness._platform_pid_info(4242) == (True, 1_700_000_000_500)
         assert open_accesses == [
             _liveness._WIN_PROCESS_QUERY_LIMITED_INFORMATION | _liveness._WIN_SYNCHRONIZE,
             _liveness._WIN_PROCESS_QUERY_LIMITED_INFORMATION,
@@ -8244,10 +7682,10 @@ def test_win_wait_for_single_object_detects_exit_code_259_and_handles_synchroniz
         assert wait_calls == []
         assert closed_handles[-1] == win_handle
 
-        # 3. ACCESS_DENIED on both -> fail closed as alive (True, None, None).
+        # 3. ACCESS_DENIED on both -> fail closed as alive.
         open_accesses.clear()
         mode["deny_query"] = True
-        assert _liveness._platform_pid_info(4242) == (True, None, None)
+        assert _liveness._platform_pid_info(4242) == (True, None)
         assert len(open_accesses) == 2
     finally:
         _fs._win_kernel32.cache_clear()
@@ -8511,7 +7949,7 @@ def test_sticky_parent_reclaim_fails_closed_when_own_uid_equals_linux_overflowui
     """
     lock_path = tmp_path / "sticky_overflow.lock"
     dead_token = _tok("sticky-overflow")
-    _write_owner_record(lock_path, _dead_owner_record(dead_token, lock_name=lock_path.name))
+    _write_owner_record(lock_path, _dead_owner_record(dead_token))
     insp = ml._inspect_lock_path(lock_path)
     assert insp.kind == "valid"
 
@@ -8667,7 +8105,7 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(_liveness, "_local_host", lambda: "clone-vm.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
-    monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _MACOS_BOOT_ID)
+    monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", _no_pidns)
     monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _check_local_fs)
     monkeypatch.setattr(_liveness, "_get_current_boot_time_utc", lambda: boot_time)
@@ -8685,8 +8123,7 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
         "boot_id": _EARLIER_BOOT_ID,
         "pidns": None,
         "timens": None,
-        "start_ticks": None,
-        "create_time": None,
+        "start": None,
     }
 
     # (a) Cloned VM: different boot_id + recent token (within 60s or after boot) on local FS -> unknown!
@@ -8694,12 +8131,7 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
         tok = _tok_at(ts, label)
         _write_owner_record(
             lock_path,
-            {
-                "format": LOCK_FORMAT_VERSION,
-                "lock_name": lock_path.name,
-                "token": tok,
-                "owner": owner_diff_boot,
-            },
+            _dead_owner_record(tok, **owner_diff_boot),
         )
         assert (
             _liveness._probe_owner_liveness(owner_diff_boot, lock_path=lock_path, token=tok) is None
@@ -8714,12 +8146,7 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
     old_tok = _tok_at(boot_time - 61.0, "oldnonlocal")
     _write_owner_record(
         lock_path,
-        {
-            "format": LOCK_FORMAT_VERSION,
-            "lock_name": lock_path.name,
-            "token": old_tok,
-            "owner": owner_diff_boot,
-        },
+        _dead_owner_record(old_tok, **owner_diff_boot),
     )
     assert (
         _liveness._probe_owner_liveness(owner_diff_boot, lock_path=lock_path, token=old_tok) is None
@@ -8861,9 +8288,7 @@ def test_q5_release_returns_true_when_successor_acquires_before_rmdir(
 
     def rmdir_after_successor(path: Any, *args: Any, **kwargs: Any) -> None:
         if Path(path) == lock_path and not any(lock_path.iterdir()):
-            _write_owner_record(
-                lock_path, _dead_owner_record(successor_tok, lock_name=lock_path.name)
-            )
+            _write_owner_record(lock_path, _dead_owner_record(successor_tok))
         real_rmdir(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "rmdir", rmdir_after_successor)
@@ -8948,7 +8373,7 @@ def test_q6_full_filesystem_or_inaccessible_locktmp_falls_back_to_direct_unlink(
 
     # 3. Dead-owner reclaim succeeds via direct unlink fallback.
     dead_tok = _protocol._new_lock_token()
-    _write_owner_record(lock_path, _dead_owner_record(dead_tok, lock_name=lock_path.name))
+    _write_owner_record(lock_path, _dead_owner_record(dead_tok))
     insp = ml._inspect_lock_path(lock_path)
     monkeypatch.setattr("os.mkdir", fail_locktmp_mkdir)
     assert ml._reclaim_dead_lock(lock_path, insp, own_uid=insp.uid) == "reclaimed"
@@ -9354,16 +8779,12 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
     assert all("holbad" in n for n in remaining_names)
 
 
-def test_q16_process_identity_cached_per_fork_generation_and_ticks_skip_btime(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_q16_process_identity_cached_per_fork_generation() -> None:
     """
-    Review Q16:
-    1. Constant per-process identity is cached per `(_fork_generation, os.getpid())` across
-       acquisitions and liveness polls, and invalidated on `_after_fork_in_child()`.
-    2. On Linux, comparing `start_ticks` in `_pid_identity()` never reads `/proc/stat` `btime`.
+    Review Q16: the constant per-process identity is cached per `(_fork_generation,
+    os.getpid())` across acquisitions and liveness polls, and invalidated on
+    `_after_fork_in_child()`.
     """
-    # 1. Verify identity cache reuse and fork invalidation.
     _liveness._clear_identity_cache()
     assert _liveness._self_identity_cache is None
     rec1 = _liveness._build_owner_identity()
@@ -9382,52 +8803,6 @@ def test_q16_process_identity_cached_per_fork_generation_and_ticks_skip_btime(
     snap3 = _liveness._self_identity_cache
     assert snap3 is not None and snap3 is not snap1
     assert rec3["pid"] == os.getpid()
-
-    # 2. On Linux, `start_ticks` comparison never reads `/proc/stat` `btime`.
-    btime_calls = [0]
-    real_read_text = Path.read_text
-
-    def fake_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
-        s = self.as_posix()
-        if s == "/proc/4242/stat":
-            return "4242 (worker) S " + " ".join(["0"] * 18) + " 500 0 0"
-        if s == "/proc/stat":
-            btime_calls[0] += 1
-            return "cpu 0 0 0 0\nbtime 1700000000\n"
-        return real_read_text(self, *args, **kwargs)
-
-    def _fake_sysconf(_name: str | int) -> int:
-        return 100
-
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
-    monkeypatch.setattr(Path, "read_text", fake_read_text)
-    monkeypatch.setattr(os, "sysconf", _fake_sysconf, raising=False)
-    # Our own identity reads `btime` once, and it is cached.
-    _liveness._clear_identity_cache()
-    _liveness._build_owner_identity()
-    btime_calls[0] = 0
-
-    assert (
-        _liveness._pid_identity(4242, expected_create_time=1700000005.0, expected_start_ticks=500)
-        == "verified"
-    )
-    assert (
-        _liveness._pid_identity(4242, expected_create_time=1700000004.0, expected_start_ticks=499)
-        == "dead"
-    )
-    assert (
-        _liveness._pid_identity(4242, expected_create_time=1700000010.0, expected_start_ticks=999)
-        is None
-    )
-    assert btime_calls == [0]
-
-    # Only when `expected_start_ticks` is absent and `expected_create_time` is provided do we read `btime`.
-    assert (
-        _liveness._pid_identity(4242, expected_create_time=1700000005.0, expected_start_ticks=None)
-        == "verified"
-    )
-    assert btime_calls == [1]
 
 
 def test_nfs_negative_dentry_revalidation_in_ensure_locktmp_dir(

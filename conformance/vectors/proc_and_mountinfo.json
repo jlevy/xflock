@@ -156,19 +156,19 @@
       "expected": 1700000000
     },
     {
-      "id": "btime-15-digits",
+      "id": "btime-largest",
       "spec_ids": [
         "XF-LIV-01"
       ],
-      "proc_stat": "btime 999999999999999\n",
-      "expected": 999999999999999
+      "proc_stat": "btime 9007199254740991\n",
+      "expected": 9007199254740991
     },
     {
-      "id": "btime-16-digits",
+      "id": "btime-2-pow-53",
       "spec_ids": [
         "XF-LIV-01"
       ],
-      "proc_stat": "btime 1000000000000000\n",
+      "proc_stat": "btime 9007199254740992\n",
       "expected": null
     },
     {
@@ -268,12 +268,9 @@
         "XF-LIV-06"
       ],
       "raw": "1234 (python3) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 12345 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": 1700000123.45,
-        "start_ticks_str": "12345"
+        "start": 12345
       }
     },
     {
@@ -283,12 +280,9 @@
         "XF-LIV-06"
       ],
       "raw": "42 (my (app) v2) final) R 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 4 0 500 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": 1700000005.0,
-        "start_ticks_str": "500"
+        "start": 500
       }
     },
     {
@@ -297,12 +291,9 @@
         "XF-LIV-06"
       ],
       "raw": "42 (evil\rname) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 250 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": 1700000002.5,
-        "start_ticks_str": "250"
+        "start": 250
       }
     },
     {
@@ -311,12 +302,9 @@
         "XF-LIV-06"
       ],
       "raw": "42 (proc) X 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 100 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": false,
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       }
     },
     {
@@ -325,12 +313,9 @@
         "XF-LIV-06"
       ],
       "raw": "42 (proc) x 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 100 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": false,
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       }
     },
     {
@@ -340,12 +325,9 @@
         "XF-LIV-06"
       ],
       "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 100 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": false,
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       }
     },
     {
@@ -355,12 +337,9 @@
         "XF-LIV-06"
       ],
       "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 100 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": false,
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       }
     },
     {
@@ -370,12 +349,9 @@
         "XF-LIV-06"
       ],
       "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 2 0 100 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": 1700000001.0,
-        "start_ticks_str": "100"
+        "start": 100
       }
     },
     {
@@ -385,95 +361,30 @@
         "XF-LIV-05"
       ],
       "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 bad 0 100 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
-      "id": "stat-clk-tck-zero-no-create-time",
-      "spec_ids": [
-        "XF-LIV-04"
-      ],
-      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 12345 0 0\n",
-      "clk_tck": 0,
-      "boot_time_s": 1700000000,
-      "expected": {
-        "alive": true,
-        "create_time": null,
-        "start_ticks_str": "12345"
-      }
-    },
-    {
-      "id": "stat-btime-none-no-create-time",
-      "spec_ids": [
-        "XF-LIV-04"
-      ],
-      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 12345 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": null,
-      "expected": {
-        "alive": true,
-        "create_time": null,
-        "start_ticks_str": "12345"
-      }
-    },
-    {
-      "id": "stat-ticks-above-2pow53",
+      "id": "stat-ticks-largest",
       "spec_ids": [
         "XF-JSN-03",
         "XF-LIV-04"
       ],
-      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 9007199254740993 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": null,
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 9007199254740991 0 0\n",
       "expected": {
         "alive": true,
-        "create_time": null,
-        "start_ticks_str": "9007199254740993"
+        "start": 9007199254740991
       }
     },
     {
-      "id": "stat-ticks-above-2pow53-with-create-time",
-      "spec_ids": [
-        "XF-LIV-04"
-      ],
-      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 9007199254740993 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
-      "expected": {
-        "alive": true,
-        "create_time": 90073692547409.92,
-        "start_ticks_str": "9007199254740993"
-      }
-    },
-    {
-      "id": "stat-ticks-u64-max",
+      "id": "stat-ticks-2-pow-53",
       "spec_ids": [
         "XF-JSN-03",
         "XF-LIV-04"
       ],
-      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 18446744073709551615 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": null,
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 9007199254740992 0 0\n",
       "expected": {
         "alive": true,
-        "create_time": null,
-        "start_ticks_str": "18446744073709551615"
-      }
-    },
-    {
-      "id": "stat-ticks-above-u64-max",
-      "spec_ids": [
-        "XF-JSN-03",
-        "XF-LIV-04"
-      ],
-      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 18446744073709551616 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": null,
-      "expected": {
-        "alive": true,
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       }
     },
     {
@@ -482,12 +393,9 @@
         "XF-LIV-04"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       }
     },
     {
@@ -496,12 +404,9 @@
         "XF-LIV-04"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 +500 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       }
     },
     {
@@ -510,12 +415,9 @@
         "XF-LIV-04"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 -1 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       }
     },
     {
@@ -524,12 +426,9 @@
         "XF-LIV-04"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0500 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       }
     },
     {
@@ -538,12 +437,9 @@
         "XF-LIV-04"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 5_00 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       }
     },
     {
@@ -552,12 +448,9 @@
         "XF-LIV-04"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 \u0665\u0660\u0660 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       }
     },
     {
@@ -567,8 +460,6 @@
         "XF-LIV-06"
       ],
       "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 +1 0 100 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
@@ -578,8 +469,6 @@
         "XF-LIV-06"
       ],
       "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -1 0 100 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
@@ -589,8 +478,6 @@
         "XF-LIV-06"
       ],
       "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 01 0 100 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
@@ -600,8 +487,6 @@
         "XF-LIV-06"
       ],
       "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 0 100 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
@@ -610,12 +495,9 @@
         "XF-LIV-04"
       ],
       "raw": "42 (proc) \t S\t0  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 500 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": 1700000005.0,
-        "start_ticks_str": "500"
+        "start": 500
       }
     },
     {
@@ -624,12 +506,9 @@
         "XF-LIV-04"
       ],
       "raw": "42 (proc)S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 500 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": 1700000005.0,
-        "start_ticks_str": "500"
+        "start": 500
       }
     },
     {
@@ -638,8 +517,6 @@
         "XF-LIV-05"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\r500",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
@@ -648,8 +525,6 @@
         "XF-LIV-05"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\u000b500",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
@@ -658,8 +533,6 @@
         "XF-LIV-05"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\u001c500",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
@@ -668,8 +541,6 @@
         "XF-LIV-05"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\u0085500",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
@@ -678,8 +549,6 @@
         "XF-LIV-05"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\u00a0500",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
@@ -688,8 +557,6 @@
         "XF-LIV-05"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\ufeff500",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
@@ -698,8 +565,6 @@
         "XF-LIV-05"
       ],
       "raw": "42 (broken S 1 2 3",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
@@ -708,8 +573,6 @@
         "XF-LIV-05"
       ],
       "raw": "42 (proc) S 1 2 3\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": null
     },
     {
@@ -718,12 +581,9 @@
         "XF-LIV-05"
       ],
       "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 notint 0 0\n",
-      "clk_tck": 100,
-      "boot_time_s": 1700000000,
       "expected": {
         "alive": true,
-        "create_time": null,
-        "start_ticks_str": null
+        "start": null
       }
     }
   ],
