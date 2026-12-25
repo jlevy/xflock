@@ -50,6 +50,9 @@ FORBIDDEN_EVIDENCE_KEYS = frozenset(
     }
 )
 
+# A full ref name: Git would resolve a short `origin/main` to a tag or branch of that name first.
+DEFAULT_MAIN_REF = "refs/remotes/origin/main"
+
 EXPECTED_PACKAGE_NAME = "xflock"
 VALID_CHANNELS = frozenset({"pypi", "npm", "crates.io"})
 VALID_ARTIFACT_TYPES = frozenset({"python_wheel", "python_sdist", "npm_tarball", "rust_crate"})
@@ -261,9 +264,13 @@ def resolve_git_commit(repo_root: Path, commit_ref: str = "HEAD") -> str | None:
 def verify_main_ancestry(
     repo_root: Path,
     commit_ref: str = "HEAD",
-    main_ref: str = "origin/main",
+    main_ref: str = DEFAULT_MAIN_REF,
 ) -> str:
     """Verify `git merge-base --is-ancestor <commit_ref> <main_ref>` inside `repo_root`."""
+    if not main_ref.startswith("refs/"):
+        raise ReleasePlanError(
+            f"--main-ref must be a full ref name such as {DEFAULT_MAIN_REF!r}, got {main_ref!r}"
+        )
     root_resolved = repo_root.resolve()
     env = _git_env()
 
@@ -276,7 +283,7 @@ def verify_main_ancestry(
         raise ReleasePlanError(f"Could not resolve main ref {main_ref!r} in {root_resolved}")
 
     proc = subprocess.run(
-        ["git", "-C", str(root_resolved), "merge-base", "--is-ancestor", commit_ref, main_ref],
+        ["git", "-C", str(root_resolved), "merge-base", "--is-ancestor", commit_sha, main_sha],
         env=env,
         capture_output=True,
         text=True,
@@ -1122,7 +1129,7 @@ def verify_release_plan(
     expect_commit: str | None = None,
     check_main_ancestry: bool = False,
     commit_ref: str = "HEAD",
-    main_ref: str = "origin/main",
+    main_ref: str = DEFAULT_MAIN_REF,
     extract_notes_version: str | None = None,
     artifacts_dir: Path | None = None,
     write_manifest_path: Path | None = None,
@@ -1163,6 +1170,11 @@ def verify_release_plan(
         )
     else:
         source_commit = resolve_git_commit(repo_root, commit_ref=commit_ref)
+    if expect_commit is not None and source_commit != expect_commit:
+        raise ReleasePlanError(
+            f"--expect-commit {expect_commit!r} does not match the resolved commit "
+            f"{source_commit!r}"
+        )
 
     checked_targets.append(verify_typescript_package(repo_root, version))
     checked_targets.append(verify_rust_crate_manifest(repo_root, version))
@@ -1185,8 +1197,12 @@ def verify_release_plan(
                 artifacts_dir,
                 expected_version=version,
                 expected_tag=resolved_tag,
-                expected_commit=expect_commit,
             )
+            if manifest.source_commit != source_commit:
+                raise ReleasePlanError(
+                    f"Manifest source_commit {manifest.source_commit!r} does not match the "
+                    f"resolved commit {source_commit!r}"
+                )
             artifacts = manifest.artifacts
         else:
             artifacts = inspect_artifacts(artifacts_dir, version)
@@ -1220,7 +1236,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--repo-root",
         type=Path,
-        default=REPO_ROOT,
+        default=None,
         help="Repository root containing VERSION, CHANGELOG.md, and language packages.",
     )
     parser.add_argument(
@@ -1236,7 +1252,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--expect-commit",
         default=None,
-        help="Optional expected Git source_commit SHA to enforce when verifying an artifact manifest.",
+        help="Full SHA that --commit (or the manifest, with --manifest-only) must name.",
     )
     parser.add_argument(
         "--check-main-ancestry",
@@ -1245,13 +1261,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--commit",
-        default="HEAD",
-        help="Git commit ref to verify for ancestry and record in artifact manifests.",
+        default=None,
+        help="Git commit ref to verify and record in artifact manifests (default: HEAD).",
     )
     parser.add_argument(
         "--main-ref",
-        default="origin/main",
-        help="Main branch ref used by --check-main-ancestry (default: origin/main).",
+        default=None,
+        help=f"Full ref name used by --check-main-ancestry (default: {DEFAULT_MAIN_REF}).",
     )
     parser.add_argument(
         "--extract-notes",
@@ -1306,8 +1322,19 @@ def main(argv: list[str] | None = None) -> int:
                 raise ReleasePlanError(
                     "--manifest-only requires both --verify-manifest and --artifacts-dir"
                 )
-            if args.extract_notes is not None:
-                raise ReleasePlanError("--manifest-only cannot be combined with --extract-notes")
+            repository_flags = {
+                "--check-main-ancestry": args.check_main_ancestry or None,
+                "--commit": args.commit,
+                "--extract-notes": args.extract_notes,
+                "--main-ref": args.main_ref,
+                "--repo-root": args.repo_root,
+                "--write-manifest": args.write_manifest,
+            }
+            ignored = [flag for flag, value in repository_flags.items() if value is not None]
+            if ignored:
+                raise ReleasePlanError(
+                    f"--manifest-only cannot be combined with {', '.join(ignored)}"
+                )
             manifest, manifest_sha256 = verify_artifact_manifest(
                 args.verify_manifest,
                 args.artifacts_dir,
@@ -1336,14 +1363,16 @@ def main(argv: list[str] | None = None) -> int:
                 )
             return 0
 
+        if args.main_ref is not None and not args.check_main_ancestry:
+            raise ReleasePlanError("--main-ref requires --check-main-ancestry")
         result = verify_release_plan(
-            args.repo_root,
+            REPO_ROOT if args.repo_root is None else args.repo_root,
             expect_tag=args.expect_tag,
             expect_version=args.expect_version,
             expect_commit=args.expect_commit,
             check_main_ancestry=args.check_main_ancestry,
-            commit_ref=args.commit,
-            main_ref=args.main_ref,
+            commit_ref="HEAD" if args.commit is None else args.commit,
+            main_ref=DEFAULT_MAIN_REF if args.main_ref is None else args.main_ref,
             extract_notes_version=args.extract_notes,
             artifacts_dir=args.artifacts_dir,
             write_manifest_path=args.write_manifest,

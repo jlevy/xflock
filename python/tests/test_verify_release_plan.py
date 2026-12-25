@@ -543,49 +543,36 @@ def test_changelog_extraction_and_error_modes(tmp_path: Path):
         vrp.verify_release_plan(repo_no_changelog)
 
 
-def test_check_main_ancestry_against_real_git_repo(tmp_path: Path):
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k
-        not in {
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_COMMON_DIR",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        }
-    }
-    env["GIT_AUTHOR_NAME"] = "Test"
-    env["GIT_AUTHOR_EMAIL"] = "test@example.com"
-    env["GIT_COMMITTER_NAME"] = "Test"
-    env["GIT_COMMITTER_EMAIL"] = "test@example.com"
+def _git(cwd: Path, *args: str) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    for role in ("AUTHOR", "COMMITTER"):
+        env[f"GIT_{role}_NAME"] = "Test"
+        env[f"GIT_{role}_EMAIL"] = "test@example.com"
+    proc = subprocess.run(
+        ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True
+    )
+    return proc.stdout.strip()
 
-    def _git(cwd: Path, *args: str) -> str:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return proc.stdout.strip()
 
+def _write_git_repo(tmp_path: Path) -> tuple[Path, str]:
+    """A release repository whose `HEAD` is pushed to `main` of `origin`; returns its SHA."""
     bare_origin = tmp_path / "origin.git"
     bare_origin.mkdir()
     _git(bare_origin, "init", "--bare", "-b", "main")
-
     repo = _write_minimal_repo(tmp_path / "work", version="0.1.0")
     _git(repo, "init", "-b", "main")
     _git(repo, "remote", "add", "origin", str(bare_origin))
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "initial release files")
-    main_sha = _git(repo, "rev-parse", "HEAD")
     _git(repo, "push", "origin", "main")
     _git(repo, "fetch", "origin", "main")
+    return repo, _git(repo, "rev-parse", "HEAD")
 
+
+def test_check_main_ancestry_against_real_git_repo(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    repo, main_sha = _write_git_repo(tmp_path)
     ok = vrp.verify_release_plan(repo, expect_tag="v0.1.0", check_main_ancestry=True)
     assert ok.source_commit == main_sha
 
@@ -596,6 +583,90 @@ def test_check_main_ancestry_against_real_git_repo(tmp_path: Path):
 
     with pytest.raises(vrp.ReleasePlanError, match="not an ancestor"):
         vrp.verify_release_plan(repo, expect_tag="v0.1.0", check_main_ancestry=True)
+
+    # A tag or a local branch named like the remote branch does not stand in for it.
+    _git(repo, "tag", "origin/main", "HEAD")
+    _git(repo, "branch", "origin/main", "HEAD")
+    cli = ["--repo-root", str(repo), "--check-main-ancestry"]
+    assert vrp.main(cli) == 1
+    assert "not an ancestor" in capsys.readouterr().err
+    assert vrp.main([*cli, "--main-ref", "refs/remotes/origin/main"]) == 1
+    assert "not an ancestor" in capsys.readouterr().err
+    assert vrp.main([*cli, "--main-ref", "origin/main"]) == 1
+    assert "--main-ref must be a full ref name" in capsys.readouterr().err
+    assert vrp.main([*cli, "--commit", main_sha]) == 0
+
+
+def test_expect_commit_is_checked_in_every_mode(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    repo, head_sha = _write_git_repo(tmp_path)
+    cli = ["--repo-root", str(repo)]
+    assert vrp.main([*cli, "--expect-commit", head_sha]) == 0
+    capsys.readouterr()
+    assert vrp.main([*cli, "--expect-commit", "b" * 40]) == 1
+    assert "--expect-commit" in capsys.readouterr().err
+
+    # A manifest that names another commit is not a manifest of this checkout.
+    dist_dir = tmp_path / "dist"
+    _make_all_artifacts(dist_dir)
+    manifest_path = tmp_path / "manifest.json"
+    cli += ["--artifacts-dir", str(dist_dir)]
+    assert vrp.main([*cli, "--write-manifest", str(manifest_path)]) == 0
+    cli += ["--verify-manifest", str(manifest_path)]
+    assert vrp.main(cli) == 0
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["source_commit"] == head_sha
+    manifest["source_commit"] = "b" * 40
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    capsys.readouterr()
+    assert vrp.main(cli) == 1
+    assert "source_commit" in capsys.readouterr().err
+    assert vrp.main([*cli, "--expect-commit", "b" * 40]) == 1
+
+    # An empty value, such as an unset variable in a workflow, is not a missing flag.
+    assert vrp.main([*cli[:2], "--commit", ""]) == 1
+    assert vrp.main([*cli[:2], "--expect-commit", ""]) == 1
+
+    # Outside a Git worktree there is no commit to compare.
+    no_git = _write_minimal_repo(tmp_path / "no_git")
+    assert vrp.main(["--repo-root", str(no_git), "--expect-commit", head_sha]) == 1
+
+
+@pytest.mark.parametrize(
+    "flag_argv",
+    [
+        ["--check-main-ancestry"],
+        ["--commit", "HEAD"],
+        ["--main-ref", "refs/remotes/origin/main"],
+        ["--write-manifest", "manifest.json"],
+        ["--repo-root", "."],
+        ["--extract-notes", "0.1.0"],
+    ],
+    ids=lambda argv: argv[0],
+)
+def test_manifest_only_rejects_flags_it_would_ignore(
+    flag_argv: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    dist_dir = tmp_path / "dist"
+    _make_all_artifacts(dist_dir)
+    records = vrp.inspect_artifacts(dist_dir, "0.1.0")
+    manifest_path = tmp_path / "manifest.json"
+    vrp.write_artifact_manifest(vrp.build_artifact_manifest("0.1.0", records), manifest_path)
+    cli = ["--manifest-only", "--artifacts-dir", str(dist_dir)]
+    cli += ["--verify-manifest", str(manifest_path)]
+    assert vrp.main(cli) == 0
+    capsys.readouterr()
+    assert vrp.main([*cli, *flag_argv]) == 1
+    err = capsys.readouterr().err
+    assert "--manifest-only cannot be combined with" in err
+    assert flag_argv[0] in err
+
+
+def test_main_ref_without_ancestry_check_is_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    repo = _write_minimal_repo(tmp_path / "repo")
+    assert vrp.main(["--repo-root", str(repo), "--main-ref", "refs/heads/main"]) == 1
+    assert "--main-ref requires --check-main-ancestry" in capsys.readouterr().err
 
 
 def test_artifacts_validation_across_all_four_formats_and_prerelease(tmp_path: Path):
