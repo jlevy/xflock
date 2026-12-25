@@ -480,7 +480,15 @@ describe("xflock native mapped tests", () => {
   });
 
   it("unusual_node_name_is_recorded_as_unknown_host", () => {
-    const unusualNames = ["", "bad\nhost", "bad\u0000host", "bad\u001bhost", "x".repeat(300)];
+    const unusualNames = [
+      "",
+      "bad\nhost",
+      "bad\u0000host",
+      "bad\u001bhost",
+      "x".repeat(300),
+      // What Node returns for a name with bytes that are not UTF-8.
+      "caf\ufffd-a",
+    ];
     for (const rawName of unusualNames) {
       const rt = createFaultRuntime({
         fsOverrides: {
@@ -491,8 +499,10 @@ describe("xflock native mapped tests", () => {
         const identity = buildOwnerIdentity(rt.ops);
         expect(identity.host).toBe("(none)");
         expect(isTextField(identity.host, false)).toBe(true);
-        // The name in the record is not the name of this host, so no process is judged by it.
-        expect(probeOwnerLiveness(rt.ops, testOwner({ host: "(none)" }))).toBeNull();
+        // The name in the record is not the name of this host, so no process is judged by it: not
+        // this one, and not one that is gone.
+        expect(probeOwnerLiveness(rt.ops, identity)).toBeNull();
+        expect(probeOwnerLiveness(rt.ops, { ...identity, pid: 77_777 })).toBeNull();
       } finally {
         rt.cleanup();
       }

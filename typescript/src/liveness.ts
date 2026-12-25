@@ -127,8 +127,10 @@ export function linuxBootIdIsAuthentic(
   }
 }
 
+/** Return the node name, or `""` if it is not UTF-8: Node puts U+FFFD for each invalid byte. */
 export function localHost(ops: RuntimeOps): string {
-  return ops.fs.hostname();
+  const host = ops.fs.hostname();
+  return host.includes("\ufffd") ? "" : host;
 }
 
 /** Return `IOPlatformUUID` from the output of `ioreg`. */
