@@ -342,6 +342,19 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "manifest-sha256=$manifest_sha256" >> "$GITHUB_OUTPUT"
 
+      - name: Package the crate and compare it with the verified archive
+        # publish-crates repeats this before it uploads. Here a rehearsal proves it too, and a
+        # difference stops a release before any registry has the version.
+        env:
+          EXPECTED_VERSION: ${{ steps.release-plan.outputs.version }}
+          RELEASE_DIST: release-dist
+        run: |
+          set -euo pipefail
+          crate="xflock-$EXPECTED_VERSION.crate"
+          cargo package --manifest-path rust/Cargo.toml --locked --no-verify
+          sha256sum "rust/target/package/$crate"
+          cmp "rust/target/package/$crate" "$RELEASE_DIST/rust/$crate"
+
       - name: Upload verified release artifacts
         id: upload
         # Keep 7 days so any transient single-channel publish failure can be recovered via

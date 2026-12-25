@@ -399,6 +399,9 @@ def _check_release_workflow(workflow_text: str) -> None:
     # everywhere no dependency code is compiled in the job.
     before_token = publish_crates[: publish_crates.index("CARGO_REGISTRY_TOKEN")]
     assert _PACKAGE_AND_COMPARE in before_token
+    # A rehearsal has no publish jobs, so the build job makes the same comparison.
+    before_upload = build_job[: build_job.index("actions/upload-artifact@")]
+    assert _PACKAGE_AND_COMPARE in before_upload
 
     # github-release is checkout-free, depends on build-and-verify, verify-network-fs, and all 3 channels.
     release_job = jobs["github-release"]
