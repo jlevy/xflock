@@ -101,6 +101,13 @@ devtools/netfs/loopback.sh disks
 ```
 
 Each command sets up its server and mounts, tests them, and cleans up.
+The NFS command makes its second mount from another network namespace and under another
+hostname.
+The server then sees two NFS clients, as it does with two hosts, and recalls what one of
+them caches when the other changes it.
+With `NFS_LAYOUT=one-client` both mounts belong to one client (the second with
+`nosharecache`), and the server recalls nothing between them; users get that only by
+mounting one export twice on one host.
 Set `KILL_ROUNDS` to repeat the NFSv4.2 kill test more often, for rare failures.
 The SMB command also triggers two known bugs of the Linux SMB client on purpose
 (`smb_client_bugs.py`) and checks that locks survive them.

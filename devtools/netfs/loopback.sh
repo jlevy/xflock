@@ -13,6 +13,7 @@
 #                                                       # SMB client bug (default 90)
 #   DIR_DELEGATIONS=N devtools/netfs/loopback.sh nfs # turn off NFSv4 directory delegations
 #                                                     (Linux 7.0; lasts until reboot)
+#   NFS_LAYOUT=one-client devtools/netfs/loopback.sh nfs  # both NFS mounts from one client
 #   SMB_DIR_LEASES=no devtools/netfs/loopback.sh smb # turn off SMB3 directory leases on the
 #                                                    # server (Samba 4.22 and later)
 #   SMB_MOUNT_OPTS=nohandlecache devtools/netfs/loopback.sh smb  # more client mount options
@@ -25,8 +26,14 @@
 # NFS and SMB are mounted twice with separate client caches. Both mounts are on one
 # host; use multihost_lab.py for tests that need separate hosts.
 #
+# The second NFS mount is made from another network namespace and under another hostname,
+# so the server sees two NFS clients, as it does with two hosts, and recalls what one of
+# them caches when the other changes it. With NFS_LAYOUT=one-client both mounts belong to
+# one client (the second with `nosharecache`), and the server recalls nothing between them.
+# Users get that only by mounting one export twice on one host.
+#
 # Needs sudo, uv, kernel NFS or CIFS support, and these packages (Ubuntu or Debian):
-#   nfs: nfs-kernel-server nfs-common      smb: samba cifs-utils
+#   nfs: nfs-kernel-server nfs-common iproute2     smb: samba cifs-utils
 #   disks: btrfs-progs xfsprogs dosfstools exfatprogs
 # When XFLOCK_IMPL is rust, ts, or mixed, also requires Cargo (rust) and/or pnpm + Node
 # (ts) unless XFLOCK_DRIVER_RUST / XFLOCK_DRIVER_TS / XFLOCK_DRIVER_PYTHON are pre-set.
@@ -41,6 +48,9 @@ step=${2:-all}
 impl=${XFLOCK_IMPL:-python}
 base=/var/tmp/xflock-loopback
 exports=/etc/exports.d/xflock-loopback.exports
+nfs_layout=${NFS_LAYOUT:-two-clients}
+nfs_b=xflock-nfs-b   # The second NFS client: its network namespace, hostname, and link.
+nfs_link=169.254.203 # A link-local /30 between this host (.1) and the second client (.2).
 smb=$base/smb-server
 drivers_ready=0
 
@@ -48,6 +58,13 @@ case "$impl" in
 python | rust | ts | mixed) ;;
 *)
     echo "error: unsupported XFLOCK_IMPL='$impl' (expected: python, rust, ts, or mixed)" >&2
+    exit 2
+    ;;
+esac
+case "$nfs_layout" in
+two-clients | one-client) ;;
+*)
+    echo "error: unsupported NFS_LAYOUT='$nfs_layout' (expected: two-clients or one-client)" >&2
     exit 2
     ;;
 esac
@@ -128,31 +145,71 @@ harness() {
 }
 separate_caches() { test "$(stat -c %d "$1")" != "$(stat -c %d "$2")"; }
 
+# Run a command as the second NFS client: in its network namespace, and under its hostname,
+# which is the name that an NFSv4 client gives the server. A mount made this way is still
+# visible to every process here.
+as_nfs_b() {
+    sudo unshare --uts -- sh -c \
+        'hostname "$1" && shift && exec nsenter --net="/run/netns/$0" -- "$@"' "$nfs_b" "$nfs_b" "$@"
+}
+
+nfs_clients() { sudo sh -c 'cat /proc/fs/nfsd/clients/*/info'; }
+
 nfs_mount_pair() {
-    local vers=$1 name=$2 m
+    local vers=$1 name=$2 m opts
     sudo mount -t nfs -o "vers=$vers" "127.0.0.1:$base/nfs-export" "$base/${name}a"
-    sudo mount -t nfs -o "vers=$vers,nosharecache" "127.0.0.1:$base/nfs-export" "$base/${name}b"
+    if [ "$nfs_layout" = one-client ]; then
+        sudo mount -t nfs -o "vers=$vers,nosharecache" "127.0.0.1:$base/nfs-export" "$base/${name}b"
+    else
+        opts="vers=$vers"
+        # NFSv3 file locks need rpc.statd, which does not run in the namespace. xflock takes none.
+        if [ "$vers" = 3 ]; then opts+=",nolock"; fi
+        as_nfs_b mount -t nfs -o "$opts" "$nfs_link.1:$base/nfs-export" "$base/${name}b"
+    fi
     separate_caches "$base/${name}a" "$base/${name}b"
     # The client may silently use another version than the one requested.
     for m in a b; do findmnt -n -o OPTIONS "$base/$name$m" | grep -qw "vers=$vers"; done
 }
 
 nfs_up() {
+    local options="rw,sync,no_subtree_check,no_root_squash,insecure"
     sudo mkdir -p "$base/nfs-export" "$base"/{nfs4a,nfs4b,nfs41a,nfs41b,nfs3a,nfs3b} /etc/exports.d
     sudo chmod 1777 "$base/nfs-export"
-    echo "$base/nfs-export 127.0.0.1(rw,sync,no_subtree_check,no_root_squash,insecure)" |
+    echo "$base/nfs-export 127.0.0.1($options) $nfs_link.2($options)" |
         sudo tee "$exports" >/dev/null
     sudo systemctl start rpcbind rpc-statd nfs-server
     sudo exportfs -ra
+    if [ "$nfs_layout" = two-clients ]; then
+        sudo ip netns add "$nfs_b"
+        sudo ip link add xflock-nfs-a type veth peer name "$nfs_b" netns "$nfs_b"
+        sudo ip addr add "$nfs_link.1/30" dev xflock-nfs-a
+        sudo ip link set xflock-nfs-a up
+        sudo ip -n "$nfs_b" addr add "$nfs_link.2/30" dev "$nfs_b"
+        sudo ip -n "$nfs_b" link set "$nfs_b" up
+        sudo ip -n "$nfs_b" link set lo up
+        # A firewall on this host would otherwise show up as a mount that hangs.
+        if ! as_nfs_b timeout 5 bash -c "exec 3<>/dev/tcp/$nfs_link.1/2049"; then
+            echo "error: the second NFS client cannot reach the server at $nfs_link.1:2049" >&2
+            exit 1
+        fi
+    fi
     if [ -n "${DIR_DELEGATIONS:-}" ]; then
         sudo modprobe nfsv4
         echo "$DIR_DELEGATIONS" | sudo tee /sys/module/nfsv4/parameters/directory_delegations
     fi
-    # Default caching (not noac). nosharecache gives the second mount its own client cache.
+    # Default caching (not noac).
     nfs_mount_pair 4.2 nfs4
     nfs_mount_pair 4.1 nfs41 # What AWS EFS, Azure Files, and GCP Filestore offer.
     nfs_mount_pair 3 nfs3
     mount | grep "$base/nfs"
+    # The NFSv4 clients that the server knows: two for each version, or one with one-client.
+    # Only root can list them, so the glob is expanded under sudo.
+    nfs_clients | grep -e '^address:' -e '^name:' -e '^minor version:'
+    if [ "$nfs_layout" = two-clients ] &&
+        [ "$(nfs_clients | grep -c "^name: .*[ /]$nfs_b\"\$")" -lt 2 ]; then
+        echo "error: the server does not know the b mounts as a second NFS client" >&2
+        exit 1
+    fi
 }
 
 nfs_test() {
@@ -453,6 +510,8 @@ unmount() {
 
 nfs_down() {
     unmount nfs4a nfs4b nfs41a nfs41b nfs3a nfs3b
+    # Only now, because the unmounts still talk to the server. This removes the link too.
+    if [ -e "/run/netns/$nfs_b" ]; then sudo ip netns del "$nfs_b"; fi
     if [ -e "$exports" ]; then
         sudo rm "$exports"
         sudo exportfs -ra

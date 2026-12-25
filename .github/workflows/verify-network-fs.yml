@@ -53,6 +53,7 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+    # The two mounts are two NFS clients: the second is made from another network namespace.
     # Provisional bound for apt nfs-kernel-server setup + Python and 3-language mixed dual-mount NFSv4.2/4.1/3 runs.
     timeout-minutes: 30
     steps:
