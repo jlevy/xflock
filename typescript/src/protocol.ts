@@ -595,6 +595,13 @@ export function validateLockPath(
         `(Node.js can open only a drive whose name is a letter)`,
     );
   }
+  // Node.js encodes an unpaired surrogate as U+FFFD, which names another directory.
+  if (/\p{Surrogate}/u.test(lockPath)) {
+    throw new RangeError(
+      `unsupported lock path: ${reprString(lockPath)} ` +
+        `(the name of a parent directory has an unpaired surrogate)`,
+    );
+  }
   if (root.length > 0 && (!win || drive.length > 0)) {
     return trimmed;
   }

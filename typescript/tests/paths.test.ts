@@ -165,6 +165,26 @@ describe("lock path anchoring (XF-NAM-04)", () => {
     expect(validateLockPath("a1:\\x.lock", "C:\\work", "win32")).toBe("C:\\work\\a1:\\x.lock");
   });
 
+  it("refuses an unpaired surrogate in a parent directory, which node:fs replaces", () => {
+    for (const [root, platform] of [
+      ["/srv/", "linux"],
+      ["/srv/", "darwin"],
+      ["C:\\srv\\", "win32"],
+      ["", "linux"],
+      ["", "win32"],
+    ] as const) {
+      for (const parent of ["\ud800", "a\udc00b", "\udc00\ud800", "\u{1f512}\ud83d"]) {
+        const label = `${JSON.stringify(root + parent)} on ${platform}`;
+        expect(Buffer.from(parent).toString(), label).not.toBe(parent);
+        expect(() => validateLockPath(`${root}${parent}/x.lock`, "/work", platform), label).toThrow(
+          /has an unpaired surrogate/,
+        );
+      }
+    }
+    expect(validateLockPath("/srv/\u{1f512}/x.lock", "/", "linux")).toBe("/srv/\u{1f512}/x.lock");
+    expect(validateLockPath("/srv/\ufffd/x.lock", "/", "linux")).toBe("/srv/\ufffd/x.lock");
+  });
+
   it("refuses to anchor to a Windows working directory without a drive or share", () => {
     for (const cwd of ["", "work", String.raw`\work`, "C:work", "C:"]) {
       expect(() => validateLockPath("app.lock", cwd, "win32"), cwd).toThrow(RangeError);

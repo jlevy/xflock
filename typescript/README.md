@@ -165,7 +165,7 @@ Top-level `xflock` exports:
   for the differences per system.
 - **Paths that are not UTF-8:** Node.js has only text for paths, so you cannot lock a path
   below a directory whose name is not valid UTF-8. A relative lock path is refused if the
-  working directory has such a name.
+  working directory has such a name, and so is a path with an unpaired surrogate.
 - **Clocks on network file systems:** On a network file system, keep the clock of the client
   within 300 seconds of the clock of the server.
   Otherwise clients remove each other’s staged directories too early.

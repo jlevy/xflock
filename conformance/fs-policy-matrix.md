@@ -51,7 +51,8 @@ directories need not be:
 - **Linux:** Python and Rust accept parent directories whose names are not valid UTF-8.
   Node.js has only text for paths, so TypeScript cannot name a lock there, and it refuses a
   relative lock path if the working directory cannot be named as text.
-- **Windows:** Rust refuses a path with an unpaired surrogate anywhere.
+- **Windows:** Rust refuses a path with an unpaired surrogate anywhere. So does TypeScript,
+  on every system, because Node.js would put U+FFFD in its place.
 
 ## Lock Paths on Windows
 
