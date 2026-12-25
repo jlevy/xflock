@@ -538,19 +538,9 @@ jobs:
         if: github.event_name == 'push'
         run: uv run --project python --locked python conformance/diff_fuzz.py --count 1400 --seed "${{ github.run_id }}"
 
-      - name: Run 3-way packaged Tier 2 parity and interop (Linux and macOS)
-        if: runner.os != 'Windows'
+      - name: Run 3-way packaged Tier 2 parity and interop
         shell: bash
         run: |
           uv run --project python --locked python conformance/run_packaged_suite.py \
             --build-python-wheel --build-rust-crate --build-ts-package \
             --require-capabilities "${{ matrix.capabilities }}"
-
-      - name: Run 2-way Python+Rust Tier 2 parity/interop and TypeScript smoke test (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          uv run --project python --locked python conformance/run_packaged_suite.py \
-            --build-python-wheel --build-rust-crate \
-            --require-capabilities "${{ matrix.capabilities }}"
-          uv run --project python --locked python devtools/verify_ts_package.py
