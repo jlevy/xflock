@@ -9,9 +9,8 @@
 
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::protocol::{self, LINUX_SMB_FS_MAGICS, PlatformOs};
 
@@ -64,10 +63,7 @@ pub(crate) trait ClockOps: Send + Sync {
     fn sleep(&self, dur: Duration);
 }
 
-/// Shared process-wide monotonic origin so every [`RealClock`] measures in one clock domain.
-static PROCESS_MONO_ORIGIN: OnceLock<Instant> = OnceLock::new();
-
-/// Production wall/monotonic clock backed by `std::time`.
+/// Production clock. Every [`RealClock`] of a process measures from the same origin.
 #[derive(Debug, Default)]
 pub(crate) struct RealClock;
 
@@ -78,9 +74,33 @@ impl RealClock {
 }
 
 impl ClockOps for RealClock {
+    #[cfg(unix)]
     fn monotonic_s(&self) -> f64 {
-        PROCESS_MONO_ORIGIN
-            .get_or_init(Instant::now)
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        #[expect(
+            unsafe_code,
+            reason = "Reading the system-wide monotonic clock, without a process-wide origin"
+        )]
+        // SAFETY: `now` is valid writable memory for one `timespec`.
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+        debug_assert_eq!(rc, 0, "CLOCK_MONOTONIC is always supported");
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "Seconds since boot and nanoseconds fit in f64"
+        )]
+        let seconds = now.tv_sec as f64 + now.tv_nsec as f64 / 1e9;
+        seconds
+    }
+
+    #[cfg(not(unix))]
+    fn monotonic_s(&self) -> f64 {
+        #[expect(clippy::disallowed_types, reason = "no fork on Windows")]
+        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        ORIGIN
+            .get_or_init(std::time::Instant::now)
             .elapsed()
             .as_secs_f64()
     }
@@ -1313,6 +1333,7 @@ impl FsOps for RealFs {
                 .open(path)?;
             file.write_all(data)?;
             if fsync {
+                #[expect(clippy::disallowed_methods, reason = "no `fsync` binding here")]
                 file.sync_all()?;
             }
             Ok(())

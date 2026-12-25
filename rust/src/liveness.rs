@@ -8,8 +8,10 @@
 //! Imports only [`crate::protocol`] and [`crate::fs`].
 
 use std::path::Path;
+#[cfg(unix)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, Once};
+use std::sync::{Condvar, Mutex};
 use std::thread::{self, ThreadId};
 
 use crate::fs::{FsOps, RealFs};
@@ -21,7 +23,6 @@ use crate::protocol::{
 // ---- Async-Signal-Safe Fork Generation Tracking ----
 
 static FORK_GEN: AtomicU64 = AtomicU64::new(1);
-static ATFORK_ONCE: Once = Once::new();
 
 #[cfg(unix)]
 extern "C" fn on_fork_child() {
@@ -29,18 +30,26 @@ extern "C" fn on_fork_child() {
     FORK_GEN.fetch_add(1, Ordering::Release);
 }
 
+/// Register the fork handler before the first use of the generation.
+///
+/// This takes no lock, since a child that is forked while another thread is in here would
+/// inherit that lock and wait for it forever. So racing first calls may register the handler
+/// more than once. That is harmless: generations are only compared for equality.
 pub(crate) fn ensure_atfork_registered() {
-    ATFORK_ONCE.call_once(|| {
-        #[cfg(unix)]
-        {
+    #[cfg(unix)]
+    {
+        static REGISTERED: AtomicBool = AtomicBool::new(false);
+        if !REGISTERED.load(Ordering::Acquire) {
             #[expect(
                 unsafe_code,
-                reason = "Registering async-signal-safe pthread_atfork child handler once"
+                reason = "Registering async-signal-safe pthread_atfork child handler"
             )]
             // SAFETY: `on_fork_child` only calls `AtomicU64::fetch_add` (async-signal-safe).
             let _ = unsafe { libc::pthread_atfork(None, None, Some(on_fork_child)) };
+            // Only now, so that no thread goes on before a handler is registered.
+            REGISTERED.store(true, Ordering::Release);
         }
-    });
+    }
 }
 
 /// Return the current process's monotonic fork generation counter.
@@ -1191,6 +1200,8 @@ impl LivenessOps for RealLiveness {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::fs::{ClockOps, RealClock};
 
     #[test]
     fn live_owner_identity_passes_wire_validation_and_canonical_boot_id() {
@@ -1461,18 +1472,10 @@ mod tests {
         const WORKER_ENV: &str = "XFLOCK_FORK_SAFE_HELD_MUTEX_WORKER";
         static TEST_LOCK: ForkSafe<std::sync::Mutex<u32>> = ForkSafe::new();
 
-        if std::env::var_os(WORKER_ENV).is_none() {
-            let exe = std::env::current_exe().expect("current_exe");
-            let status = std::process::Command::new(exe)
-                .args([
-                    "--exact",
-                    "liveness::tests::fork_safe_resets_mutex_held_by_another_thread_across_fork",
-                    "--test-threads=1",
-                ])
-                .env(WORKER_ENV, "1")
-                .status()
-                .expect("spawn isolated fork-safe worker");
-            assert!(status.success(), "isolated fork-safe worker failed");
+        if !run_in_own_process(
+            WORKER_ENV,
+            "liveness::tests::fork_safe_resets_mutex_held_by_another_thread_across_fork",
+        ) {
             return;
         }
 
@@ -1516,25 +1519,7 @@ mod tests {
             unsafe { libc::_exit(0) };
         }
 
-        // Wait with a bounded timeout so a regression fails cleanly instead of hanging CI.
-        let mut status: libc::c_int = 0;
-        let mut exited = false;
-        for _ in 0..200 {
-            // SAFETY: Valid child PID returned by fork(2).
-            let rc = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
-            if rc == pid {
-                exited = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
-        if !exited {
-            // SAFETY: Kill hung child on test failure.
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-                libc::waitpid(pid, &raw mut status, 0);
-            }
-        }
+        let exit_code = wait_for_forked_child(pid);
         let go: u8 = b'G';
         // SAFETY: Valid pipe write fd.
         let _ = unsafe { libc::write(resume_fds[1], (&raw const go).cast(), 1) };
@@ -1543,7 +1528,80 @@ mod tests {
             // SAFETY: Closing pipe fds created above.
             let _ = unsafe { libc::close(fd) };
         }
-        assert!(exited, "forked child deadlocked on held ForkSafe mutex");
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+        assert_eq!(
+            exit_code,
+            Some(0),
+            "forked child deadlocked on held ForkSafe mutex"
+        );
+    }
+
+    /// What a forked child can reach on its way out may not wait for a one-time initializer,
+    /// which another thread of the parent can have been running at the fork. This test cannot
+    /// time such a fork. The `disallowed-types` in `clippy.toml` keep those initializers out.
+    #[cfg(unix)]
+    #[test]
+    #[expect(unsafe_code, reason = "fork(2) with an inherited handle")]
+    fn forked_child_reads_the_clock_and_drops_an_inherited_handle() {
+        const WORKER_ENV: &str = "XFLOCK_FORK_DROP_WORKER";
+        if !run_in_own_process(
+            WORKER_ENV,
+            "liveness::tests::forked_child_reads_the_clock_and_drops_an_inherited_handle",
+        ) {
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let options = crate::LockOptions::new().timeout(std::time::Duration::ZERO);
+        let held = crate::acquire_xflock(dir.path().join("x.lock"), &options).unwrap();
+        let generation = current_fork_generation();
+        let started = RealClock::new().monotonic_s();
+        // SAFETY: Isolated single-test process, whose other threads are idle.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork(2) failed");
+        if pid == 0 {
+            let forked = current_fork_generation() > generation;
+            let clock_goes_on = RealClock::new().monotonic_s() >= started;
+            drop(held);
+            // SAFETY: Immediate _exit(2) in forked child.
+            unsafe { libc::_exit(i32::from(!(forked && clock_goes_on))) };
+        }
+        assert_eq!(wait_for_forked_child(pid), Some(0));
+        assert!(held.release().unwrap(), "the child released the lock");
+    }
+
+    /// Whether this is the process that runs only the test `name`. If not, run that process,
+    /// since a test that forks must not share its process with other tests.
+    #[cfg(unix)]
+    fn run_in_own_process(worker_env: &str, name: &str) -> bool {
+        if std::env::var_os(worker_env).is_some() {
+            return true;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(worker_env, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated worker of {name} failed");
+        false
+    }
+
+    /// The exit code of the forked child, or `None` if it did not exit within 10 seconds.
+    #[cfg(unix)]
+    #[expect(unsafe_code, reason = "waitpid(2) and kill(2) on the forked child")]
+    fn wait_for_forked_child(pid: libc::pid_t) -> Option<libc::c_int> {
+        let mut status: libc::c_int = 0;
+        for _ in 0..400 {
+            // SAFETY: Valid child PID returned by fork(2).
+            if unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) } == pid {
+                return libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        // SAFETY: Kill and reap the hung child, whose PID is still ours.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, &raw mut status, 0);
+        }
+        None
     }
 }

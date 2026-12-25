@@ -2,3 +2,13 @@
 # Integration tests under tests/ and examples/ declare crate-level allows where needed.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+
+disallowed-types = [
+    { path = "std::sync::Once", reason = "a forked child can inherit it mid-initialization (#12 B7)" },
+    { path = "std::sync::OnceLock", reason = "a forked child can inherit it mid-initialization (#12 B7)" },
+    { path = "std::sync::LazyLock", reason = "a forked child can inherit it mid-initialization (#12 B7)" },
+]
+disallowed-methods = [
+    { path = "std::fs::File::sync_all", reason = "F_FULLFSYNC on macOS; use fs::fsync_fd_if_supported" },
+    { path = "std::fs::File::sync_data", reason = "F_FULLFSYNC on macOS; use fs::fsync_fd_if_supported" },
+]
