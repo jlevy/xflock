@@ -2883,6 +2883,14 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     }
   });
 
+  it("blocks a synchronous waiter for the whole pause", () => {
+    // Without the pause, a waiter would poll in a busy loop.
+    const { clock } = defaultRuntimeOps;
+    const start = clock.monotonicMs();
+    clock.sleepSync(30);
+    expect(clock.monotonicMs() - start).toBeGreaterThan(29);
+  });
+
   it("handles Windows drive-relative paths consistently and guards XfLock construction (A8, A10)", () => {
     expect(validateLockPath("C:app.lock", "C:\\dir", "win32")).toBe("C:\\dir\\app.lock");
     expect(validateLockPath("c:sub\\app.lock", "C:\\dir", "win32")).toBe("C:\\dir\\sub\\app.lock");
