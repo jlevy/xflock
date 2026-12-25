@@ -7,9 +7,13 @@ import errno
 import json
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -174,3 +178,98 @@ def test_hidepid_is_never_mounted_on_a_kernel_where_it_would_reach_the_host(
     monkeypatch.setattr(subprocess, "run", failing_run)
     assert run_conformance.can_hide_a_second_uid() is False
     assert commands == ([("sudo", "-n", "true")] if tried else [])
+
+
+FAKE_SUDO = """#!/bin/sh
+# Stand-in for sudo. Like sudo it drops the environment, but it changes neither uid nor mounts.
+shift # -n
+case $1 in
+  unshare) while [ "$1" != -I ]; do shift; done; set -- "PYTHON" "$@" ;;
+  setpriv) while [ "$1" != sh ]; do shift; done ;;
+esac
+exec env -i PATH="$PATH" "$@"
+"""
+
+
+@pytest.fixture
+def fake_sudo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform == "win32":
+        pytest.skip("the hidepid scenario needs POSIX")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sudo").write_text(FAKE_SUDO.replace("PYTHON", sys.executable), encoding="utf-8")
+    (bin_dir / "sudo").chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+
+
+def _driver_script(path: Path, source: str) -> run_conformance.DriverSpec:
+    path.write_text(source, encoding="utf-8")
+    argv = (sys.executable, str(path))
+    return run_conformance.DriverSpec("stub", argv, subprocess.list2cmdline(argv))
+
+
+@pytest.mark.usefixtures("fake_sudo")
+def test_the_driver_behind_hidepid_gets_the_environment_and_no_file_holds_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+    monkeypatch.setenv("XFLOCK_TEST_VALUE", "a 'secret'\u00e9\n")
+    driver = _driver_script(
+        tmp_path / "driver.py",
+        "import json, os, sys\n"
+        "out = {'value': os.environ['XFLOCK_TEST_VALUE'], 'files': os.listdir(sys.argv[1])}\n"
+        "print(json.dumps(out))\n",
+    )
+    rc, out = run_conformance.run_driver_json(driver, [str(tmp)], hidepid=True)
+    assert (rc, out) == (0, {"value": "a 'secret'\u00e9\n", "files": []})
+
+
+@pytest.mark.usefixtures("fake_sudo")
+@pytest.mark.skipif(sys.platform != "linux", reason="the scenario needs Linux procfs")
+def test_a_runner_ended_by_sigterm_leaves_nothing_behind(tmp_path: Path) -> None:
+    pids = tmp_path / "pids"
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    wrapper = _driver_script(
+        tmp_path / "driver.py",
+        f"""
+import os, sys, time
+if "acquire" in sys.argv:
+    lock = sys.argv[sys.argv.index("--lock") + 1]
+    with open({str(pids)!r} + ".new", "w") as fh:
+        fh.write(f"{{os.getpid()}} {{open(lock + '/' + os.listdir(lock)[0]).read()}}")
+    os.rename({str(pids)!r} + ".new", {str(pids)!r})
+    time.sleep(60)
+os.execv(sys.executable, [*{shlex.split(DRIVER)!r}, *sys.argv[1:]])
+""",
+    )
+    runner = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            f"import sys; sys.path.insert(0, {str(REPO_ROOT)!r})\n"
+            "from conformance import run_conformance as r\n"
+            "r.can_hide_a_second_uid = lambda *_: True\n"
+            f"r.main(['--driver=python={wrapper.raw}', '--scenario={TWO_UID_SCENARIO}'])\n",
+        ],
+        env={**os.environ, "TMPDIR": str(tmp), run_conformance.SUDO_SWITCH: "1"},
+    )
+    try:
+        deadline = time.monotonic() + 30.0
+        while not pids.exists():
+            assert runner.poll() is None and time.monotonic() < deadline
+            time.sleep(0.02)
+        assert len(os.listdir(tmp)) == 1
+        driver_pid, _, owner = pids.read_text(encoding="utf-8").partition(" ")
+        foreign_pid = int(json.loads(owner)["owner"]["pid"])
+        assert Path(f"/proc/{foreign_pid}").exists()
+        runner.terminate()
+        assert runner.wait(timeout=20.0) == 128 + signal.SIGTERM
+        assert os.listdir(tmp) == []
+        assert not Path(f"/proc/{driver_pid}").exists()
+        assert not Path(f"/proc/{foreign_pid}").exists()
+    finally:
+        runner.kill()
+        runner.wait()
