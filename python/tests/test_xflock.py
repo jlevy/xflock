@@ -3658,23 +3658,33 @@ def test_applied_publish_that_reported_a_refusal_is_rolled_back_on_interrupt(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
-@pytest.mark.parametrize("code", [errno.EIO, errno.ENOTDIR])
-@pytest.mark.parametrize("ending", ["timeout", "interrupt", "next attempt"])
-def test_linux_smb_applied_publish_that_reported_eio(
+@pytest.mark.parametrize(
+    ("code", "ending"),
+    [(errno.EIO, "timeout"), (errno.EIO, "interrupt"), (errno.EIO, "next attempt")]
+    + [(errno.ENOTDIR, "timeout"), (errno.ENOTDIR, "interrupt"), (errno.ENOTDIR, "next attempt")]
+    + [(errno.ENOENT, "timeout"), (errno.ENOENT, "next attempt")],
+)
+def test_linux_smb_applied_publish_that_reported_an_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, ending: str
 ) -> None:
     """
-    A waiter on SMB does not look at `<lock>` at once, so it learns from its stage that the rename
-    ran: at the next attempt, or when it gives up.
+    A waiter on SMB learns from its stage that the rename ran: at the next attempt, or when it
+    gives up. After `ENOENT`, `<lock>` also looks absent at first, so acquire stages again. It then
+    finds its first record by its name.
     """
     lock_path = tmp_path / "smb.lock"
+    _forbid_a_look_into(monkeypatch, lock_path)
+    seen = _publish_applies_then_reports(monkeypatch, lock_path, code, failed_listings=0)
+    real_lstat = os.lstat
+    hidden = [0]
 
-    def no(_path: Path) -> bool:
-        return False
+    def lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if code == errno.ENOENT and seen["renames"] and Path(path) == lock_path and hidden[0] < 2:
+            hidden[0] += 1
+            raise FileNotFoundError(errno.ENOENT, "No such file", str(path))
+        return real_lstat(path, *args, **kwargs)
 
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
-    monkeypatch.setattr(_fs, "_is_verified_local_filesystem", no)
-    seen = _publish_applies_then_reports(monkeypatch, lock_path, code, failed_listings=1)
+    monkeypatch.setattr(os, "lstat", lstat)
 
     def interrupted_sleep(_seconds: float) -> None:
         raise KeyboardInterrupt
@@ -3691,7 +3701,8 @@ def test_linux_smb_applied_publish_that_reported_eio(
             acquire_xflock(lock_path, timeout=0.0 if ending == "timeout" else 5.0)
         assert not getattr(exc_info.value, "__notes__", [])
     monkeypatch.undo()
-    assert seen["renames"] == 1 and seen["left"] == 1
+    assert seen["renames"] == 1
+    assert hidden == ([2] if code == errno.ENOENT else [0])
     assert _entries(tmp_path) == []
 
 
@@ -8230,7 +8241,7 @@ def test_linux_smb_transient_eio_retried_only_on_smb_mounts(
     assert release_xflock(local_lock, token=local_lease.token) is True
 
 
-def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
+def test_smb_synthetic_inode_change_and_enotdir_resilience(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
@@ -8238,12 +8249,12 @@ def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
     1. Mid-inspection synthetic `st_ino` change (`cifs_autodisable_serverino` / `noserverino`)
        must not cause `_inspect_lock_path` to return `"absent"` or `release()` to raise
        `LockLostError`.
-    2. Ephemeral Linux CIFS/SMB silly-rename files (`.__smb*`) inside `<lock>/` must not
-       trigger `ForeignEntriesLeftoverError` on release or `"unexpected"` on inspection.
-    3. Transient `NotADirectoryError` (`ENOTDIR`) on Linux SMB `os.rename(stage, lock)` when
+    2. Transient `NotADirectoryError` (`ENOTDIR`) on Linux SMB `os.rename(stage, lock)` when
        `<lock>` is a real directory or absent retries as contention while real regular files
        still raise `NotADirectoryError`.
     """
+    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+
     # 1. Mid-inspection st_ino change (like CIFS autodisabling serverino between lstat calls).
     lock_ino = tmp_path / "ino_shift.lock"
     real_lstat = os.lstat
@@ -8267,43 +8278,14 @@ def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
             return st
 
         monkeypatch.setattr("os.lstat", shifting_lstat)
-        insp = ml._inspect_lock_path(lock_ino, raise_on_error=True, target_token=lease.token)
+        insp = ml._inspect_lock_path(lock_ino, raise_on_error=True, tokens=(lease.token,))
         assert insp.kind == "valid"
         assert insp.token == lease.token
         # Context exit release() must succeed cleanly without LockLostError.
     monkeypatch.setattr("os.lstat", real_lstat)
     assert not lock_ino.exists()
 
-    # 2. Ephemeral Linux CIFS/SMB `.__smb*` silly-rename placeholders.
-    def _smb_mount(_p: Path) -> bool:
-        return True
-
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _smb_mount)
-    silly_only_dir = tmp_path / "silly_only.lock"
-    silly_only_dir.mkdir()
-    (silly_only_dir / ".__smb0006").write_bytes(b"placeholder")
-    assert ml._inspect_lock_path(silly_only_dir).kind == "empty"
-    (silly_only_dir / ".__smb0006").unlink()
-    silly_only_dir.rmdir()
-
-    lock_silly = tmp_path / "silly.lock"
-    lease_silly = acquire_xflock(lock_silly, timeout=1.0)
-    silly_file = lock_silly / ".__smb0006"
-    silly_file.write_bytes(b"placeholder")
-    # Inspection ignores `.__smb0006` alongside valid owner file on Linux SMB.
-    insp_silly = ml._inspect_lock_path(lock_silly)
-    assert insp_silly.kind == "valid"
-    assert insp_silly.token == lease_silly.token
-    # Release retires `owner-<token>.json` without raising ForeignEntriesLeftoverError.
-    assert lease_silly.release() is True
-    assert not (lock_silly / f"owner-{lease_silly.token}.json").exists()
-    if lock_silly.exists():
-        # Note: macOS APFS rmdir auto-deletes `._*` AppleDouble entries; Linux leaves them.
-        assert ml._inspect_lock_path(lock_silly).kind == "empty"
-        silly_file.unlink()
-        lock_silly.rmdir()
-
-    # 3. Transient Linux SMB ENOTDIR on os.rename(stage, lock) when lock is absent/directory.
+    # 2. Transient Linux SMB ENOTDIR on os.rename(stage, lock) when lock is absent/directory.
     lock_enotdir = tmp_path / "smb_enotdir.lock"
     real_rename = os.rename
     enotdir_hits = [0]
@@ -8642,7 +8624,7 @@ def test_linux_smb_release_outlasts_a_leaked_handle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    A handle leaked by a killed waiter blocks the release rename until the server gives up on
+    A handle leaked by a killed process blocks the release rename until the server gives up on
     it. Release must wait longer than its usual limit, and never unlink the record in place.
     """
     lock_path = tmp_path / "leaked.lock"
@@ -8671,78 +8653,21 @@ def test_linux_smb_release_outlasts_a_leaked_handle(
     assert not lock_path.exists()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
-@pytest.mark.parametrize("on_smb", [True, False])
-def test_linux_smb_waiter_lists_the_lock_once_for_each_holder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_smb: bool
-) -> None:
-    """
-    A listing of `<lock>` holds up the release and the next publish on Linux SMB. A waiter lists
-    it once it has seen the same directory for 1 s, and then not again for the same holder. A
-    new mtime or the end of the holder that it found means a new directory. Elsewhere, a waiter
-    looks at each attempt.
-    """
-    lock_path = tmp_path / "busy.lock"
-    began = now = float(int(time.monotonic()))
-    # The second change comes before the waiter looked at the second holder.
-    changes = [began + 2.0, began + 2.5, began + 4.0]
-    lists: list[float] = []
-    real_listdir, real_lstat = os.listdir, os.lstat
+def _forbid_a_look_into(monkeypatch: pytest.MonkeyPatch, lock_path: Path) -> None:
+    """Fail the test if anything lists `lock_path`, or opens it or a file in it."""
 
-    def is_smb(_path: Path) -> bool:
-        return on_smb
+    def guarded(real: Callable[..., Any]) -> Callable[..., Any]:
+        def call(path: Any = ".", *args: Any, **kwargs: Any) -> Any:
+            if not isinstance(path, int) and lock_path in (Path(path), Path(path).parent):
+                pytest.fail(f"{real.__name__}() of {path} looks into the lock")
+            return real(path, *args, **kwargs)
 
-    def advance(seconds: float) -> None:
-        nonlocal now, holder
-        now += seconds
-        if changes and now >= changes[0]:
-            changes.pop(0)
-            assert release_xflock(lock_path, token=holder.token) is True
-            holder = holders.pop(0)
-            os.rename(holder.lock_path, lock_path)
+        return call
 
-    def listdir(path: Any = ".") -> list[str]:
-        if Path(path) == lock_path:
-            lists.append(now)
-        return cast("list[str]", real_listdir(path))
-
-    def new_ids(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
-        """The client makes up a new file ID for each answer."""
-        st = real_lstat(path, *args, **kwargs)
-        if Path(path) != lock_path:
-            return st
-        ids.append(len(ids))
-        return os.stat_result(
-            (st.st_mode, 10**6 + len(ids), *st[2:]),
-            {"st_mtime_ns": st.st_mtime_ns, "st_mtime": st.st_mtime},
-        )
-
-    ids: list[int] = []
-    holders: list[XfLock] = []
-    # Two holders that staged at the same moment have directories with the same mtime.
-    for number, mtime in enumerate([1, 1, 2, 2]):
-        (tmp_path / str(number)).mkdir()
-        holders.append(acquire_xflock(tmp_path / str(number) / lock_path.name))
-        os.utime(holders[-1].lock_path, (mtime, mtime))
-    last = holders[-1]
-    holder = holders.pop(0)
-    os.rename(holder.lock_path, lock_path)
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", is_smb)
-    monkeypatch.setattr(ml, "_poll_jitter", lambda: 1.0)
-    monkeypatch.setattr(ml.time, "monotonic", lambda: now)
-    monkeypatch.setattr(ml.time, "sleep", advance)
-    monkeypatch.setattr(os, "listdir", listdir)
-    monkeypatch.setattr(os, "lstat", new_ids)
-    with pytest.raises(LockTimeoutError) as exc_info:
-        acquire_xflock(lock_path, timeout=10.0, poll_interval=0.125)
-    monkeypatch.undo()
-    assert exc_info.value.holder_token == last.token
-    assert exc_info.value.holder_state == "running"
-    assert release_xflock(lock_path, token=last.token) is True
-    if on_smb:
-        assert [at - began for at in lists] == [1.0, 3.5, 5.0]
-    else:
-        assert len(lists) > 50
+    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+    monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _never_local)
+    for module, name in [(os, "listdir"), (os, "scandir"), (os, "open"), (io, "open")]:
+        monkeypatch.setattr(module, name, guarded(getattr(module, name)))
 
 
 def _leave_dead_lock(lock_path: Path) -> None:
@@ -8750,44 +8675,74 @@ def _leave_dead_lock(lock_path: Path) -> None:
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
-def _count_record_reads(monkeypatch: pytest.MonkeyPatch, lock_path: Path) -> list[str]:
-    """Record the names of the files that are opened for reading inside `lock_path`."""
-    real_read = _fs._read_regular_file
-    names: list[str] = []
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
+def test_linux_smb_held_lock_is_never_listed_or_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A look into `<lock>` while others publish or release can block the kernel of an SMB client for
+    good. So nobody looks, a dead holder keeps the lock, and an operator releases it.
+    """
+    lock_path = tmp_path / "held.lock"
+    _leave_dead_lock(lock_path)
+    dead_token = _only_owner_file(lock_path).name[len("owner-") : -len(".json")]
+    _forbid_a_look_into(monkeypatch, lock_path)
+    now = time.monotonic()
 
-    def record_read(path: Path, max_bytes: int = _protocol._MAX_OWNER_BYTES) -> Any:
-        if path.parent == lock_path:
-            names.append(path.name)
-        return real_read(path, max_bytes)
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
 
-    monkeypatch.setattr(_fs, "_read_regular_file", record_read)
-    return names
+    monkeypatch.setattr(ml.time, "monotonic", lambda: now)
+    monkeypatch.setattr(ml.time, "sleep", advance)
+
+    def times_out(timeout: float) -> None:
+        with pytest.raises(LockTimeoutError, match="does not look for the holder") as exc_info:
+            acquire_xflock(lock_path, timeout=timeout)
+        assert exc_info.value.holder_state == "contended"
+        assert exc_info.value.holder_token is None
+
+    times_out(0.0)
+    times_out(30.0)
+    assert release_xflock(lock_path, token=dead_token) is True
+    held = acquire_xflock(lock_path, timeout=0.0)
+    times_out(0.0)
+    times_out(30.0)
+    assert release_xflock(lock_path, token=dead_token) is False
+    assert held.release() is True
+    monkeypatch.undo()
+    assert _entries(tmp_path) == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
-@pytest.mark.parametrize("timeout", [0.0, 0.2, 5.0])
-def test_linux_smb_dead_holder_is_taken_over_after_the_look(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timeout: float
+@pytest.mark.parametrize("there", ["nothing", "successor", "cached record"])
+def test_linux_smb_lost_release_is_settled_by_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, there: str
 ) -> None:
-    """A timeout that ends before the look names no holder and takes nothing over."""
-    lock_path = tmp_path / "dead.lock"
-    _leave_dead_lock(lock_path)
-    record = _only_owner_file(lock_path)
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
-    reads = _count_record_reads(monkeypatch, lock_path)
+    """
+    Somebody else has released the lock. For a second after that, `lstat` on another mount can
+    still show the record, while each change to it fails.
+    """
+    lock_path = tmp_path / "lost.lock"
+    _forbid_a_look_into(monkeypatch, lock_path)
+    held = acquire_xflock(lock_path)
+    record = _owner_file(lock_path, held.token)
+    real_lstat = os.lstat
+    cached = {lock_path: real_lstat(lock_path), record: real_lstat(record)}
+    assert release_xflock(lock_path, token=held.token) is True
+    successor = acquire_xflock(lock_path) if there == "successor" else None
+
+    def lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        return cached.get(Path(path)) or real_lstat(path, *args, **kwargs)
+
+    if there == "cached record":
+        monkeypatch.setattr(os, "lstat", lstat)
     began = time.monotonic()
-    if timeout > ml._SMB_LOOK_AFTER_S:
-        with xflock(lock_path, timeout=timeout):
-            assert 1.0 <= time.monotonic() - began < 4.0
-        assert reads == [record.name]
-    else:
-        for _ in range(3):
-            with pytest.raises(LockTimeoutError) as exc_info:
-                acquire_xflock(lock_path, timeout=timeout)
-            assert exc_info.value.holder_token is None
-            assert exc_info.value.holder_state == "contended"
-        assert reads == []
-        assert record.is_file()
+    assert held.release() is False
+    assert time.monotonic() - began < 0.5
+    monkeypatch.undo()
+    assert successor is None or successor.release() is True
+    assert _entries(tmp_path) == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux-only code: needs a no-follow utime")
@@ -8828,30 +8783,6 @@ def test_linux_smb_release_survives_missing_file_errors_between_refusals(
     assert handle.release() is not record_is_gone
     # A real loss is noticed long before the ten tries that a held lock survives.
     assert tries[0] < 5 if record_is_gone else tries[0] == 10
-
-
-def test_linux_smb_refused_reclaim_does_not_reopen_the_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Several waiters that reclaim one dead lock must not refuse each other's renames."""
-    lock_path = tmp_path / "refused.lock"
-    _leave_dead_lock(lock_path)
-    reads = _count_record_reads(monkeypatch, lock_path)
-    real_rename = os.rename
-    refused = [0]
-
-    def refuse_five_times(src: Any, dst: Any, **kwargs: Any) -> None:
-        if Path(src).parent == lock_path and refused[0] < 5:
-            refused[0] += 1
-            raise OSError(errno.EIO, "Input/output error", str(src), None, str(dst))
-        real_rename(src, dst, **kwargs)
-
-    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
-    monkeypatch.setattr("os.rename", refuse_five_times)
-    handle = acquire_xflock(lock_path, timeout=1.9)
-    assert refused == [5]
-    assert len(reads) == 1
-    assert handle.release() is True
 
 
 def test_linux_smb_failed_acquire_shares_one_limit_for_its_cleanup(

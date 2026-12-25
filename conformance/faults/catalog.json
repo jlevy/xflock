@@ -625,13 +625,13 @@
       "python_test": "test_linux_smb_transient_eio_retried_only_on_smb_mounts"
     },
     {
-      "id": "smb-synthetic-inode-silly-rename-and-enotdir",
+      "id": "smb-synthetic-inode-and-enotdir",
       "category": "linux_smb",
       "spec_ids": ["XF-RET-03", "XF-INS-01", "XF-PUB-01"],
-      "syscall_boundary": "lstat / listdir / rename(stage, lock) on Linux SMB",
-      "injected_fault": "Mid-inspection synthetic st_ino change (noserverino), .__smb* silly-rename sibling, and transient ENOTDIR on SMB commit rename.",
-      "expected_outcome": "Synthetic st_ino change does not cause LockLostError; .__smb* ignored safely; transient ENOTDIR retries while real files raise NotADirectoryError.",
-      "python_test": "test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience"
+      "syscall_boundary": "lstat / rename(stage, lock) on Linux SMB",
+      "injected_fault": "Mid-inspection synthetic st_ino change (noserverino), and transient ENOTDIR on SMB commit rename.",
+      "expected_outcome": "Synthetic st_ino change does not cause LockLostError; transient ENOTDIR retries while real files raise NotADirectoryError.",
+      "python_test": "test_smb_synthetic_inode_change_and_enotdir_resilience"
     },
     {
       "id": "smb-transient-non-dir-lstat-rechecked",
@@ -674,27 +674,27 @@
       "category": "linux_smb",
       "spec_ids": ["XF-RET-01", "XF-RET-02"],
       "syscall_boundary": "rename(owner, retire) -> EIO on Linux SMB",
-      "injected_fault": "Killed waiter leaks an SMB server handle blocking retire rename with EIO past normal retry window.",
+      "injected_fault": "A killed process leaks an SMB server handle blocking retire rename with EIO past normal retry window.",
       "expected_outcome": "Release waits across extended SMB leaked-handle window and MUST NOT fall back to in-place direct unlink on Linux SMB EIO.",
       "python_test": "test_linux_smb_release_outlasts_a_leaked_handle"
     },
     {
-      "id": "smb-waiter-lists-the-lock-once-per-holder",
-      "category": "linux_smb",
-      "spec_ids": ["XF-INS-05"],
-      "syscall_boundary": "lstat(lock) / listdir(lock) by a waiter",
-      "injected_fault": "A waiter polls for 10 s, and the holder changes after about 2 s, 2.5 s, and 4 to 6 s. The first two directories have one mtime, and so do the last two. Each lstat of <lock> gives a new inode number. On Linux SMB and on another file system.",
-      "expected_outcome": "On Linux SMB the waiter lists <lock> 1 s after it first saw the first, the third, and the fourth holder, never for the second, and its timeout names the fourth. Elsewhere it lists <lock> at each attempt.",
-      "python_test": "test_linux_smb_waiter_lists_the_lock_once_for_each_holder"
-    },
-    {
-      "id": "smb-dead-holder-taken-over-after-the-look",
+      "id": "smb-held-lock-is-never-listed-or-opened",
       "category": "linux_smb",
       "spec_ids": ["XF-INS-05", "XF-PUB-07"],
-      "syscall_boundary": "listdir(lock) / read_regular_file(owner) on Linux SMB",
-      "injected_fault": "A dead process holds the lock on Linux SMB; acquire runs with a timeout of 0 s, 0.2 s and 5 s.",
-      "expected_outcome": "With 5 s, acquire takes the lock over after about 1 s and has read the record once. The short ones time out with holder state contended and no token, and leave the record unread and in place.",
-      "python_test": "test_linux_smb_dead_holder_is_taken_over_after_the_look"
+      "syscall_boundary": "listdir(lock) / open(lock/owner) on Linux SMB",
+      "injected_fault": "On Linux SMB, any listing or open of <lock>, or open of a file in it, fails the test. A dead process holds the lock, then a live one; acquire runs with a timeout of 0 s and 30 s.",
+      "expected_outcome": "Each acquire times out with holder state contended, no token, and the sentence that xflock does not look. The dead holder keeps the lock until it is released by its token. A release by a token that does not hold the lock returns false.",
+      "python_test": "test_linux_smb_held_lock_is_never_listed_or_opened"
+    },
+    {
+      "id": "smb-lost-release-settled-by-names",
+      "category": "linux_smb",
+      "spec_ids": ["XF-INS-05", "XF-RET-01"],
+      "syscall_boundary": "lstat(lock/owner) / rename(owner, retire) -> ENOENT on Linux SMB",
+      "injected_fault": "Another process has released the lock before its holder does. Then there is nothing, or the lock of a successor, or lstat still shows the old record from a cache while changes to it report ENOENT. Any listing or open of <lock> fails the test.",
+      "expected_outcome": "release returns false in less than 0.5 s, and the successor keeps its lock.",
+      "python_test": "test_linux_smb_lost_release_is_settled_by_names"
     },
     {
       "id": "smb-release-survives-missing-errors-between-refusals",
@@ -704,15 +704,6 @@
       "injected_fault": "Linux SMB release sees spurious ENOENT interleaved with EIO refusals while lock is held, vs truly gone record.",
       "expected_outcome": "Spurious ENOENT between refusals does not abort release early; truly vanished record reports False promptly.",
       "python_test": "test_linux_smb_release_survives_missing_file_errors_between_refusals"
-    },
-    {
-      "id": "smb-refused-reclaim-does-not-reopen-record",
-      "category": "linux_smb",
-      "spec_ids": ["XF-PUB-07", "XF-RET-01"],
-      "syscall_boundary": "read_regular_file / rename(owner, retire) on Linux SMB",
-      "injected_fault": "Reclaim retire rename on a dead lock is transiently refused with EIO on Linux SMB.",
-      "expected_outcome": "Retry loop does not reopen owner-<token>.json on each retry, avoiding mutual handle blocking across contenders.",
-      "python_test": "test_linux_smb_refused_reclaim_does_not_reopen_the_record"
     },
     {
       "id": "smb-failed-acquire-cleanup-shares-single-limit",
@@ -895,13 +886,13 @@
       "python_test": "test_applied_publish_that_reported_a_refusal_is_rolled_back_on_interrupt"
     },
     {
-      "id": "smb-applied-publish-eio-settled-without-listing",
+      "id": "smb-applied-publish-settled-by-names",
       "category": "linux_smb",
-      "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
-      "syscall_boundary": "rename(stage, lock) -> EIO / ENOTDIR on Linux SMB; listdir(lock) -> EIO",
-      "injected_fault": "On Linux SMB the publish rename takes effect and then reports EIO or ENOTDIR; the next listing of <lock> would fail; the call ends by timeout=0, by an interruption in the poll sleep, and separately goes on to its next attempt.",
-      "expected_outcome": "The next attempt returns the lock that was published. The timeout and the interruption carry no note, <lock> is absent and .locktmp is empty afterwards. <lock> is never listed.",
-      "python_test": "test_linux_smb_applied_publish_that_reported_eio"
+      "spec_ids": ["XF-PUB-02", "XF-PUB-05", "XF-INS-05"],
+      "syscall_boundary": "rename(stage, lock) -> EIO / ENOTDIR / ENOENT on Linux SMB",
+      "injected_fault": "On Linux SMB the publish rename takes effect and then reports EIO, ENOTDIR or ENOENT; after ENOENT, the next two lstat of <lock> report ENOENT too. The call ends by timeout=0, by an interruption in the poll sleep, and separately goes on to its next attempt. Any listing or open of <lock> fails the test.",
+      "expected_outcome": "A later attempt returns the lock that was published. The timeout and the interruption carry no note, <lock> is absent and .locktmp is empty afterwards.",
+      "python_test": "test_linux_smb_applied_publish_that_reported_an_error"
     },
     {
       "id": "plain-timeout-runs-no-rollback",

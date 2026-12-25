@@ -54,7 +54,6 @@ __all__ = (
     "_is_dir",
     "_is_linux_fuse_mount",
     "_is_linux_smb_filesystem",
-    "_is_linux_smb_silly_rename",
     "_is_linux_smb_transient_error",
     "_is_symlink",
     "_is_symlink_or_reparse_point",
@@ -594,11 +593,6 @@ def _is_linux_fuse_mount(directory: Path) -> bool:
 def _is_linux_smb_transient_error(exc: OSError, path: Path) -> bool:
     """Return `True` when `exc` is a Linux CIFS/SMB transient `EIO` share/delete collision."""
     return exc.errno == errno.EIO and _is_linux_smb_filesystem(path)
-
-
-def _is_linux_smb_silly_rename(name: str, path: Path) -> bool:
-    """Return `True` for Linux CIFS/SMB ephemeral `.__smb*` silly-rename placeholders."""
-    return name.startswith(".__smb") and _is_linux_smb_filesystem(path)
 
 
 def _read_proc_mountinfo() -> str | None:

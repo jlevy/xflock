@@ -22,7 +22,8 @@ Locks held by a process proven dead on this machine (host name and keyed machine
 in this PID namespace (in this boot, or—on verified local filesystems on macOS and Linux's
 initial PID namespace when the token predates this boot—in an earlier boot) are reclaimed
 when `reclaim_dead=True`; anything live, remote, or ambiguous fails closed. Pass
-`reclaim_dead=False` for Git-style operator-only mode.
+`reclaim_dead=False` for Git-style operator-only mode, which is the only mode on a Linux SMB
+mount.
 
 Contract in brief (full specification in the reference below):
 
@@ -67,7 +68,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Collection, Generator, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypeVar
@@ -116,8 +117,6 @@ _SMB_NOT_A_DIR_RECHECK_S = 2.0
 # How often release looks again, each time with a refreshed view, before it reports a loss.
 _LOSS_RECHECKS = 2
 
-# On Linux SMB, a waiter lists `<lock>` once `lstat` has shown the same directory for this long.
-_SMB_LOOK_AFTER_S = 1.0
 # On Linux SMB, killing a process while it opens a file can leave the file open on the server.
 # Such a leaked handle blocks the rename that releases the lock until the server gives up on
 # it (35 s on Samba). The slowest release measured with such a handle took 43 s.
@@ -849,11 +848,11 @@ def _inspect_lock_path(
     lock_path: Path,
     *,
     raise_on_error: bool = False,
-    target_token: str | None = None,
+    tokens: Collection[str] = (),
 ) -> _protocol._LockInspection:
     """
-    Inspect `lock_path` into `"absent"`, `"not_a_dir"`, `"empty"`, `"valid"`, `"unexpected"`,
-    or `"io_error"`.
+    Inspect `lock_path` into `"absent"`, `"not_a_dir"`, `"empty"`, `"valid"`, `"unlisted"`,
+    `"unexpected"`, or `"io_error"`. `tokens` are those whose records the caller looks for.
 
     Unified path-based implementation across POSIX, macOS, and Windows: refuses symlinks
     and reparse points via `os.lstat`, reads `owner-<token>.json` through `_read_regular_file`
@@ -879,6 +878,22 @@ def _inspect_lock_path(
             raise exc
         return _protocol._LockInspection("io_error", mtime, detail=str(exc))
 
+    if _fs._is_linux_smb_filesystem(lock_path):
+        # If one process lists `<lock>`, or opens a record in it, while others publish or release,
+        # the kernel of this client can block them all for good (XF-INS-05). So only look for
+        # records whose names are known. `lstat` can still show one that is gone, while setting
+        # its timestamp asks the server.
+        for entry in map(_protocol._owner_filename, tokens):
+            try:
+                st = _fs._retry_eintr(os.lstat, lock_path / entry)
+            except OSError as exc:
+                if _is_missing_error(exc):
+                    continue
+                return _failed(exc)
+            if stat.S_ISREG(st.st_mode) and _fs._touch_owner_file_best_effort(lock_path, entry):
+                return _protocol._LockInspection("valid", mtime, owner_file=entry)
+        return _protocol._LockInspection("unlisted", mtime)
+
     for attempt in range(_INSPECT_TRANSITION_RETRIES):
         try:
             entries = _retry_delete_pending(functools.partial(os.listdir, lock_path))
@@ -888,19 +903,17 @@ def _inspect_lock_path(
             if exc.errno == errno.ESTALE and attempt + 1 < _INSPECT_TRANSITION_RETRIES:
                 continue  # Another directory is there now.
             return _failed(exc)
-        names = [name for name in entries if not _fs._is_linux_smb_silly_rename(name, lock_path)]
-        if not names:
+        if not entries:
             return _protocol._LockInspection("empty", mtime)
-        entry = names[0]
-        if len(names) > 1:
+        entry = entries[0]
+        if len(entries) > 1:
             # A holder may release its lock although foreign entries are in it.
-            entry = "" if target_token is None else _protocol._owner_filename(target_token)
-            if entry not in names:
-                if target_token is not None and any(
-                    _protocol._OWNER_FILE_RE.fullmatch(name) for name in names
-                ):
+            wanted = set(map(_protocol._owner_filename, tokens)).intersection(entries)
+            if not wanted:
+                if tokens and any(_protocol._OWNER_FILE_RE.fullmatch(name) for name in entries):
                     return _protocol._LockInspection("absent")
-                return _bad(f"lock directory contains {len(names)} entries")
+                return _bad(f"lock directory contains {len(entries)} entries")
+            entry = wanted.pop()
         m = _protocol._OWNER_FILE_RE.fullmatch(entry)
         if m is None:
             return _bad(f"unexpected entry {entry!r} in lock directory")
@@ -964,9 +977,8 @@ def _judge_holder_at_timeout(insp: _protocol._LockInspection, lock_path: Path) -
         return "io_error"
     if insp.kind in {"unexpected", "not_a_dir"}:
         return "invalid"
-    if insp.kind != "valid" or insp.token is None:
+    if (owner := insp.info) is None:
         return "contended"
-    owner = insp.info or {}
     liveness = _liveness._probe_owner_liveness(owner, lock_path=lock_path, token=insp.token)
     if liveness is None:
         return "unknown"
@@ -1064,6 +1076,11 @@ def _format_timeout_message(
     else:
         detail = "contended by another process"
         action = "retry, or pass a longer timeout"
+        if insp.kind == "unlisted":
+            action += (
+                f"; xflock does not look for the holder on a Linux SMB mount, but the lock "
+                f"directory shows it (see Operator Recovery in {_protocol._REFERENCE_URL})"
+            )
     message = f"could not acquire lock {lock_path} within {timeout:g}s ({detail}); {action}"
     if last_denied is not None:
         message += f"; the last attempt to publish the lock was refused with {last_denied}"
@@ -1129,9 +1146,8 @@ def _finalize_lock_dir_after_retire(
     Remove `<lock>` after retiring `owner-<token>.json`, raising `ForeignEntriesLeftoverError`
     if `<lock>` cannot be removed solely because unexpected foreign entries remain inside it.
 
-    On Linux SMB, a release that finds `<lock>` not empty does not list it. It is usually the lock
-    of a successor by then, and the listing would hold up the next publish and release. Foreign
-    entries are therefore not reported here, but the next waiter reports them.
+    On Linux SMB, a release that finds `<lock>` not empty does not list it (XF-INS-05). It is
+    usually the lock of a successor by then, but foreign entries are not reported there.
     """
     try:
         if sys.platform == "win32":
@@ -1233,7 +1249,7 @@ def _retire_lock(
                 try:
                     insp = _fs._retry_win_permission(
                         functools.partial(
-                            _inspect_lock_path, path, raise_on_error=True, target_token=token
+                            _inspect_lock_path, path, raise_on_error=True, tokens=(token,)
                         ),
                         deadline=effective_deadline,
                     )
@@ -1401,13 +1417,6 @@ class _AcquireState:
     retried_after_absent: bool = False
     retried_after_empty: bool = False
     restage_retries: int = 0
-    on_linux_smb: bool | None = None
-    # Linux SMB only, see `_look_on_smb()`: the mtime that `lstat` last showed for `<lock>`, since
-    # when, whether this acquire has listed that directory, and what it found.
-    seen_dir: int | None = None
-    seen_since: float = 0.0
-    listed: bool = False
-    look: _protocol._LockInspection | None = None
 
 
 def _stage_for_acquire(state: _AcquireState) -> tuple[str, Path] | None:
@@ -1455,12 +1464,7 @@ def _ensure_fresh_stage(state: _AcquireState) -> bool:
     return True
 
 
-def _build_timeout_error(
-    state: _AcquireState, insp: _protocol._LockInspection | None
-) -> LockTimeoutError:
-    if insp is None:
-        # This acquire did not look at `<lock>` (Linux SMB), so it knows nothing about a holder.
-        insp = _protocol._LockInspection(kind="absent")
+def _build_timeout_error(state: _AcquireState, insp: _protocol._LockInspection) -> LockTimeoutError:
     verdict = _judge_holder_at_timeout(insp, state.path)
     return LockTimeoutError(
         _format_timeout_message(
@@ -1529,16 +1533,18 @@ def _find_unsettled_token(state: _AcquireState) -> str | None:
     """
     if not state.unsettled_tokens:
         return None
-    insp = _inspect_lock_path(state.path)
+    insp = _inspect_as_waiter(state)
     for attempt in range(1 + _LOSS_RECHECKS):
         if attempt > 0:
             _fs._drop_stale_dir_cache(state.path.parent, state.path)
-            insp = _inspect_lock_path(state.path)
+            insp = _inspect_as_waiter(state)
         if insp.token in state.unsettled_tokens:
             return insp.token
         if insp.kind == "valid":
             return None
-    return None if insp.kind in {"absent", "empty"} else state.unsettled_tokens[-1]
+    if insp.kind in {"absent", "empty", "unlisted"}:
+        return None
+    return state.unsettled_tokens[-1]
 
 
 def _rollback_token(path: Path, token: str, exc: BaseException, *, give_up_at: float) -> bool:
@@ -1561,41 +1567,8 @@ def _rollback_token(path: Path, token: str, exc: BaseException, *, give_up_at: f
     return False
 
 
-def _inspect_as_waiter(state: _AcquireState) -> _protocol._LockInspection | None:
-    """Look at `<lock>` during acquire. Returns `None` if there is nothing to say yet (Linux SMB)."""
-    if state.on_linux_smb is None:
-        state.on_linux_smb = _fs._is_linux_smb_filesystem(state.path)
-    return _look_on_smb(state) if state.on_linux_smb else _inspect_lock_path(state.path)
-
-
-def _look_on_smb(state: _AcquireState) -> _protocol._LockInspection | None:
-    """
-    Look at `<lock>` on a Linux SMB mount, listing it at most once for each holder.
-
-    A listing makes the client keep `<lock>` open with a lease, and the release and the next
-    publish then wait for that lease: for seconds, or for good if the listing and a publish of the
-    same mount meet. So `<lock>` is listed only once `lstat` has shown the same directory for
-    `_SMB_LOOK_AFTER_S`. After that, `lstat` of the record tells whether its holder still holds.
-
-    A directory is a new one if its mtime is, or if the record found in the last one is gone,
-    because two that were staged at the same moment have the same mtime. Its file ID says nothing:
-    the client makes up its own IDs once it distrusts those of the server.
-    """
-    if state.look is not None and state.look.owner_file is not None:
-        if _is_record_in_place(state.path, state.look.owner_file):
-            return state.look
-        state.seen_dir = None
-    seen = _lstat_lock_dir(state.path)
-    if isinstance(seen, _protocol._LockInspection):
-        return seen
-    now = time.monotonic()
-    if seen.st_mtime_ns != state.seen_dir:
-        state.seen_dir, state.seen_since = seen.st_mtime_ns, now
-        state.listed, state.look = False, None
-    elif not state.listed and now - state.seen_since >= _SMB_LOOK_AFTER_S:
-        state.listed = True
-        state.look = _inspect_lock_path(state.path)
-    return state.look
+def _inspect_as_waiter(state: _AcquireState) -> _protocol._LockInspection:
+    return _inspect_lock_path(state.path, tokens=state.unsettled_tokens)
 
 
 def _is_own_committed_inspection(state: _AcquireState, insp: _protocol._LockInspection) -> bool:
@@ -1617,8 +1590,8 @@ def _is_own_committed_inspection(state: _AcquireState, insp: _protocol._LockInsp
 
 
 def _recheck_smb_not_a_dir(
-    state: _AcquireState, insp: _protocol._LockInspection | None
-) -> _protocol._LockInspection | None:
+    state: _AcquireState, insp: _protocol._LockInspection
+) -> _protocol._LockInspection:
     """
     Inspect `<lock>` again while a Linux SMB mount says it is not a directory.
 
@@ -1628,10 +1601,9 @@ def _recheck_smb_not_a_dir(
     results, other filesystems, and symlinks.
     """
     if (
-        insp is None
-        or insp.kind != "not_a_dir"
-        or not state.on_linux_smb
+        insp.kind != "not_a_dir"
         or _fs._is_symlink(state.path)
+        or not _fs._is_linux_smb_filesystem(state.path)
     ):
         return insp
     give_up = min(state.deadline, time.monotonic() + _SMB_NOT_A_DIR_RECHECK_S)
@@ -1639,7 +1611,7 @@ def _recheck_smb_not_a_dir(
         time.sleep(min(5 * _fs._WIN_RETRY_POLL_S, remaining))
         _fs._revalidate_parent_dir(state.path.parent)
         insp = _inspect_as_waiter(state)
-        if insp is None or insp.kind != "not_a_dir" or _fs._is_symlink(state.path):
+        if insp.kind != "not_a_dir" or _fs._is_symlink(state.path):
             return insp
     if give_up == state.deadline:
         return _protocol._LockInspection(
@@ -1695,13 +1667,10 @@ def _try_commit_stage(state: _AcquireState) -> Literal["committed", "contended",
 
 def _handle_contention(
     state: _AcquireState,
-) -> tuple[Literal["committed", "retry_now", "sleep"], _protocol._LockInspection | None]:
+) -> tuple[Literal["committed", "retry_now", "sleep"], _protocol._LockInspection]:
     """Handle one contention cycle after `os.rename()` did not commit."""
     state.restage_retries = 0
     insp = _recheck_smb_not_a_dir(state, _inspect_as_waiter(state))
-    if insp is None:
-        state.retried_after_absent = False
-        return "sleep", None
 
     if _is_own_committed_inspection(state, insp):
         # Lost-reply `EEXIST`/`ENOTEMPTY`: our staged rename already committed at `state.path`.
@@ -1806,7 +1775,8 @@ def acquire_xflock(
             closed on shared mounts; Windows VMs (which lack a kernel boot UUID) and live
             RAM-snapshot-cloned VMs or `CRIU` restores sharing a mount under an identical
             `boot_id` must use unique machine IDs (or hostnames) or pass
-            `reclaim_dead=False`. Pass `False` for operator-only mode.
+            `reclaim_dead=False`. Pass `False` for operator-only mode, which is the only mode
+            on a Linux SMB mount.
         make_parents: When `True`, create missing parent directories (default `False`).
         fsync: When `True` (default), flush `owner-<token>.json` and `stage-<token>/` to
             storage before committing `os.rename()` so a power cut on delayed-allocation
@@ -1864,18 +1834,17 @@ def acquire_xflock(
             if outcome == "retry_now":
                 continue
             remaining = state.deadline - time.monotonic()
-            if outcome == "restage":
-                if remaining <= 0:
+            if remaining <= 0:
+                if insp is None:  # Nothing has looked at `<lock>` after the last attempt.
                     insp = _inspect_as_waiter(state)
-                    if insp is not None and _is_own_committed_inspection(state, insp):
+                    if _is_own_committed_inspection(state, insp):
                         return _finish_acquisition(state)
-                    raise _build_timeout_error(state, insp) from None
+                raise _build_timeout_error(state, insp) from None
+            if outcome == "restage":
                 if state.restage_retries > 0:
                     time.sleep(min(_fs._WIN_RETRY_POLL_S, remaining))
                 state.restage_retries += 1
                 continue
-            if remaining <= 0:
-                raise _build_timeout_error(state, insp) from None
             if state.poll_interval > 0:
                 time.sleep(min(state.poll_interval * _poll_jitter(), remaining))
     except BaseException as exc:

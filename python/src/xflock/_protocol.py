@@ -235,7 +235,8 @@ class LockTimeoutError(RuntimeError):
     Attributes:
         lock_path: The absolute lock path that could not be acquired.
         holder_token: The token of the valid lock record observed at timeout, or `None`
-            if the lock path was absent, empty, unexpected, or unreadable due to an I/O error.
+            if the lock path was absent, empty, unexpected, or unreadable due to an I/O error,
+            and always on a Linux SMB mount.
         holder_state: One of `"running"`, `"contended"`, `"unknown"`, `"dead"`, or
             `"invalid"`, so callers can choose between retrying and escalating without
             parsing the message. Inspection I/O errors (`EMFILE`, `EIO`, `EACCES`, etc.)
@@ -495,7 +496,8 @@ def _serialize_owner_record(token: str, owner: Mapping[str, object]) -> bytes:
 
 @dataclass(frozen=True)
 class _LockInspection:
-    kind: Literal["absent", "empty", "valid", "not_a_dir", "unexpected", "io_error"]
+    # "unlisted": a directory on a Linux SMB mount, whose content is not known.
+    kind: Literal["absent", "empty", "valid", "unlisted", "not_a_dir", "unexpected", "io_error"]
     mtime: float = 0.0
     info: dict[str, Any] | None = None
     owner_file: str | None = None
@@ -503,7 +505,9 @@ class _LockInspection:
 
     @property
     def token(self) -> str | None:
-        return None if self.info is None else self.info["token"]
+        """The token in the name of the record that was found."""
+        m = _OWNER_FILE_RE.fullmatch(self.owner_file or "")
+        return None if m is None else m.group(1)
 
 
 #
