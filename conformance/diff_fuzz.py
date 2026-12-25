@@ -6,8 +6,8 @@ Deterministically generates mutated inputs across all `xflock/v1.0` Layer 0 prot
 (`ALL_FAMILIES`), evaluates the identical JSONL batch through each selected implementation, and
 asserts canonical output agreement case-by-case.
 
-The `/proc` texts have only the characters that a kernel writes, and the implementations differ on
-others (such as a sign or an underscore in a number), so agreement says nothing about those.
+The `/proc` texts have only the characters that a kernel writes. The shared vectors have others, such
+as a sign or an underscore in a number.
 
 Python stdlib-only (plus `xflock._protocol` for the Python evaluator).
 """

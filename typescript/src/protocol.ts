@@ -64,7 +64,9 @@ const GENERIC_HOST_NAMES: ReadonlySet<string> = new Set([
   "(none)",
 ]);
 const LINUX_MACHINE_ID_RE = /^[0-9a-f]{32}$/;
-const STRICT_INT_RE = /^-?[0-9]+$/;
+// The grammar of `/proc` text is in "Text from `/proc`" in `conformance/fs-policy-matrix.md`.
+const PROC_FIELD_RE = /[^ \t\n]+/g;
+const PROC_NUMBER_RE = /^(?:0|[1-9][0-9]{0,19})$/;
 // 15 digits at most, so that every implementation can hold the value in a native integer.
 const BOOT_SECONDS_RE = /^(?:0|[1-9][0-9]{0,14})$/;
 const MOUNTINFO_OCTAL_RE = /\\([0-7]{3})/g;
@@ -1259,13 +1261,13 @@ export function isExactBootIdForOs(value: string, platform: PlatformOs): boolean
   return false;
 }
 
+function parseBootSeconds(digits: string): number | null {
+  return BOOT_SECONDS_RE.test(digits) ? Number(digits) : null;
+}
+
 /** Return `<seconds>` of a grammatical `boot:<seconds>` value, else `null`. */
 function bootFallbackSeconds(bootId: string): number | null {
-  if (!bootId.startsWith(BOOT_PREFIX)) {
-    return null;
-  }
-  const digits = bootId.slice(BOOT_PREFIX.length);
-  return BOOT_SECONDS_RE.test(digits) ? Number(digits) : null;
+  return bootId.startsWith(BOOT_PREFIX) ? parseBootSeconds(bootId.slice(BOOT_PREFIX.length)) : null;
 }
 
 /**
@@ -1291,15 +1293,22 @@ export function bootIdsMatch(recorded: string | null, current: string | null): b
   );
 }
 
+/** Split `/proc` text at spaces, tabs and LF only (`\s` and `trim()` have other separators too). */
+function procFields(text: string): string[] {
+  return text.match(PROC_FIELD_RE) ?? [];
+}
+
+/** Return the number that `field` spells as the kernel would, else `null`. */
+function procNumber(field: string): bigint | null {
+  const value = PROC_NUMBER_RE.test(field) ? BigInt(field) : null;
+  return value === null || value > MAX_START_TICKS ? null : value;
+}
+
 export function nstgidNamesOnly(status: string, pid: number): boolean | null {
   for (const line of status.split("\n")) {
     if (line.startsWith("NStgid:")) {
-      const parts = line
-        .trim()
-        .split(/[ \t\r\v\f]+/)
-        .filter((s) => s.length > 0);
-      const ids = parts.slice(1);
-      return ids.length === 1 && ids[0] === String(pid);
+      const fields = procFields(line);
+      return fields.length === 2 && fields[0] === "NStgid:" && fields[1] === String(pid);
     }
   }
   return null;
@@ -1308,18 +1317,8 @@ export function nstgidNamesOnly(status: string, pid: number): boolean | null {
 export function parseLinuxBtime(procStat: string): number | null {
   for (const line of procStat.split("\n")) {
     if (line.startsWith("btime ")) {
-      const parts = line
-        .trim()
-        .split(/[ \t\r\v\f]+/)
-        .filter((s) => s.length > 0);
-      const raw = parts[1];
-      if (raw !== undefined && STRICT_INT_RE.test(raw)) {
-        const val = Number(raw);
-        if (Number.isSafeInteger(val)) {
-          return val;
-        }
-      }
-      return null;
+      const seconds = procFields(line)[1];
+      return seconds === undefined ? null : parseBootSeconds(seconds);
     }
   }
   return null;
@@ -1337,15 +1336,8 @@ export function parseLinuxProcStat(
   bootTimeS: number | null,
 ): ParsedLinuxProcStat | null {
   const rparen = raw.lastIndexOf(")");
-  if (rparen < 0 || rparen + 2 > raw.length) {
-    return null;
-  }
-  const fields = raw
-    .slice(rparen + 2)
-    .trim()
-    .split(/[ \t\r\n\v\f]+/)
-    .filter((s) => s.length > 0);
-  if (fields.length < 20) {
+  const fields = procFields(raw.slice(rparen + 1));
+  if (rparen < 0 || fields.length < 20) {
     return null;
   }
   const state = fields[0]!;
@@ -1353,22 +1345,19 @@ export function parseLinuxProcStat(
     return { alive: false, createTime: null, startTicks: null };
   }
   if (state === "Z") {
-    const rawThreads = fields[17]!;
-    if (!STRICT_INT_RE.test(rawThreads)) {
+    const threads = procNumber(fields[17]!);
+    if (threads === null) {
       return null;
     }
-    if (Number(rawThreads) <= 1) {
+    if (threads <= 1n) {
       return { alive: false, createTime: null, startTicks: null };
     }
   }
-  const rawTicks = fields[19]!;
-  // A start time later than the recorded one proves that the PID was reused. A value too large for a
-  // finite number must not take part in that comparison: it would prove a live holder dead.
-  if (!STRICT_INT_RE.test(rawTicks) || !Number.isFinite(Number(rawTicks))) {
-    return { alive: true, createTime: null, startTicks: null };
-  }
-  const ticks = BigInt(rawTicks);
-  const ct = bootTimeS !== null && clkTck > 0 ? bootTimeS + Number(ticks) / clkTck : null;
+  // A start time later than the recorded one proves that the PID was reused. A value that no record
+  // can hold must not take part in that comparison: it would prove a live holder dead.
+  const ticks = procNumber(fields[19]!);
+  const ct =
+    ticks !== null && bootTimeS !== null && clkTck > 0 ? bootTimeS + Number(ticks) / clkTck : null;
   return { alive: true, createTime: ct, startTicks: ticks };
 }
 
@@ -1403,11 +1392,17 @@ export function parseLinuxFdinfoMntId(fdinfo: string): string | null {
     }
     const key = line.slice(0, colon);
     if (key === "mnt_id") {
-      const value = line.slice(colon + 1).trim();
+      const value = line.slice(colon + 1).replace(/^[ \t]+|[ \t]+$/g, "");
       return value.length > 0 ? value : null;
     }
   }
   return null;
+}
+
+/** Split `text` at the first `sep`. The second part is empty if there is none. */
+function splitOnce(text: string, sep: string): readonly [string, string] {
+  const at = text.indexOf(sep);
+  return at < 0 ? [text, ""] : [text.slice(0, at), text.slice(at + sep.length)];
 }
 
 export function parseLinuxMountinfoFstype(mountinfo: string, mountId: string): string | null {
@@ -1415,18 +1410,10 @@ export function parseLinuxMountinfoFstype(mountinfo: string, mountId: string): s
     return null;
   }
   for (const line of mountinfo.split("\n")) {
-    const sepIdx = line.indexOf(" - ");
-    if (sepIdx < 0) {
-      continue;
-    }
-    const firstSpace = line.indexOf(" ");
-    const lineMountId =
-      firstSpace >= 0 && firstSpace < sepIdx ? line.slice(0, firstSpace) : line.slice(0, sepIdx);
-    if (lineMountId === mountId) {
-      const afterSep = line.slice(sepIdx + 3);
-      const nextSpace = afterSep.indexOf(" ");
-      const fstype = nextSpace >= 0 ? afterSep.slice(0, nextSpace) : afterSep;
-      return fstype.length > 0 ? fstype : null;
+    // The first line of the mount decides, also if it is malformed: then the type is unknown.
+    const [fields, source] = splitOnce(line, " - ");
+    if (splitOnce(fields, " ")[0] === mountId) {
+      return splitOnce(source, " ")[0] || null;
     }
   }
   return null;

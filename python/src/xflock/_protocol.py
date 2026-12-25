@@ -174,6 +174,9 @@ _EARLIER_BOOT_MARGIN_S = 60.0
 _BOOT_PREFIX = "boot:"
 # At most 15 digits, so that every implementation can hold the value exactly in its native number.
 _BOOT_SECONDS_RE = re.compile(r"0|[1-9][0-9]{0,14}")
+# The grammar of `/proc` text is in "Text from `/proc`" in `conformance/fs-policy-matrix.md`.
+_PROC_FIELD_RE = re.compile(r"[^ \t\n]+")
+_PROC_NUMBER_RE = re.compile(r"0|[1-9][0-9]{0,19}")
 # Case-insensitive hyphenated RFC 4122 UUID for exact kernel boot IDs (Linux / macOS).
 _EXACT_BOOT_ID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -722,12 +725,15 @@ def _is_exact_boot_id_for_os(value: str, platform: _PlatformOS) -> bool:
     return False
 
 
+def _parse_boot_seconds(digits: str) -> int | None:
+    return int(digits) if _BOOT_SECONDS_RE.fullmatch(digits) else None
+
+
 def _boot_fallback_seconds(boot_id: str) -> int | None:
     """Return `<seconds>` of a grammatical `boot:<seconds>` value, else `None`."""
     if not boot_id.startswith(_BOOT_PREFIX):
         return None
-    digits = boot_id[len(_BOOT_PREFIX) :]
-    return int(digits) if _BOOT_SECONDS_RE.fullmatch(digits) else None
+    return _parse_boot_seconds(boot_id[len(_BOOT_PREFIX) :])
 
 
 def _boot_ids_match(recorded: str | None, current: str | None) -> bool:
@@ -747,20 +753,31 @@ def _boot_ids_match(recorded: str | None, current: str | None) -> bool:
     return abs(recorded_s - current_s) <= _BOOT_FALLBACK_TOLERANCE_S
 
 
+def _proc_fields(text: str) -> list[str]:
+    """Split `/proc` text at spaces, tabs and LF only (`str.split()` has other separators too)."""
+    return _PROC_FIELD_RE.findall(text)
+
+
+def _proc_number(field: str) -> int | None:
+    """Return the number that `field` spells as the kernel would, else `None`."""
+    value = int(field) if _PROC_NUMBER_RE.fullmatch(field) else None
+    return None if value is None or value > _MAX_START_TICKS else value
+
+
 def _nstgid_names_only(status: str, pid: int) -> bool | None:
     """Return whether `NStgid:` in `/proc/self/status` lists exactly `[str(pid)]`, else `None`."""
     for line in status.split("\n"):
         if line.startswith("NStgid:"):
-            return line.split()[1:] == [str(pid)]
+            return _proc_fields(line) == ["NStgid:", str(pid)]
     return None
 
 
 def _parse_linux_btime(proc_stat: str) -> int | None:
     """Extract `btime` Unix seconds from `/proc/stat` text (strict LF-only split)."""
-    with contextlib.suppress(ValueError, IndexError):
-        for line in proc_stat.split("\n"):
-            if line.startswith("btime "):
-                return int(line.split()[1])
+    for line in proc_stat.split("\n"):
+        if line.startswith("btime "):
+            fields = _proc_fields(line)
+            return _parse_boot_seconds(fields[1]) if len(fields) > 1 else None
     return None
 
 
@@ -769,26 +786,23 @@ def _parse_linux_proc_stat(
 ) -> tuple[bool, float | None, int | None] | None:
     """Parse `/proc/<pid>/stat` into `(alive, create_time_s, start_ticks)`."""
     rparen = raw.rfind(")")
-    if rparen < 0:
-        return None
-    fields = raw[rparen + 2 :].split()
-    if len(fields) < 20:
+    fields = _proc_fields(raw[rparen + 1 :])
+    if rparen < 0 or len(fields) < 20:
         return None
     if fields[0] in {"X", "x"}:
         return False, None, None
     if fields[0] == "Z":
         # State `Z` describes the thread-group leader only; `num_threads > 1` is still alive.
-        try:
-            if int(fields[17]) <= 1:
-                return False, None, None
-        except ValueError:
+        num_threads = _proc_number(fields[17])
+        if num_threads is None:
             return None
-    try:
-        ticks = int(fields[19])
-        ct = (boot_time_s + ticks / clk_tck) if (boot_time_s is not None and clk_tck > 0) else None
-    except (ValueError, OverflowError):
-        return True, None, None
-    return True, ct, ticks
+        if num_threads <= 1:
+            return False, None, None
+    ticks = _proc_number(fields[19])
+    if ticks is None or boot_time_s is None or clk_tck <= 0:
+        return True, None, ticks
+    # `ticks / clk_tck` would be exact for integers, but the other languages divide floats.
+    return True, boot_time_s + float(ticks) / clk_tck, ticks
 
 
 def _unescape_mountinfo_path(raw: str) -> str:
@@ -815,7 +829,7 @@ def _parse_linux_fdinfo_mnt_id(fdinfo: str) -> str | None:
     for line in fdinfo.split("\n"):
         key, _, value = line.partition(":")
         if key == "mnt_id":
-            return value.strip() or None
+            return value.strip(" \t") or None
     return None
 
 

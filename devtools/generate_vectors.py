@@ -1541,6 +1541,13 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             "Name:\tevil\u0085NStgid:\t42\nNStgid:\t9999\t42\n",
             42,
         ),
+        # Only space and tab separate the fields of a line.
+        ("nstgid-space-and-tab-separators", ["XF-LIV-01"], "NStgid: \t42 \t\n", 42),
+        ("nstgid-cr-in-value", ["XF-LIV-01"], "NStgid:\t42\r\n", 42),
+        ("nstgid-file-separator-in-value", ["XF-LIV-01"], "NStgid:\t42\x1c\n", 42),
+        ("nstgid-nbsp-before-value", ["XF-LIV-01"], "NStgid:\u00a042\n", 42),
+        ("nstgid-text-after-key", ["XF-LIV-01"], "NStgid:x\t42\n", 42),
+        ("nstgid-leading-zero", ["XF-LIV-01"], "NStgid:\t042\n", 42),
         ("nstgid-missing", ["XF-JSN-09"], "Name:\tpython\nPid:\t42\n", 42),
     ]
     nstgid_cases = [
@@ -1565,6 +1572,20 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             ["XF-LIV-03"],
             "intr 0\rbtime 999\nbtime 1700000123\n",
         ),
+        # The grammar of `<seconds>` in a `boot:<seconds>` value: `0|[1-9][0-9]{0,14}`.
+        ("btime-space-and-tab-separators", ["XF-LIV-01"], "btime \t1700000000 \t\n"),
+        ("btime-15-digits", ["XF-LIV-01"], "btime 999999999999999\n"),
+        ("btime-16-digits", ["XF-LIV-01"], "btime 1000000000000000\n"),
+        # A clock that was before 1970 at boot, as an unsigned 64-bit number.
+        ("btime-before-1970", ["XF-LIV-01"], "btime 18446744073709551000\n"),
+        ("btime-zero", ["XF-LIV-01"], "btime 0\n"),
+        ("btime-plus-sign", ["XF-LIV-01"], "btime +1700000000\n"),
+        ("btime-minus-sign", ["XF-LIV-01"], "btime -1\n"),
+        ("btime-leading-zero", ["XF-LIV-01"], "btime 01700000000\n"),
+        ("btime-underscore", ["XF-LIV-01"], "btime 1_700_000_000\n"),
+        ("btime-arabic-indic-digits", ["XF-LIV-01"], "btime \u0661\u0667\n"),
+        ("btime-nbsp-after-value", ["XF-LIV-01"], "btime 1700000000\u00a0\n"),
+        ("btime-cr-after-value", ["XF-LIV-01"], "btime 1700000000\r\n"),
         ("btime-missing", ["XF-LIV-03"], "cpu 1 2 3\nprocesses 123\n"),
         ("btime-malformed-non-int", ["XF-LIV-03"], "btime notanumber\n"),
     ]
@@ -1663,6 +1684,91 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             100,
             None,
         ),
+        (
+            "stat-ticks-above-2pow53-with-create-time",
+            ["XF-LIV-04"],
+            _make_proc_stat(42, "proc", "S", "1", "9007199254740993"),
+            100,
+            1700000000,
+        ),
+        (
+            "stat-ticks-u64-max",
+            ["XF-JSN-03", "XF-LIV-04"],
+            _make_proc_stat(42, "proc", "S", "1", "18446744073709551615"),
+            100,
+            None,
+        ),
+        (
+            "stat-ticks-above-u64-max",
+            ["XF-JSN-03", "XF-LIV-04"],
+            _make_proc_stat(42, "proc", "S", "1", "18446744073709551616"),
+            100,
+            None,
+        ),
+        *(
+            (
+                f"stat-ticks-{cid}",
+                ["XF-LIV-04"],
+                _make_proc_stat(42, "proc", "S", "1", ticks),
+                100,
+                1700000000,
+            )
+            for cid, ticks in (
+                ("400-digits", "9" * 400),
+                ("plus-sign", "+500"),
+                ("minus-sign", "-1"),
+                ("leading-zero", "0500"),
+                ("underscore", "5_00"),
+                ("arabic-indic-digits", "\u0665\u0660\u0660"),
+            )
+        ),
+        *(
+            (
+                f"stat-zombie-threads-{cid}",
+                ["XF-LIV-04", "XF-LIV-06"],
+                _make_proc_stat(42, "proc", "Z", threads, "100"),
+                100,
+                1700000000,
+            )
+            for cid, threads in (
+                ("plus-sign", "+1"),
+                ("minus-sign", "-1"),
+                ("leading-zero", "01"),
+                ("400-digits", "9" * 400),
+            )
+        ),
+        (
+            "stat-tab-and-repeated-separators",
+            ["XF-LIV-04"],
+            _make_proc_stat(42, "proc", "S", "1", "500").replace(") S 0 0", ") \t S\t0  0"),
+            100,
+            1700000000,
+        ),
+        (
+            "stat-no-separator-after-comm",
+            ["XF-LIV-04"],
+            _make_proc_stat(42, "proc", "S", "1", "500").replace(") S", ")S"),
+            100,
+            1700000000,
+        ),
+        *(
+            (
+                f"stat-{cid}-is-not-a-separator",
+                ["XF-LIV-05"],
+                # 20 fields if `other` separates two of them, else 19.
+                f"42 (proc) S {'0 ' * 17}1{other}500",
+                100,
+                1700000000,
+            )
+            for cid, other in (
+                ("cr", "\r"),
+                ("vertical-tab", "\x0b"),
+                ("file-separator", "\x1c"),
+                ("nel", "\x85"),
+                ("nbsp", "\u00a0"),
+                ("bom", "\ufeff"),
+            )
+        ),
         ("stat-missing-rparen", ["XF-LIV-05"], "42 (broken S 1 2 3", 100, 1700000000),
         ("stat-too-few-fields", ["XF-LIV-05"], "42 (proc) S 1 2 3\n", 100, 1700000000),
         (
@@ -1751,6 +1857,9 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
         ),
         ("fdinfo-missing-mnt-id", ["XF-LIV-02", "XF-LIV-03"], "pos:\t0\nflags:\t010000000\n"),
         ("fdinfo-empty-mnt-id", ["XF-LIV-02", "XF-LIV-03"], "mnt_id:\t   \n"),
+        ("fdinfo-space-and-tab-around-value", ["XF-LIV-02"], "mnt_id: \t42\t \n"),
+        ("fdinfo-cr-in-value", ["XF-LIV-02"], "mnt_id:\t42\r\n"),
+        ("fdinfo-nbsp-in-value", ["XF-LIV-02"], "mnt_id:\t42\u00a0\n"),
         ("fdinfo-cr-spoof-ignored", ["XF-LIV-03"], "pos:\t0\rmnt_id:\t99\nmnt_id:\t42\n"),
     ]
     fdinfo_mnt_id_cases = [
@@ -1775,6 +1884,19 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
         ("fstype-btrfs-with-tags", ["XF-LIV-02", "XF-LIV-03"], fstype_mi, "44"),
         ("fstype-nfs4", ["XF-LIV-02", "XF-LIV-03"], fstype_mi, "77"),
         ("fstype-cr-forged-mount-id-ignored", ["XF-LIV-03"], fstype_mi, "66"),
+        # The first line with the mount ID decides, also if that line is malformed.
+        (
+            "fstype-first-line-of-mount-decides",
+            ["XF-LIV-02", "XF-LIV-03"],
+            fstype_mi + "88 28 8:1 / /mnt/later rw - ext4 /dev/sda1 rw\n",
+            "88",
+        ),
+        (
+            "fstype-first-line-is-only-the-mount-id",
+            ["XF-LIV-02", "XF-LIV-03"],
+            "28\n" + fstype_mi,
+            "28",
+        ),
         ("fstype-unknown-mount-id", ["XF-LIV-02", "XF-LIV-03"], fstype_mi, "999"),
         ("fstype-missing-separator", ["XF-LIV-03"], fstype_mi, "88"),
     ]

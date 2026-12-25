@@ -1953,21 +1953,29 @@ pub(crate) fn is_exact_boot_id_for_os(value: &str, platform: PlatformOs) -> bool
     matches!(platform, PlatformOs::Linux | PlatformOs::Darwin) && is_exact_boot_id_uuid(value)
 }
 
-/// Return `<seconds>` of a `boot:<seconds>` value that matches `0|[1-9][0-9]{0,14}`, else `None`.
+/// Return the number that `text` spells as `0|[1-9][0-9]*`, else `None`.
 ///
-/// `parse()` alone would also take a sign and leading zeros. The length limit keeps the value exact
-/// in the native number of every implementation.
-fn boot_fallback_seconds(boot_id: &str) -> Option<i64> {
-    let digits = boot_id.strip_prefix(BOOT_PREFIX)?;
-    match digits.as_bytes() {
-        b"0" => Some(0),
-        [b'1'..=b'9', rest @ ..]
-            if digits.len() <= BOOT_SECONDS_MAX_DIGITS && rest.iter().all(u8::is_ascii_digit) =>
-        {
-            digits.parse().ok()
-        }
-        _ => None,
+/// `parse()` alone would also take a sign and leading zeros.
+fn parse_decimal(text: &str) -> Option<u64> {
+    if text != "0" && text.starts_with(['0', '+']) {
+        return None;
     }
+    text.parse().ok()
+}
+
+/// Return the `<seconds>` that `digits` spells as `0|[1-9][0-9]{0,14}`, else `None`.
+///
+/// The length limit keeps the value exact in the native number of every implementation.
+fn parse_boot_seconds(digits: &str) -> Option<i64> {
+    if digits.len() > BOOT_SECONDS_MAX_DIGITS {
+        return None;
+    }
+    parse_decimal(digits)?.try_into().ok()
+}
+
+/// Return `<seconds>` of a grammatical `boot:<seconds>` value, else `None`.
+fn boot_fallback_seconds(boot_id: &str) -> Option<i64> {
+    parse_boot_seconds(boot_id.strip_prefix(BOOT_PREFIX)?)
 }
 
 /// Compare two boot IDs: identical strings, exact UUIDs ignoring case, or two `boot:<seconds>`
@@ -1988,35 +1996,28 @@ pub(crate) fn boot_ids_match(recorded: Option<&str>, current: Option<&str>) -> b
     }
 }
 
+/// Split `/proc` text at spaces, tabs and LF only (`split_whitespace` has other separators too).
+/// "Text from `/proc`" in `conformance/fs-policy-matrix.md` has the grammar.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn proc_fields(text: &str) -> impl Iterator<Item = &str> {
+    text.split([' ', '\t', '\n'])
+        .filter(|field| !field.is_empty())
+}
+
 /// Return whether `NStgid:` in `/proc/self/status` lists exactly `[pid]` (strict LF-only split).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn nstgid_names_only(status: &str, pid: u32) -> Option<bool> {
-    let pid_str = pid.to_string();
-    for line in status.split('\n') {
-        if let Some(rest) = line.strip_prefix("NStgid:") {
-            // Match Python's `line.split()[1:]` which requires whitespace separating `NStgid:`
-            // from the first PID field (returning `Some(false)` when malformed, not `None`).
-            if !rest.starts_with(char::is_whitespace) {
-                return Some(false);
-            }
-            let mut parts = rest.split_whitespace();
-            let first = parts.next();
-            let second = parts.next();
-            return Some(first == Some(pid_str.as_str()) && second.is_none());
-        }
-    }
-    None
+    let line = status
+        .split('\n')
+        .find(|line| line.starts_with("NStgid:"))?;
+    Some(proc_fields(line).eq(["NStgid:", &pid.to_string()]))
 }
 
 /// Extract `btime` Unix seconds from `/proc/stat` text (strict LF-only split).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn parse_linux_btime(proc_stat: &str) -> Option<i64> {
-    for line in proc_stat.split('\n') {
-        if let Some(rest) = line.strip_prefix("btime ") {
-            return rest.split_whitespace().next()?.parse::<i64>().ok();
-        }
-    }
-    None
+    let line = proc_stat.split('\n').find(|l| l.starts_with("btime "))?;
+    parse_boot_seconds(proc_fields(line).nth(1)?)
 }
 
 /// Parse `/proc/<pid>/stat` into `(alive, create_time_s, start_ticks)`.
@@ -2027,8 +2028,7 @@ pub(crate) fn parse_linux_proc_stat(
     boot_time_s: Option<i64>,
 ) -> Option<(bool, Option<f64>, Option<u64>)> {
     let rparen = raw.rfind(')')?;
-    let after = raw.get(rparen + 2..)?;
-    let fields: Vec<&str> = after.split_whitespace().collect();
+    let fields: Vec<&str> = proc_fields(&raw[rparen + 1..]).collect();
     if fields.len() < 20 {
         return None;
     }
@@ -2038,12 +2038,11 @@ pub(crate) fn parse_linux_proc_stat(
     }
     if state == "Z" {
         // State `Z` describes the thread-group leader only; `num_threads > 1` is still alive.
-        let num_threads: i64 = fields[17].parse().ok()?;
-        if num_threads <= 1 {
+        if parse_decimal(fields[17])? <= 1 {
             return Some((false, None, None));
         }
     }
-    let Ok(ticks) = fields[19].parse::<u64>() else {
+    let Some(ticks) = parse_decimal(fields[19]) else {
         return Some((true, None, None));
     };
     let ct = match (boot_time_s, clk_tck) {
@@ -2116,7 +2115,7 @@ pub(crate) fn parse_linux_fdinfo_mnt_id(fdinfo: &str) -> Option<String> {
     for line in fdinfo.split('\n') {
         if let Some((key, value)) = line.split_once(':') {
             if key == "mnt_id" {
-                let trimmed = value.trim();
+                let trimmed = value.trim_matches([' ', '\t']);
                 if !trimmed.is_empty() {
                     return Some(trimmed.to_owned());
                 }
@@ -2134,9 +2133,8 @@ pub(crate) fn parse_linux_mountinfo_fstype(mountinfo: &str, mount_id: &str) -> O
         return None;
     }
     for line in mountinfo.split('\n') {
-        let Some((fields, source)) = line.split_once(" - ") else {
-            continue;
-        };
+        // The first line of the mount decides, also if it is malformed: then the type is unknown.
+        let (fields, source) = line.split_once(" - ").unwrap_or((line, ""));
         let line_id = fields.split_once(' ').map_or(fields, |(id, _)| id);
         if line_id == mount_id {
             let fstype = source.split_once(' ').map_or(source, |(fs, _)| fs);

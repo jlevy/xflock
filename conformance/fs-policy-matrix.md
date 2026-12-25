@@ -68,6 +68,24 @@ exceptions:
 All refuse a path on a drive that is not a letter from A to Z, such as `1:\name`, and a
 bare `\\server`, which names no share.
 
+## Text from `/proc`
+
+On Linux, all implementations read `/proc/<pid>/stat`, `/proc/self/status`,
+`/proc/self/fdinfo/<fd>`, `/proc/stat` and `/proc/self/mountinfo` by one grammar.
+It takes what a kernel writes.
+Anything else makes the value unknown, which never proves a holder dead.
+
+- Only LF ends a line.
+- One or more ASCII spaces and tabs separate two fields.
+  No other character does, such as CR or a no-break space.
+  In `mountinfo`, exactly one space separates two fields.
+- A number is `0|[1-9][0-9]*` in ASCII digits, at most `2^64 - 1`: it has no sign,
+  underscore, or leading zero.
+- `btime` is a number of at most 15 digits, as in `boot:<seconds>` [`XF-LIV-01`].
+- In `/proc/<pid>/stat`, the fields after the command name begin after the last `)`.
+- In `mountinfo`, the first line with the wanted mount ID decides.
+  If that line names no filesystem type, the type is unknown.
+
 ## Interrupted System Calls (`EINTR`)
 
 One rule covers every Layer 1 system call in every implementation.
