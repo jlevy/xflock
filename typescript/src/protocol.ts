@@ -9,7 +9,6 @@
  */
 
 import { createHmac, randomBytes } from "node:crypto";
-import path from "node:path";
 
 export const DEFAULT_LOCK_TIMEOUT_MS = 30_000;
 export const DEFAULT_LOCK_POLL_INTERVAL_MS = 50;
@@ -271,6 +270,36 @@ export function reprString(value: string): string {
 const HOST_WIN = process.platform === "win32";
 
 /**
+ * Split a Windows path written with `\` into `[drive, root, rest]`. The drive is `C:`, a share
+ * (`\\server\share`), or a device path (`\\?\C:`), as in Python `ntpath.splitroot`.
+ */
+function winSplitRoot(winPath: string): readonly [string, string, string] {
+  if (winPath.startsWith("\\\\")) {
+    const start = winPath.slice(0, 8).toUpperCase() === "\\\\?\\UNC\\" ? 8 : 2;
+    const server = winPath.indexOf("\\", start);
+    const share = server < 0 ? -1 : winPath.indexOf("\\", server + 1);
+    return share < 0
+      ? [winPath, "", ""]
+      : [winPath.slice(0, share), "\\", winPath.slice(share + 1)];
+  }
+  if (winPath.startsWith("\\")) {
+    return ["", "\\", winPath.slice(1)];
+  }
+  if (/^[A-Za-z]:/.test(winPath)) {
+    return winPath[2] === "\\"
+      ? [winPath.slice(0, 2), "\\", winPath.slice(3)]
+      : [winPath.slice(0, 2), "", winPath.slice(2)];
+  }
+  return ["", "", winPath];
+}
+
+/** Split off the part after the last separator. The first part has no separator at its end. */
+function splitTail(rest: string, sep: string): readonly [string, string] {
+  const cut = rest.lastIndexOf(sep);
+  return [rest.slice(0, Math.max(cut, 0)), rest.slice(cut + 1)];
+}
+
+/**
  * Split `targetPath` into `[parentDir, baseName]` without lexically collapsing
  * intermediate `..` segments (matching OS kernel traversal and Python `Path` / Rust `PathBuf`).
  */
@@ -278,33 +307,18 @@ export function splitParentAndBase(
   targetPath: string,
   win: boolean = HOST_WIN,
 ): readonly [string, string] {
-  const isSep = (ch: string): boolean => ch === "/" || (win && ch === "\\");
-  let end = targetPath.length;
-  while (end > 1 && isSep(targetPath[end - 1]!)) {
-    if (win && end === 3 && /^[A-Za-z]:[\\/]/.test(targetPath)) {
-      break;
-    }
-    end -= 1;
+  let prefix: string;
+  let rest: string;
+  if (win) {
+    const [drive, root, tail] = winSplitRoot(targetPath.replaceAll("/", "\\"));
+    prefix = drive + root;
+    rest = tail.replace(/\\+$/, "");
+  } else {
+    prefix = targetPath.startsWith("/") ? "/" : "";
+    rest = targetPath.slice(prefix.length).replace(/\/+$/, "");
   }
-  const trimmed = targetPath.slice(0, end);
-  let lastSep = -1;
-  for (let i = trimmed.length - 1; i >= 0; i -= 1) {
-    if (isSep(trimmed[i]!)) {
-      lastSep = i;
-      break;
-    }
-  }
-  if (lastSep < 0) {
-    return [".", trimmed];
-  }
-  const base = trimmed.slice(lastSep + 1);
-  if (lastSep === 0) {
-    return [trimmed[0]!, base];
-  }
-  if (win && lastSep === 2 && /^[A-Za-z]:/.test(trimmed)) {
-    return [trimmed.slice(0, 3), base];
-  }
-  return [trimmed.slice(0, lastSep), base];
+  const [parent, base] = splitTail(rest, win ? "\\" : "/");
+  return [prefix + parent || ".", base];
 }
 
 export function parentDirPath(targetPath: string, win: boolean = HOST_WIN): string {
@@ -517,43 +531,45 @@ export function isValidLockName(raw: unknown): raw is string {
   return !(raw.startsWith(".") && foldLocktmpCase(raw).endsWith(LOCKTMP_SUFFIX));
 }
 
+/** Split the working directory into its drive or share and the path below that. */
+function winWorkingDir(cwd: string): readonly [string, string] {
+  const [drive, root, rest] = winSplitRoot(cwd.replaceAll("/", "\\"));
+  // A bare share (`\\server\share`) is its own root. `C:` alone names no directory.
+  if (drive.length === 0 || (root.length === 0 && !drive.startsWith("\\\\"))) {
+    throw new RangeError(
+      `cannot anchor a relative lock path to the working directory ${reprString(cwd)}: ` +
+        `it has no drive or share; pass an absolute lock path`,
+    );
+  }
+  return [drive, rest.replace(/\\+$/, "")];
+}
+
+/**
+ * Check the final name of `lockPath` and return the path made absolute (XF-NAM-04).
+ *
+ * Intermediate `..` segments are kept, because the kernel resolves them through symlinks. `cwd`
+ * is read only for a path that is not absolute.
+ */
 export function validateLockPath(
   lockPath: string,
-  cwd: string = process.cwd(),
+  cwd: string | (() => string) = () => process.cwd(),
   platform: NodeJS.Platform = process.platform,
 ): string {
   if (typeof lockPath !== "string") {
     throw new TypeError(`lockPath must be a string, got ${typeof lockPath}`);
   }
-  if (lockPath.length === 0) {
+  const win = platform === "win32";
+  const sep = win ? "\\" : "/";
+  const trimmed = win
+    ? lockPath.replaceAll("/", "\\").replace(/\\+$/, "")
+    : lockPath.replace(/\/+$/, "");
+  const [drive, root, rest] = win
+    ? winSplitRoot(trimmed)
+    : ["", trimmed.startsWith("/") ? "/" : "", trimmed];
+  const baseName = splitTail(rest, sep)[1];
+  if (baseName.length === 0 || baseName === "." || baseName === "..") {
     throw new RangeError(`invalid lock path name: ${reprString(lockPath)}`);
   }
-  const isWin = platform === "win32";
-  const isSep = (ch: string): boolean => ch === "/" || (isWin && ch === "\\");
-
-  let end = lockPath.length;
-  while (end > 0 && isSep(lockPath[end - 1]!)) {
-    end -= 1;
-  }
-  const trimmed = lockPath.slice(0, end);
-  if (trimmed.length === 0) {
-    throw new RangeError(`invalid lock path name: ${reprString(lockPath)}`);
-  }
-  let lastSep = -1;
-  for (let i = trimmed.length - 1; i >= 0; i -= 1) {
-    if (isSep(trimmed[i]!)) {
-      lastSep = i;
-      break;
-    }
-  }
-  const driveRelativeMatch = isWin && /^[A-Za-z]:(?![\\/])/.test(trimmed);
-  const rawTail =
-    lastSep >= 0 ? trimmed.slice(lastSep + 1) : driveRelativeMatch ? trimmed.slice(2) : trimmed;
-  if (rawTail.length === 0 || rawTail === "." || rawTail === "..") {
-    throw new RangeError(`invalid lock path name: ${reprString(lockPath)}`);
-  }
-  const pathApi = isWin ? path.win32 : path.posix;
-  const baseName = pathApi.basename(trimmed);
   if (!isValidLockName(baseName)) {
     throw new RangeError(
       `invalid lock path name: ${reprString(lockPath)} (the final component must be at most ` +
@@ -563,44 +579,26 @@ export function validateLockPath(
         `administration-directory pattern in any letter case)`,
     );
   }
-  if (isWin) {
-    const isTrulyAbsolute =
-      /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\") || trimmed.startsWith("//");
-    if (isTrulyAbsolute) {
-      return trimmed;
-    }
-    if (driveRelativeMatch) {
-      const targetDrive = trimmed[0]!.toUpperCase();
-      const rest = trimmed.slice(2);
-      const cwdDrive = winDriveRoot(cwd);
-      if (cwdDrive !== null && cwdDrive[0]!.toUpperCase() === targetDrive) {
-        const cleanRel = rest.replace(/^(?:\.[\\/])+/, "");
-        const baseCwd = cwd.replace(/[\\/]+$/, "");
-        return `${baseCwd}\\${cleanRel}`;
-      }
-      throw new RangeError(
-        `unsupported cross-drive relative lock path: ${reprString(lockPath)} ` +
-          `(specify an absolute path such as ${targetDrive}:\\...)`,
-      );
-    }
-    if (trimmed.startsWith("\\") || trimmed.startsWith("/")) {
-      const driveRoot = winDriveRoot(cwd);
-      if (driveRoot !== null) {
-        const rest = trimmed.replace(/^[\\/]+/, "");
-        return `${driveRoot}${rest}`;
-      }
-      return trimmed;
-    }
-    const cleanRel = trimmed.replace(/^(?:\.[\\/])+/, "");
-    const baseCwd = cwd.replace(/[\\/]+$/, "");
-    return `${baseCwd}\\${cleanRel}`;
+  if (root.length > 0 && (!win || drive.length > 0)) {
+    return trimmed;
   }
-  if (!pathApi.isAbsolute(trimmed)) {
-    const cleanRel = trimmed.replace(/^(?:\.\/)+/, "");
-    const baseCwd = cwd === "/" ? "" : cwd.replace(/\/+$/, "");
-    return `${baseCwd}/${cleanRel}`;
+
+  const base = typeof cwd === "function" ? cwd() : cwd;
+  if (!win) {
+    return `${base.replace(/\/+$/, "")}/${rest.replace(/^(?:\.\/)+/, "")}`;
   }
-  return trimmed;
+  const [cwdDrive, cwdRest] = winWorkingDir(base);
+  if (root.length > 0) {
+    return `${cwdDrive}\\${rest}`;
+  }
+  if (drive.length > 0 && drive.toUpperCase() !== cwdDrive.toUpperCase()) {
+    throw new RangeError(
+      `unsupported cross-drive relative lock path: ${reprString(lockPath)} ` +
+        `(specify an absolute path such as ${drive.toUpperCase()}\\...)`,
+    );
+  }
+  const relative = rest.replace(/^(?:\.\\)+/, "");
+  return cwdRest.length > 0 ? `${cwdDrive}\\${cwdRest}\\${relative}` : `${cwdDrive}\\${relative}`;
 }
 
 export function validateTiming(timeoutMs: number, pollIntervalMs: number): void {
