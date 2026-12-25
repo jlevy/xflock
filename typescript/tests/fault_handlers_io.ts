@@ -1899,8 +1899,11 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
   },
 
   "release-survives-two-wrong-enoent-answers": () => {
+    // On a full disk the wrong answers come after the retire rename failed, and the unlink of
+    // the record in place gives one more.
     for (const fullDisk of [false, true]) {
-      let wrongCount = 2;
+      const wrong = { lstat: 0, unlink: 0 };
+      let armed = !fullDisk;
       const rt = createFaultRuntime({ verifiedLocal: false });
       try {
         const lockPath = path.join(rt.rootDir, `two_enoent_${String(fullDisk)}.lock`);
@@ -1909,23 +1912,31 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
           ...rt.ops,
           fs: {
             ...rt.ops.fs,
-            mkdir(p: string, mode: number, recursive?: boolean) {
+            rename(src: string, dst: string) {
               if (fullDisk) {
-                throw makeErrnoError("ENOSPC", "full disk", p);
+                armed = true;
+                throw makeErrnoError("ENOSPC", "full disk", dst);
               }
-              rt.baseFs.mkdir(p, mode, recursive);
+              rt.baseFs.rename(src, dst);
             },
             lstat(p: string) {
-              if (p === lockPath && wrongCount > 0) {
-                wrongCount -= 1;
+              if (armed && p === lockPath && wrong.lstat < 2) {
+                wrong.lstat += 1;
                 throw makeErrnoError("ENOENT", "spurious ENOENT", p);
               }
               return rt.baseFs.lstat(p);
             },
+            unlink(p: string) {
+              if (fullDisk && path.dirname(p) === lockPath && wrong.unlink < 1) {
+                wrong.unlink += 1;
+                throw makeErrnoError("ENOENT", "spurious ENOENT", p);
+              }
+              rt.baseFs.unlink(p);
+            },
           },
         };
         expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toBe(true);
-        expect(wrongCount).toBe(0);
+        expect(wrong).toEqual({ lstat: 2, unlink: fullDisk ? 1 : 0 });
         expect(fs.existsSync(lockPath)).toBe(false);
       } finally {
         rt.cleanup();

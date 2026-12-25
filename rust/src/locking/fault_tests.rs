@@ -3668,20 +3668,52 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             }
         }),
         ("release-survives-two-wrong-enoent-answers", |lock| {
-            let fs = FaultFs::nfs();
-            let live = FakeLiveness::new();
-            let clock = FakeClock::new();
-            let tok = plant_lock(&lock, &live.build_owner_identity());
-            let misses = AtomicUsize::new(0);
-            let lock_c = lock.clone();
-            fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
-                if p == lock_c && misses.fetch_add(1, Ordering::AcqRel) < 2 {
-                    return Some(Err(err_enoent()));
+            // On a full disk the wrong answers come after the retire rename failed, and the
+            // unlink of the record in place gives one more.
+            fn take(answers: &AtomicUsize, max: usize) -> bool {
+                let taken = answers.load(Ordering::Acquire) < max;
+                if taken {
+                    answers.fetch_add(1, Ordering::AcqRel);
                 }
-                None
-            }));
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
-            assert!(!lock.exists());
+                taken
+            }
+            for full_disk in [false, true] {
+                let fs = FaultFs::nfs();
+                let live = FakeLiveness::new();
+                let clock = FakeClock::new();
+                let tok = plant_lock(&lock, &live.build_owner_identity());
+                let armed = Arc::new(AtomicBool::new(!full_disk));
+                // From `lstat` of `<lock>`, and from the unlink of the record.
+                let wrong = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+                let mut hooks = fs.hooks.lock().unwrap();
+                let (at_lock, shown, count) =
+                    (lock.clone(), Arc::clone(&armed), Arc::clone(&wrong));
+                hooks.lstat = Some(Box::new(move |p, _| {
+                    (shown.load(Ordering::Acquire) && p == at_lock && take(&count[0], 2))
+                        .then(|| Err(err_enoent()))
+                }));
+                if full_disk {
+                    let full = Arc::clone(&armed);
+                    hooks.rename = Some(Box::new(move |_, _, _| {
+                        full.store(true, Ordering::Release);
+                        Some(Err(err_enospc()))
+                    }));
+                    let (at_lock, count) = (lock.clone(), Arc::clone(&wrong));
+                    hooks.unlink = Some(Box::new(move |p, _| {
+                        (p.parent() == Some(at_lock.as_path()) && take(&count[1], 1))
+                            .then(|| Err(err_enoent()))
+                    }));
+                }
+                drop(hooks);
+                assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+                assert!(!lock.exists());
+                let counts = wrong.each_ref().map(|n| n.load(Ordering::Acquire));
+                assert_eq!(
+                    counts,
+                    [2, usize::from(full_disk)],
+                    "full disk: {full_disk}"
+                );
+            }
         }),
         ("full-disk-release-finds-own-rename-receipt", |lock| {
             let fs = FaultFs::nfs();

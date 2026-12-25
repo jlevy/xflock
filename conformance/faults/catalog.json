@@ -762,10 +762,10 @@
     {
       "id": "release-survives-two-wrong-enoent-answers",
       "category": "release_retire",
-      "spec_ids": ["XF-RET-01"],
-      "syscall_boundary": "lstat(lock_path) -> two spurious ENOENTs",
-      "injected_fault": "Network client returns two consecutive wrong ENOENT lstat answers for still-held lock_path.",
-      "expected_outcome": "Release revalidates and retries rather than falsely returning False, then unlocks cleanly.",
+      "spec_ids": ["XF-RET-01", "XF-RET-02"],
+      "syscall_boundary": "lstat(lock_path) -> two spurious ENOENTs; on a full disk also unlink(owner) -> one",
+      "injected_fault": "Network client returns two consecutive wrong ENOENT lstat answers for still-held lock_path. Again on a full disk: after the retire rename fails with ENOSPC, lstat answers ENOENT twice, and the unlink of the record in place once.",
+      "expected_outcome": "Release revalidates and retries rather than falsely returning False, then unlocks cleanly; on the full disk it unlinks the record in place.",
       "python_test": "test_release_survives_two_wrong_missing_file_answers"
     },
     {

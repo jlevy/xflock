@@ -9171,23 +9171,42 @@ def test_retire_rename_failed_leaves_handle_retryable(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX errno injection")
+@pytest.mark.parametrize("full_disk", [False, True])
 def test_release_survives_two_wrong_missing_file_answers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, full_disk: bool
 ) -> None:
+    """
+    On a full disk the wrong answers come after the retire rename failed, and the unlink of the
+    record in place gives one more.
+    """
     lock_path = tmp_path / "x.lock"
     held = acquire_xflock(lock_path)
-    real_lstat = os.lstat
-    wrong = [0]
+    real_lstat, real_unlink = os.lstat, os.unlink
+    wrong = [0, 0]  # From `lstat` of `<lock>`, and from the unlink of the record.
+    armed = [not full_disk]
+
+    def rename(src: Path, dst: Path) -> None:
+        armed[0] = True
+        raise OSError(errno.ENOSPC, "No space left on device", str(src), None, str(dst))
 
     def lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
-        if Path(path) == lock_path and wrong[0] < 2:
+        if armed[0] and Path(path) == lock_path and wrong[0] < 2:
             wrong[0] += 1
             raise FileNotFoundError(errno.ENOENT, "No such file", str(path))
         return real_lstat(path, *args, **kwargs)
 
+    def unlink(path: Any, *args: Any, **kwargs: Any) -> None:
+        if armed[0] and Path(path).parent == lock_path and wrong[1] < 1:
+            wrong[1] += 1
+            raise FileNotFoundError(errno.ENOENT, "No such file", str(path))
+        real_unlink(path, *args, **kwargs)
+
     monkeypatch.setattr(os, "lstat", lstat)
+    if full_disk:
+        monkeypatch.setattr(_fs, "_rename_file_exclusive_on_win32", rename)
+        monkeypatch.setattr(os, "unlink", unlink)
     assert held.release() is True
-    assert wrong == [2]
+    assert wrong == [2, 1 if full_disk else 0]
     assert not lock_path.exists()
 
 

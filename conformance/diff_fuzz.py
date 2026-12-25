@@ -304,8 +304,8 @@ def _gen_file_name_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
 
 def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     """
-    Records as a writer writes them, with at most one member changed: the readers agree on every
-    value of a member. They need not agree on text that no writer writes, so none is made here.
+    Records as a writer writes them with one member changed, and most of them then changed as
+    text: every reader judges every file alike (`XF-JSN-01`), so the text need not be JSON.
     """
     values: list[Any] = [
         None,
@@ -336,6 +336,14 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         2**53 - 1,
         2**53,
     ]
+    # Values in forms that no writer writes, and text that is no value at all.
+    texts = [
+        *("-1", "-0", "01", "1.0", "1e2", "1E400", "NaN", "-Infinity", "true", "false", "nul"),
+        *("[]", "{}", '[1,"a",null]', '{"a":{"b":null}}', "[" * 1500 + "]" * 1500),
+        *(r'"\u0041"', r'"a\"b"', r'"a\\b"', r'"\ud800"', '"\t"', '"\x7f"', '"\xc3\xa9"', '"\xff"'),
+        *("9" * 17, "9007199254740992", "18446744073709551616", "9" * 5000, '"', ""),
+        '{"a":' * 600 + "1" + "}" * 600,
+    ]
     out: list[dict[str, Any]] = []
     while len(out) < n:
         token = _rand_valid_token(rng)
@@ -356,8 +364,40 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             del rec[key]
         elif change == 1:
             rec[key] = rng.choice(values)
-        raw = json.dumps(rec, separators=(",", ":")) + "\n"
-        out.append({"raw_hex": raw.encode("ascii").hex(), "filename_token": token})
+        ws = rng.choice(["", "", " ", " \t\r\n"])
+        members = [f"{json.dumps(k)}{ws}:{ws}{json.dumps(v)}" for k, v in rec.items()]
+        end = rng.choice(["\n", "", " \r\n"])
+        damage = rng.randint(0, 11)  # One kind of damage, or none.
+        if damage == 5 and members:
+            at = rng.randrange(len(members))
+            members[at] = members[at].split(":", 1)[0] + ":" + rng.choice(texts)
+        elif damage == 6:
+            name = rng.choice(['"note"', '"xflock"', '"pid"', r'"\u0070id"', '""', "note"])
+            value = rng.choice([*texts, "1", "2", "null", '"x"'])
+            members.insert(rng.randint(0, len(members)), f"{name}:{value}")
+        elif damage == 7:
+            ws = rng.choice(["\x00", "\x0b", "\x0c", "\xa0"])
+        elif damage == 8:
+            end = rng.choice([",", "}", "x", "\x00", "\x0b", "\xa0"])
+        text = "{" + ws + f",{ws}".join(members) + ws + "}" + end
+        raw = text.encode("latin-1")
+        if damage == 9:
+            raw = rng.choice([b"\xef\xbb\xbf" + raw, text.encode("utf-16")])
+        elif damage == 10:
+            raw = raw.ljust(rng.randint(4094, 4098))
+        elif damage == 11:
+            edited = bytearray(raw)
+            for _ in range(rng.randint(1, 3)):
+                at = rng.randrange(len(edited))
+                byte = rng.choice([*b'"\\{}[],:- \t0.e', 0x7F, 0x80, 0xFF, rng.randrange(256)])
+                if (how := rng.randint(0, 2)) == 0:
+                    edited.insert(at, byte)
+                elif how == 1:
+                    edited[at] = byte
+                else:
+                    del edited[at]
+            raw = bytes(edited)
+        out.append({"raw_hex": raw.hex(), "filename_token": token})
     return out
 
 
@@ -1085,7 +1125,9 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
                 "valid": False,
                 "unsupported_format": detail.startswith(_proto._UNSUPPORTED_FORMAT_DETAIL),
             }
-        return {"valid": True, "unsupported_format": False, "record": info}
+        # Rust and TypeScript return only the members that the version knows.
+        known = "xflock token host pid machine_id boot_id pidns timens start".split()
+        return {"valid": True, "unsupported_format": False, "record": {k: info[k] for k in known}}
 
     if family == "hmac":
         op = str(inp["op"])
