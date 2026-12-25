@@ -682,6 +682,96 @@ fn opts_fast(timeout_ms: u64) -> LockOptions {
         .fsync(false)
 }
 
+/// Runs like [`FakeClock`], but its first sleep panics, as an interruption does.
+struct InterruptingClock {
+    inner: FakeClock,
+    interrupted: AtomicBool,
+}
+
+impl ClockOps for InterruptingClock {
+    fn monotonic_s(&self) -> f64 {
+        self.inner.monotonic_s()
+    }
+
+    fn wall_time_s(&self) -> f64 {
+        self.inner.wall_time_s()
+    }
+
+    fn sleep(&self, dur: Duration) {
+        assert!(self.interrupted.swap(true, Ordering::AcqRel), "interrupted");
+        self.inner.sleep(dur);
+    }
+}
+
+const MAY_HOLD_NOTE: &str = "may still hold this process's record";
+
+/// The first rename onto `lock` runs and then reports `err`. After it, `failures` listings of
+/// `lock` fail. Returns how many of them are left.
+fn publish_applies_then_reports(
+    fs: &FaultFs,
+    lock: &Path,
+    err: fn() -> io::Error,
+    failures: usize,
+) -> Arc<AtomicUsize> {
+    let left = Arc::new(AtomicUsize::new(0));
+    let (path, armed, mut published) = (lock.to_path_buf(), Arc::clone(&left), false);
+    let mut hooks = fs.hooks.lock().unwrap();
+    hooks.rename = Some(Box::new(move |src, dst, real| {
+        if published || dst != path {
+            return None;
+        }
+        real.rename(src, dst).unwrap();
+        published = true;
+        armed.store(failures, Ordering::Release);
+        Some(Err(err()))
+    }));
+    let (path, armed) = (lock.to_path_buf(), Arc::clone(&left));
+    hooks.listdir = Some(Box::new(move |listed, _| {
+        if listed != path || armed.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        armed.fetch_sub(1, Ordering::AcqRel);
+        Some(Err(err_eio()))
+    }));
+    left
+}
+
+/// The call ends at its timeout and leaves neither a lock nor a note.
+fn assert_applied_publish_is_rolled_back_at_timeout(
+    fs: &FaultFs,
+    lock: &Path,
+    err: fn() -> io::Error,
+) {
+    let left = publish_applies_then_reports(fs, lock, err, 1);
+    let clock = FakeClock::new();
+    let result = acquire_xflock_with_ops(lock, &opts_fast(0), fs, &FakeLiveness::new(), &clock);
+    let failure = result.unwrap_err();
+    assert!(matches!(failure, LockError::Timeout { .. }), "{failure:?}");
+    assert!(!failure.to_string().contains(MAY_HOLD_NOTE), "{failure}");
+    assert_eq!(left.load(Ordering::Acquire), 0);
+    assert_dir_empty(lock.parent().unwrap());
+}
+
+/// The call is interrupted in its first poll sleep and leaves no lock.
+fn assert_applied_publish_is_rolled_back_on_interrupt(
+    fs: &FaultFs,
+    lock: &Path,
+    err: fn() -> io::Error,
+) {
+    let left = publish_applies_then_reports(fs, lock, err, 1);
+    let clock = InterruptingClock {
+        inner: FakeClock::new(),
+        interrupted: AtomicBool::new(false),
+    };
+    let payload = catch_unwind(AssertUnwindSafe(|| {
+        acquire_xflock_with_ops(lock, &opts_fast(5_000), fs, &FakeLiveness::new(), &clock)
+    }))
+    .unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"interrupted"));
+    assert_eq!(left.load(Ordering::Acquire), 0);
+    assert_dir_empty(lock.parent().unwrap());
+}
+
 // ---- Every Fault of `conformance/faults/catalog.json` ----
 
 /// Gets the path of a lock in an empty directory.
@@ -1151,6 +1241,14 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 None
             }));
             assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+        }),
+        ("smb-applied-publish-eio-rolls-back", |lock| {
+            for err in [err_eio, err_enotdir] {
+                let fs = FaultFs::linux_smb();
+                assert_applied_publish_is_rolled_back_at_timeout(&fs, &lock, err);
+                let fs = FaultFs::linux_smb();
+                assert_applied_publish_is_rolled_back_on_interrupt(&fs, &lock, err);
+            }
         }),
         // ==================== NFS CACHE ====================
         ("lost-nfs3-commit-rename-with-inspect-estale-eio", |lock| {
@@ -2199,6 +2297,75 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let _g2 = table.guard.lock();
             },
         ),
+        ("applied-publish-refused-timeout-rolls-back", |lock| {
+            for platform in [PlatformOs::Linux, PlatformOs::Win32] {
+                for err in [err_eexist, err_enotempty, err_eacces, err_eperm, err_ebusy] {
+                    let fs = FaultFs::new(platform);
+                    assert_applied_publish_is_rolled_back_at_timeout(&fs, &lock, err);
+                }
+            }
+        }),
+        ("applied-publish-refused-unreadable-names-token", |lock| {
+            for err in [err_enotempty, err_eacces] {
+                let fs = FaultFs::new(PlatformOs::Linux);
+                let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+                let left = publish_applies_then_reports(&fs, &lock, err, usize::MAX);
+                let failure =
+                    acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
+                left.store(0, Ordering::Release);
+                assert!(matches!(failure, LockError::Timeout { .. }), "{failure:?}");
+                let names = RealFs.listdir(&lock).unwrap();
+                let token = protocol::match_owner_file(&names[0]).unwrap();
+                assert_eq!(names.len(), 1);
+                let message = failure.to_string();
+                assert!(message.contains(MAY_HOLD_NOTE), "{message}");
+                assert!(message.contains(token), "{message}");
+                assert!(release_xflock_with_ops(&lock, token, &fs, &clock).unwrap());
+                assert_dir_empty(lock.parent().unwrap());
+            }
+        }),
+        ("applied-publish-refused-interrupt-rolls-back", |lock| {
+            for err in [err_enotempty, err_eacces] {
+                let fs = FaultFs::new(PlatformOs::Linux);
+                assert_applied_publish_is_rolled_back_on_interrupt(&fs, &lock, err);
+            }
+        }),
+        ("plain-timeout-runs-no-rollback", |lock| {
+            for holder in ["valid", "unreadable", "invalid"] {
+                let fs = FaultFs::new(PlatformOs::Linux);
+                let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+                let token = plant_lock(&lock, &live.build_owner_identity());
+                let record = lock.join(protocol::owner_filename(&token));
+                if holder == "invalid" {
+                    std::fs::write(&record, "{").unwrap();
+                }
+                if holder == "unreadable" {
+                    let path = lock.clone();
+                    fs.hooks.lock().unwrap().listdir = Some(Box::new(move |listed, _| {
+                        (listed == path).then(|| Err(err_eacces()))
+                    }));
+                }
+                let state = || {
+                    let modified = std::fs::metadata(&lock).unwrap().modified().unwrap();
+                    (std::fs::read(&record).unwrap(), modified)
+                };
+                let before = state();
+                let failure =
+                    acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
+                assert!(matches!(failure, LockError::Timeout { .. }), "{failure:?}");
+                let message = failure.to_string();
+                assert!(!message.contains(MAY_HOLD_NOTE), "{holder}: {message}");
+                assert_eq!(clock.sleeps(), [0.0; 0], "{holder}");
+                assert_eq!(count_events(&fs, "retire_rename:"), 0, "{holder}");
+                assert_eq!(count_events(&fs, "rename:"), 1, "{holder}");
+                let listing = format!("listdir:{}", lock.display());
+                let listings = fs.events().iter().filter(|e| **e == listing).count();
+                assert_eq!(listings, 1, "{holder}");
+                assert_eq!(state(), before, "{holder}");
+                std::fs::remove_dir_all(&lock).unwrap();
+                assert_dir_empty(lock.parent().unwrap());
+            }
+        }),
         // ==================== RECLAIM / LIVENESS ====================
         ("timeout-uninspectable-pid-never-dead", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);

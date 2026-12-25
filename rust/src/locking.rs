@@ -2526,6 +2526,7 @@ struct AcquireState {
     stage_dir: Option<PathBuf>,
     stage_stat: Option<StatInfo>,
     stage_consumed: bool,
+    /// False means that a failed acquire asks its stage directory whether the rename ran.
     rename_attempted: bool,
     unsettled_tokens: Vec<String>,
     post_deadline_reclaim_retries: usize,
@@ -2792,6 +2793,18 @@ fn append_note_to_error(err: &mut LockError, note: &str) {
     target.push_str(note);
 }
 
+/// Whether `stage-<token>` is still in `.locktmp`, which proves that no rename has published it.
+///
+/// Both calls set a timestamp, so that a network client asks the server instead of its cache: the
+/// change to `.locktmp` makes an NFS client look the stage up again, and an SMB client sends the
+/// change to the stage by path.
+fn stage_is_still_staged(state: &AcquireState, fs: &dyn FsOps) -> bool {
+    state.stage_dir.as_deref().is_some_and(|stage_dir| {
+        touch_dir_nofollow(fs, &protocol::locktmp_dir(&state.path))
+            && touch_dir_nofollow(fs, stage_dir)
+    })
+}
+
 fn rollback_failed_acquire(
     state: &AcquireState,
     mut err: Option<&mut LockError>,
@@ -2799,7 +2812,9 @@ fn rollback_failed_acquire(
     clock: &dyn ClockOps,
 ) {
     let give_up_at = clock.monotonic_s() + SMB_LEAKED_HANDLE_WAIT_S;
-    if state.rename_attempted && state.stage_stat.is_some() {
+    // A publish rename can run and still report contention or a denial, and the inspection that
+    // follows can fail. Only a stage that is still in place proves that it did not run.
+    if state.stage_stat.is_some() && (state.rename_attempted || !stage_is_still_staged(state, fs)) {
         let (released, note) = rollback_token(&state.path, &state.token, give_up_at, fs, clock);
         if let (Some(n), Some(e)) = (note, err.as_deref_mut()) {
             append_note_to_error(e, &n);
