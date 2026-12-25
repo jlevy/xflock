@@ -2205,20 +2205,26 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
             let _tok = plant_lock(&lock, &live.build_owner_identity());
-            live.set_probe(|_, _, _| None);
             live.set_pid_identity(|_| PidIdentityVerdict::Unverified);
-            let err =
-                acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
-            match err {
-                LockError::Timeout {
+            // The PID exists but is not checked against the record, or nothing at all is known.
+            for (probe, reason) in [
+                (Some(true), "its start time could not be checked"),
+                (None, "it may run on another host"),
+            ] {
+                live.set_probe(move |_, _, _| probe);
+                let err =
+                    acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
+                let LockError::Timeout {
                     holder_state,
                     message,
                     ..
-                } => {
-                    assert_eq!(holder_state, LockHolderState::Unknown);
-                    assert!(message.contains("release_xflock("));
-                }
-                other => panic!("expected Timeout(Unknown), got {other:?}"),
+                } = err
+                else {
+                    panic!("{probe:?}: {err:?}");
+                };
+                assert_eq!(holder_state, LockHolderState::Unknown, "{probe:?}");
+                assert!(message.contains(reason), "{probe:?}: {message}");
+                assert!(message.contains("release_xflock("), "{probe:?}: {message}");
             }
         }),
         ("timeout-dead-holder-unreclaimed-reason", |lock| {
