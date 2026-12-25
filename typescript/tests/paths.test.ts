@@ -176,9 +176,17 @@ describe("lock path anchoring (XF-NAM-04)", () => {
       for (const parent of ["\ud800", "a\udc00b", "\udc00\ud800", "\u{1f512}\ud83d"]) {
         const label = `${JSON.stringify(root + parent)} on ${platform}`;
         expect(Buffer.from(parent).toString(), label).not.toBe(parent);
-        expect(() => validateLockPath(`${root}${parent}/x.lock`, "/work", platform), label).toThrow(
-          /has an unpaired surrogate/,
-        );
+        const cwd = platform === "win32" ? "C:\\work" : "/work";
+        for (const [lockPath, dir] of [
+          [`${root}${parent}/x.lock`, cwd],
+          // It can also come from the working directory.
+          ["x.lock", `${cwd}/${parent}`],
+          ["./a/x.lock", `${cwd}/${parent}/b`],
+        ] as const) {
+          expect(() => validateLockPath(lockPath, dir, platform), label).toThrow(
+            /has an unpaired surrogate/,
+          );
+        }
       }
     }
     expect(validateLockPath("/srv/\u{1f512}/x.lock", "/", "linux")).toBe("/srv/\u{1f512}/x.lock");

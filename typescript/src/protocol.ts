@@ -530,6 +530,26 @@ function winWorkingDir(cwd: string): readonly [string, string] {
   return [drive, rest.replace(/\\+$/, "")];
 }
 
+/** Anchor a Windows path that has no drive, or no root, to the working directory. */
+function anchorWinPath(
+  lockPath: string,
+  [drive, root, rest]: readonly [string, string, string],
+  cwd: string,
+): string {
+  const [cwdDrive, cwdRest] = winWorkingDir(cwd);
+  if (root.length > 0) {
+    return `${cwdDrive}\\${rest}`;
+  }
+  if (drive.length > 0 && drive.toUpperCase() !== cwdDrive.toUpperCase()) {
+    throw new RangeError(
+      `unsupported cross-drive relative lock path: ${reprString(lockPath)} ` +
+        `(specify an absolute path such as ${drive.toUpperCase()}\\...)`,
+    );
+  }
+  const relative = rest.replace(/^(?:\.\\+)+/, "");
+  return cwdRest.length > 0 ? `${cwdDrive}\\${cwdRest}\\${relative}` : `${cwdDrive}\\${relative}`;
+}
+
 /**
  * Check the final name of `lockPath` and return the path made absolute (XF-NAM-04).
  *
@@ -566,33 +586,21 @@ export function validateLockPath(
         `(Node.js can open only a drive whose name is a letter)`,
     );
   }
+  let absolute = trimmed;
+  if (root.length === 0 || (win && drive.length === 0)) {
+    const base = typeof cwd === "function" ? cwd() : cwd;
+    absolute = win
+      ? anchorWinPath(lockPath, [drive, root, rest], base)
+      : `${base.replace(/\/+$/, "")}/${rest.replace(/^(?:\.\/+)+/, "")}`;
+  }
   // Node.js encodes an unpaired surrogate as U+FFFD, which names another directory.
-  if (/\p{Surrogate}/u.test(lockPath)) {
+  if (/\p{Surrogate}/u.test(absolute)) {
     throw new RangeError(
-      `unsupported lock path: ${reprString(lockPath)} ` +
+      `unsupported lock path: ${reprString(absolute)} ` +
         `(the name of a parent directory has an unpaired surrogate)`,
     );
   }
-  if (root.length > 0 && (!win || drive.length > 0)) {
-    return trimmed;
-  }
-
-  const base = typeof cwd === "function" ? cwd() : cwd;
-  if (!win) {
-    return `${base.replace(/\/+$/, "")}/${rest.replace(/^(?:\.\/+)+/, "")}`;
-  }
-  const [cwdDrive, cwdRest] = winWorkingDir(base);
-  if (root.length > 0) {
-    return `${cwdDrive}\\${rest}`;
-  }
-  if (drive.length > 0 && drive.toUpperCase() !== cwdDrive.toUpperCase()) {
-    throw new RangeError(
-      `unsupported cross-drive relative lock path: ${reprString(lockPath)} ` +
-        `(specify an absolute path such as ${drive.toUpperCase()}\\...)`,
-    );
-  }
-  const relative = rest.replace(/^(?:\.\\+)+/, "");
-  return cwdRest.length > 0 ? `${cwdDrive}\\${cwdRest}\\${relative}` : `${cwdDrive}\\${relative}`;
+  return absolute;
 }
 
 export function validateTiming(timeoutMs: number, pollIntervalMs: number): void {
