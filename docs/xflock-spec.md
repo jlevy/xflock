@@ -243,9 +243,11 @@ verify regular-file type without blocking before reading `owner-<token>.json` or
      An error from the commit does not prove that the rename was not applied, and that
      inspection can itself fail. An acquirer that gives up (timeout, error, or
      interruption) MUST NOT assume that an attempted commit failed unless
-     `stage-<token>` is still present in `.<name>.locktmp/` after it refreshed any
-     cached view of that directory; otherwise [`XF-PUB-05`] applies to `<token>` as if
-     the commit had succeeded.
+     `stage-<token>` is still present in `.<name>.locktmp/`; otherwise [`XF-PUB-05`]
+     applies to `<token>` as if the commit had succeeded.
+     To check this, it first refreshes any cached view of `.<name>.locktmp/`, and then
+     uses an operation on `stage-<token>` that a client does not answer from cached
+     attributes, such as setting its timestamp.
    - **Empty `<lock>/` [`XF-PUB-06`]:** An empty non-symlink `<lock>/` is
      unlocked/in-transition.
      On POSIX, `rename(stage-<token>, <lock>)` atomically replaces it; on filesystems
