@@ -397,7 +397,7 @@ So that a Python defect does not become the expected answer, the generator must 
 reproduce `conformance/vector-goldens.json`: a small set of expectations worked out by
 hand from `docs/xflock-spec.md`, with at least one case per `XF-*` ID that a vector
 cites. Each one pins the digest of its input as well, and the generator writes limits such
-as 65,536 bytes as literals instead of reading them from the reference:
+as 4,096 bytes as literals instead of reading them from the reference:
 
 - `conformance/vectors/tokens.json`: valid/invalid token regexes, 48-byte limit,
   uppercase rejection, UTC calendar extraction including impossible dates (`month=13`,
@@ -484,7 +484,7 @@ source shortcuts or `PATH` lookups):
   bytes, modes where observable), normalized owner JSON, `error_kind`, diagnostics, and
   exit status, and verifies retry idempotency after failures. Unstable values (tokens,
   PIDs, timestamps, temp roots) are normalized deterministically at write time; stable
-  fields (`format`, `holder_state`, `error_kind`, exit code, entry sets, surviving
+  fields (`xflock`, `holder_state`, `error_kind`, exit code, entry sets, surviving
   files) are asserted verbatim without loose patterns.
 - **Mechanical deviation classifier (`conformance/parity_classes.py`, modeled on `fdu`):**
   - Any cross-language difference in normalized output lands in a committed diff file
@@ -517,7 +517,7 @@ source shortcuts or `PATH` lookups):
     The negative probe uses the same timing as the real run.
   - **Cross-version wire regression baseline:** Once `v0.1.0` ships, commit a frozen
     `v0.1.0` owner-record and layout fixture set under `conformance/compat/v0.1.0/` to
-    guard against accidental wire breaks in future `v1.x` releases.
+    guard against accidental wire breaks in later releases.
 
 ##### Tier 3: Scripted Commit-Boundary Fault Catalog, Differential Fuzzing, and Property Tests
 
@@ -798,7 +798,7 @@ packaged Python wheel before writing any Rust or TypeScript code.
   `python/src/xflock/_liveness.py`.
 - [x] Create `devtools/generate_vectors.py` (with verify-only `--check` mode) and
   generate `conformance/vectors/*.json` (Tier 1: `tokens`, `names_and_paths`,
-  `owner_records` including `>2^53 - 1` `u64` and `1.0`-as-int vectors,
+  `owner_records` with one example record per version and malformed records,
   `hmac_machine_id`, `proc_and_mountinfo`, `liveness_rule6`) directly from the pinned
   Python reference implementation with recorded provenance (audited against
   `docs/xflock-spec.md`), wire `python/tests/test_conformance_vectors.py`, and exclude
@@ -1020,8 +1020,8 @@ one-time registry Trusted Publisher setup (`xf-gk07`) is complete:
    resolution: Option B, pure zero-dependency Node.js `>= 20`):**
    - *Resolution (tentative under `decisions: tentative`; awaits final user sign-off):*
      Ship **Option B**—pure zero-dependency TypeScript (`engines.node >= 20`). Linux
-     uses pure `node:fs` (`/proc`, `statfs`, `O_NOFOLLOW | O_NONBLOCK`, cached
-     `getconf CLK_TCK`); macOS uses live `/usr/sbin/ioreg`, `/usr/sbin/sysctl`,
+     uses pure `node:fs` (`/proc`, `statfs`, `O_NOFOLLOW | O_NONBLOCK`);
+     macOS uses live `/usr/sbin/ioreg`, `/usr/sbin/sysctl`,
      `/bin/df -P -l --` cross-checked with `/sbin/mount`, and `/bin/ps` for live
      identity, local-FS verification, and zombie detection; Windows reads `MachineGuid`
      with `reg.exe` once per acquire and documents its limits in

@@ -160,6 +160,12 @@ Top-level `xflock` exports:
   See
   [conformance/fs-policy-matrix.md](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md)
   for the differences per system.
+- **One hidden directory stays:** `.<name>.locktmp/` stays, empty, next to an unlocked lock.
+  Use a fixed set of lock names, not a new one for each job.
+- **FUSE mounts are not supported:** That includes `sshfs`, `gcsfuse`, and host folders
+  shared through virtiofs. On Linux, an acquire there fails with `ENOTSUP`.
+- **Linux SMB mounts:** A waiter needs about 1 second to see who holds a lock. For a share
+  on which many processes wait for one lock, use the mount option `nohandlecache`.
 - **Paths on Windows:** A path relative to a drive (`C:name`, `\name`) or on a drive that is
   not a letter from A to Z (`1:\name`) is refused.
 - **Paths that are not UTF-8:** Node.js has only text for paths, so you cannot lock a path

@@ -500,8 +500,7 @@ Full per-operation parity and boundaries are tracked in
 - **Linux:** Uses pure `node:fs` (`statfsSync`, `/proc/self/fdinfo`,
   `/proc/self/mountinfo`, `/proc/<pid>/stat`, `O_NOFOLLOW | O_NONBLOCK`, `O_DIRECTORY`,
   `/etc/machine-id`).
-  Node `fs.constants` lacks `O_PATH` (falls back to `O_RDONLY | O_NONBLOCK`) and
-  `llistxattr`.
+  Node `fs.constants` lacks `O_PATH` (falls back to `O_RDONLY | O_NONBLOCK`).
 - **macOS:** Uses live `/usr/sbin/ioreg` (`IOPlatformUUID`), `/usr/sbin/sysctl`
   (`kern.bootsessionuuid`, `kern.boottime`), `/bin/df -P -l --` cross-checked with
   `/sbin/mount` for verified local-FS checks, and `/bin/ps` for zombie detection and

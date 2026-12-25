@@ -91,6 +91,18 @@ If it fails, the `lock_path()` and `token()` of the error are the arguments for
 Dropping a handle that still holds its lock is a best-effort release that reports nothing.
 Use `release()` or `with_xflock` when the result matters.
 
+## Known Limits
+
+- **One hidden directory stays:** `.<name>.locktmp/` stays, empty, next to an unlocked lock.
+  Use a fixed set of lock names, not a new one for each job.
+- **FUSE mounts are not supported:** That includes `sshfs`, `gcsfuse`, and host folders
+  shared through virtiofs. On Linux, an acquire there fails with `ENOTSUP`.
+- **Linux SMB mounts:** A waiter needs about 1 second to see who holds a lock. For a share
+  on which many processes wait for one lock, use the mount option `nohandlecache`.
+
+See [Operational Boundaries](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operational-boundaries)
+for all limits.
+
 ## Lock Paths on Windows
 
 A path that is relative to a drive (`C:name`, `\name`), one with a `:` that does not follow a

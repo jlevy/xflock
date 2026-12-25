@@ -230,7 +230,7 @@ Here is how `xflock` compares with the major alternatives:
 | Auto-recovers after local `SIGKILL` / crash | ✅ | ✅ (kernel) | ⚠️ (local only) | ❌ (manual) | ⚠️ (TTL) | ⚠️ (mtime) | ❌ (manual) | ✅ |
 | ABA-safe release and reclaim | ✅ | ⚠️ (unlink race) | ⚠️ (local only) | ✅ | ❌ | ❌ | ⚠️ (no reclaim) | ✅ |
 | Owner record complete at birth | ✅ | ❌ (none) | ❌ (empty gap) | ✅ | ✅ | ❌ (none) | ❌ (empty gap) | N/A |
-| Zero leftover files when unlocked | ✅ | ❌ (stays) | ✅ | ❌ (`.filelock/`) | ✅ | ✅ | ✅ | ❌ (DB files) |
+| Nothing left when unlocked | ❌ (one empty hidden directory) | ❌ (stays) | ✅ | ❌ (`.filelock/`) | ✅ | ✅ | ✅ | ❌ (DB files) |
 | Detects external lock loss (`LockLostError`) | ✅ | ❌ | ❌ | ❌ | ❌ | ⚠️ (callback) | ❌ | ✅ (tx error) |
 | Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ❌ | ❌ | ⚠️ | ✅ |
 | Async, reentrant, or sticky-`/tmp` multi-user | ❌ | ✅ | ✅ | ⚠️ (async/sticky) | ❌ | ⚠️ (async) | ❌ | ❌ |
@@ -513,6 +513,9 @@ runs).
   cross-user locks because non-owners cannot rename onto or `rmdir` another user’s
   directory. Outside this precondition the protocol fails closed.
   The error then names this rule, but not which permission is missing.
+  In a sticky directory, a user of the same group can remove the record of a dead holder but
+  not its directory. The lock then looks free, and only the user who created the directory
+  (or root) can acquire it or remove it.
   An acquire fails at once if the parent directory is missing or this user may not write it.
   Any other refusal can end by itself, so the acquire waits until its timeout, and the
   `LockTimeoutError` names the refusal.

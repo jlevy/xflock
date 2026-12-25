@@ -95,6 +95,11 @@ Recommended `.gitignore` entries (for locks named `*.lock`):
 .*.locktmp/
 ```
 
+`.<name>.locktmp/` stays when the lock is released, so use a fixed set of lock names.
+A new name for each job leaves one empty directory per job, and the parent directory cannot
+be removed with `rmdir` until they are gone. You can delete them when no program uses the
+lock.
+
 ## Choosing a Lock
 
 | Feature | `xflock` | `filelock.FileLock` | `filelock.SoftFileLock` | `filelock.StrictSoftFileLock` | SQLite WAL |
@@ -104,7 +109,7 @@ Recommended `.gitignore` entries (for locks named `*.lock`):
 | Safe on SMB and FAT/exFAT | ✅ | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
 | Auto-recovers after local `SIGKILL` / crash | ✅ | ✅ (kernel) | ⚠️ (local only) | ❌ (manual) | ✅ |
-| ABA-safe reclaim, and nothing visible left when unlocked | ✅ (an empty hidden directory stays) | ❌ (stays) | ⚠️ (local only) | ⚠️ (`.filelock/`) | ❌ (DB files) |
+| ABA-safe reclaim, and nothing visible left when unlocked | ⚠️ (one empty hidden directory) | ❌ (stays) | ⚠️ (local only) | ⚠️ (`.filelock/`) | ❌ (DB files) |
 | Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ✅ |
 | Runtime dependencies | 0 | 0 | 0 | 0 | 0 (stdlib) |
 
