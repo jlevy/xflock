@@ -2205,7 +2205,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
             let _tok = plant_lock(&lock, &live.build_owner_identity());
-            live.set_probe(|_, _, _| Some(true));
+            live.set_probe(|_, _, _| None);
             live.set_pid_identity(|_| PidIdentityVerdict::Unverified);
             let err =
                 acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
@@ -3450,6 +3450,61 @@ fn native_prune_expired_sidecars_caps_work_and_drains() {
         !lt.exists(),
         "second pass drains remaining 16 and removes empty .locktmp"
     );
+}
+
+#[test]
+fn native_prune_keeps_sidecars_until_their_retention_ends() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let locktmp = protocol::locktmp_dir(&lock);
+    let owner = live.build_owner_identity();
+    // The stage of a slow acquirer, a stage that is being cleaned up, and a retire receipt.
+    let tokens = [1, 2, 3].map(|n| format!("20261219T143012Z-000001-sidecar{n:05}"));
+    let stage = locktmp.join(format!("stage-{}", tokens[0]));
+    let clean = locktmp.join(format!("clean-{}", tokens[1]));
+    let retire = locktmp.join(format!("retire-{}.json", tokens[2]));
+    for (sidecar, token) in [(&stage, &tokens[0]), (&clean, &tokens[1])] {
+        std::fs::create_dir_all(sidecar).unwrap();
+        let record = protocol::serialize_owner_record("x.lock", token, &owner);
+        std::fs::write(sidecar.join(protocol::owner_filename(token)), record).unwrap();
+    }
+    std::fs::write(&retire, b"").unwrap();
+    let written = RealFs.lstat(&retire).unwrap().mtime_s;
+
+    let prune = |now: f64| {
+        let excluded = HashSet::new();
+        prune_expired_sidecars(&lock, 300.0, Some(now), &excluded, None, &fs, &clock)
+    };
+    assert!(!prune(written + 299.0));
+    assert!(stage.is_dir() && clean.is_dir() && retire.is_file());
+    assert!(prune(written + 301.0));
+    assert_dir_empty(dir.path());
+}
+
+#[test]
+fn native_dead_owner_stays_without_reclaim_dead() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let token = plant_lock(&lock, &live.make_dead_owner());
+    let options = opts_fast(50).reclaim_dead(false);
+    let err = acquire_xflock_with_ops(&lock, &options, &fs, &live, &clock).unwrap_err();
+    assert!(
+        matches!(&err, LockError::Timeout { holder_state: LockHolderState::Dead, holder_token, .. }
+            if holder_token.as_ref() == Some(&token)),
+        "{err:?}"
+    );
+    assert!(lock.join(protocol::owner_filename(&token)).is_file());
+
+    let options = options.reclaim_dead(true);
+    let held = acquire_xflock_with_ops(&lock, &options, &fs, &live, &clock).unwrap();
+    assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+    assert_dir_empty(dir.path());
 }
 
 #[test]
