@@ -2985,11 +2985,20 @@ def test_locktmp_name_max_component_boundary(tmp_path: Path) -> None:
     assert list(too_long_sub.iterdir()) == []
 
 
+@pytest.mark.parametrize("code", [errno.EIO, errno.ETIMEDOUT])
+@pytest.mark.parametrize("stage_stays_visible", [False, True])
 def test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, stage_stays_visible: bool
 ) -> None:
-    """Post-rename EIO releases committed orphan; pre-rename EIO preserves existing holder."""
+    """
+    Post-rename EIO releases committed orphan; pre-rename EIO preserves existing holder.
+
+    After an error that says nothing about the rename, a stage that a network client still shows is
+    no proof that the rename did not run.
+    """
     lock_path = tmp_path / "d5.lock"
+    if stage_stays_visible:
+        _client_still_shows_the_published_stage(monkeypatch, lock_path, "lasting")
     real_rename = os.rename
     injected = False
 
@@ -3005,13 +3014,14 @@ def test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder(
         real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
         if Path(dst) == lock_path and not injected:
             injected = True
-            raise OSError(errno.EIO, "Input/output error after rename commit")
+            raise OSError(code, "error after rename commit")
 
     monkeypatch.setattr("os.rename", rename_then_eio)
     with pytest.raises(OSError) as exc_info:
         acquire_xflock(lock_path, timeout=0.5)
     monkeypatch.setattr("os.rename", real_rename)
-    assert exc_info.value.errno == errno.EIO
+    assert exc_info.value.errno == code
+    assert not getattr(exc_info.value, "__notes__", [])
     assert injected is True
     assert not lock_path.exists()
     assert list(tmp_path.iterdir()) == []
@@ -3031,14 +3041,14 @@ def test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder(
             dst_dir_fd: int | None = None,
         ) -> None:
             if Path(dst) == lock_path:
-                raise OSError(errno.EIO, "Input/output error before rename")
+                raise OSError(code, "error before rename")
             real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
         monkeypatch.setattr("os.rename", eio_before_rename)
         with pytest.raises(OSError) as pre_exc:
             acquire_xflock(lock_path, timeout=0.5)
         monkeypatch.setattr("os.rename", real_rename)
-        assert pre_exc.value.errno == errno.EIO
+        assert pre_exc.value.errno == code
         assert lock_path.is_dir()
         rec = json.loads(_owner_file(lock_path, other.token).read_text(encoding="utf-8"))
         assert rec["token"] == other.token
@@ -4778,7 +4788,8 @@ def _client_still_shows_the_published_stage(
     """
     After the rename onto `lock_path`, a network client answers from its cache that the stage is
     still there. An NFS client also sets its timestamp, through the file handle, until `.locktmp`
-    changes. An SMB client finds out when it sends the server a change to the stage by path.
+    changes. An SMB client finds out when it sends the server a change to the stage by path. With
+    the client `lasting`, neither change corrects the answer.
     """
     cache = {"stale": False}
     stage = ""
@@ -4799,10 +4810,10 @@ def _client_still_shows_the_published_stage(
 
     def utime(path: Any, *args: Any, **kwargs: Any) -> None:
         if cache["stale"] and str(path) == stage:
-            if client == "nfs":
-                path = lock_path
-            else:
+            if client == "smb":
                 cache["stale"] = False
+            else:
+                path = lock_path
         elif client == "nfs" and str(path) == str(_locktmp(lock_path)):
             cache["stale"] = False
         real_utime(path, *args, **kwargs)
