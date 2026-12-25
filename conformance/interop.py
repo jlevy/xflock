@@ -13,9 +13,10 @@ fallback). With 1 driver, exercises `(A, A)`; with 2+ drivers, exercises every o
 5. `xflock/v1.1` additive forward compatibility
 6. Mixed-case volume aliasing (when running on a case-insensitive filesystem)
 
-Plus a simultaneous multi-worker `CLOCK_MONOTONIC` overlap oracle (`overlaps == 0`) and
-a mandatory `--self-test-broken-lock` negative probe proving `broken-hold` produces
-`overlaps > 0` and nonzero oracle exit status.
+Plus a simultaneous multi-worker `CLOCK_MONOTONIC` overlap oracle (`overlaps == 0`), which
+also counts how often each language found the lock held by the other and fails if that
+hardly happened, and a mandatory `--self-test-broken-lock` negative probe proving that
+`broken-hold`, with the same timing, produces `overlaps > 0` and nonzero oracle exit status.
 """
 
 from __future__ import annotations
@@ -25,7 +26,6 @@ import concurrent.futures
 import contextlib
 import json
 import os
-import random
 import signal
 import subprocess
 import sys
@@ -52,6 +52,20 @@ from conformance.run_conformance import (  # noqa: E402
     run_driver_json,
 )
 
+# No overlap means little for two languages that never competed. So each oracle worker goes on
+# until every pair with its language has contended this often, and the oracle fails if that
+# takes more than this many times the requested holds.
+MIN_CONTENDED_PER_PAIR = 3
+MAX_HOLDS_FACTOR = 10
+
+
+class HoldTimeoutError(RuntimeError):
+    """`hold` timed out; `holder_token` is the token of the holder it saw, if any."""
+
+    def __init__(self, message: str, holder_token: str | None) -> None:
+        super().__init__(message)
+        self.holder_token: str | None = holder_token
+
 
 @dataclass(frozen=True)
 class InteropOverlapResult:
@@ -61,6 +75,7 @@ class InteropOverlapResult:
     expected_holds: int
     completed_holds: int
     overlaps: int
+    contended: dict[str, int]
     broken_lock: bool
     exit_code: int
     error: str | None = None
@@ -81,6 +96,28 @@ def count_overlaps(per_worker: list[list[tuple[float, float]]]) -> int:
             latest_leave = leave
             latest_worker = wid
     return overlaps
+
+
+def driver_pairs(drivers: list[DriverSpec]) -> list[tuple[DriverSpec, DriverSpec]]:
+    """Every ordered `(holder, contender)` cross-language pair, or `(A, A)` for one driver."""
+    if len(drivers) == 1:
+        return [(drivers[0], drivers[0])]
+    return [(a, b) for a in drivers for b in drivers if a.name != b.name]
+
+
+def count_contended(
+    drivers: list[DriverSpec], holders: dict[str, str], refusals: list[tuple[str, str]]
+) -> dict[tuple[str, str], int]:
+    """
+    Count per `(holder, contender)` pair how often the contender found the lock held.
+    `holders` maps each token to its driver; `refusals` lists `(holder_token, contender)`.
+    """
+    counts = {(holder.name, contender.name): 0 for holder, contender in driver_pairs(drivers)}
+    for token, contender in refusals:
+        pair = (holders.get(token, ""), contender)
+        if pair in counts:
+            counts[pair] += 1
+    return counts
 
 
 def _start_hold(
@@ -126,7 +163,11 @@ def _start_hold(
     ev = json.loads(line)
     if ev.get("event") != "acquired":
         _terminate_proc(proc)
-        raise RuntimeError(f"driver {driver.name!r} {subcmd} failed to acquire: {ev!r}")
+        _close_proc_pipes(proc)
+        message = f"driver {driver.name!r} {subcmd} failed to acquire: {ev!r}"
+        if ev.get("error_kind") == "timeout":
+            raise HoldTimeoutError(message, ev.get("holder_token"))
+        raise RuntimeError(message)
     return proc, ev
 
 
@@ -458,91 +499,77 @@ def run_pair_matrix(
     return results
 
 
-def _oracle_worker(
-    worker_id: int,
-    driver: DriverSpec,
-    lock_path: Path,
-    *,
-    holds: int,
-    hold_seconds: float,
-    gap_max_seconds: float,
-    acquire_timeout: float,
-    broken_lock: bool,
-) -> tuple[list[tuple[float, float]], str | None]:
-    intervals: list[tuple[float, float]] = []
-    rng = random.Random(worker_id ^ int(time.monotonic_ns()))
-    for _ in range(holds):
-        proc: subprocess.Popen[str] | None = None
-        try:
-            proc, _ev = _start_hold(
-                driver,
-                lock_path,
-                timeout=acquire_timeout,
-                poll_interval=0.01,
-                fsync=False,
-                broken=broken_lock,
-            )
-            enter = time.monotonic()
-            time.sleep(hold_seconds)
-            leave = time.monotonic()
-            rel = _release_hold(proc)
-            if rel.get("released") is not True:
-                return intervals, f"worker={worker_id}({driver.name}) release returned {rel}"
-            intervals.append((enter, leave))
-        except Exception as exc:  # noqa: BLE001
-            return intervals, f"worker={worker_id}({driver.name}) {type(exc).__name__}: {exc}"
-        finally:
-            if proc is not None:
-                if proc.poll() is None:
-                    _kill_hold(proc)
-                _close_proc_pipes(proc)
-        if gap_max_seconds > 0:
-            time.sleep(rng.uniform(0.0, gap_max_seconds))
-    return intervals, None
-
-
 def run_overlap_oracle(
     drivers: list[DriverSpec],
     *,
     workers_per_driver: int = 2,
     holds_per_worker: int = 10,
-    hold_seconds: float = 0.006,
-    gap_max_seconds: float = 0.003,
+    hold_seconds: float = 0.015,
     acquire_timeout: float = 30.0,
     broken_lock: bool = False,
 ) -> InteropOverlapResult:
     """Run simultaneous cross-language CLOCK_MONOTONIC overlap oracle across all drivers."""
     total_workers = max(4, len(drivers) * workers_per_driver)
-    worker_drivers = [drivers[i % len(drivers)] for i in range(total_workers)]
-    effective_gap = 0.0 if broken_lock else gap_max_seconds
-    effective_hold = max(hold_seconds, 0.015) if broken_lock else hold_seconds
+    holders: dict[str, str] = {}
+    refusals: list[tuple[str, str]] = []
+
+    def contended_enough(driver: DriverSpec) -> bool:
+        counts = count_contended(drivers, holders, list(refusals))
+        return broken_lock or all(
+            count >= MIN_CONTENDED_PER_PAIR for pair, count in counts.items() if driver.name in pair
+        )
+
+    def start_hold(driver: DriverSpec) -> tuple[subprocess.Popen[str], dict[str, Any]]:
+        try:
+            # Try once without waiting: a refusal names the holder, which proves contention.
+            return _start_hold(driver, lock_path, timeout=0.0, broken=broken_lock)
+        except HoldTimeoutError as exc:
+            if exc.holder_token is not None:
+                refusals.append((exc.holder_token, driver.name))
+        return _start_hold(driver, lock_path, timeout=acquire_timeout)
+
+    def work(worker_id: int) -> tuple[list[tuple[float, float]], str | None]:
+        driver = drivers[worker_id % len(drivers)]
+        intervals: list[tuple[float, float]] = []
+        while len(intervals) < holds_per_worker or (
+            len(intervals) < holds_per_worker * MAX_HOLDS_FACTOR and not contended_enough(driver)
+        ):
+            proc: subprocess.Popen[str] | None = None
+            try:
+                proc, ev = start_hold(driver)
+                enter = time.monotonic()
+                holders[str(ev["token"])] = driver.name
+                time.sleep(hold_seconds)
+                leave = time.monotonic()
+                rel = _release_hold(proc)
+                if rel.get("released") is not True:
+                    return intervals, f"worker={worker_id}({driver.name}) release returned {rel}"
+                intervals.append((enter, leave))
+            except Exception as exc:  # noqa: BLE001
+                return intervals, f"worker={worker_id}({driver.name}) {type(exc).__name__}: {exc}"
+            finally:
+                if proc is not None:
+                    if proc.poll() is None:
+                        _kill_hold(proc)
+                    _close_proc_pipes(proc)
+        return intervals, None
 
     with tempfile.TemporaryDirectory(prefix="xflock-interop-oracle-") as tmp:
         lock_path = Path(tmp) / "shared.lock"
         with concurrent.futures.ThreadPoolExecutor(max_workers=total_workers) as pool:
-            futs = [
-                pool.submit(
-                    _oracle_worker,
-                    idx,
-                    drv,
-                    lock_path,
-                    holds=holds_per_worker,
-                    hold_seconds=effective_hold,
-                    gap_max_seconds=effective_gap,
-                    acquire_timeout=acquire_timeout,
-                    broken_lock=broken_lock,
-                )
-                for idx, drv in enumerate(worker_drivers)
-            ]
+            futs = [pool.submit(work, worker_id) for worker_id in range(total_workers)]
             outcomes = [f.result(timeout=180.0) for f in futs]
 
     per_worker = [ivs for ivs, _ in outcomes]
     errors = [err for _, err in outcomes if err is not None]
+    if not all(map(contended_enough, drivers)):
+        errors.append(f"a pair contended fewer than {MIN_CONTENDED_PER_PAIR} times")
     completed = sum(len(ivs) for ivs in per_worker)
     expected = total_workers * holds_per_worker
     overlaps = count_overlaps(per_worker)
+    contended = count_contended(drivers, holders, refusals)
     first_error = " || ".join(errors) if errors else None
-    passed = overlaps == 0 and completed == expected and first_error is None
+    passed = overlaps == 0 and completed >= expected and first_error is None
     return InteropOverlapResult(
         drivers=[d.name for d in drivers],
         workers=total_workers,
@@ -550,6 +577,7 @@ def run_overlap_oracle(
         expected_holds=expected,
         completed_holds=completed,
         overlaps=overlaps,
+        contended={f"{a}->{b}": count for (a, b), count in contended.items()},
         broken_lock=broken_lock,
         exit_code=0 if passed else 1,
         error=first_error,
@@ -573,7 +601,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--workers-per-driver", type=int, default=2)
     parser.add_argument("--holds-per-worker", type=int, default=10)
-    parser.add_argument("--hold-seconds", type=float, default=0.006)
+    parser.add_argument("--hold-seconds", type=float, default=0.015)
     parser.add_argument(
         "--broken-lock",
         action="store_true",
@@ -614,9 +642,9 @@ def main(argv: list[str] | None = None) -> int:
             for drv in drivers:
                 probe = run_overlap_oracle(
                     [drv],
-                    workers_per_driver=max(2, args.workers_per_driver),
-                    holds_per_worker=max(8, args.holds_per_worker),
-                    hold_seconds=max(0.015, args.hold_seconds),
+                    workers_per_driver=args.workers_per_driver,
+                    holds_per_worker=args.holds_per_worker,
+                    hold_seconds=args.hold_seconds,
                     broken_lock=True,
                 )
                 ok = (
@@ -643,14 +671,8 @@ def main(argv: list[str] | None = None) -> int:
                 identities[drv.name] = dict(ident["owner"])
 
         dead_pid = _spawn_guaranteed_dead_pid()
-        pairs = (
-            [(drivers[0], drivers[0])]
-            if len(drivers) == 1
-            else [(a, b) for a in drivers for b in drivers if a.name != b.name]
-        )
-
         pair_results: dict[str, Any] = {}
-        for holder, contender in pairs:
+        for holder, contender in driver_pairs(drivers):
             key = f"{holder.name}->{contender.name}"
             pair_results[key] = run_pair_matrix(
                 holder,
@@ -670,8 +692,8 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"overlap-oracle[{','.join(oracle.drivers)}]: "
             f"{'PASS' if oracle.exit_code == 0 else 'FAIL'} "
-            f"holds={oracle.completed_holds}/{oracle.expected_holds} overlaps={oracle.overlaps}"
-            + (f" error={oracle.error}" if oracle.error else ""),
+            f"holds={oracle.completed_holds}/{oracle.expected_holds} overlaps={oracle.overlaps} "
+            f"contended={oracle.contended}" + (f" error={oracle.error}" if oracle.error else ""),
             flush=True,
         )
 

@@ -518,6 +518,9 @@ source shortcuts or `PATH` lookups):
     TypeScript workers contending under `SIGKILL` chaos with `overlaps == 0`), paired
     with a mandatory **broken-lock negative probe** verifying that substituting a
     `broken-hold` worker in *any* language causes `overlaps > 0` and nonzero exit.
+    The oracle counts how often each language found the lock held by each other language,
+    prints the counts, and fails if any pair hardly contended.
+    The negative probe uses the same timing as the real run.
   - **Cross-version wire regression baseline:** Once `v0.1.0` ships, commit a frozen
     `v0.1.0` owner-record and layout fixture set under `conformance/compat/v0.1.0/` to
     guard against accidental wire breaks in future `v1.x` releases.
