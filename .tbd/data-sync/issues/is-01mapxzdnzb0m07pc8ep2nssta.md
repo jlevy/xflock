@@ -3,14 +3,18 @@ type: is
 id: is-01mapxzdnzb0m07pc8ep2nssta
 title: Pruning an old stage may move a live lock on SMB and Windows
 kind: bug
-status: open
+status: closed
 priority: 1
-version: 5
+version: 6
 labels: []
 dependencies: []
 parent_id: is-01mapwevp3wa2j41yfq9tfwt9y
 created_at: 2026-12-25T15:44:09.406Z
-updated_at: 2026-12-25T17:08:25.889Z
+updated_at: 2026-12-25T17:50:02.300Z
+closed_at: 2026-12-25T17:50:02.300Z
+close_reason: "Done in PR #16, in all three languages; CI on macOS, Windows, NFS and SMB is followed on the PR."
+resolution: null
+duplicate_of: null
 ---
 Suspected from reading, not shown by a run. A waiter renames a stage that was not refreshed for 300 s to clean-X. On SMB and Windows a rename acts on the opened directory and not on its path. If the stage's owner was only suspended and publishes in the same instant, the prune could move the directory after it has become <lock>, and a second process could acquire. The SMB study tests this. The new design must exclude it.
 
