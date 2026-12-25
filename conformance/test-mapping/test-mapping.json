@@ -87,6 +87,15 @@
     "test_relative_lock_path_anchored_across_chdir": {
       "native": {}
     },
+    "test_no_function_level_imports_on_lock_paths": {
+      "excluded": "A fork while another thread is importing a module leaves CPython's import lock held in the child. The ports load no module during a lock operation."
+    },
+    "test_lock_operations_import_no_module": {
+      "excluded": "A fork while another thread is importing a module leaves CPython's import lock held in the child. The ports load no module during a lock operation."
+    },
+    "test_fork_during_the_first_lock_operation_does_not_hang_the_child": {
+      "excluded": "A fork while another thread is importing a module leaves CPython's import lock held in the child. The ports load no module during a lock operation."
+    },
     "test_import_and_xflock_work_without_ctypes": {
       "excluded": "CPython builds without _ctypes. The ports have no optional FFI module."
     },
@@ -203,6 +212,9 @@
     "test_foreign_procfs_makes_local_liveness_unknown": {
       "native": {}
     },
+    "test_unrepresentable_linux_start_time_is_alive_without_a_start_time": {
+      "excluded": "Python raises OverflowError when an unbounded int does not fit a float. In Rust such a value fails to parse as u64, and JavaScript number conversion never throws."
+    },
     "test_zombie_thread_group_leader_with_live_threads_is_alive": {
       "covered_by": [
         "vector:proc_and_mountinfo:stat-zombie-single-thread-dead",
@@ -315,6 +327,9 @@
       "covered_by": [
         "vector:hmac_machine_id"
       ],
+      "native": {}
+    },
+    "test_windows_machine_guid_that_is_not_unicode_text_is_unavailable": {
       "native": {}
     },
     "test_text_grammar_is_a_fixed_list_of_code_points": {
@@ -441,6 +456,9 @@
     "test_refresh_does_not_list_or_touch_a_local_parent": {
       "native": {}
     },
+    "test_linux_statfs_type_is_read_at_the_width_of_the_machine": {
+      "excluded": "Python decodes the raw struct statfs bytes itself. Rust uses the struct of the libc crate, and Node.js uses fs.statfsSync()."
+    },
     "test_mountinfo_carriage_return_cannot_forge_a_mount": {
       "covered_by": [
         "vector:proc_and_mountinfo:covers-cr-forged-line-false",
@@ -495,6 +513,15 @@
         "vector:owner_records:rec-invalid-dup-key-in-owner",
         "vector:owner_records:rec-invalid-dup-key-hides-depth-129"
       ]
+    },
+    "test_path_predicates_repeat_on_eintr_and_raise_what_they_cannot_decide": {
+      "excluded": "Pins which errors the Python path helpers raise, because pathlib differs between Python versions. Fault eintr-calls-reissued covers the repeat after EINTR."
+    },
+    "test_acquire_reports_why_the_parent_cannot_be_examined": {
+      "native": {}
+    },
+    "test_layer1_calls_use_eintr_helpers": {
+      "excluded": "Python AST check that every system call goes through the EINTR helpers. Each port wraps its file operations in one place."
     }
   }
 }

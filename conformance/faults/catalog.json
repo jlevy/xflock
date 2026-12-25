@@ -854,8 +854,8 @@
       "category": "release_retire",
       "spec_ids": ["XF-RET-01"],
       "syscall_boundary": "rename(owner, retire) / verify_retire_receipt",
-      "injected_fault": "Retire rename commits on disk but raises an error, and the first verification read of retire-<id>.json also fails.",
-      "expected_outcome": "Retry verification reads the receipt, confirms matching token, cleans up, and returns True.",
+      "injected_fault": "Retire rename commits on disk but reports an error, with any errno. In one case the first verification read of retire-<id>.json also fails.",
+      "expected_outcome": "Release looks for its receipt after every error, confirms the matching token, cleans up, and returns True without renaming again.",
       "python_test": "test_release_is_not_lost_if_the_retire_rename_ran_but_reported_an_error"
     },
     {
@@ -929,6 +929,51 @@
       "injected_fault": "NotADirectoryError raised after commit rename already succeeded; repeated restaging loop; reentrant same-thread signal inside prune guard.",
       "expected_outcome": "Committed lock rolls back cleanly; repeated restaging sleeps instead of spinning; prune guard is reentrant without deadlock.",
       "python_test": "test_fqkj_enotdir_after_committed_rename_restage_sleep_and_reentrant_prune_guard"
+    },
+    {
+      "id": "retire-rename-failed-handle-retryable",
+      "category": "release_retire",
+      "spec_ids": ["XF-RET-01"],
+      "syscall_boundary": "rename(owner, retire) -> EIO",
+      "injected_fault": "Retire rename fails with EIO and has no effect, on a local filesystem.",
+      "expected_outcome": "Release reports the error and the handle is not released. A second release on the same handle returns True.",
+      "python_test": "test_retire_rename_failed_leaves_handle_retryable"
+    },
+    {
+      "id": "eintr-calls-reissued",
+      "category": "posix_compat",
+      "spec_ids": ["XF-PUB-01", "XF-RET-01", "XF-INS-04"],
+      "syscall_boundary": "every Layer 1 call except close",
+      "injected_fault": "The call fails once with EINTR and has no effect.",
+      "expected_outcome": "The call is issued again at once with the same arguments, and the result is the same as without the fault.",
+      "python_test": "test_eintr_layer1_calls_are_reissued"
+    },
+    {
+      "id": "eintr-publish-rename-applied",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-02"],
+      "syscall_boundary": "rename(stage, lock)",
+      "injected_fault": "Publish rename takes effect and then reports EINTR, so its repeat reports ENOENT.",
+      "expected_outcome": "Acquirer finds its own token in <lock> and holds the lock with its original token, without staging again.",
+      "python_test": "test_eintr_after_applied_publish_rename_reconciles_by_own_token"
+    },
+    {
+      "id": "eintr-retire-rename-applied",
+      "category": "release_retire",
+      "spec_ids": ["XF-RET-01"],
+      "syscall_boundary": "rename(owner, retire)",
+      "injected_fault": "Retire rename takes effect and then reports EINTR, so its repeat reports ENOENT.",
+      "expected_outcome": "Releaser finds its retire receipt, removes the receipt and <lock>, and returns True.",
+      "python_test": "test_eintr_after_applied_retire_rename_reconciles_by_receipt"
+    },
+    {
+      "id": "eintr-close-issued-once",
+      "category": "posix_compat",
+      "spec_ids": ["XF-PUB-01"],
+      "syscall_boundary": "close(staged owner file)",
+      "injected_fault": "close closes the descriptor and then reports EINTR.",
+      "expected_outcome": "The close counts as a success and is never issued again, and the lock is acquired.",
+      "python_test": "test_eintr_from_close_is_success_and_close_is_issued_once"
     }
   ]
 }
