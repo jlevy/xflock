@@ -175,4 +175,22 @@ describe("lock path anchoring (XF-NAM-04)", () => {
     expect(validateLockPath("./app.lock", () => "/", "linux")).toBe("/app.lock");
     expect(validateLockPath("../app.lock", () => "/srv/x", "linux")).toBe("/srv/x/../app.lock");
   });
+
+  it("drops every leading `.` and its separators, so that the result has one root", () => {
+    // POSIX gives a path with exactly two leading slashes a meaning of its own.
+    for (const [input, cwd, anchored] of [
+      [".//app.lock", "/", "/app.lock"],
+      [".//./a/app.lock", "/", "/a/app.lock"],
+      ["././/../app.lock", "/", "/../app.lock"],
+      [".//app.lock", "/x", "/x/app.lock"],
+      [".//./a/app.lock", "/x", "/x/a/app.lock"],
+      ["..//app.lock", "/x", "/x/..//app.lock"],
+      [".a//app.lock", "/x", "/x/.a//app.lock"],
+    ] as const) {
+      expect(validateLockPath(input, cwd, "linux"), `${input} in ${cwd}`).toBe(anchored);
+    }
+    expect(validateLockPath(String.raw`.\\app.lock`, "C:\\", "win32")).toBe(
+      String.raw`C:\app.lock`,
+    );
+  });
 });

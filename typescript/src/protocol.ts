@@ -583,7 +583,7 @@ export function validateLockPath(
 
   const base = typeof cwd === "function" ? cwd() : cwd;
   if (!win) {
-    return `${base.replace(/\/+$/, "")}/${rest.replace(/^(?:\.\/)+/, "")}`;
+    return `${base.replace(/\/+$/, "")}/${rest.replace(/^(?:\.\/+)+/, "")}`;
   }
   const [cwdDrive, cwdRest] = winWorkingDir(base);
   if (root.length > 0) {
@@ -595,7 +595,7 @@ export function validateLockPath(
         `(specify an absolute path such as ${drive.toUpperCase()}\\...)`,
     );
   }
-  const relative = rest.replace(/^(?:\.\\)+/, "");
+  const relative = rest.replace(/^(?:\.\\+)+/, "");
   return cwdRest.length > 0 ? `${cwdDrive}\\${cwdRest}\\${relative}` : `${cwdDrive}\\${relative}`;
 }
 
