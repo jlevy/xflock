@@ -220,6 +220,14 @@ They could once be almost any text, which led to rules for Unicode, reserved cha
 aliases, and lengths. A small set of ASCII characters is enough.
 Before a release, accept less when in doubt: accepting more later breaks nobody.
 
+**Understand a platform before fixing it.** When a file system, server, or operating system
+causes a second bug, stop and find out how it works, from its documentation and sources,
+and why both bugs exist.
+Then ask whether xflock uses it in a way that invites them, and whether another design
+makes the whole group impossible.
+Handle case by case only what remains: real bugs and real limits of that platform.
+Slow test runs confirm such a model. They do not replace it.
+
 **Compatibility goes one way.** Every released version reads what all earlier versions wrote.
 An older version does not have to understand what a newer one writes: it treats such a lock
 as held, and says that it needs an upgrade.
