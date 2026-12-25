@@ -82,6 +82,8 @@ See [docs/development.md](docs/development.md) and
 ## Engineering Approach
 
 Iterate until every real corner case is handled, and do not overengineer.
+First question the requirement behind a corner case: if the goal does not need it, tighten
+the specification and refuse the input, option, or mode instead of supporting it.
 Fix in quick, small rounds. After each batch, have the strongest model available, not the
 author, review the whole for what can be simplified, removed, or done differently.
 Follow

@@ -202,6 +202,23 @@ fixes. And the code must stay small enough that one person can understand and ma
 in three languages.
 So work alternates between two kinds of rounds, and neither replaces the other.
 
+**Question the requirement before handling the corner case.** Three languages on many
+systems and file servers bring complexity that cannot be avoided, so avoid the rest.
+A loosely defined requirement creates work without end: every input that nobody ruled out
+becomes a corner case with rules, tests, and reviews of its own, in three languages.
+So before a fix, ask:
+
+1. Which requirement makes this case possible, and does the goal of xflock need it?
+2. If not, can xflock refuse the input, option, or mode?
+   Then tighten the requirement in the specification, and delete the code and the tests
+   that only served the looser one.
+
+Lock names are the example.
+They could once be almost any text, which led to rules for Unicode, reserved characters,
+aliases, and lengths.
+Users need none of that: a small set of ASCII characters is enough.
+Before a release, accept less when in doubt: accepting more later breaks nobody.
+
 **Fix rounds are quick.** Resolve as many corner cases as possible, each with:
 
 - a test that fails without the fix;
@@ -212,6 +229,7 @@ So work alternates between two kinds of rounds, and neither replaces the other.
 engineer, reviews the code as a whole. It must not be the author.
 Besides correctness, the review asks:
 
+- What can xflock refuse or drop, so that the code for it goes away?
 - What can be removed, merged, or said in one place?
 - Would a different approach make a whole group of these cases impossible?
 - Can each handled case occur on a supported system, and what harm would it do?
