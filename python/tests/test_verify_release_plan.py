@@ -771,6 +771,7 @@ def _tar_member(name: str, member_type: bytes = tarfile.REGTYPE, link: str = "")
 
 def _zip_member(name: str, mode: int = 0o100644) -> zipfile.ZipInfo:
     info = zipfile.ZipInfo(name)
+    info.filename = name  # On Windows, the constructor turns each backslash into a slash.
     info.external_attr = mode << 16
     return info
 
