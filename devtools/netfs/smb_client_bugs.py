@@ -113,7 +113,7 @@ def check_leaked_handle(args: argparse.Namespace) -> bool | None:
         fork(functools.partial(wait_for_lock, directory))
         for directory in [args.dir_a, args.dir_b] * (WAITERS // 2)
     ]
-    time.sleep(4)  # Long enough for each waiter to have read the record.
+    time.sleep(1)  # Long enough for each waiter to have started to wait.
     began = time.monotonic()
     released = lock.release()
     took = time.monotonic() - began

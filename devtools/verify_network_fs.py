@@ -13,7 +13,9 @@ mounts, two CIFS/SMB mounts, or a live cloud network drive):
 2. **Multi-process SIGKILL crash-recovery stress** — workers contend across the
    provided mount paths while the coordinator kills random workers with ``SIGKILL``
    and respawns replacements, checking for zero hold overlaps, zero wedges, and
-   clean post-kill re-acquisition.
+   clean post-kill re-acquisition. On a Linux SMB mount, nobody takes over the lock of
+   a dead holder (XF-INS-05). There the harness checks that it stays held, and releases
+   it by its token, as an operator does (``--server-dir``).
 3. **Live mount invariant checks** — verifies ``Q3`` non-local filesystem detection
    (when ``--expect-non-local`` is passed), ``Q5`` foreign-sibling owner retirement,
    operator token release, and measured uncontended ``fsync=True`` vs ``fsync=False``
@@ -48,7 +50,7 @@ import time
 import traceback
 import uuid
 from collections.abc import Callable, Generator, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import IO, Any
@@ -306,6 +308,7 @@ class SigkillResult:
     overlaps: int
     recovery_ms: float
     stop_ms: float = 0.0
+    operator_releases: int = 0
     error: str | None = None
 
 
@@ -578,6 +581,7 @@ def _sigkill_worker(
     log_path_str: str,
     stop_file_str: str,
     acquire_timeout: float,
+    reclaim_dead: bool,
     fsync: bool,
 ) -> None:
     lock_path = Path(lock_path_str)
@@ -594,10 +598,11 @@ def _sigkill_worker(
                     lock_path,
                     timeout=acquire_timeout,
                     poll_interval=0.01,
+                    reclaim_dead=reclaim_dead,
                     fsync=fsync,
-                ):
+                ) as held:
                     enter = time.monotonic()
-                    log_fh.write(f"E {pid} {enter:.9f}\n")
+                    log_fh.write(f"E {pid} {enter:.9f} {held.token}\n")
                     log_fh.flush()
                     time.sleep(rng.uniform(0.002, 0.012))
                     leave = time.monotonic()
@@ -613,6 +618,7 @@ def _sigkill_worker(
 def _parse_sigkill_logs(
     log_dir: Path,
     kill_times: dict[int, float],
+    operator_releases: dict[str, float] | None = None,
 ) -> tuple[int, int, str | None]:
     """
     Parse worker logs into ``(completed_holds, overlaps, first_error)``.
@@ -621,9 +627,11 @@ def _parse_sigkill_logs(
     ``(enter, leave)``. For a worker killed mid-hold (``E pid enter`` with no matching
     ``L``), the worker was guaranteed alive until at least ``kill_times[pid]`` (before
     ``SIGKILL`` was sent), so ``(enter, kill_times[pid])`` is also checked for overlap.
+    If only an operator may release the lock of a dead holder, the hold lasts until the time
+    in ``operator_releases`` (by token).
     """
     per_worker: dict[int, list[tuple[float, float]]] = {}
-    pending_enter: dict[int, float] = {}
+    pending_enter: dict[int, tuple[float, str]] = {}
     completed = 0
     first_error: str | None = None
 
@@ -633,9 +641,9 @@ def _parse_sigkill_logs(
             if not parts:
                 continue
             tag = parts[0]
-            if tag == "E" and len(parts) == 3:
+            if tag == "E" and len(parts) == 4:
                 pid = int(parts[1])
-                pending_enter[pid] = float(parts[2])
+                pending_enter[pid] = float(parts[2]), parts[3]
             elif tag == "L" and len(parts) == 4:
                 pid = int(parts[1])
                 enter = float(parts[2])
@@ -646,10 +654,15 @@ def _parse_sigkill_logs(
             elif tag == "X" and first_error is None:
                 first_error = raw_line
 
-    for pid, enter in pending_enter.items():
-        kill_ts = kill_times.get(pid)
-        if kill_ts is not None and kill_ts > enter:
-            per_worker.setdefault(pid, []).append((enter, kill_ts))
+    for pid, (enter, token) in pending_enter.items():
+        if operator_releases is None:
+            end = kill_times.get(pid)
+        else:
+            end = operator_releases.get(token)
+            if end is None and first_error is None:
+                first_error = f"the operator never found the lock of the killed holder {token}"
+        if end is not None and end > enter:
+            per_worker.setdefault(pid, []).append((enter, end))
 
     overlaps = count_overlaps(list(per_worker.values()))
     return completed, overlaps, first_error
@@ -754,7 +767,7 @@ def _driver_sigkill_worker(
         while not stop_file.exists():
             proc: subprocess.Popen[str] | None = None
             try:
-                proc, _ev = _start_driver_hold(
+                proc, ev = _start_driver_hold(
                     driver_argv,
                     lock_path,
                     timeout=acquire_timeout,
@@ -762,7 +775,7 @@ def _driver_sigkill_worker(
                     fsync=fsync,
                 )
                 enter = time.monotonic()
-                log_fh.write(f"E {pid} {enter:.9f}\n")
+                log_fh.write(f"E {pid} {enter:.9f} {ev['token']}\n")
                 log_fh.flush()
                 time.sleep(rng.uniform(0.002, 0.012))
                 leave = time.monotonic()
@@ -812,6 +825,49 @@ def _kill_process_tree(pid: int) -> None:
         os.kill(pid, signal.SIGKILL)
 
 
+def _release_by_token(lock_path: Path, token: str, driver: tuple[str, ...] | None) -> None:
+    if driver is None:
+        released = xflock.release_xflock(lock_path, token=token)
+    else:
+        argv = ["release", "--lock", str(lock_path), "--token", token]
+        released = _run_driver_once(driver, argv, timeout=90.0)[1].get("released") is True
+    if not released:
+        raise RuntimeError(f"release by the token {token} did not find the lock")
+
+
+def _find_dead_holder(lock_on_server: Path) -> str | None:
+    """The token of the lock if its holder ran on this machine and has exited."""
+    for record in lock_on_server.glob("owner-*.json"):
+        try:
+            os.kill(json.loads(record.read_text(encoding="utf-8"))["pid"], 0)
+        except ProcessLookupError:
+            return record.name.removeprefix("owner-").removesuffix(".json")
+        except FileNotFoundError:
+            pass  # Released just now.
+    return None
+
+
+def check_dead_holder_keeps_lock(mounts: list[Path]) -> None:
+    """
+    Check the rule for Linux SMB mounts: nobody takes over the lock of a dead holder, and its token
+    releases it.
+    """
+    name = f"xflock-dead-{uuid.uuid4().hex[:10]}.lock"
+    take = "import os, sys, xflock; print(xflock.acquire_xflock(sys.argv[1]).token, flush=True); os._exit(0)"
+    argv = [sys.executable, "-c", take, str(mounts[0] / name)]
+    token = subprocess.run(argv, stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
+    for mount in mounts:
+        try:
+            xflock.acquire_xflock(mount / name, timeout=1.0)
+        except xflock.LockTimeoutError as exc:
+            if (exc.holder_state, exc.holder_token) != ("contended", None):
+                raise
+        else:
+            raise RuntimeError(f"the lock of a dead holder was taken over through {mount}")
+    _release_by_token(mounts[-1] / name, token, None)
+    xflock.acquire_xflock(mounts[0] / name, timeout=3.0).release()
+
+
 def run_sigkill_stress(
     mounts: list[Path],
     *,
@@ -822,6 +878,8 @@ def run_sigkill_stress(
     acquire_timeout: float = 30.0,
     stop_timeout: float = 10.0,
     stall_seconds: float = 0.0,
+    server_dir: Path | None = None,
+    reclaim_dead: bool = True,
     fsync: bool = True,
     impl: str = "python",
     driver_cmds: Sequence[str] | None = None,
@@ -831,6 +889,12 @@ def run_sigkill_stress(
 
     After the end, each worker must finish its last hold within `stop_timeout`. One file operation
     may block for `stall_seconds`, which extends every time limit.
+
+    With `server_dir`, no worker may take over the lock of a dead holder. The lock must stay held
+    until this process releases it by its token. It looks for the token in `server_dir`, which is
+    the directory of `mounts` on the server, because a look through a Linux SMB mount could block
+    the kernel (XF-INS-05). `reclaim_dead=False` lets Python workers follow that rule on any file
+    system, for the unit test.
     """
     acquire_timeout += stall_seconds
     stop_timeout += stall_seconds
@@ -852,6 +916,21 @@ def run_sigkill_stress(
         kill_times: dict[int, float] = {}
         kills = 0
         seq = 0
+        released: dict[str, float] = {}
+        operator_error: str | None = None
+
+        def act_as_operator() -> None:
+            nonlocal operator_error
+            if server_dir is None or operator_error is not None:
+                return
+            if (token := _find_dead_holder(server_dir / lock_name)) is None:
+                return
+            released[token] = time.monotonic()
+            driver = resolved_drivers[seq % len(resolved_drivers)] if resolved_drivers else None
+            try:
+                _release_by_token(mounts[seq % len(mounts)] / lock_name, token, driver)
+            except Exception as exc:  # noqa: BLE001
+                operator_error = f"{type(exc).__name__}: {exc}"
 
         def spawn_worker(slot: int) -> BaseProcess:
             nonlocal seq
@@ -861,7 +940,14 @@ def run_sigkill_stress(
             if resolved_drivers is None:
                 proc = ctx.Process(
                     target=_sigkill_worker,
-                    args=(str(lock_path), str(log_path), str(stop_file), acquire_timeout, fsync),
+                    args=(
+                        str(lock_path),
+                        str(log_path),
+                        str(stop_file),
+                        acquire_timeout,
+                        reclaim_dead,
+                        fsync,
+                    ),
                 )
             else:
                 drv = resolved_drivers[slot % len(resolved_drivers)]
@@ -889,6 +975,8 @@ def run_sigkill_stress(
                 time.sleep(rng.uniform(kill_interval_min, kill_interval_max))
                 if time.monotonic() >= deadline:
                     break
+                # The others have had the time since the last kill to take the lock over wrongly.
+                act_as_operator()
                 # Respawn any exited worker, then SIGKILL one random live worker.
                 for idx, (slot, proc) in enumerate(active):
                     if not proc.is_alive():
@@ -912,6 +1000,11 @@ def run_sigkill_stress(
         finally:
             stop_file.write_text("stop", encoding="utf-8")
             stop_began = time.monotonic()
+            while server_dir is not None and time.monotonic() < stop_began + stop_timeout:
+                act_as_operator()
+                if not any(proc.is_alive() for _, proc in active):
+                    break
+                time.sleep(0.05)
             for _, proc in active:
                 proc.join(timeout=max(0.0, stop_began + stop_timeout - time.monotonic()))
             stop_ms = (time.monotonic() - stop_began) * 1000.0
@@ -923,7 +1016,11 @@ def run_sigkill_stress(
             for _, proc in active:
                 proc.join(timeout=5.0)
 
-        completed, overlaps, first_error = _parse_sigkill_logs(log_dir, kill_times)
+        act_as_operator()
+        completed, overlaps, first_error = _parse_sigkill_logs(
+            log_dir, kill_times, None if server_dir is None else released
+        )
+        first_error = operator_error or first_error
         if blocked and first_error is None:
             first_error = (
                 f"{len(blocked)} worker(s) still blocked {stop_timeout:g} s after the stop signal"
@@ -992,6 +1089,7 @@ def run_sigkill_stress(
         overlaps=overlaps,
         recovery_ms=round(recovery_ms, 2),
         stop_ms=round(stop_ms, 2),
+        operator_releases=len(released),
         error=first_error or recovery_error,
     )
 
@@ -1245,6 +1343,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Explicit conformance driver command (repeatable; `<cmd>` or `<impl>=<cmd>`).",
     )
+    parser.add_argument(
+        "--server-dir",
+        type=Path,
+        default=None,
+        help="The directory of the mounts on the SMB server, for the SIGKILL stress on Linux SMB.",
+    )
     parser.add_argument("--json-out", type=Path, default=None, help="Optional JSON summary file.")
     args = parser.parse_args(argv)
 
@@ -1285,6 +1389,13 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0 if ok else 1
 
+        on_smb = _fs._is_linux_smb_filesystem(mounts[0] / "x")
+        if on_smb and args.sigkill_seconds > 0 and args.server_dir is None:
+            parser.error(
+                "on a Linux SMB mount, pass --server-dir or --sigkill-seconds 0: the SIGKILL "
+                "stress looks into a lock that others wait for, which is safe only on the server"
+            )
+
         mount_info = {str(mount): describe_mount(mount) for mount in mounts}
         for name, info in mount_info.items():
             print(f"mount: {name} {info}")
@@ -1312,6 +1423,12 @@ def main(argv: list[str] | None = None) -> int:
             impl=args.impl,
             driver_cmds=args.driver_cmd,
         )
+        if on_smb and invariants.error is None:
+            try:
+                check_dead_holder_keeps_lock(mounts)
+            except Exception as exc:  # noqa: BLE001
+                error = f"dead holder on SMB: {type(exc).__name__}: {exc}"
+                invariants = replace(invariants, error=error)
         inv_ok = (
             invariants.error is None
             and invariants.foreign_sibling_retired
@@ -1330,25 +1447,14 @@ def main(argv: list[str] | None = None) -> int:
         sigkill: SigkillResult | None = None
         sigkill_ok = True
         if args.sigkill_seconds > 0 and os.name != "nt":
-            if _fs._is_linux_smb_filesystem(mounts[0] / "x"):
-                # Waiters read a new holder's record only after 2 s there, so they must live
-                # longer to take over from a dead holder.
-                sigkill = run_sigkill_stress(
-                    mounts,
-                    duration_seconds=4 * args.sigkill_seconds,
-                    kill_interval_min=0.3,
-                    kill_interval_max=0.9,
-                    stall_seconds=_SMB_LEAKED_HANDLE_STALL_S,
-                    impl=args.impl,
-                    driver_cmds=args.driver_cmd,
-                )
-            else:
-                sigkill = run_sigkill_stress(
-                    mounts,
-                    duration_seconds=args.sigkill_seconds,
-                    impl=args.impl,
-                    driver_cmds=args.driver_cmd,
-                )
+            sigkill = run_sigkill_stress(
+                mounts,
+                duration_seconds=args.sigkill_seconds,
+                stall_seconds=_SMB_LEAKED_HANDLE_STALL_S if on_smb else 0.0,
+                server_dir=args.server_dir if on_smb else None,
+                impl=args.impl,
+                driver_cmds=args.driver_cmd,
+            )
             sigkill_ok = (
                 sigkill.overlaps == 0
                 and sigkill.completed_holds > 0
@@ -1359,7 +1465,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"sigkill-stress: {'PASS' if sigkill_ok else 'FAIL'} "
                 f"holds={sigkill.completed_holds} kills={sigkill.kills} "
                 f"overlaps={sigkill.overlaps} recovery_ms={sigkill.recovery_ms} "
-                f"stop_ms={sigkill.stop_ms}" + (f" error={sigkill.error}" if sigkill.error else "")
+                f"stop_ms={sigkill.stop_ms} operator_releases={sigkill.operator_releases}"
+                + (f" error={sigkill.error}" if sigkill.error else "")
             )
 
         summary: dict[str, Any] = {

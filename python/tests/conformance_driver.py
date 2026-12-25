@@ -137,8 +137,8 @@ def _cmd_identity(args: argparse.Namespace) -> int:
         lease.release()
 
     # Determine `is_verified_local_fs` purely behaviorally using ONLY public
-    # `acquire_xflock(reclaim_dead=True)` against a synthetic earlier-boot lock. A waiter on a
-    # Linux SMB mount looks at the holder only after 1 s, so the timeout is longer than that.
+    # `acquire_xflock(reclaim_dead=True)` against a synthetic earlier-boot lock. On a Linux SMB
+    # mount, nobody looks at the holder, and the state is "contended".
     synth_lock = target_dir / f"xflock-localprobe-{probe_id}.lock"
     synth_locktmp = target_dir / f".{synth_lock.name}.locktmp"
     # Year-2000 UTC timestamp is >120 s before any current machine's boot time.
@@ -161,9 +161,9 @@ def _cmd_identity(args: argparse.Namespace) -> int:
             json.dumps(synth_record), encoding="utf-8"
         )
         try:
-            reclaimed = acquire_xflock(synth_lock, timeout=3.0, reclaim_dead=True, fsync=False)
+            reclaimed = acquire_xflock(synth_lock, timeout=0.0, reclaim_dead=True, fsync=False)
         except LockTimeoutError as exc:
-            if exc.holder_state != "unknown":
+            if exc.holder_state not in ("unknown", "contended"):
                 raise RuntimeError(
                     f"unexpected holder_state during behavioral local-FS probe: {exc.holder_state!r}"
                 ) from exc

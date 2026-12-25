@@ -230,9 +230,8 @@ async function cmdIdentity(api, opts) {
       "utf8",
     );
     try {
-      // A waiter on a Linux SMB mount looks at the holder only after 1 s.
       const reclaimed = await api.acquireXflock(synthLock, {
-        timeoutMs: 3000,
+        timeoutMs: 0,
         reclaimDead: true,
         fsync: false,
       });
@@ -240,7 +239,8 @@ async function cmdIdentity(api, opts) {
       await reclaimed.release();
     } catch (err) {
       if (err instanceof api.LockTimeoutError) {
-        if (err.holderState !== "unknown") {
+        // On a Linux SMB mount, nobody looks at the holder: "contended".
+        if (!["unknown", "contended"].includes(err.holderState)) {
           throw new Error(
             `unexpected holderState during behavioral local-FS probe: ${err.holderState}`,
             { cause: err },
