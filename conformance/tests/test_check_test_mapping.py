@@ -9,7 +9,7 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -32,7 +32,15 @@ GOOD_FILES: dict[str, str] = {
     "typescript/package.json": "{}\n",
     "rust/Cargo.toml": "",
     PY_TESTS: """
+import importlib
+import os
+from typing import cast
+
+import pytest
+
 from xflock import _protocol, acquire_xflock
+
+ml = importlib.import_module("xflock.locking")
 
 def _hold(path):
     return acquire_xflock(path)
@@ -42,14 +50,25 @@ def _hold_twice(path):
 
 def test_fault(tmp_path): ...
 def test_scenario(tmp_path): ...
-def test_pure(): _protocol._is_valid_token("x")
+@pytest.mark.parametrize(("token", "valid"), [("x", False)])
+def test_pure(token, valid): assert cast(bool, _protocol._is_valid_token(token)) is valid
 def test_layer1(): _hold_twice("a.lock")
 def test_python_only(tmp_path): ...
 """,
-    RUST_TESTS: "#[test]\nfn holds_twice() {}\n",
-    RUST_FAULTS: 'static FAULTS: &[(&str, fn())] = &[("lost-reply", lost_reply)];\n',
+    RUST_TESTS: "#[test]\n#[cfg(unix)]\n#[should_panic]\nfn holds_twice() {}\n",
+    RUST_FAULTS: """
+type FaultHandler = fn(&str);
+static FAULTS: &[(&'static str, FaultHandler)] = &[
+    ("lost-reply", |lock| check(lock, ')', &["// not a comment", "it's"])), // one
+];
+""",
     TS_TESTS: "it('holds \"a\" twice', () => {});\nit.each([1])(`holds %i times`, () => {});\n",
-    TS_FAULTS: 'export const handlers = { "lost-reply": lostReply };\nprocess.exit(1);\n',
+    TS_FAULTS: """
+export const HANDLERS: Readonly<Record<string, FaultHandler>> = {
+  "lost-reply": () => { check(/[/}"]/, "// not a comment", `${"it's"}`); }, // one
+};
+process.exit(1);
+""",
 }
 GOOD_JSON: dict[str, dict[str, Any]] = {
     "conformance/vectors/tokens.json": {"domain": "tokens", "token_cases": [{"id": "tok-ok"}]},
@@ -90,8 +109,12 @@ def _write(root: Path, rel_file: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def _write_file(rel_file: str, text: str) -> Callable[[Path], None]:
+    return lambda root: _write(root, rel_file, text)
+
+
 def _append(rel_file: str, text: str) -> Callable[[Path], None]:
-    return lambda root: _write(root, rel_file, GOOD_FILES[rel_file] + text)
+    return lambda root: _write(root, rel_file, GOOD_FILES.get(rel_file, "") + text)
 
 
 def _ledger(**rows: dict[str, Any] | None) -> Callable[[Path], None]:
@@ -110,12 +133,34 @@ def _catalog(*faults: tuple[str, str, list[str]]) -> Callable[[Path], None]:
     return lambda root: _write(root, CATALOG, json.dumps({"faults": entries}))
 
 
-def _native(typescript: object, rust: object) -> Callable[[Path], None]:
-    return _ledger(test_layer1={"native": {"typescript": typescript, "rust": rust}})
+def _native(typescript: object, rust: object, text: str = "") -> Callable[[Path], None]:
+    """Cite these native tests, and add `text` to the file of the first one that is not good."""
+
+    def edit(root: Path) -> None:
+        _ledger(test_layer1={"native": {"typescript": typescript, "rust": rust}})(root)
+        if text:
+            ref = next(refs for refs in (typescript, rust) if refs not in (TS_OK, RUST_OK))
+            rel_file = cast("list[str]", ref)[0].partition("::")[0]
+            _append(rel_file, text)(root)
+
+    return edit
+
+
+def _pure(source: str) -> Callable[[Path], None]:
+    """Replace `test_pure`, the test that only vectors cover."""
+    start = GOOD_FILES[PY_TESTS].index("@pytest.mark.parametrize")
+    end = GOOD_FILES[PY_TESTS].index("def test_layer1")
+    text = GOOD_FILES[PY_TESTS][:start] + source + GOOD_FILES[PY_TESTS][end:]
+    return lambda root: _write(root, PY_TESTS, text)
 
 
 RUST_OK = [f"{RUST_TESTS}::holds_twice"]
+RUST_NEW = [f"{RUST_TESTS}::new"]
 TS_OK = [f"{TS_TESTS}::holds %i times"]
+TS_NEW = [f"{TS_TESTS}::new"]
+
+TS_TABLE = "const HANDLERS: Record<string, FaultHandler> = { KEY\n};\n"
+RUST_TABLE = "fn faults() -> &'static [(&'static str, FaultHandler)] {\n    &[KEY]\n}\n"
 
 BAD_REPOS: list[tuple[str, Callable[[Path], None], str]] = [
     # Rule 1: the ledger loads and has exactly the schema 2 fields.
@@ -174,6 +219,36 @@ BAD_REPOS: list[tuple[str, Callable[[Path], None], str]] = [
         _ledger(test_layer1={"covered_by": ["vector:tokens:tok-ok"]}),
         "test_layer1: the test uses Layer 1 to 3, which no vector exercises",
     ),
+    (
+        "vector-only-module-alias",
+        _pure("def test_pure(): ml.LOCK_FORMAT_VERSION\n"),
+        "test_pure: the test uses Layer 1 to 3",
+    ),
+    (
+        "vector-only-global-from-module-alias",
+        _pure("if True:\n    G = ml.poll\ndef test_pure(): G()\n"),
+        "test_pure: the test uses Layer 1 to 3",
+    ),
+    (
+        "vector-only-file-system-without-xflock",
+        _pure("import tempfile\ndef test_pure(): os.listdir(tempfile.mkdtemp())\n"),
+        "test_pure: the test uses Layer 1 to 3",
+    ),
+    (
+        "vector-only-local-import",
+        _pure("def test_pure():\n    import xflock._fs as f\n    f.x()\n"),
+        "test_pure: the test uses Layer 1 to 3",
+    ),
+    (
+        "vector-only-fixture",
+        _pure("def test_pure(monkeypatch): ...\n"),
+        "test_pure: the test uses Layer 1 to 3",
+    ),
+    (
+        "vector-only-open",
+        _pure("def test_pure(): open('x')\n"),
+        "test_pure: the test uses Layer 1 to 3",
+    ),
     # Rule 5: `native` names exactly the active languages.
     (
         "native-missing-language",
@@ -193,6 +268,23 @@ BAD_REPOS: list[tuple[str, Callable[[Path], None], str]] = [
     ("native-missing-title", _native([f"{TS_TESTS}::holds"], RUST_OK), "does not exist"),
     ("native-missing-fn", _native(TS_OK, [f"{RUST_TESTS}::twice"]), "does not exist"),
     ("native-no-name", _native(TS_OK, [RUST_TESTS]), "does not exist"),
+    (
+        "native-not-a-test-file",
+        _native(["typescript/package.json::vitest"], RUST_OK, '{"name": "vitest"}'),
+        "does not exist",
+    ),
+    ("native-outside", _native(["typescript/tests/../x.test.ts::a"], RUST_OK), "does not exist"),
+    ("rust-helper", _native(TS_OK, RUST_NEW, "fn new() {}\n"), "does not exist"),
+    (
+        "rust-attribute-of-another-fn",
+        _native(TS_OK, RUST_NEW, "#[test]\nfn other() {}\nfn new() {}\n"),
+        "does not exist",
+    ),
+    ("rust-commented-out", _native(TS_OK, RUST_NEW, "// #[test]\n// fn new() {}\n"), "not exist"),
+    ("rust-in-comment", _native(TS_OK, RUST_NEW, "/* /**/ #[test]\nfn new() {} */"), "not exist"),
+    ("typescript-commented-out", _native(TS_NEW, RUST_OK, "// it('new', f);\n"), "not exist"),
+    ("typescript-only-a-string", _native(TS_NEW, RUST_OK, "log('new', f);\n"), "not exist"),
+    ("typescript-in-a-string", _native(TS_NEW, RUST_OK, "log(`it('new', f)`);\n"), "not exist"),
     # Rule 7: exclusions have a reason.
     ("excluded-empty", _ledger(test_pure={"excluded": " "}), "'excluded' needs a reason"),
     ("native-excluded-empty", _native(TS_OK, {"excluded": ""}), "'excluded' needs a reason"),
@@ -230,11 +322,38 @@ BAD_REPOS: list[tuple[str, Callable[[Path], None], str]] = [
         "spec IDs not in docs/xflock-spec.md: ['XF-PUB-99']",
     ),
     # Rule 9: every port handles every catalog fault.
-    (
-        "typescript-fault-unhandled",
-        lambda root: _write(root, TS_FAULTS, "// lost-reply\n"),
-        "typescript/tests/fault_*.ts: no handler for catalog faults ['lost-reply']",
-    ),
+    *[
+        (
+            f"typescript-fault-{name}",
+            _write_file(TS_FAULTS, text),
+            "typescript/tests/fault_*.ts: no handler for catalog faults ['lost-reply']",
+        )
+        for name, text in (
+            ("only-in-comment", TS_TABLE.replace("KEY", 'x: f, // "lost-reply": f')),
+            ("only-in-list", TS_TABLE.replace("KEY", "") + 'const UNHANDLED = ["lost-reply"];\n'),
+            ("only-in-other-table", TS_TABLE.replace("KEY", "") + 'const WHY = {"lost-reply": 1};'),
+            ("only-inside-a-handler", TS_TABLE.replace("KEY", 'x: () => ({"lost-reply": 1})')),
+        )
+    ],
+    *[
+        (
+            f"rust-fault-{name}",
+            _write_file(RUST_FAULTS, text),
+            "rust/src/locking/fault_tests.rs: no handler for catalog faults ['lost-reply']",
+        )
+        for name, text in (
+            ("only-in-comment", RUST_TABLE.replace("KEY", '/* ("lost-reply", f) */')),
+            ("only-in-list", RUST_TABLE.replace("KEY", "") + 'const N: &[&str] = &["lost-reply"];'),
+            (
+                "only-in-other-table",
+                RUST_TABLE.replace("KEY", "") + 'const W: X = &[("lost-reply", 1)];',
+            ),
+            (
+                "only-inside-a-handler",
+                RUST_TABLE.replace("KEY", '("x", |_| g(&[("lost-reply", 1)]))'),
+            ),
+        )
+    ],
     (
         "rust-fault-unhandled",
         lambda root: (root / RUST_FAULTS).unlink(),
@@ -263,6 +382,13 @@ def test_mapping_gate_reports(
         (RUST_TESTS, "#[test]\n#[ignore]\nfn off() {}\n"),
         (RUST_TESTS, '#[test]\n#[ignore = "slow"]\nfn off() {}\n'),
         (RUST_FAULTS, "#[test]\n#[cfg_attr(\n    windows,\n    ignore\n)]\nfn off() {}\n"),
+        (RUST_TESTS, "# [ignore]\n#[test]\nfn off() {}\n"),
+        ("rust/cli/src/main.rs", "#[test]\n#[ignore]\nfn off() {}\n"),
+        (RUST_TESTS, "#[cfg(any())]\n#[test]\nfn off() {}\n"),
+        (RUST_TESTS, "#[test]\n#[cfg(not(test))]\nfn off() {}\n"),
+        (RUST_TESTS, '#[cfg(feature = "slow")]\n#[allow(unused)]\npub(crate) mod off {}\n'),
+        (RUST_TESTS, '#[cfg(feature = "slow")]\nproptest! {}\n'),
+        (RUST_TESTS, '#![cfg(target_os = "none")]\n'),
         *[
             (TS_TESTS, f"{call}('off', () => {{}});\n")
             for call in (
@@ -276,8 +402,15 @@ def test_mapping_gate_reports(
                 "xit",
                 "xtest",
                 "x" + "describe",
+                "it.skip ",
+                "it['skip']",
+                "it\n  .skip",
+                "const t = win ? it : it.skip; t",
+                "const { skip } = it; skip",
+                "it('new', { skip: true }, () => {}); f",
             )
         ],
+        ("typescript/src/other.test.ts", "it.skip('off', () => {});\n"),
     ],
 )
 def test_mapping_gate_reports_a_switched_off_test(repo: Path, rel_file: str, text: str) -> None:
@@ -286,6 +419,25 @@ def test_mapping_gate_reports_a_switched_off_test(repo: Path, rel_file: str, tex
     assert len(errors) == 1, errors
     assert errors[0].startswith(f"{rel_file}:"), errors
     assert "test switched off by" in errors[0]
+
+
+@pytest.mark.parametrize(
+    ("rel_file", "text"),
+    [
+        (RUST_TESTS, "#[test]\nfn off() { if cfg!(windows) { return; } }\n"),
+        (TS_TESTS, "it('off', () => { if (win) return; });\n"),
+        # None of these is a test that is switched off.
+        (RUST_TESTS, '#[cfg(not(test))]\n#[doc = "ignore"]\nfn helper() {} // #[ignore]\n'),
+        (RUST_TESTS, '#[cfg(target_os = "macos")]\n#[test]\nfn on() {}\n'),
+        (TS_TESTS, "let fails = 'skip'; f(fails); // it.skip('x')\n"),
+        ("typescript/node_modules/x/index.js", "it.skip('off', () => {});\n"),
+        ("rust/target/debug/build/x.rs", "#[test]\n#[ignore]\nfn off() {}\n"),
+    ],
+)
+def test_mapping_gate_does_not_report(repo: Path, rel_file: str, text: str) -> None:
+    """The first two do switch tests off. No text search can see that, as the docstring says."""
+    _append(rel_file, text)(repo)
+    assert check_test_mapping.check_mapping(repo)[0] == []
 
 
 def test_mapping_gate_passes_a_complete_repository(repo: Path) -> None:
