@@ -106,6 +106,13 @@ The SMB command also triggers two known bugs of the Linux SMB client on purpose
 (`smb_client_bugs.py`) and checks that locks survive them.
 If a bug did not occur in time, it prints `NOT TESTED`; set `SMB_BUG_SECONDS=600` and
 repeat.
+From Samba 4.22 on, the server grants leases on directories, and the Linux client then
+keeps each directory that it lists open.
+`devtools/netfs/loopback.sh smb compare` runs the two-mount tests three times: with the
+defaults, with `SMB_DIR_LEASES=no` on the server, and with `SMB_MOUNT_OPTS=nohandlecache` on
+the client.
+It prints the time of each test and what the client saw: failed commands by status, slow
+answers, lease breaks, and the directories that it still holds open.
 To keep the mounts for manual work, run the steps separately: `up`, `test`, `down`.
 
 ## Test Separate Hosts With Virtual Machines

@@ -360,6 +360,7 @@ def _overlap_worker(
     ml_logger = logging.getLogger("xflock.locking")
     ml_logger.setLevel(logging.DEBUG)
     ml_logger.addHandler(ring)
+    calls = _RecentCalls()
 
     try:
         for _ in range(holds):
@@ -370,11 +371,14 @@ def _overlap_worker(
                     leave = time.monotonic()
                     intervals.append((enter, leave))
                 else:
-                    with xflock.xflock(
-                        lock_path,
-                        timeout=acquire_timeout,
-                        poll_interval=0.01,
-                        fsync=fsync,
+                    with (
+                        _trace_os_calls(calls),
+                        xflock.xflock(
+                            lock_path,
+                            timeout=acquire_timeout,
+                            poll_interval=0.01,
+                            fsync=fsync,
+                        ),
                     ):
                         enter = time.monotonic()
                         time.sleep(hold_seconds)
@@ -388,7 +392,7 @@ def _overlap_worker(
                 return (
                     intervals,
                     f"pid={os.getpid()} mount={lock_path.parent} holds={len(intervals)} "
-                    f"{type(exc).__name__}: {exc} [{tail}]{extra}",
+                    f"{type(exc).__name__}: {exc} [{tail}]{extra} calls=[{calls}]",
                 )
             if gap_max_seconds > 0:
                 time.sleep(rng.uniform(0.0, gap_max_seconds))
@@ -581,8 +585,9 @@ def _sigkill_worker(
     stop_file = Path(stop_file_str)
     pid = os.getpid()
     rng = random.Random(pid ^ int(time.monotonic_ns()))
+    calls = _RecentCalls()
 
-    with log_path.open("a", encoding="utf-8", buffering=1) as log_fh:
+    with log_path.open("a", encoding="utf-8", buffering=1) as log_fh, _trace_os_calls(calls):
         while not stop_file.exists():
             try:
                 with xflock.xflock(
@@ -599,7 +604,7 @@ def _sigkill_worker(
                     log_fh.write(f"L {pid} {enter:.9f} {leave:.9f}\n")
                     log_fh.flush()
             except Exception as exc:  # noqa: BLE001
-                log_fh.write(f"X {pid} {type(exc).__name__}: {exc}\n")
+                log_fh.write(f"X {pid} {type(exc).__name__}: {exc} calls=[{calls}]\n")
                 log_fh.flush()
                 return
             time.sleep(rng.uniform(0.0, 0.005))
@@ -684,6 +689,24 @@ def _trace_os_calls(trace: list[tuple[float, float, str]]) -> Generator[None]:
     finally:
         for name, original in originals.items():
             setattr(os, name, original)
+
+
+class _RecentCalls(list[tuple[float, float, str]]):
+    """A trace of a worker: its last calls, and a line at once for each that took a second."""
+
+    def append(self, call: tuple[float, float, str], /) -> None:
+        if call[1] >= 1.0:
+            now = time.strftime("%H:%M:%S", time.gmtime())
+            print(
+                f"slow-call: {now} pid={os.getpid()} {call[1]:.1f}s {call[2]}",
+                file=sys.stderr,
+                flush=True,
+            )
+        del self[:-39]
+        super().append(call)
+
+    def __str__(self) -> str:
+        return "; ".join(f"{call} {seconds}" for _start, seconds, call in self)
 
 
 def _describe_stall(
