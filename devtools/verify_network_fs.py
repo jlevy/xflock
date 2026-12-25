@@ -772,7 +772,7 @@ def _describe_blocked_worker(pid: int) -> str:
                 (stat.parent / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
             )
             wchan = (stat.parent / "wchan").read_text(encoding="utf-8")
-            lines.append(f"  blocked {stat.parent.name} state={state} wchan={wchan} {argv[-200:]}")
+            lines.append(f"  blocked {stat.parent.name} state={state} wchan={wchan} {argv}")
     return "\n".join(lines)
 
 
