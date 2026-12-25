@@ -3,17 +3,21 @@ type: is
 id: is-01maq7y7wnqx8k01y0svnh3w51
 title: "Correctness review of #15 and #16 before the merge"
 kind: task
-status: open
+status: in_progress
 priority: 1
-version: 3
+version: 4
+delegate: antigravity-1138dfab@spud10.local
 labels: []
 dependencies: []
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
 child_order_hints:
   - is-01maqbbgvab3has0aj12xqry44
   - is-01maqbvgzafgzsfj02mp3dky26
+hold: null
+hold_until: null
 created_at: 2026-12-25T18:38:16.469Z
-updated_at: 2026-12-25T19:46:41.770Z
+updated_at: 2026-12-25T20:04:06.686Z
+started_at: 2026-12-25T20:04:06.685Z
 ---
 Both are drafts and have had no review yet. Two reviews are wanted: correctness of the lock logic, and simplicity (docs/development.md, "Stability Without Overengineering"). Post them as reviews on the PRs, answer every finding, then take the PRs out of draft.
 
