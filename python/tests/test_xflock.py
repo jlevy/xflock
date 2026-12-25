@@ -4495,8 +4495,8 @@ def test_timeout_message_neutralizes_hostile_owner_host(tmp_path: Path) -> None:
 def test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition(tmp_path: Path) -> None:
     """A lock may not be named like an admin directory or Windows alias, and every writable name is readable."""
     # On a case-insensitive volume `.x.LOCKTMP` is lock `x`'s `.x.locktmp/`, so the
-    # reserved suffix is matched in any letter case. Trailing dots/spaces and DOS device
-    # names alias across platforms and are rejected everywhere (Astra P3).
+    # reserved suffix is matched in any letter case. Trailing dots/spaces, DOS device names and
+    # the characters `:<>"|?*` alias across platforms and are rejected everywhere (Astra P3).
     names = [
         ".a.lock.locktmp",
         ".locktmp",
@@ -4520,6 +4520,10 @@ def test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition(tmp_path: Pa
         "com9.lock",
         "LPT1",
         "lpt9.lock",
+        "host:port.lock",
+        "x.lock::$INDEX_ALLOCATION",
+        "NUL:",
+        *(f"ab{ch}cd.lock" for ch in '<>"|?*'),
     ]
     if sys.platform != "win32":  # On Windows a backslash separates path components.
         names.append("back\\slash.lock")

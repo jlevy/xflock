@@ -98,6 +98,12 @@ Before performing filesystem mutations, implementations MUST validate the lock p
      `NUL`, `COM1`–`COM9`, and `LPT1`–`LPT9` (case-insensitive), bare or followed by
      optional ASCII spaces before the first `.` (such as `nul.lock` or `CON .lock`),
      enforced cross-platform.
+   - **No characters reserved in Windows file names [`XF-NAM-02`]:** Reject `<name>`
+     containing `:`, `<`, `>`, `"`, `|`, `?`, or `*`, enforced cross-platform: NTFS reads
+     `name:stream:$type` as a stream of `name` (`x.lock::$INDEX_ALLOCATION` is the
+     directory `x.lock`), Win32 reads `NUL:` as a device, and SMB clients store these
+     characters under other code points.
+     Parent components are not checked.
    - **No reserved sidecar names [`XF-NAM-03`]:** Reject names starting with `.` and
      ending with `.locktmp` under ASCII case folding plus U+212A KELVIN SIGN
      (`\u212a` → `k`).

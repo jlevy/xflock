@@ -46,6 +46,7 @@ const MAX_JSON_DEPTH = 128;
 const MAX_TIMEOUT_MS = 86_400_000 * 365 * 100; // 100 years in ms
 
 const LOCK_FORMAT_RE = /^xflock\/v([1-9][0-9]{0,8})\.([0-9]{1,9})$/;
+const WINDOWS_RESERVED_CHAR_RE = /[:<>"|?*]/;
 const WINDOWS_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i;
 const GENERATED_TOKEN_PAT = "[0-9]{8}T[0-9]{6}Z-[0-9]{6}-[0-9a-z]{1,24}";
 const GENERATED_TOKEN_RE = new RegExp(`^${GENERATED_TOKEN_PAT}$`);
@@ -525,6 +526,9 @@ export function isValidLockName(raw: unknown): raw is string {
   if (raw.endsWith(".") || raw.endsWith(" ")) {
     return false;
   }
+  if (WINDOWS_RESERVED_CHAR_RE.test(raw)) {
+    return false;
+  }
   if (WINDOWS_RESERVED_NAME_RE.test(raw)) {
     return false;
   }
@@ -585,10 +589,10 @@ export function validateLockPath(
   if (!isValidLockName(baseName)) {
     throw new RangeError(
       `invalid lock path name: ${reprString(lockPath)} (the final component must be at most ` +
-        `${MAX_TEXT_FIELD_CHARS} characters with no control, line or paragraph separator, ` +
-        `bidirectional formatting, '/', or '\\' characters, no trailing '.' or ' ', no Windows ` +
-        `reserved device name, and must not match the reserved '.<name>${LOCKTMP_SUFFIX}' ` +
-        `administration-directory pattern in any letter case)`,
+        `${MAX_TEXT_FIELD_CHARS} characters with no control, line or paragraph separator, or ` +
+        `bidirectional formatting characters, none of / \\ : < > " | ? *, no trailing '.' or ' ', ` +
+        `no Windows reserved device name, and must not match the reserved ` +
+        `'.<name>${LOCKTMP_SUFFIX}' administration-directory pattern in any letter case)`,
     );
   }
   if (isUnopenableDrive(drive)) {

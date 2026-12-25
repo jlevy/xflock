@@ -70,7 +70,10 @@ exceptions:
 
 All refuse a path or a working directory on a drive that is not a letter from A to Z,
 such as `1:\name`, and a bare `\\server`, which names no share.
-A `:` after a leading separator is part of a name: `\:name` is a rooted path.
+A `:` after a leading separator belongs to a name, not to a drive: `\:\name` is a rooted
+path.
+The final name cannot contain `:` on any system (`XF-NAM-02`), so all refuse
+`C:\dir\x.lock::$INDEX_ALLOCATION` and `C:\dir\NUL:`.
 
 ## Text from `/proc`
 

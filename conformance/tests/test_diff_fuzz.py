@@ -287,6 +287,16 @@ def test_language_that_recognizes_other_file_names_is_reported(
             assert case["family"] == "file_name" and only_there in case["input"]["raw"], pattern
 
 
+def test_language_that_allows_a_reserved_character_in_a_name_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reserved = ':<>"|?*'
+    for allowed in reserved:
+        others = re.compile(f"[{reserved.replace(allowed, '')}]")
+        found = _diverging_cases(monkeypatch, "_WINDOWS_RESERVED_CHAR_RE", others)
+        assert found and all(allowed in case["input"]["raw"] for case in found), allowed
+
+
 def test_writer_of_another_record_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     write = proto._serialize_owner_record
 

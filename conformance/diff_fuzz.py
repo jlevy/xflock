@@ -95,6 +95,7 @@ _FORBIDDEN_SCALAR_CHARS: tuple[str, ...] = (
     + tuple(chr(c) for c in range(0x202A, 0x202F))
     + tuple(chr(c) for c in range(0x2066, 0x206A))
 )
+_WINDOWS_RESERVED_CHARS = ':<>"|?*'
 
 
 @dataclass(frozen=True)
@@ -278,6 +279,12 @@ def _gen_name_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         ".locktmp",
         "foo.locktmp",
         ".foo.locktmp.bak",
+        *(f"a{ch}b.lock" for ch in _WINDOWS_RESERVED_CHARS),
+        "x.lock::$INDEX_ALLOCATION",
+        "x.lock:$I30:$INDEX_ALLOCATION",
+        ".x.lock.locktmp::$INDEX_ALLOCATION",
+        "NUL:",
+        "a\uff1ab.lock",
         "a/b.lock",
         "a\\b.lock",
         "bad\x00name",
@@ -326,8 +333,8 @@ def _gen_name_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             raw = ch * length
         elif kind == 3:
             # Forbidden control / bidi / separator injection.
-            bad = rng.choice(_FORBIDDEN_SCALAR_CHARS)
-            raw = f"pre_{bad}_post.lock"
+            bad = rng.choice([*_FORBIDDEN_SCALAR_CHARS, *_WINDOWS_RESERVED_CHARS])
+            raw = rng.choice([f"pre_{bad}_post.lock", f"{bad}x.lock", f"x.lock{bad}"])
         elif kind == 4:
             # Slashes, backslashes, trailing dots/spaces.
             sep = rng.choice(["/", "\\"])
@@ -1682,10 +1689,10 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         "café.lock",
         "\U0001f512",
         "x" * 255,
-        # Like a drive, but only at the start of a path.
+        # Not lock names.
         "C:x.lock",
         ":x.lock",
-        # Not lock names.
+        "x.lock::$INDEX_ALLOCATION",
         "",
         ".",
         "..",
@@ -1701,7 +1708,7 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     while len(out) < n:
         win = rng.random() < 0.6
-        middle = rng.choices(["dir", "café", "C:d", ":d", ".", "..", ""], k=rng.randint(0, 2))
+        middle = rng.choices(["dir", "café", "C:", "C:d", ":d", ".", "..", ""], k=rng.randint(0, 2))
         if win:
             prefix = rng.choice(
                 [

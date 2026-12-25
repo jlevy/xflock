@@ -983,6 +983,10 @@ pub(crate) fn is_valid_lock_name(raw: &str) -> bool {
     if raw.ends_with('.') || raw.ends_with(' ') {
         return false;
     }
+    // Reserved in Windows file names.
+    if raw.contains([':', '<', '>', '"', '|', '?', '*']) {
+        return false;
+    }
     if is_windows_reserved_device_name(raw) {
         return false;
     }
@@ -1044,10 +1048,10 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
         return Err(LockError::invalid_input(format!(
             "invalid lock path name: {} (the path must not contain a NUL character, and its final \
              component must be Unicode text of at most {MAX_TEXT_FIELD_CHARS} characters with no \
-             control, line or paragraph separator, bidirectional formatting, '/', or '\\' \
-             characters, no trailing '.' or ' ', no Windows reserved device name, and must not \
-             match the reserved '.<name>{LOCKTMP_SUFFIX}' administration-directory pattern in any \
-             letter case)",
+             control, line or paragraph separator, or bidirectional formatting characters, none \
+             of / \\ : < > \" | ? *, no trailing '.' or ' ', no Windows reserved device name, and \
+             must not match the reserved '.<name>{LOCKTMP_SUFFIX}' administration-directory \
+             pattern in any letter case)",
             escape_diagnostic_str(&lock_path.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
         )));
     };

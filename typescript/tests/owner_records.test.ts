@@ -296,6 +296,8 @@ describe("names of new locks", () => {
     names.push(".x.loc\u212atmp", "tab\t.lock", "bad\udcff.lock", "x".repeat(256));
     names.push("trailing.", "trailing ", "CON", "con.lock", "CON .lock", "PRN", "AUX", "NUL");
     names.push("nul.lock", "nul  .lock", "COM1", "com9.lock", "LPT1", "lpt9.lock");
+    names.push("host:port.lock", "x.lock::$INDEX_ALLOCATION", "NUL:");
+    names.push("a<b.lock", "a>b.lock", 'a"b.lock', "a|b.lock", "a?b.lock", "a*b.lock");
     if (process.platform !== "win32") {
       names.push("back\\slash.lock"); // On Windows a backslash separates path components.
     }

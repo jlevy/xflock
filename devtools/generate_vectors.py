@@ -208,10 +208,8 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     ("rooted-in-drive", r"\app.lock", r"C:\work", r"C:\app.lock"),
     ("rooted-slash-in-drive", "/app.lock", r"C:\work", r"C:\app.lock"),
     # A separator is not a drive, although `:` follows it.
-    ("rooted-colon-name", r"\:app.lock", r"C:\work", r"C:\:app.lock"),
-    ("rooted-slash-colon-name", "/:app.lock", r"C:\work", r"C:\:app.lock"),
     ("rooted-colon-dir", r"\:\app.lock", r"C:\work", r"C:\:\app.lock"),
-    ("rooted-drive-like-name", r"\d:app.lock", r"C:\work", r"C:\d:app.lock"),
+    ("rooted-drive-like-dir", r"\d:\app.lock", r"C:\work", r"C:\d:\app.lock"),
     ("rooted-in-verbatim-drive", r"\app.lock", r"\\?\C:\work", r"\\?\C:\app.lock"),
     (
         "rooted-in-verbatim-unc-dir",
@@ -230,14 +228,13 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     ("relative-nested-slash", "sub/app.lock", r"C:\work", r"C:\work\sub\app.lock"),
     ("relative-leading-dot", r".\app.lock", r"C:\work", r"C:\work\app.lock"),
     # Only the start of a path can be a drive.
-    ("relative-drive-like-name", r"dir\c:app.lock", r"C:\work", r"C:\work\dir\c:app.lock"),
-    ("relative-other-drive-like-name", r".\d:app.lock", r"C:\work", r"C:\work\d:app.lock"),
     ("relative-drive-like-dir", r"dir\c:\app.lock", r"C:\work", r"C:\work\dir\c:\app.lock"),
+    ("relative-other-drive-like-dir", r".\d:\app.lock", r"C:\work", r"C:\work\d:\app.lock"),
     ("relative-dotdot-is-kept", r"..\app.lock", r"C:\work\x", r"C:\work\x\..\app.lock"),
     # Relative to the working directory of the same drive.
     ("drive-relative", "C:app.lock", r"C:\work", r"C:\work\app.lock"),
     ("drive-relative-nested", r"C:sub\app.lock", r"C:\work", r"C:\work\sub\app.lock"),
-    ("drive-relative-drive-like-name", "C:c:app.lock", r"C:\work", r"C:\work\c:app.lock"),
+    ("drive-relative-drive-like-dir", r"C:c:\app.lock", r"C:\work", r"C:\work\c:\app.lock"),
     ("drive-relative-other-case", "c:app.lock", r"C:\work", r"C:\work\app.lock"),
     # Absolute: the working directory plays no part.
     ("absolute-drive", r"C:\app.lock", r"D:\work", r"C:\app.lock"),
@@ -288,6 +285,14 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     ("invalid-drive-relative-dot", "C:.", r"C:\work", None),
     ("invalid-drive-relative-dotdot", "C:..", r"C:\work", None),
     ("invalid-dos-tail", r"C:\dir\CON.lock", r"C:\work", None),
+    ("invalid-rooted-colon-name", r"\:app.lock", r"C:\work", None),
+    ("invalid-rooted-slash-colon-name", "/:app.lock", r"C:\work", None),
+    ("invalid-rooted-drive-like-name", r"\d:app.lock", r"C:\work", None),
+    ("invalid-relative-drive-like-name", r"dir\c:app.lock", r"C:\work", None),
+    ("invalid-relative-other-drive-like-name", r".\d:app.lock", r"C:\work", None),
+    ("invalid-drive-relative-drive-like-name", "C:c:app.lock", r"C:\work", None),
+    ("invalid-stream-name", r"C:\dir\x.lock::$INDEX_ALLOCATION", r"C:\work", None),
+    ("invalid-device-name", r"C:\dir\NUL:", r"C:\work", None),
     ("invalid-drive-relative-dos-tail", "C:nul.lock", r"C:\work", None),
 )
 
@@ -300,6 +305,10 @@ _WIN_UNUSABLE_DRIVE_SPECS: tuple[tuple[str, str, str], ...] = (
     ("relative-in-digit-drive", "app.lock", r"1:\work"),
     ("rooted-in-digit-drive", r"\app.lock", r"1:\work"),
 )
+
+
+# Ends of the case IDs in which XF-NAM-02 refuses the final name.
+_WIN_NAM_02_SUFFIXES = ("dos-tail", "colon-name", "like-name", "stream-name", "device-name")
 
 
 def _win_lock_path_cases() -> list[dict[str, Any]]:
@@ -320,7 +329,9 @@ def _win_lock_path_cases() -> list[dict[str, Any]]:
         cases.append(
             {
                 "id": f"win-path-{name}",
-                "spec_ids": ["XF-NAM-02", "XF-NAM-04"] if "dos-tail" in name else ["XF-NAM-04"],
+                "spec_ids": ["XF-NAM-02", "XF-NAM-04"]
+                if name.endswith(_WIN_NAM_02_SUFFIXES)
+                else ["XF-NAM-04"],
                 "input": raw,
                 "cwd": cwd,
                 # Rust leaves anchoring to Windows itself, so it can check only these.
@@ -456,6 +467,30 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("name-invalid-trailing-space", ["XF-NAM-02"], "index "),
         ("name-invalid-trailing-dot-space", ["XF-NAM-02"], "index. "),
         ("name-invalid-trailing-space-dot", ["XF-NAM-02"], "index ."),
+        # Characters reserved in Windows file names, alone and in the spellings of NTFS streams.
+        ("name-valid-fullwidth-colon", ["XF-NAM-02"], "a\uff1ab.lock"),
+        ("name-invalid-colon", ["XF-NAM-02"], "host:port.lock"),
+        ("name-invalid-colon-first", ["XF-NAM-02"], ":x.lock"),
+        ("name-invalid-colon-last", ["XF-NAM-02"], "x.lock:"),
+        ("name-invalid-drive-like", ["XF-NAM-02"], "c:app.lock"),
+        ("name-invalid-less-than", ["XF-NAM-02"], "a<b.lock"),
+        ("name-invalid-greater-than", ["XF-NAM-02"], "a>b.lock"),
+        ("name-invalid-quote", ["XF-NAM-02"], 'a"b.lock'),
+        ("name-invalid-pipe", ["XF-NAM-02"], "a|b.lock"),
+        ("name-invalid-question-mark", ["XF-NAM-02"], "a?b.lock"),
+        ("name-invalid-asterisk", ["XF-NAM-02"], "a*b.lock"),
+        ("name-invalid-stream", ["XF-NAM-02"], "x.lock:s"),
+        ("name-invalid-stream-data", ["XF-NAM-02"], "x.lock::$DATA"),
+        ("name-invalid-stream-directory", ["XF-NAM-02"], "x.lock::$INDEX_ALLOCATION"),
+        ("name-invalid-stream-i30", ["XF-NAM-02"], "x.lock:$I30:$INDEX_ALLOCATION"),
+        (
+            "name-invalid-stream-of-locktmp",
+            ["XF-NAM-02", "XF-NAM-03"],
+            ".x.lock.locktmp::$INDEX_ALLOCATION",
+        ),
+        ("name-invalid-dos-nul-colon", ["XF-NAM-02"], "NUL:"),
+        ("name-invalid-dos-con-stream", ["XF-NAM-02"], "CON:s"),
+        ("name-invalid-dos-com1-colon", ["XF-NAM-02"], "COM1:x.lock"),
         # Windows DOS reserved names (all 22 bare + case/extension/spaced variants).
         ("name-invalid-dos-CON", ["XF-NAM-02"], "CON"),
         ("name-invalid-dos-PRN", ["XF-NAM-02"], "PRN"),
@@ -513,6 +548,8 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("path-invalid-trailing-dot-slash", ["XF-NAM-04"], "/tmp/./"),
         ("path-invalid-trailing-dotdot-slash", ["XF-NAM-04"], "dir/../"),
         ("path-invalid-dos-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/CON.lock"),
+        ("path-invalid-colon-tail", ["XF-NAM-02", "XF-NAM-04"], "/srv/host:port.lock"),
+        ("path-valid-colon-in-parent", ["XF-NAM-02", "XF-NAM-04"], "/srv/host:port/app.lock"),
         ("path-invalid-locktmp-tail", ["XF-NAM-03", "XF-NAM-04"], "/tmp/.x.locktmp"),
         ("path-invalid-trailing-dot-name", ["XF-NAM-02", "XF-NAM-04"], "/tmp/foo."),
         ("path-invalid-trailing-space-name", ["XF-NAM-02", "XF-NAM-04"], "/tmp/foo "),

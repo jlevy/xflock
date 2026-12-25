@@ -849,6 +849,197 @@
       }
     },
     {
+      "id": "name-valid-fullwidth-colon",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "a\uff1ab.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-invalid-colon",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "host:port.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-colon-first",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": ":x.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-colon-last",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "x.lock:",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-drive-like",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "c:app.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-less-than",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "a<b.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-greater-than",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "a>b.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-quote",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "a\"b.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-pipe",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "a|b.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-question-mark",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "a?b.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-asterisk",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "a*b.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-stream",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "x.lock:s",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-stream-data",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "x.lock::$DATA",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-stream-directory",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "x.lock::$INDEX_ALLOCATION",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-stream-i30",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "x.lock:$I30:$INDEX_ALLOCATION",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-stream-of-locktmp",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-03"
+      ],
+      "input": ".x.lock.locktmp::$INDEX_ALLOCATION",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-nul-colon",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "NUL:",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-con-stream",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "CON:s",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-com1-colon",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "COM1:x.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
       "id": "name-invalid-dos-CON",
       "spec_ids": [
         "XF-NAM-02"
@@ -1402,6 +1593,28 @@
       }
     },
     {
+      "id": "path-invalid-colon-tail",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "/srv/host:port.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-valid-colon-in-parent",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "/srv/host:port/app.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
       "id": "path-invalid-locktmp-tail",
       "spec_ids": [
         "XF-NAM-03",
@@ -1489,32 +1702,6 @@
       }
     },
     {
-      "id": "win-path-rooted-colon-name",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "\\:app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\:app.lock"
-      }
-    },
-    {
-      "id": "win-path-rooted-slash-colon-name",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "/:app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\:app.lock"
-      }
-    },
-    {
       "id": "win-path-rooted-colon-dir",
       "spec_ids": [
         "XF-NAM-04"
@@ -1528,16 +1715,16 @@
       }
     },
     {
-      "id": "win-path-rooted-drive-like-name",
+      "id": "win-path-rooted-drive-like-dir",
       "spec_ids": [
         "XF-NAM-04"
       ],
-      "input": "\\d:app.lock",
+      "input": "\\d:\\app.lock",
       "cwd": "C:\\work",
       "cwd_independent": false,
       "expected": {
         "valid": true,
-        "anchored": "C:\\d:app.lock"
+        "anchored": "C:\\d:\\app.lock"
       }
     },
     {
@@ -1684,32 +1871,6 @@
       }
     },
     {
-      "id": "win-path-relative-drive-like-name",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "dir\\c:app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\work\\dir\\c:app.lock"
-      }
-    },
-    {
-      "id": "win-path-relative-other-drive-like-name",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": ".\\d:app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\work\\d:app.lock"
-      }
-    },
-    {
       "id": "win-path-relative-drive-like-dir",
       "spec_ids": [
         "XF-NAM-04"
@@ -1720,6 +1881,19 @@
       "expected": {
         "valid": true,
         "anchored": "C:\\work\\dir\\c:\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-other-drive-like-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": ".\\d:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\work\\d:\\app.lock"
       }
     },
     {
@@ -1762,16 +1936,16 @@
       }
     },
     {
-      "id": "win-path-drive-relative-drive-like-name",
+      "id": "win-path-drive-relative-drive-like-dir",
       "spec_ids": [
         "XF-NAM-04"
       ],
-      "input": "C:c:app.lock",
+      "input": "C:c:\\app.lock",
       "cwd": "C:\\work",
       "cwd_independent": false,
       "expected": {
         "valid": true,
-        "anchored": "C:\\work\\c:app.lock"
+        "anchored": "C:\\work\\c:\\app.lock"
       }
     },
     {
@@ -2171,6 +2345,118 @@
         "XF-NAM-04"
       ],
       "input": "C:\\dir\\CON.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "no_lock_name"
+      }
+    },
+    {
+      "id": "win-path-invalid-rooted-colon-name",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "\\:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "no_lock_name"
+      }
+    },
+    {
+      "id": "win-path-invalid-rooted-slash-colon-name",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "/:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "no_lock_name"
+      }
+    },
+    {
+      "id": "win-path-invalid-rooted-drive-like-name",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "\\d:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "no_lock_name"
+      }
+    },
+    {
+      "id": "win-path-invalid-relative-drive-like-name",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "dir\\c:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "no_lock_name"
+      }
+    },
+    {
+      "id": "win-path-invalid-relative-other-drive-like-name",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": ".\\d:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "no_lock_name"
+      }
+    },
+    {
+      "id": "win-path-invalid-drive-relative-drive-like-name",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "C:c:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "no_lock_name"
+      }
+    },
+    {
+      "id": "win-path-invalid-stream-name",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "C:\\dir\\x.lock::$INDEX_ALLOCATION",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "no_lock_name"
+      }
+    },
+    {
+      "id": "win-path-invalid-device-name",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "C:\\dir\\NUL:",
       "cwd": "C:\\work",
       "cwd_independent": true,
       "expected": {

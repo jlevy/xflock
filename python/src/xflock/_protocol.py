@@ -131,6 +131,7 @@ _MAX_TEXT_FIELD_CHARS = 255
 _FORBIDDEN_TEXT_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
 )
+_WINDOWS_RESERVED_CHAR_RE = re.compile(r'[:<>"|?*]')
 _WINDOWS_RESERVED_NAME_RE = re.compile(
     r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)",
     re.IGNORECASE,
@@ -495,10 +496,10 @@ def _is_valid_lock_name(raw: object) -> bool:
     """
     Normative lock basename grammar shared across POSIX, macOS, and Windows:
     non-empty text (`<= 255` code points), not `.` or `..`, no `/` or `\\`, no trailing
-    `.` or `' '` (ASCII space), no Windows DOS reserved device names (`CON`, `PRN`, `AUX`,
-    `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, bare or followed by optional ASCII spaces before
-    the first `.`), and not shaped like `.<name>.locktmp` under ASCII case folding plus
-    U+212A.
+    `.` or `' '` (ASCII space), none of `:<>"|?*` (reserved in Windows file names), no
+    Windows DOS reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`,
+    `LPT1`–`LPT9`, bare or followed by optional ASCII spaces before the first `.`), and not
+    shaped like `.<name>.locktmp` under ASCII case folding plus U+212A.
     """
     if not _is_text_field(raw, allow_empty=False):
         return False
@@ -506,6 +507,8 @@ def _is_valid_lock_name(raw: object) -> bool:
     if raw in {".", ".."} or "/" in raw or "\\" in raw:
         return False
     if raw.endswith((".", " ")):
+        return False
+    if _WINDOWS_RESERVED_CHAR_RE.search(raw) is not None:
         return False
     if _WINDOWS_RESERVED_NAME_RE.match(raw) is not None:
         return False
@@ -533,8 +536,8 @@ def _invalid_lock_name(raw: str) -> ValueError:
     return ValueError(
         f"invalid lock path name: {raw!r} (the final component must be at most "
         f"{_MAX_TEXT_FIELD_CHARS} characters with no control, line or paragraph "
-        f"separator, bidirectional formatting, '/', or '\\' characters, no trailing '.' "
-        f"or ' ', no Windows reserved device name, and must not match the reserved "
+        f'separator, or bidirectional formatting characters, none of / \\ : < > " | ? *, no '
+        f"trailing '.' or ' ', no Windows reserved device name, and must not match the reserved "
         f"'.<name>{_LOCKTMP_SUFFIX}' administration-directory pattern in any letter case)"
     )
 

@@ -204,9 +204,9 @@ def test_validated_windows_path_does_not_depend_on_the_python_version(
     monkeypatch.setattr(proto, "os", fake_os)
     monkeypatch.setattr(proto, "Path", PureWindowsPath)
     for raw, expected in (
-        ("C:\\dir\\..\\d:app.lock", "C:\\dir\\..\\d:app.lock"),
-        ("..\\c:app.lock", "C:\\work\\..\\c:app.lock"),
-        ("\\:app.lock", "C:\\:app.lock"),
+        ("C:\\dir\\..\\d:sub\\app.lock", "C:\\dir\\..\\d:sub\\app.lock"),
+        ("..\\c:sub\\app.lock", "C:\\work\\..\\c:sub\\app.lock"),
+        ("\\d:\\app.lock", "C:\\d:\\app.lock"),
         ("\\\\?\\Volume{0}\\dir\\app.lock", "\\\\?\\Volume{0}\\dir\\app.lock"),
         ("\\\\server\\\\share\\app.lock", "\\\\server\\share\\app.lock"),
         ("//server//share/dir/app.lock", "\\\\server\\share\\dir\\app.lock"),
