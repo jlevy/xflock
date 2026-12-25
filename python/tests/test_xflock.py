@@ -32,6 +32,7 @@ import pytest
 
 import xflock as xflock_pkg
 from xflock import (
+    ForeignEntriesLeftoverError,
     LockHolderState,
     LockLostError,
     LockTimeoutError,
@@ -228,6 +229,7 @@ def test_locking_is_zero_dependency_stdlib_only() -> None:
         )
 
     top_level_locking_exports = (
+        "ForeignEntriesLeftoverError",
         "LockHolderState",
         "LockLostError",
         "LockTimeoutError",
@@ -3666,12 +3668,19 @@ def test_xflock_context_propagates_release_oserror_and_preserves_body_exception(
             raise OSError(errno.EIO, "Input/output error")
         real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
+    captured_token = [""]
     monkeypatch.setattr("os.rename", fail_retire_eio)
-    with pytest.raises(OSError) as normal_exc, xflock(lock_path, timeout=0.5):
+    with pytest.raises(OSError) as normal_exc, xflock(lock_path, timeout=0.5) as normal_lease:
+        captured_token[0] = normal_lease.token
         assert lock_path.is_dir()
     monkeypatch.setattr("os.rename", real_rename)
 
     assert normal_exc.value.errno == errno.EIO
+    # The error names the lock and the token, and says how to release it.
+    release_by_token = f"release_xflock({str(lock_path)!r}, token={captured_token[0]!r})"
+    assert [release_by_token in note for note in getattr(normal_exc.value, "__notes__", [])] == [
+        True
+    ]
     assert eio_once[0] is True
     assert lock_path.is_dir()
     assert _operator_release(lock_path) is True
@@ -3710,7 +3719,6 @@ def test_xflock_context_propagates_release_oserror_and_preserves_body_exception(
     # 3. Body raises RuntimeError("boom") + retirement rename fails with EIO -> body exception
     #    preserved, warning logged, AND recovery note attached via __notes__ (Review Q6).
     eio_once[0] = False
-    captured_token = [""]
     monkeypatch.setattr("os.rename", fail_retire_eio)
     with (
         caplog.at_level(logging.WARNING, logger="xflock.locking"),
@@ -4583,7 +4591,7 @@ def test_ambiguous_commit_recovery_matrix(
 
 
 def test_lock_errors_survive_pickling() -> None:
-    """Both exceptions keep their message and keyword-only attributes across pickling."""
+    """The exceptions keep their message and keyword-only attributes across pickling."""
     timeout_exc = LockTimeoutError(
         "busy", lock_path=Path("/x/a.lock"), holder_token="tok", holder_state="running"
     )
@@ -4601,6 +4609,17 @@ def test_lock_errors_survive_pickling() -> None:
     copy2 = pickle.loads(pickle.dumps(lost_exc))
     assert type(copy2) is LockLostError
     assert (copy2.args, copy2.lock_path, copy2.token) == (("lost",), Path("/y/b.lock"), "tk")
+    left_exc = ForeignEntriesLeftoverError(
+        errno.ENOTEMPTY, "left", lock_path=Path("/z/c.lock"), entries=[".DS_Store"]
+    )
+    copy3 = pickle.loads(pickle.dumps(left_exc))
+    assert type(copy3) is ForeignEntriesLeftoverError
+    assert (copy3.errno, copy3.strerror, copy3.filename) == (
+        errno.ENOTEMPTY,
+        "left",
+        str(Path("/z/c.lock")),
+    )
+    assert (copy3.lock_path, copy3.entries) == (Path("/z/c.lock"), (".DS_Store",))
 
 
 def test_lock_timeout_in_a_process_pool_worker_does_not_break_the_pool(tmp_path: Path) -> None:
@@ -8888,7 +8907,7 @@ def test_q5_release_retires_owner_despite_foreign_sibling_entries(
     """
     Review Q5: Foreign entries inside `<lock>/` must never prevent retiring `owner-<token>.json`.
     Release retires the token record, marks the handle released, cleans `.locktmp/`, and raises
-    a clear `OSError` naming the remaining foreign entry so transient junk self-heals.
+    `ForeignEntriesLeftoverError` naming the remaining foreign entry so transient junk self-heals.
     """
     # 1. Split XfLock.release() retires owner file and marks handle released despite foreign entry.
     lock_a = tmp_path / f"split_{foreign_name.lstrip('.')}.lock"
@@ -8896,10 +8915,12 @@ def test_q5_release_retires_owner_despite_foreign_sibling_entries(
     foreign_path = lock_a / foreign_name
     foreign_path.write_bytes(b"junk")
 
-    with pytest.raises(OSError) as exc_info:
+    with pytest.raises(ForeignEntriesLeftoverError) as exc_info:
         lease.release()
     assert foreign_name in str(exc_info.value)
     assert "retired" in str(exc_info.value)
+    assert exc_info.value.lock_path == lock_a
+    assert exc_info.value.entries == (foreign_name,)
     assert lease.released is True
     assert not _owner_file(lock_a, lease.token).exists()
     assert not _locktmp(lock_a).exists()
@@ -8917,9 +8938,9 @@ def test_q5_release_retires_owner_despite_foreign_sibling_entries(
     op_foreign = lock_b / foreign_name
     op_foreign.write_bytes(b"junk")
 
-    with pytest.raises(OSError) as op_exc:
+    with pytest.raises(ForeignEntriesLeftoverError) as op_exc:
         release_xflock(lock_b, token=held.token)
-    assert foreign_name in str(op_exc.value)
+    assert op_exc.value.entries == (foreign_name,)
     assert not _owner_file(lock_b, held.token).exists()
     assert not _locktmp(lock_b).exists()
     op_foreign.unlink()
@@ -8928,11 +8949,14 @@ def test_q5_release_retires_owner_despite_foreign_sibling_entries(
     # 3. Context manager normal exit retires owner file, marks released, and raises OSError.
     lock_c = tmp_path / f"ctx_{foreign_name.lstrip('.')}.lock"
     seen_lease: list[XfLock] = []
-    with pytest.raises(OSError) as ctx_exc:
+    with pytest.raises(ForeignEntriesLeftoverError) as ctx_exc:
         with xflock(lock_c, timeout=0.5) as ctx_lease:
             seen_lease.append(ctx_lease)
             (lock_c / foreign_name).write_bytes(b"junk")
-    assert foreign_name in str(ctx_exc.value)
+    assert ctx_exc.value.entries == (foreign_name,)
+    # The lock is released, so nothing tells the caller to release it by token.
+    assert str(lock_c) in str(ctx_exc.value) and seen_lease[0].token in str(ctx_exc.value)
+    assert getattr(ctx_exc.value, "__notes__", []) == []
     assert seen_lease[0].released is True
     assert not _owner_file(lock_c, seen_lease[0].token).exists()
     (lock_c / foreign_name).unlink()

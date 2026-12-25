@@ -67,7 +67,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -90,6 +90,7 @@ __all__ = (
     "DEFAULT_LOCK_POLL_INTERVAL_S",
     "LOCK_OWNER_FILE_PREFIX",
     "LOCK_FORMAT_VERSION",
+    "ForeignEntriesLeftoverError",
     "LockHolderState",
     "LockLostError",
     "LockTimeoutError",
@@ -184,11 +185,31 @@ if hasattr(os, "register_at_fork"):
 
 
 #
-# ---- Handle & Internal Exceptions ----
+# ---- Handle & Exceptions ----
 
 
-class _ForeignEntriesLeftoverError(OSError):
-    """Owner record was retired cleanly, but foreign entries prevented removing `<lock>`."""
+class ForeignEntriesLeftoverError(OSError):
+    """
+    Raised when a release retired the owner record, but entries that `xflock` did not create
+    kept it from removing the `<lock>` directory.
+
+    The lock is released, and so is the handle. Nobody can acquire the lock until the listed
+    entries are gone, and `xflock` never deletes them itself.
+
+    Attributes:
+        lock_path: The absolute lock path.
+        entries: The names left inside `lock_path`, sorted.
+    """
+
+    def __init__(self, error: int | None, message: str, *, lock_path: Path, entries: Iterable[str]):
+        super().__init__(error, message, str(lock_path))
+        self.lock_path: Path = lock_path
+        self.entries: tuple[str, ...] = tuple(entries)
+
+    def __reduce__(self) -> tuple[object, ...]:
+        # `OSError` keeps only the error number and the message in `args`.
+        rebuild = functools.partial(type(self), lock_path=self.lock_path, entries=self.entries)
+        return rebuild, self.args, self.__dict__
 
 
 @dataclass(frozen=True)
@@ -242,7 +263,9 @@ class XfLock:
         Raises:
             RuntimeError: If called from a process other than the acquiring process
                 (for example, a forked child).
-            OSError: On filesystem errors; the lock may still be held and retrying
+            ForeignEntriesLeftoverError: If the lock was released, but foreign entries kept
+                `lock_path` from being removed.
+            OSError: On other filesystem errors; the lock may still be held and retrying
                 `release()` is safe.
         """
         if not self._is_acquiring_process():
@@ -257,7 +280,7 @@ class XfLock:
                 return False
             try:
                 released = _release_checked(self.lock_path, token=self.token)
-            except _ForeignEntriesLeftoverError:
+            except ForeignEntriesLeftoverError:
                 # Ownership was retired cleanly; only directory removal was blocked by foreign files.
                 object.__setattr__(self, "_released_by_handle", True)
                 object.__setattr__(self, "_released", True)
@@ -282,7 +305,7 @@ class XfLock:
                 return self._released_by_handle
             try:
                 released = _release_checked(self.lock_path, token=self.token)
-            except _ForeignEntriesLeftoverError:
+            except ForeignEntriesLeftoverError:
                 object.__setattr__(self, "_released_by_handle", True)
                 object.__setattr__(self, "_released", True)
                 raise
@@ -1530,7 +1553,7 @@ def _finalize_lock_dir_after_retire(
     path: Path, *, owner_name: str, effective_deadline: float
 ) -> None:
     """
-    Remove `<lock>` after retiring `owner-<token>.json`, raising `_ForeignEntriesLeftoverError`
+    Remove `<lock>` after retiring `owner-<token>.json`, raising `ForeignEntriesLeftoverError`
     if `<lock>` cannot be removed solely because unexpected foreign entries remain inside it.
     """
     try:
@@ -1589,11 +1612,12 @@ def _finalize_lock_dir_after_retire(
         listed = ", ".join(repr(n) for n in shown[:10])
         if len(shown) > 10:
             listed += f" (+{len(shown) - 10} more)"
-        raise _ForeignEntriesLeftoverError(
+        raise ForeignEntriesLeftoverError(
             exc.errno,
             f"released lock {path} (retired {owner_name}), but could not remove {path} "
             f"because unexpected foreign entries remain: {listed}",
-            str(path),
+            lock_path=path,
+            entries=shown,
         ) from exc
 
 
@@ -1910,12 +1934,12 @@ def _retire_lock(
                     raise
                 break
 
-            leftover_error: _ForeignEntriesLeftoverError | None = None
+            leftover_error: ForeignEntriesLeftoverError | None = None
             try:
                 _finalize_lock_dir_after_retire(
                     path, owner_name=owner_name, effective_deadline=effective_deadline
                 )
-            except _ForeignEntriesLeftoverError as exc:
+            except ForeignEntriesLeftoverError as exc:
                 leftover_error = exc
 
             _unlink_retire_receipt(locktmp, retire_name)
@@ -2628,8 +2652,8 @@ def release_xflock(lock_path: str | os.PathLike[str], *, token: str) -> bool:
     `EDQUOT`, `EACCES`, or `EPERM`), removes `<lock_path>` if empty, unlinks the receipt,
     and removes `.<name>.locktmp/` if empty. Stale, duplicate, or wrong-token calls return
     `False` without touching any successor. If unexpected foreign entries remain inside
-    `<lock_path>`, `owner-<token>.json` is still retired cleanly before raising `OSError`
-    listing the leftovers. Full specification:
+    `<lock_path>`, `owner-<token>.json` is still retired cleanly before raising
+    `ForeignEntriesLeftoverError` listing the leftovers. Full specification:
     https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md
 
     Args:
@@ -2644,13 +2668,21 @@ def release_xflock(lock_path: str | os.PathLike[str], *, token: str) -> bool:
         NotADirectoryError: If `lock_path` or `.<name>.locktmp` is a symlink, reparse
             point, or non-directory.
         PermissionError: On POSIX permission failure after bounded retry.
-        OSError: On other filesystem failures, unexpected content, or foreign entries
-            blocking removal of `<lock_path>` after retiring `token`.
+        ForeignEntriesLeftoverError: If `token` was retired, but foreign entries kept
+            `<lock_path>` from being removed.
+        OSError: On other filesystem failures or unexpected content.
     """
     path = _protocol._validate_lock_path(lock_path)
     if not _protocol._is_valid_token(token):
         raise ValueError(f"invalid lock token: {token!r}")
     return _release_checked(path, token=token)
+
+
+def _release_by_token_hint(lease: XfLock) -> str:
+    return (
+        f"if the lock remains held, release it with "
+        f"release_xflock({str(lease.lock_path)!r}, token={lease.token!r})"
+    )
 
 
 @contextlib.contextmanager
@@ -2699,7 +2731,10 @@ def xflock(
             junction/reparse point, or regular file.
         LockTimeoutError: If acquisition times out.
         LockLostError: On normal exit if the lock was lost externally.
-        OSError: On filesystem errors during acquisition or normal-exit release.
+        ForeignEntriesLeftoverError: On normal exit if the lock was released, but foreign
+            entries kept `lock_path` from being removed.
+        OSError: On other filesystem errors during acquisition or normal-exit release. A
+            release error carries the same recovery note.
     """
     lease = acquire_xflock(
         lock_path,
@@ -2723,8 +2758,7 @@ def xflock(
             )
             body_exc.add_note(
                 f"failed to release lock {lease.lock_path} (token={lease.token}) after the "
-                f"exception above ({exc}); if the lock remains held, release it with "
-                f"release_xflock({str(lease.lock_path)!r}, token={lease.token!r})"
+                f"exception above ({exc}); {_release_by_token_hint(lease)}"
             )
         else:
             if not released:
@@ -2736,7 +2770,17 @@ def xflock(
                     lease.token,
                 )
         raise
-    if not lease._release_for_context_exit():  # pyright: ignore[reportPrivateUsage]
+    try:
+        released = lease._release_for_context_exit()  # pyright: ignore[reportPrivateUsage]
+    except ForeignEntriesLeftoverError:
+        raise  # The lock is released, and the message already names the lock and the token.
+    except OSError as exc:
+        exc.add_note(
+            f"failed to release lock {lease.lock_path} (token={lease.token}); "
+            f"{_release_by_token_hint(lease)}"
+        )
+        raise
+    if not released:
         raise LockLostError(
             f"lock {lease.lock_path} was no longer held by this acquisition at release "
             f"(token={lease.token}): another process released or reclaimed it, or it was "
