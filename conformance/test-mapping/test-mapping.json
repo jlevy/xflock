@@ -406,6 +406,9 @@
     "test_prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes": {
       "native": {}
     },
+    "test_prune_reads_a_bounded_number_of_names": {
+      "native": {}
+    },
     "test_serialize_in_process_release_resets_after_native_c_fork": {
       "native": {}
     },
