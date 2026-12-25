@@ -139,18 +139,14 @@ interface ParseOwnerRecordResult {
   readonly detail: string;
 }
 
-type LockInspectionKind =
-  "absent" | "empty" | "valid" | "unread" | "not_a_dir" | "unexpected" | "io_error";
+type LockInspectionKind = "absent" | "empty" | "valid" | "not_a_dir" | "unexpected" | "io_error";
 
 export interface LockInspection {
   readonly kind: LockInspectionKind;
-  readonly dev: number;
-  readonly ino: bigint;
   readonly mtime: number;
   readonly info: OwnerRecord | null;
   readonly ownerFile: string | null;
   readonly detail: string;
-  readonly uid: number;
 }
 
 export function makeLockInspection(
@@ -159,13 +155,10 @@ export function makeLockInspection(
 ): LockInspection {
   return {
     kind,
-    dev: overrides?.dev ?? 0,
-    ino: overrides?.ino ?? 0n,
     mtime: overrides?.mtime ?? 0,
     info: overrides?.info ?? null,
     ownerFile: overrides?.ownerFile ?? null,
     detail: overrides?.detail ?? "",
-    uid: overrides?.uid ?? -1,
   };
 }
 

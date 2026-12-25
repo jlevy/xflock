@@ -69,11 +69,8 @@ export interface StatInfo {
   readonly mode: number;
   readonly size: number;
   readonly dev: number;
-  /** Exact, because the file ID on NTFS can exceed 2^53. 0 is unknown. */
-  readonly ino: bigint;
   readonly mtimeMs: number;
   readonly ctimeMs: number;
-  readonly uid: number;
 }
 
 export interface ReadRegularFileResult {
@@ -119,12 +116,13 @@ export interface FsOps {
   lutimes(targetPath: string, atimeS: number, mtimeS: number): void;
   utimes(targetPath: string, atimeS: number, mtimeS: number): void;
   readFileBytes(targetPath: string): Uint8Array;
+  /** `access(targetPath, W_OK | X_OK)`. Throws its error. */
+  accessWx(targetPath: string): void;
   statfsMagic(targetPath: string): number | null;
   getCwd(): string;
   /** `<dev>:<ino>`, exact. Two paths with the same value name the same directory. */
   statIdentity(targetPath: string): string;
   getPid(): number;
-  getUid(): number | null;
   hostname(): string;
   /** `kill(pid, 0)`. Throws its error. */
   kill0(pid: number): void;
@@ -317,10 +315,8 @@ function statsToStatInfo(st: fs.BigIntStats): StatInfo {
     mode: Number(st.mode),
     size: Number(st.size),
     dev: Number(st.dev),
-    ino: st.ino,
     mtimeMs: nsToMs(st.mtimeNs),
     ctimeMs: nsToMs(st.ctimeNs),
-    uid: Number(st.uid),
   };
 }
 
@@ -429,6 +425,9 @@ export function createDefaultFsOps(): FsOps {
     readFileBytes(targetPath: string): Uint8Array {
       return fs.readFileSync(targetPath);
     },
+    accessWx(targetPath: string): void {
+      fs.accessSync(targetPath, fs.constants.W_OK | fs.constants.X_OK);
+    },
     statfsMagic(targetPath: string): number | null {
       if (platform !== "linux") {
         return null;
@@ -448,9 +447,6 @@ export function createDefaultFsOps(): FsOps {
     },
     getPid(): number {
       return process.pid;
-    },
-    getUid(): number | null {
-      return typeof process.geteuid === "function" ? process.geteuid() : null;
     },
     hostname(): string {
       return os.hostname();

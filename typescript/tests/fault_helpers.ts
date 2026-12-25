@@ -88,7 +88,6 @@ export interface FaultRuntimeConfig {
   readonly bootId?: string | null;
   readonly bootTimeUtc?: number | null;
   readonly pid?: number | (() => number);
-  readonly uid?: number | null;
   readonly verifiedLocal?: boolean;
   readonly linuxSmb?: boolean;
   readonly pidns?: string | null;
@@ -436,7 +435,6 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
   const bootTimeUtc = config.bootTimeUtc === undefined ? TEST_BOOT_TIME_UTC : config.bootTimeUtc;
   const configPid = config.pid ?? 4242;
   const pid = typeof configPid === "function" ? configPid : () => configPid;
-  const uid = config.uid === undefined ? 1000 : config.uid;
   const verifiedLocal = config.verifiedLocal ?? !config.linuxSmb;
   const linuxSmb = config.linuxSmb ?? false;
   const pidns =
@@ -469,7 +467,6 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
       ...hostFs.osConstants,
       O_DIRECTORY: syntheticODir,
     },
-    getUid: () => uid,
   };
   const overrides =
     typeof config.fsOverrides === "function" ? config.fsOverrides(baseFs) : config.fsOverrides;
@@ -527,4 +524,60 @@ export function patchStat(st: StatInfo, patch: Partial<StatInfo>): StatInfo {
 
 export function okReadResult(data: Uint8Array): ReadRegularFileResult {
   return { status: "ok", data };
+}
+
+/**
+ * A machine on which the first `count` renames onto `x.lock` fail with `code`, before or after they
+ * take effect. `state` counts listings of `x.lock`, and opened files in it.
+ */
+export function createFailingPublishRuntime(
+  code: string,
+  count: number,
+  applied = false,
+  config: FaultRuntimeConfig = {},
+): {
+  readonly rt: FaultRuntime;
+  readonly lockPath: string;
+  readonly state: { left: number; lists: number; reads: number };
+} {
+  const state = { left: count, lists: 0, reads: 0 };
+  const rt = createFaultRuntime({
+    ...config,
+    fsOverrides: (inner) => {
+      const more =
+        typeof config.fsOverrides === "function" ? config.fsOverrides(inner) : config.fsOverrides;
+      return {
+        ...more,
+        rename(src, dst) {
+          const fails = path.basename(dst) === "x.lock" && state.left > 0;
+          if (!fails || applied) {
+            inner.rename(src, dst);
+          }
+          if (fails) {
+            state.left -= 1;
+            throw makeErrnoError(code, `publish refused with ${code}`, dst);
+          }
+        },
+        readdir(p) {
+          state.lists += path.basename(p) === "x.lock" ? 1 : 0;
+          return (more?.readdir ?? inner.readdir)(p);
+        },
+        open(p, flags, mode) {
+          state.reads += path.basename(path.dirname(p)) === "x.lock" ? 1 : 0;
+          return inner.open(p, flags, mode);
+        },
+      };
+    },
+  });
+  return { rt, lockPath: path.join(rt.rootDir, "x.lock"), state };
+}
+
+/** The error that `call` throws. */
+export function thrownBy(call: () => unknown): unknown {
+  try {
+    call();
+  } catch (err) {
+    return err;
+  }
+  throw new Error("nothing was thrown");
 }

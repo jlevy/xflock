@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type FsOps, createDefaultFsOps, makeErrnoError, withEintrRetry } from "../src/fs.js";
-import { acquireXflockSync } from "../src/index.js";
+import { LockTimeoutError, acquireXflockSync } from "../src/index.js";
 import { createFaultRuntime, entriesOf } from "./fault_helpers.js";
 
 type AnyCall = (...args: unknown[]) => unknown;
@@ -120,9 +120,10 @@ describe("interrupted system calls (EINTR)", () => {
       });
 
       const held = acquireXflockSync(lockPath, { timeoutMs: 0 });
+      expect(() => acquireXflockSync(lockPath, { timeoutMs: 0 })).toThrow(LockTimeoutError);
       expect(held.releaseSync()).toBe(true);
 
-      expect(seen).toMatchObject({ publish: 2, retire: 2 });
+      expect(seen).toMatchObject({ publish: 3, retire: 2 });
       expect(seen.ownerRead).toBeGreaterThan(1);
       expect(seen.close).toBeGreaterThan(0);
       expect(lockFds.size).toBe(0);

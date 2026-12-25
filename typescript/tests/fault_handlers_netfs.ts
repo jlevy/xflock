@@ -14,122 +14,16 @@ import type { FaultHandler } from "./fault_handlers_core.js";
 import { expectRefusedPublishRollsBack } from "./fault_handlers_io.js";
 import {
   TEST_SELF_START,
+  createFailingPublishRuntime,
   createFaultRuntime,
   patchStat,
   writeOwnerFile,
   entriesOf,
+  thrownBy,
 } from "./fault_helpers.js";
 
 export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
   // ==== nfs_cache (12) ====
-
-  "lost-nfs3-commit-rename-with-inspect-estale-eio": () => {
-    for (const code of ["ESTALE", "EIO"]) {
-      let renameDone = false;
-      let inspectFailed = false;
-      const rt = createFaultRuntime({ verifiedLocal: false });
-      try {
-        const lockPath = path.join(rt.rootDir, `lost_${code}.lock`);
-        const ops = {
-          ...rt.ops,
-          fs: {
-            ...rt.ops.fs,
-            rename(src: string, dst: string) {
-              if (!renameDone && dst === lockPath) {
-                renameDone = true;
-                rt.baseFs.rename(src, dst);
-                throw makeErrnoError("ENOENT", "lost NFSv3 RENAME reply", src);
-              }
-              rt.baseFs.rename(src, dst);
-            },
-            open(p: string, flags: number, mode?: number) {
-              if (renameDone && !inspectFailed && p.startsWith(lockPath) && p.includes("owner-")) {
-                inspectFailed = true;
-                throw makeErrnoError(code, `transient ${code}`, p);
-              }
-              return rt.ops.fs.open(p, flags, mode);
-            },
-          },
-        };
-        try {
-          const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, ops);
-          expect(lease.releaseSync()).toBe(true);
-        } catch {
-          // If EIO raised out of inspect, rollback MUST have retired the committed orphan!
-        }
-        expect(fs.existsSync(lockPath)).toBe(false);
-      } finally {
-        rt.cleanup();
-      }
-    }
-  },
-
-  "lost-rename-owner-read-estale-eio-reconciles": () => {
-    for (const faultCode of ["ESTALE", "EIO"] as const) {
-      for (const faultPoint of ["open", "read"] as const) {
-        const rt = createFaultRuntime({ verifiedLocal: false });
-        try {
-          const lockPath = path.join(rt.rootDir, `read_${faultCode}_${faultPoint}.lock`);
-          let renameDone = false;
-          let faultInjected = false;
-          let targetRecFd: number | null = null;
-          const ops = {
-            ...rt.ops,
-            fs: {
-              ...rt.ops.fs,
-              rename(src: string, dst: string) {
-                if (!renameDone && dst === lockPath) {
-                  renameDone = true;
-                  rt.baseFs.rename(src, dst);
-                  throw makeErrnoError("ENOENT", "lost NFSv3 RENAME reply", src);
-                }
-                rt.baseFs.rename(src, dst);
-              },
-              open(p: string, flags: number, mode?: number) {
-                if (
-                  renameDone &&
-                  !faultInjected &&
-                  p.includes("owner-") &&
-                  p.startsWith(lockPath)
-                ) {
-                  if (faultPoint === "open") {
-                    faultInjected = true;
-                    throw makeErrnoError(faultCode, `simulated ${faultCode} on open`, p);
-                  }
-                  const fd = rt.ops.fs.open(p, flags, mode);
-                  targetRecFd = fd;
-                  return fd;
-                }
-                return rt.ops.fs.open(p, flags, mode);
-              },
-              read(fd: number, buf: Uint8Array, offset: number, length: number) {
-                if (faultPoint === "read" && renameDone && !faultInjected && targetRecFd === fd) {
-                  faultInjected = true;
-                  targetRecFd = null;
-                  throw makeErrnoError(faultCode, `simulated ${faultCode} on read`);
-                }
-                return rt.ops.fs.read(fd, buf, offset, length);
-              },
-            },
-          };
-          try {
-            acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, ops);
-            expect.unreachable();
-          } catch (err) {
-            expect(getErrnoCode(err)).toBe(faultCode);
-          }
-          expect(renameDone).toBe(true);
-          expect(faultInjected).toBe(true);
-          // Outer rollback reconciled and retired our committed orphan lock!
-          expect(fs.existsSync(lockPath)).toBe(false);
-          const retry = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
-          expect(retry.releaseSync()).toBe(true);
-        } finally {
-          rt.cleanup();
-        }
-      }
-    }
-  },
 
   "nfs4-cached-negative-lookup-sleeps": () => {
     const rt = createFaultRuntime({ verifiedLocal: false });
@@ -480,7 +374,6 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
   },
 
   "smb-synthetic-inode-silly-rename-and-enotdir": () => {
-    let inoTick = 1000n;
     let enotdirOnce = true;
     const rt = createFaultRuntime({ linuxSmb: true });
     try {
@@ -493,14 +386,6 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         ...rt.ops,
         fs: {
           ...rt.ops.fs,
-          lstat(p: string) {
-            const st = rt.baseFs.lstat(p);
-            if (p === lockPath) {
-              inoTick += 1n;
-              return patchStat(st, { ino: inoTick }); // noserverino shifting inode
-            }
-            return st;
-          },
           rename(src: string, dst: string) {
             if (dst === lockPath && enotdirOnce) {
               enotdirOnce = false;
@@ -522,7 +407,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
       };
       const lease = acquireXflockSyncWithOps(
         lockPath,
-        { timeoutMs: 500, pollIntervalMs: 10, reclaimDead: true, fsync: false },
+        { timeoutMs: 5000, pollIntervalMs: 10, reclaimDead: true, fsync: false },
         ops,
       );
       expect(lease.token).not.toBe(tok);
@@ -606,56 +491,21 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
   },
 
   "smb-acquire-waits-out-refused-publish": () => {
-    const rt = createFaultRuntime({ linuxSmb: true });
+    const { rt, lockPath, state } = createFailingPublishRuntime("EACCES", 60, false, {
+      linuxSmb: true,
+    });
     try {
-      // 1. Transient EACCES within 2s SMB grace window succeeds!
-      const lock1 = path.join(rt.rootDir, "smb_pub1.lock");
-      let refuses = 3;
-      const opsTransient = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          rename(src: string, dst: string) {
-            if (dst === lock1 && refuses > 0) {
-              refuses -= 1;
-              throw makeErrnoError("EACCES", "Samba transient publish refusal", dst);
-            }
-            rt.baseFs.rename(src, dst);
-          },
-        },
-      };
-      const lease = acquireXflockSyncWithOps(
-        lock1,
-        { timeoutMs: 3000, pollIntervalMs: 100, fsync: false },
-        opsTransient,
-      );
-      expect(refuses).toBe(0);
+      const options = { timeoutMs: 200_000, pollIntervalMs: 1000 };
+      const lease = acquireXflockSyncWithOps(lockPath, options, rt.ops);
+      expect(state.left).toBe(0);
+      expect(rt.clock.sleeps.length).toBeGreaterThan(50);
       expect(lease.releaseSync()).toBe(true);
 
-      // 2. Lasting EACCES beyond 2s grace window raises EACCES!
-      const lock2 = path.join(rt.rootDir, "smb_pub2.lock");
-      const opsLasting = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          rename(src: string, dst: string) {
-            if (dst === lock2) {
-              throw makeErrnoError("EACCES", "lasting refusal", dst);
-            }
-            rt.baseFs.rename(src, dst);
-          },
-        },
-      };
-      try {
-        acquireXflockSyncWithOps(
-          lock2,
-          { timeoutMs: 5000, pollIntervalMs: 500, fsync: false },
-          opsLasting,
-        );
-        expect.unreachable();
-      } catch (err) {
-        expect(getErrnoCode(err)).toBe("EACCES");
-      }
+      state.left = Infinity;
+      const err = thrownBy(() => acquireXflockSyncWithOps(lockPath, options, rt.ops));
+      expect(err).toBeInstanceOf(LockTimeoutError);
+      expect((err as Error).message).toContain("publish refused with EACCES");
+      expect(entriesOf(rt.rootDir)).toEqual([]);
     } finally {
       rt.cleanup();
     }
@@ -696,81 +546,65 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
-  "smb-waiter-deferred-single-record-read": () => {
-    let openCount = 0;
-    const rt = createFaultRuntime({ linuxSmb: true });
-    try {
-      const lockPath = path.join(rt.rootDir, "smb_defer.lock");
-      const tok = writeOwnerFile(lockPath, {
-        owner: { pid: 4242, start: TEST_SELF_START },
-      });
-      const ownerPath = path.join(lockPath, ownerFilename(tok));
-      const ops = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          open(p: string, flags: number, mode?: number) {
-            if (p === ownerPath) {
-              openCount += 1;
-            }
-            return rt.ops.fs.open(p, flags, mode);
-          },
-        },
-      };
-      // Wait 3.5s polling every 200ms -> defers read for 2s, then opens owner record ONLY ONCE!
-      expect(() =>
-        acquireXflockSyncWithOps(
-          lockPath,
-          { timeoutMs: 3500, pollIntervalMs: 200, fsync: false },
-          ops,
-        ),
-      ).toThrow(LockTimeoutError);
-      expect(openCount).toBe(1);
-    } finally {
-      rt.cleanup();
-    }
-  },
-
-  "smb-short-timeout-reclaims-dead-immediately": () => {
-    const rt = createFaultRuntime({ linuxSmb: true });
-    try {
-      const lockPath = path.join(rt.rootDir, "smb_short.lock");
-      writeOwnerFile(lockPath, { owner: { pid: 77777 } });
-      const startMono = rt.clock.monotonicMs();
-      // Timeout < 2s does NOT defer read -> dead lock reclaimed immediately!
-      const lease = acquireXflockSyncWithOps(
-        lockPath,
-        { timeoutMs: 500, pollIntervalMs: 50, reclaimDead: true, fsync: false },
-        rt.ops,
-      );
-      expect(rt.clock.monotonicMs() - startMono).toBeLessThan(200);
-      expect(lease.releaseSync()).toBe(true);
-    } finally {
-      rt.cleanup();
-    }
-  },
-
-  "smb-read-delay-ends-at-deadline": () => {
-    const rt = createFaultRuntime({ linuxSmb: true });
-    try {
-      const lockPath = path.join(rt.rootDir, "smb_dl.lock");
-      const tok = writeOwnerFile(lockPath, {
-        owner: { pid: 4242, start: TEST_SELF_START },
-      });
-      // Timeout = 2100ms, poll = 500ms -> even when holder is seen near deadline, record is read for diagnostics.
+  "smb-waiter-lists-the-lock-once-per-holder": () => {
+    for (const linuxSmb of [true, false]) {
+      const { rt, lockPath, state } = createFailingPublishRuntime("", 0, false, { linuxSmb });
       try {
-        acquireXflockSyncWithOps(
-          lockPath,
-          { timeoutMs: 2100, pollIntervalMs: 500, fsync: false },
-          rt.ops,
-        );
-        expect.unreachable();
-      } catch (err) {
+        const owner = { pid: 4242, start: TEST_SELF_START };
+        // Two holders that staged at the same moment have directories with the same mtime.
+        const mtimes = [1, 1, 2, 2];
+        const plant = (): string => writeOwnerFile(lockPath, { owner, mtimeS: mtimes.shift()! });
+        const tokens = [plant()];
+        const ops = {
+          ...rt.ops,
+          clock: {
+            ...rt.ops.clock,
+            sleepSync(ms: number) {
+              rt.clock.sleepSync(ms);
+              if ([20, 25, 45].includes(rt.clock.sleeps.length)) {
+                fs.rmSync(lockPath, { recursive: true });
+                tokens.push(plant());
+              }
+            },
+          },
+        };
+        const options = { timeoutMs: 10_000, pollIntervalMs: 100 };
+        const err = thrownBy(() => acquireXflockSyncWithOps(lockPath, options, ops));
         expect(err).toBeInstanceOf(LockTimeoutError);
-        const te = err as LockTimeoutError;
-        expect(te.holderState).toBe("running");
-        expect(te.holderToken).toBe(tok);
+        expect((err as LockTimeoutError).holderToken).toBe(tokens[3]);
+        expect((err as LockTimeoutError).holderState).toBe("running");
+        if (linuxSmb) {
+          expect(state.lists).toBe(3);
+        } else {
+          expect(state.lists).toBeGreaterThan(50);
+        }
+        expect(releaseXflockSyncWithOps(lockPath, { token: tokens[3]! }, rt.ops)).toBe(true);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
+      } finally {
+        rt.cleanup();
       }
+    }
+  },
+
+  "smb-dead-holder-taken-over-after-the-look": () => {
+    const { rt, lockPath, state } = createFailingPublishRuntime("", 0, false, { linuxSmb: true });
+    try {
+      const dead = writeOwnerFile(lockPath, { owner: { pid: 77777 } });
+      for (const timeoutMs of [0, 200]) {
+        const err = thrownBy(() => acquireXflockSyncWithOps(lockPath, { timeoutMs }, rt.ops));
+        expect(err).toBeInstanceOf(LockTimeoutError);
+        expect((err as LockTimeoutError).holderState).toBe("contended");
+        expect((err as LockTimeoutError).holderToken).toBeNull();
+        expect(state.reads).toBe(0);
+        expect(entriesOf(lockPath)).toEqual([ownerFilename(dead)]);
+      }
+      const start = rt.clock.monotonicMs();
+      const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 5000 }, rt.ops);
+      expect(rt.clock.monotonicMs() - start).toBeGreaterThanOrEqual(1000);
+      expect(rt.clock.monotonicMs() - start).toBeLessThan(2000);
+      expect(state.reads).toBe(1);
+      expect(lease.releaseSync()).toBe(true);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
     } finally {
       rt.cleanup();
     }
@@ -810,38 +644,6 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
-  "smb-repeated-try-locks-read-once": () => {
-    let openCount = 0;
-    const rt = createFaultRuntime({ linuxSmb: true });
-    try {
-      const lockPath = path.join(rt.rootDir, "smb_trylock.lock");
-      const tok = writeOwnerFile(lockPath, {
-        owner: { pid: 4242, start: TEST_SELF_START },
-      });
-      const ownerPath = path.join(lockPath, ownerFilename(tok));
-      const ops = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          open(p: string, flags: number, mode?: number) {
-            if (p === ownerPath) {
-              openCount += 1;
-            }
-            return rt.ops.fs.open(p, flags, mode);
-          },
-        },
-      };
-      for (let i = 0; i < 5; i += 1) {
-        expect(() =>
-          acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, ops),
-        ).toThrow(LockTimeoutError);
-      }
-      expect(openCount).toBe(1);
-    } finally {
-      rt.cleanup();
-    }
-  },
-
   "smb-refused-reclaim-does-not-reopen-record": () => {
     let openCount = 0;
     let eioFails = 3;
@@ -871,7 +673,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
       };
       const lease = acquireXflockSyncWithOps(
         lockPath,
-        { timeoutMs: 1000, pollIntervalMs: 10, reclaimDead: true, fsync: false },
+        { timeoutMs: 5000, pollIntervalMs: 10, reclaimDead: true, fsync: false },
         ops,
       );
       expect(eioFails).toBe(0);
@@ -947,10 +749,21 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
-  "smb-applied-publish-eio-rolls-back": async () => {
+  "smb-applied-publish-eio-settled-without-listing": async () => {
     for (const code of ["EIO", "ENOTDIR"]) {
       for (const ending of ["timeout", "sync abort", "async abort"] as const) {
         await expectRefusedPublishRollsBack(code, ending, { linuxSmb: true });
+      }
+      const { rt, lockPath, state } = createFailingPublishRuntime(code, 1, true, {
+        linuxSmb: true,
+      });
+      try {
+        const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 5000 }, rt.ops);
+        expect(lease.releaseSync()).toBe(true);
+        expect(state.lists).toBe(0);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
+      } finally {
+        rt.cleanup();
       }
     }
   },

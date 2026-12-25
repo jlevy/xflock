@@ -261,12 +261,20 @@ describe("an abort while an acquisition cleans up", () => {
       try {
         const lockPath = path.join(rt.rootDir, "rollback.lock");
         let failedRetires = 0;
+        let listings = 0;
         const ctrl = new AbortController();
         const ops = abortDuringSleep(
           {
             ...rt.ops,
             fs: {
               ...rt.ops.fs,
+              readdir(p) {
+                if (p === lockPath && listings === 0) {
+                  listings += 1;
+                  throw makeErrnoError("EIO", "listing failed", p);
+                }
+                return rt.baseFs.readdir(p);
+              },
               rename(src, dst) {
                 if (path.basename(dst).startsWith("retire-") && failedRetires === 0) {
                   failedRetires += 1;
@@ -285,12 +293,11 @@ describe("an abort while an acquisition cleans up", () => {
         );
         const err: unknown = await acquire(
           lockPath,
-          { timeoutMs: 5000, fsync: false, signal: ctrl.signal },
+          { timeoutMs: 0, fsync: false, signal: ctrl.signal },
           ops,
         ).catch((e: unknown) => e);
         expect(ctrl.signal.aborted).toBe(true);
-        expect(err).toBeInstanceOf(Error);
-        expect(err).toMatchObject({ code: "EIO" });
+        expect(err).toBeInstanceOf(LockTimeoutError);
         expect(fs.existsSync(lockPath)).toBe(false);
         const next = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
         expect(next.releaseSync()).toBe(true);

@@ -5,22 +5,22 @@ import { describe, expect, it } from "vitest";
 import { type StatInfo, makeErrnoError } from "../src/fs.js";
 import { acquireXflockSyncWithOps } from "../src/locking.js";
 import { LockTimeoutError } from "../src/protocol.js";
-import { createFaultRuntime, entriesOf } from "./fault_helpers.js";
+import { createFaultRuntime, entriesOf, thrownBy } from "./fault_helpers.js";
 
 /**
  * After a publish rename that ran and reported an error, a network client can still see the stage
- * directory at its old place. A failed acquisition must not take that for a rename that did not run.
+ * directory at its old place. An acquisition must not take that for a rename that did not run.
  */
 describe("a stage directory that only the cache of the client still has", () => {
   for (const [client, config, code] of [
     ["NFS", { verifiedLocal: false }, "ENOTEMPTY"],
     ["SMB", { linuxSmb: true }, "ENOTEMPTY"],
-    // Nothing corrects the cache here. These errors say nothing about the rename, so the stage must
-    // not decide.
+    // Nothing corrects the cache here, but the lock itself shows who holds it.
     ["lasting", { verifiedLocal: false }, "EIO"],
     ["lasting", { verifiedLocal: false }, "ETIMEDOUT"],
   ] as const) {
-    it(`${client}, ${code}: a failed acquisition rolls back`, () => {
+    const adopts = client === "lasting";
+    it(`${client}, ${code}: ${adopts ? "the lock is adopted" : "a failed acquisition rolls back"}`, () => {
       let cached: { readonly stage: string; readonly stat: StatInfo } | null = null;
       let failedListings = 0;
       const rt = createFaultRuntime({
@@ -35,7 +35,7 @@ describe("a stage directory that only the cache of the client still has", () => 
             }
           },
           readdir(p) {
-            if (path.basename(p) === "x.lock" && failedListings === 0) {
+            if (path.basename(p) === "x.lock" && failedListings === 0 && !adopts) {
               failedListings += 1;
               throw makeErrnoError("EIO", "listing failed", p);
             }
@@ -58,19 +58,18 @@ describe("a stage directory that only the cache of the client still has", () => 
         }),
       });
       try {
-        let err: unknown;
-        try {
+        const acquire = () =>
           acquireXflockSyncWithOps(path.join(rt.rootDir, "x.lock"), { timeoutMs: 0 }, rt.ops);
-        } catch (e) {
-          err = e;
-        }
-        if (code === "ENOTEMPTY") {
-          expect(err).toBeInstanceOf(LockTimeoutError);
+        if (adopts) {
+          const held = acquire();
+          cached = null;
+          expect(held.releaseSync()).toBe(true);
         } else {
-          expect(err).toMatchObject({ code });
+          const err = thrownBy(acquire);
+          expect(err).toBeInstanceOf(LockTimeoutError);
+          expect((err as Error).message).not.toContain("may still hold this process's record");
+          expect(failedListings).toBe(client === "SMB" ? 0 : 1); // SMB is not listed at once.
         }
-        expect((err as Error).message).not.toContain("may still hold this process's record");
-        expect(failedListings).toBe(1);
         expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {
         rt.cleanup();
