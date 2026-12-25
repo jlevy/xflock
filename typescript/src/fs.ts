@@ -69,7 +69,8 @@ export interface StatInfo {
   readonly mode: number;
   readonly size: number;
   readonly dev: number;
-  readonly ino: number;
+  /** Exact, because the file ID on NTFS can exceed 2^53. 0 is unknown. */
+  readonly ino: bigint;
   readonly mtimeMs: number;
   readonly ctimeMs: number;
   readonly uid: number;
@@ -305,7 +306,12 @@ function detectPlatformOs(rawPlatform: NodeJS.Platform = process.platform): Plat
   return "other";
 }
 
-function statsToStatInfo(st: fs.Stats): StatInfo {
+/** The same value as `mtimeMs` of `fs.Stats`; that of `fs.BigIntStats` has whole milliseconds. */
+function nsToMs(ns: bigint): number {
+  return Number(ns / 1_000_000_000n) * 1000 + Number(ns % 1_000_000_000n) / 1e6;
+}
+
+function statsToStatInfo(st: fs.BigIntStats): StatInfo {
   // HACK(conformance/fs-policy-matrix.md #4): Pure Node.js `fs.Stats` exposes `isSymbolicLink()`
   // but omits Win32 `dwFileAttributes` / `st_reparse_tag`, so this pure-Node package does not see
   // Windows reparse points that are not symbolic links.
@@ -314,14 +320,14 @@ function statsToStatInfo(st: fs.Stats): StatInfo {
     isFile: st.isFile(),
     isSymbolicLink: st.isSymbolicLink(),
     isReparsePoint: false,
-    mode: st.mode,
-    size: st.size,
-    dev: st.dev,
+    mode: Number(st.mode),
+    size: Number(st.size),
+    dev: Number(st.dev),
     ino: st.ino,
-    mtimeMs: st.mtimeMs,
-    ctimeMs: st.ctimeMs,
-    uid: st.uid,
-    gid: st.gid,
+    mtimeMs: nsToMs(st.mtimeNs),
+    ctimeMs: nsToMs(st.ctimeNs),
+    uid: Number(st.uid),
+    gid: Number(st.gid),
   };
 }
 
@@ -349,13 +355,13 @@ export function createDefaultFsOps(): FsOps {
     platform,
     osConstants,
     lstat(targetPath: string): StatInfo {
-      return statsToStatInfo(fs.lstatSync(targetPath));
+      return statsToStatInfo(fs.lstatSync(targetPath, { bigint: true }));
     },
     stat(targetPath: string): StatInfo {
-      return statsToStatInfo(fs.statSync(targetPath));
+      return statsToStatInfo(fs.statSync(targetPath, { bigint: true }));
     },
     fstat(fd: number): StatInfo {
-      return statsToStatInfo(fs.fstatSync(fd));
+      return statsToStatInfo(fs.fstatSync(fd, { bigint: true }));
     },
     mkdir(targetPath: string, mode: number, recursive = false): void {
       if (recursive) {

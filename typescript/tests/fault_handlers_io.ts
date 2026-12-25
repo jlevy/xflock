@@ -1781,7 +1781,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
           lstat(p: string) {
             const st = rt.baseFs.lstat(p);
             return p === lockPath
-              ? patchStat(st, { dev: st.dev + devOffset, ino: st.ino + devOffset })
+              ? patchStat(st, { dev: st.dev + devOffset, ino: st.ino + BigInt(devOffset) })
               : st;
           },
         },

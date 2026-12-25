@@ -2562,7 +2562,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
                 writeOwnerFile(lockSwap, {
                   owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
                 });
-                return patchStat(rtExtra.baseFs.lstat(p), { ino: st.ino + 7777 });
+                return patchStat(rtExtra.baseFs.lstat(p), { ino: st.ino + 7777n });
               }
             }
             return st;
@@ -2708,9 +2708,9 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
   // release must not say it was lost. Two known IDs do show that another directory is there now.
   it("an_unknown_file_id_does_not_make_a_lock_look_replaced", () => {
     for (const { listedId, readId, replaced } of [
-      { listedId: 7, readId: 0, replaced: false },
-      { listedId: 0, readId: 7, replaced: false },
-      { listedId: 7, readId: 8, replaced: true },
+      { listedId: 7n, readId: 0n, replaced: false },
+      { listedId: 0n, readId: 7n, replaced: false },
+      { listedId: 7n, readId: 8n, replaced: true },
     ]) {
       const rt = createFaultRuntime();
       try {
@@ -2740,7 +2740,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
             lstat(p: string) {
               const st = rt.baseFs.lstat(p);
               const id = afterRead ? readId : listedId;
-              return p === lockPath ? patchStat(st, { dev: id, ino: id }) : st;
+              return p === lockPath ? patchStat(st, { dev: Number(id), ino: id }) : st;
             },
           },
         };
@@ -2762,6 +2762,59 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       } finally {
         rt.cleanup();
       }
+    }
+  });
+
+  it("reads an exact file ID, and every other value as fs.Stats has it", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-stat-"));
+    try {
+      const file = path.join(root, "f");
+      fs.writeFileSync(file, "abc", { mode: 0o640 });
+      fs.utimesSync(file, 1e9, 1e9 + 0.123456); // A part of a millisecond.
+      const fd = fs.openSync(file, "r");
+      try {
+        const expected = fs.lstatSync(file);
+        const { ino } = fs.lstatSync(file, { bigint: true });
+        const { mode, size, dev, mtimeMs, ctimeMs, uid, gid } = expected;
+        expect(mtimeMs % 1).not.toBe(0);
+        const ops = defaultRuntimeOps.fs;
+        for (const st of [ops.lstat(file), ops.stat(file), ops.fstat(fd)]) {
+          expect(st).toMatchObject({ mode, size, dev, ino, mtimeMs, ctimeMs, uid, gid });
+          expect([st.isFile, st.isDirectory, st.isSymbolicLink]).toEqual([true, false, false]);
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("notices a replaced lock although a JS number cannot tell the two file IDs apart", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-file-id-"));
+    const real = { lstat: fs.lstatSync, open: fs.openSync };
+    try {
+      const lockPath = path.join(root, "x.lock");
+      const { token } = acquireXflockSync(lockPath, { timeoutMs: 0 });
+      let fileId = 2n ** 53n;
+      vi.spyOn(fs, "lstatSync").mockImplementation(((p: string, options?: fs.StatSyncOptions) => {
+        const st = real.lstat(p, options)!;
+        if (path.basename(p) === "x.lock") {
+          st.ino = typeof st.ino === "bigint" ? fileId : Number(fileId);
+        }
+        return st;
+      }) as typeof fs.lstatSync);
+      vi.spyOn(fs, "openSync").mockImplementation((p, flags, mode) => {
+        if (path.basename(path.dirname(String(p))) !== "x.lock") {
+          return real.open(p, flags, mode);
+        }
+        fileId += 1n;
+        throw makeErrnoError("EIO", "the record was read while the lock was replaced", String(p));
+      });
+      expect(releaseXflockSync(lockPath, { token })).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 

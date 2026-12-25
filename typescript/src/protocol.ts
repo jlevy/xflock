@@ -152,7 +152,7 @@ type LockInspectionKind =
 export interface LockInspection {
   readonly kind: LockInspectionKind;
   readonly dev: number;
-  readonly ino: number;
+  readonly ino: bigint;
   readonly mtime: number;
   readonly info: OwnerRecord | null;
   readonly ownerFile: string | null;
@@ -168,7 +168,7 @@ export function makeLockInspection(
   return {
     kind,
     dev: overrides?.dev ?? 0,
-    ino: overrides?.ino ?? 0,
+    ino: overrides?.ino ?? 0n,
     mtime: overrides?.mtime ?? 0,
     info: overrides?.info ?? null,
     ownerFile: overrides?.ownerFile ?? null,

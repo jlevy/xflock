@@ -821,7 +821,7 @@ function verifySidecarDir(
   if (
     isSymlinkOrReparsePoint(live) ||
     !live.isDirectory ||
-    (st.ino !== 0 && (live.dev !== st.dev || live.ino !== st.ino))
+    (st.ino !== 0n && (live.dev !== st.dev || live.ino !== st.ino))
   ) {
     return { verdict: "skip", ownerEntry: null };
   }
@@ -981,7 +981,7 @@ function* pruneVerifiedRetireFileGen(
   if (
     isSymlinkOrReparsePoint(cur) ||
     !cur.isFile ||
-    (st.ino !== 0 && (cur.dev !== st.dev || cur.ino !== st.ino)) ||
+    (st.ino !== 0n && (cur.dev !== st.dev || cur.ino !== st.ino)) ||
     retireReceiptAgeS(ops, cur, nowS) <= retentionS
   ) {
     return false;
@@ -1349,7 +1349,7 @@ function rememberSmbRecord(
  * system need not give one there.
  */
 function isOtherObject(a: StatInfo, b: StatInfo): boolean {
-  return a.ino !== 0 && b.ino !== 0 && (a.dev !== b.dev || a.ino !== b.ino);
+  return a.ino !== 0n && b.ino !== 0n && (a.dev !== b.dev || a.ino !== b.ino);
 }
 
 export function* inspectLockPathGen(
@@ -2510,8 +2510,8 @@ function* reconcileLostRenameGen(
     revalidateParentDir(ops, parentDirPath(lockPath));
     insp = yield* inspectLockPathGen(ops, lockPath, { raiseOnError: true });
     const sameInode =
-      stageStat.ino !== 0 &&
-      insp.ino !== 0 &&
+      stageStat.ino !== 0n &&
+      insp.ino !== 0n &&
       insp.dev === stageStat.dev &&
       insp.ino === stageStat.ino;
     if (insp.kind === "valid") {

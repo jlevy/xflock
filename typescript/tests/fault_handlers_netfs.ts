@@ -590,7 +590,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
   },
 
   "smb-synthetic-inode-silly-rename-and-enotdir": () => {
-    let inoTick = 1000;
+    let inoTick = 1000n;
     let enotdirOnce = true;
     const rt = createFaultRuntime({ linuxSmb: true });
     try {
@@ -606,7 +606,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
           lstat(p: string) {
             const st = rt.baseFs.lstat(p);
             if (p === lockPath) {
-              inoTick += 1;
+              inoTick += 1n;
               return patchStat(st, { ino: inoTick }); // noserverino shifting inode
             }
             return st;
