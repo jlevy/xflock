@@ -101,14 +101,16 @@ pinned-directory-fd and path-based layers:
     annotated the same way on the propagating exception.
     Nested acquire of the same path times out with `holder_state == "running"`.
   - Release raises `ForeignEntriesLeftoverError` (an `OSError`) if it retired the record
-    but foreign entries kept it from removing `<lock>`. The handle is then released, and
-    the error needs no `release_xflock(...)` note.
+    but foreign entries kept it from removing `<lock>`. The handle is then released, so no
+    note suggests `release_xflock(...)`. If the block raised, the note on its exception
+    says that the lock is released and which entries remain.
 - **Standard library only and pickling:** `import xflock` works without `_ctypes`.
-  `ctypes` is imported with the package and never inside a lock operation, because a fork
-  during another thread’s import would hang the child at its next import. macOS
-  `libc.gethostuuid` declares explicit `argtypes` and `restype`. `LockTimeoutError` and `LockLostError` inherit from `RuntimeError` (not
-  `OSError`). They and `ForeignEntriesLeftoverError` implement `__reduce__` so attributes
-  survive `multiprocessing` and `concurrent.futures`.
+  `ctypes` and the UTF-8 codec are loaded with the package and never inside a lock
+  operation, because a fork during another thread’s import would hang the child at its
+  next import. macOS `libc.gethostuuid` declares explicit `argtypes` and `restype`.
+  `LockTimeoutError` and `LockLostError` inherit from `RuntimeError` (not `OSError`).
+  They and `ForeignEntriesLeftoverError` implement `__reduce__` so attributes survive
+  `multiprocessing` and `concurrent.futures`.
 - **Network-mount dentry and Linux CIFS/SMB 3.0 resilience:**
   - On default-caching Linux NFSv3/v4.2 (`acdirmin` is 30 s), `_ensure_locktmp_dir()`,
     `_prepare_stage_dir()`, `_retire_lock()`, and `_reconcile_lost_rename()` revalidate

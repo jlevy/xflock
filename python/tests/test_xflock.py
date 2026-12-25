@@ -2582,11 +2582,22 @@ print(sorted(set(sys.modules) - loaded))
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="requires os.fork")
-def test_lock_operations_import_no_module(tmp_path: Path) -> None:
-    """The standard library must not import lazily on behalf of a lock operation either."""
+@pytest.mark.parametrize("utf8_at_startup", [True, False])
+def test_lock_operations_import_no_module(tmp_path: Path, utf8_at_startup: bool) -> None:
+    """
+    The standard library must not import lazily on behalf of a lock operation either.
+
+    In a locale without UTF-8, Python starts without the UTF-8 codec. With `-S` it finds no
+    package metadata, which `import xflock` would read as UTF-8, as in a vendored copy.
+    """
+    env = _subproc_env()
+    options: list[str] = []
+    if not utf8_at_startup:
+        env |= {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+        options = ["-S"]
     proc = subprocess.run(
-        [sys.executable, "-c", _NO_LAZY_IMPORT_SCRIPT, str(tmp_path)],
-        env=_subproc_env(),
+        [sys.executable, *options, "-c", _NO_LAZY_IMPORT_SCRIPT, str(tmp_path)],
+        env=env,
         capture_output=True,
         text=True,
         timeout=30.0,
@@ -11832,7 +11843,7 @@ _EINTR_OS_CALLS = frozenset(
 _EINTR_PATH_METHODS = frozenset(
     """
     is_dir exists is_symlink is_file lstat stat unlink rmdir mkdir rename replace touch iterdir
-    open
+    open read_text read_bytes write_text write_bytes
     """.split()
 )
 
@@ -11863,7 +11874,7 @@ def _calls_outside_eintr_helpers(source: str) -> list[str]:
                     found.append(f"{function}: {name}")
             elif isinstance(func, ast.Attribute) and not is_os(func.value) and not allowed:
                 if name in _EINTR_PATH_METHODS:
-                    found.append(f"{function}: {ast.unparse(func)}")
+                    found.append(f"{function}: {ast.get_source_segment(source, func)}")
             visit(func, function, allowed=allowed)
             repeated = allowed or name in {"_retry_eintr", "_retry_win_permission"}
             for argument in (*node.args, *node.keywords):
@@ -11887,6 +11898,7 @@ def test_layer1_calls_use_eintr_helpers() -> None:
         "def f(p):\n    _retry_eintr(g, 1).add(os.stat(p))": ["f: os.stat"],
         "def f(p):\n    return p.parent.is_dir()": ["f: p.parent.is_dir"],
         "def f(p):\n    with open(p): pass": ["f: open"],
+        "def f(p):\n    return p.read_text()": ["f: p.read_text"],
         "def f(fd):\n    _retry_eintr(os.close, fd)": ["f: os.close"],
         "def f(p):\n    return os.stat(p) == 1": ["f: os.stat"],
     }.items():
@@ -11897,6 +11909,22 @@ def test_layer1_calls_use_eintr_helpers() -> None:
         filename: _calls_outside_eintr_helpers(sources[filename].read_text(encoding="utf-8"))
         for filename in ("locking.py", "_fs.py", "_liveness.py")
     }
-    # The unpatched `os` functions, kept only to compare them with the current ones.
-    kept = ["<module>: os.open", "<module>: os.readlink"]
-    assert found == {"locking.py": [], "_fs.py": [], "_liveness.py": kept}
+    assert found == {
+        "locking.py": [],
+        # Kernel files, and the local machine ID. Python itself repeats these reads on `EINTR`.
+        "_fs.py": [
+            "_read_proc_mountinfo: _LINUX_MOUNTINFO_PATH.read_bytes",
+            '_linux_mount_id: Path(f"/proc/self/fdinfo/{fd}").read_text',
+            '_linux_overflow_uid: Path("/proc/sys/kernel/overflowuid").read_text',
+        ],
+        "_liveness.py": [
+            "_linux_boot_id_is_authentic: _fs._LINUX_MOUNTINFO_PATH.read_text",
+            "_local_boot_id: _LINUX_BOOT_ID_PATH.read_text",
+            "_platform_machine_id: Path(raw_path).read_bytes",
+            '_linux_boot_time_s: Path("/proc/stat").read_text',
+            '_platform_pid_info: Path(f"/proc/{pid}/stat").read_text',
+            # The unpatched functions, kept only to compare them with the current ones.
+            "<module>: os.open",
+            "<module>: os.readlink",
+        ],
+    }

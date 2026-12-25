@@ -7,6 +7,7 @@ Imports only `xflock._protocol`. Works without `ctypes`, which some Python build
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import errno
 import functools
@@ -29,6 +30,8 @@ try:
     import ctypes as _ctypes_module
 except ImportError:
     _ctypes_module = None
+# The first use of a codec imports it, and not every locale makes Python use UTF-8 at startup.
+codecs.lookup("utf-8")
 
 __all__ = (
     "_LINUX_MOUNTINFO_PATH",
