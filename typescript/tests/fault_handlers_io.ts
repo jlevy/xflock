@@ -2406,6 +2406,337 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       rt.cleanup();
     }
   },
+
+  "restage-adopted-unsettled-token-rolls-back-on-finish-abort": async () => {
+    // 1. Sync: error inside finishAcquisitionGen's touchDirNofollow(lock) after restage adopts T1.
+    const rtSync = createFaultRuntime({ verifiedLocal: false });
+    try {
+      const lockPath = path.join(rtSync.rootDir, "restage_adopt_sync.lock");
+      let renameCount = 0;
+      let estaleOwner: string | undefined;
+      let armed = false;
+      let abortFired = false;
+      const ops: RuntimeOps = {
+        ...rtSync.ops,
+        fs: {
+          ...rtSync.ops.fs,
+          rename(src: string, dst: string) {
+            if (dst === lockPath) {
+              renameCount += 1;
+              if (renameCount === 1) {
+                rtSync.baseFs.rename(src, dst);
+                return;
+              }
+              if (renameCount === 2) {
+                fs.rmSync(src, { recursive: true, force: true });
+                rtSync.clock.advance(2_000);
+                throw makeErrnoError("ENOENT", "vanished stage T2", src);
+              }
+            }
+            rtSync.baseFs.rename(src, dst);
+          },
+          readdir(p: string) {
+            if (p === lockPath && renameCount === 2) {
+              armed = true;
+            }
+            return rtSync.baseFs.readdir(p);
+          },
+          lutimes(p: string, a: number, m: number) {
+            if (path.dirname(p) === lockPath && estaleOwner === undefined) {
+              estaleOwner = path.basename(p);
+              throw makeErrnoError("ESTALE", "stale record handle", p);
+            }
+            if (p === lockPath && armed) {
+              armed = false;
+              abortFired = true;
+              throw new Error("SimulatedFinishAbort");
+            }
+            rtSync.baseFs.lutimes(p, a, m);
+          },
+        },
+      };
+      const err = thrownBy(() =>
+        acquireXflockSyncWithOps(lockPath, { timeoutMs: 1_000, fsync: false }, ops),
+      );
+      expect(String(err)).toMatch(/SimulatedFinishAbort/);
+      expect(String(err)).not.toContain(MAY_HOLD_NOTE);
+      expect(renameCount).toBe(2);
+      expect(estaleOwner).toMatch(OWNER_FILE_RE);
+      expect(abortFired).toBe(true);
+      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(entriesOf(rtSync.rootDir)).toEqual([]);
+    } finally {
+      rtSync.cleanup();
+    }
+
+    // 2. Async: AbortSignal aborts inside maybePruneExpiredSidecarsGen after restage adopts T1.
+    const rtAsync = createFaultRuntime({
+      platform: "win32",
+      pidns: null,
+      timens: null,
+      verifiedLocal: false,
+    });
+    try {
+      const lockPath = path.join(rtAsync.rootDir, "restage_adopt_async.lock");
+      const locktmp = locktmpDir(lockPath);
+      fs.mkdirSync(locktmp, { recursive: true });
+      const expiredName = `retire-${newLockToken()}.json`;
+      const expiredPath = path.join(locktmp, expiredName);
+      fs.writeFileSync(expiredPath, "");
+      const oldS = rtAsync.clock.nowMs() / 1000.0 - 7_200;
+      fs.utimesSync(expiredPath, oldS, oldS);
+
+      const ctrl = new AbortController();
+      const reason = new Error("FinishPruneAborted");
+      let renameCount = 0;
+      let estaleOwner: string | undefined;
+      let pruneAbortFired = false;
+      const ops: RuntimeOps = {
+        ...rtAsync.ops,
+        fs: {
+          ...rtAsync.ops.fs,
+          rename(src: string, dst: string) {
+            if (dst === lockPath) {
+              renameCount += 1;
+              if (renameCount === 1) {
+                rtAsync.baseFs.rename(src, dst);
+                return;
+              }
+              if (renameCount === 2) {
+                fs.rmSync(src, { recursive: true, force: true });
+                rtAsync.clock.advance(2_000);
+                throw makeErrnoError("ENOENT", "vanished stage T2", src);
+              }
+            }
+            rtAsync.baseFs.rename(src, dst);
+          },
+          lutimes(p: string, a: number, m: number) {
+            if (path.dirname(p) === lockPath && estaleOwner === undefined) {
+              estaleOwner = path.basename(p);
+              throw makeErrnoError("ESTALE", "stale record handle", p);
+            }
+            rtAsync.baseFs.lutimes(p, a, m);
+          },
+          unlink(p: string) {
+            if (p === expiredPath && !pruneAbortFired) {
+              pruneAbortFired = true;
+              ctrl.abort(reason);
+              throw makeErrnoError("EACCES", "win32 sharing violation during prune", p);
+            }
+            rtAsync.baseFs.unlink(p);
+          },
+        },
+      };
+      let caught: unknown;
+      try {
+        await acquireXflockWithOps(
+          lockPath,
+          { timeoutMs: 1_000, fsync: false, signal: ctrl.signal },
+          ops,
+        );
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBe(reason);
+      expect(renameCount).toBe(2);
+      expect(estaleOwner).toMatch(OWNER_FILE_RE);
+      expect(pruneAbortFired).toBe(true);
+      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.readdirSync(locktmp)).toEqual([expiredName]);
+    } finally {
+      rtAsync.cleanup();
+    }
+  },
+
+  "unsettled-tokens-rollback-skips-inspect-when-lstat-confirms-absent": () => {
+    // (a) Non-SMB foreign/corrupt <lock> (junk.txt) with unsettled T1: zero readdir, no false note.
+    const rtA = createFaultRuntime({ verifiedLocal: false });
+    try {
+      const lockPath = path.join(rtA.rootDir, "foreign_unsettled.lock");
+      let renameCount = 0;
+      let readdirCalls = 0;
+      const ops: RuntimeOps = {
+        ...rtA.ops,
+        fs: {
+          ...rtA.ops.fs,
+          rename(src: string, dst: string) {
+            if (dst === lockPath) {
+              renameCount += 1;
+              if (renameCount === 1) {
+                fs.rmSync(src, { recursive: true, force: true });
+                fs.mkdirSync(lockPath);
+                fs.writeFileSync(path.join(lockPath, "junk.txt"), "foreign");
+                throw makeErrnoError("ENOENT", "vanished stage T1", src);
+              }
+              throw makeErrnoError("ENOSPC", "no space for stage 2", dst);
+            }
+            rtA.baseFs.rename(src, dst);
+          },
+          readdir(p: string) {
+            if (p === lockPath) {
+              readdirCalls += 1;
+            }
+            return rtA.baseFs.readdir(p);
+          },
+        },
+      };
+      const err = thrownBy(() =>
+        acquireXflockSyncWithOps(lockPath, { timeoutMs: 1_000, fsync: false }, ops),
+      );
+      expect(getErrnoCode(err)).toBe("ENOSPC");
+      expect(renameCount).toBe(2);
+      expect(readdirCalls).toBe(0);
+      expect(String(err)).not.toContain(MAY_HOLD_NOTE);
+      expect(fs.readdirSync(lockPath)).toEqual(["junk.txt"]);
+    } finally {
+      rtA.cleanup();
+    }
+
+    // (b1) Linux SMB regular file at <lock> after expired deadline: settles once (~2 s, not 6 s),
+    // zero readdir, no false note.
+    const rtB1 = createFaultRuntime({ linuxSmb: true, verifiedLocal: false });
+    try {
+      const lockPath = path.join(rtB1.rootDir, "smb_file_unsettled.lock");
+      let readdirCalls = 0;
+      const ops: RuntimeOps = {
+        ...rtB1.ops,
+        fs: {
+          ...rtB1.ops.fs,
+          rename(src: string, dst: string) {
+            if (dst === lockPath) {
+              fs.rmSync(src, { recursive: true, force: true });
+              fs.writeFileSync(lockPath, "not a dir");
+              rtB1.clock.advance(2_000);
+              throw makeErrnoError("ENOENT", "vanished stage T1", src);
+            }
+            rtB1.baseFs.rename(src, dst);
+          },
+          readdir(p: string) {
+            if (p === lockPath) {
+              readdirCalls += 1;
+            }
+            return rtB1.baseFs.readdir(p);
+          },
+        },
+      };
+      const err = thrownBy(() =>
+        acquireXflockSyncWithOps(lockPath, { timeoutMs: 1_000, fsync: false }, ops),
+      );
+      expect(err).toBeInstanceOf(LockTimeoutError);
+      expect(readdirCalls).toBe(0);
+      expect(String(err)).not.toContain(MAY_HOLD_NOTE);
+      const totalSleptMs = rtB1.clock.sleeps.reduce((a, b) => a + b, 0);
+      expect(totalSleptMs).toBeGreaterThanOrEqual(1_500);
+      expect(totalSleptMs).toBeLessThan(3_000);
+      expect(fs.lstatSync(lockPath).isFile()).toBe(true);
+    } finally {
+      rtB1.cleanup();
+    }
+
+    // (b2) Linux SMB transient cached non-dir hiding committed T1 after expired deadline:
+    // fallback resolves once cache clears and retires T1 cleanly without listing <lock>.
+    const rtB2 = createFaultRuntime({ linuxSmb: true, verifiedLocal: false });
+    try {
+      const lockPath = path.join(rtB2.rootDir, "smb_cached_nondir.lock");
+      const dummyFile = path.join(rtB2.rootDir, "smb_dummy_regular.txt");
+      fs.writeFileSync(dummyFile, "dummy");
+      const dummySt = rtB2.baseFs.lstat(dummyFile);
+      let spoofUntilMs: number | null = null;
+      let readdirCalls = 0;
+      const ops: RuntimeOps = {
+        ...rtB2.ops,
+        fs: {
+          ...rtB2.ops.fs,
+          rename(src: string, dst: string) {
+            if (dst === lockPath) {
+              rtB2.baseFs.rename(src, dst);
+              rtB2.clock.advance(2_000);
+              spoofUntilMs = rtB2.clock.monotonicMs() + 500;
+              throw makeErrnoError("ENOENT", "lost reply T1 under cached non-dir", src);
+            }
+            rtB2.baseFs.rename(src, dst);
+          },
+          lstat(p: string) {
+            if (
+              p === lockPath &&
+              spoofUntilMs !== null &&
+              rtB2.clock.monotonicMs() < spoofUntilMs
+            ) {
+              return dummySt;
+            }
+            return rtB2.baseFs.lstat(p);
+          },
+          readdir(p: string) {
+            if (p === lockPath) {
+              readdirCalls += 1;
+            }
+            return rtB2.baseFs.readdir(p);
+          },
+        },
+      };
+      const err = thrownBy(() =>
+        acquireXflockSyncWithOps(lockPath, { timeoutMs: 1_000, fsync: false }, ops),
+      );
+      expect(err).toBeInstanceOf(LockTimeoutError);
+      expect(readdirCalls).toBe(0);
+      expect(String(err)).not.toContain(MAY_HOLD_NOTE);
+      expect(fs.existsSync(lockPath)).toBe(false);
+    } finally {
+      rtB2.cleanup();
+    }
+
+    // (c) Non-SMB healthy successor T2 with unsettled T1: zero readdir and zero open of owner-T2.
+    const rtC = createFaultRuntime({ verifiedLocal: false });
+    try {
+      const lockPath = path.join(rtC.rootDir, "successor_unsettled.lock");
+      const lease2 = acquireXflockSyncWithOps(lockPath, { timeoutMs: 100, fsync: false }, rtC.ops);
+      const ownerT2 = path.join(lockPath, ownerFilename(lease2.token));
+      let renameCount = 0;
+      let readdirCalls = 0;
+      let openCalls = 0;
+      const ops: RuntimeOps = {
+        ...rtC.ops,
+        fs: {
+          ...rtC.ops.fs,
+          rename(src: string, dst: string) {
+            if (dst === lockPath) {
+              renameCount += 1;
+              if (renameCount === 1) {
+                fs.rmSync(src, { recursive: true, force: true });
+                throw makeErrnoError("ENOENT", "vanished stage T1", src);
+              }
+              throw makeErrnoError("ENOSPC", "no space for stage 2", dst);
+            }
+            rtC.baseFs.rename(src, dst);
+          },
+          readdir(p: string) {
+            if (p === lockPath) {
+              readdirCalls += 1;
+            }
+            return rtC.baseFs.readdir(p);
+          },
+          open(p: string, flags: number, mode?: number) {
+            if (p === ownerT2) {
+              openCalls += 1;
+            }
+            return rtC.baseFs.open(p, flags, mode);
+          },
+        },
+      };
+      const err = thrownBy(() =>
+        acquireXflockSyncWithOps(lockPath, { timeoutMs: 1_000, fsync: false }, ops),
+      );
+      expect(getErrnoCode(err)).toBe("ENOSPC");
+      expect(renameCount).toBe(2);
+      expect(readdirCalls).toBe(0);
+      expect(openCalls).toBe(0);
+      expect(String(err)).not.toContain(MAY_HOLD_NOTE);
+      expect(lease2.releaseSync()).toBe(true);
+      expect(entriesOf(rtC.rootDir)).toEqual([]);
+    } finally {
+      rtC.cleanup();
+    }
+  },
 };
 
 export { inspectLockPathGen };

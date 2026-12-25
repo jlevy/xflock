@@ -1537,8 +1537,9 @@ def _rollback_failed_acquire(state: _AcquireState, exc: BaseException) -> None:
     give_up_at = time.monotonic() + _SMB_LEAKED_HANDLE_WAIT_S
     # A publish rename can run and still report contention or a denial, and the inspection that
     # follows can fail. Only a stage that is still in place proves that it did not run.
-    if state.stage_dir is not None and (
-        state.rename_attempted or not _stage_is_still_staged(state)
+    if state.token and (
+        state.rename_attempted
+        or (state.stage_dir is not None and not _stage_is_still_staged(state))
     ):
         if _rollback_token(state.path, state.token, exc, give_up_at=give_up_at):
             return
@@ -1555,13 +1556,41 @@ def _find_unsettled_token(state: _AcquireState) -> str | None:
     """
     if not state.unsettled_tokens:
         return None
+    ambiguous = False
     for attempt in range(1 + _LOSS_RECHECKS):
         if attempt > 0:
             _fs._drop_stale_dir_cache(state.path.parent, state.path)
-        for token in state.unsettled_tokens:
-            if _is_record_in_place(state.path, _protocol._owner_filename(token)):
-                return token
-    insp = _inspect_as_waiter(state)
+        ambiguous = False
+        try:
+            st = _fs._retry_eintr(os.lstat, state.path)
+        except FileNotFoundError:
+            continue
+        except NotADirectoryError:
+            if _fs._is_linux_smb_filesystem(state.path):
+                ambiguous = True
+            continue
+        except OSError:
+            ambiguous = True
+            continue
+        if _fs._is_symlink_or_reparse_point(st):
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            if _fs._is_linux_smb_filesystem(state.path):
+                ambiguous = True
+            continue
+        for tok in reversed(state.unsettled_tokens):
+            try:
+                rec_st = _fs._retry_eintr(os.lstat, state.path / _protocol._owner_filename(tok))
+            except FileNotFoundError:
+                continue
+            except OSError:
+                ambiguous = True
+                continue
+            if stat.S_ISREG(rec_st.st_mode) and not _fs._is_symlink_or_reparse_point(rec_st):
+                return tok
+    if not ambiguous:
+        return None
+    insp = _inspect_lock_path(state.path, tokens=state.unsettled_tokens)
     if insp.token in state.unsettled_tokens:
         return insp.token
     if insp.kind not in {"unexpected", "io_error"}:

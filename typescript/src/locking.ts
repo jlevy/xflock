@@ -1956,17 +1956,53 @@ function* findUnsettledTokenGen(ops: RuntimeOps, state: AcquireState): StepGen<s
   if (state.unsettledTokens.length === 0) {
     return null;
   }
+  let ambiguous = false;
   for (let attempt = 0; attempt < 1 + LOSS_RECHECKS; attempt += 1) {
     if (attempt > 0) {
       dropStaleDirCache(ops, parentDirPath(state.path), state.path);
     }
-    const inPlace = (token: string) => isRecordInPlace(ops, state.path, ownerFilename(token));
-    const token = state.unsettledTokens.find(inPlace);
-    if (token !== undefined) {
-      return token;
+    ambiguous = false;
+    let dirSt: StatInfo;
+    try {
+      dirSt = ops.fs.lstat(state.path);
+    } catch (err) {
+      rethrowIfNonFsError(err);
+      if (isNotFoundError(err)) {
+        continue;
+      }
+      if (!isNotDirError(err) || isLinuxSmbFilesystem(ops, state.path)) {
+        ambiguous = true;
+      }
+      continue;
+    }
+    if (isSymlinkOrReparsePoint(dirSt)) {
+      continue;
+    }
+    if (!dirSt.isDirectory) {
+      if (isLinuxSmbFilesystem(ops, state.path)) {
+        ambiguous = true;
+      }
+      continue;
+    }
+    for (let i = state.unsettledTokens.length - 1; i >= 0; i -= 1) {
+      const tok = state.unsettledTokens[i]!;
+      try {
+        const recSt = ops.fs.lstat(joinChildPath(state.path, ownerFilename(tok)));
+        if (recSt.isFile && !isSymlinkOrReparsePoint(recSt)) {
+          return tok;
+        }
+      } catch (err) {
+        rethrowIfNonFsError(err);
+        if (!isNotFoundError(err)) {
+          ambiguous = true;
+        }
+      }
     }
   }
-  const insp = yield* inspectAsWaiterGen(ops, state);
+  if (!ambiguous) {
+    return null;
+  }
+  const insp = yield* inspectLockPathGen(ops, state.path, { tokens: state.unsettledTokens });
   const tok = inspectionToken(insp);
   if (tok !== null && state.unsettledTokens.includes(tok)) {
     return tok;
@@ -1995,7 +2031,10 @@ function* rollbackFailedAcquireGen(ops: RuntimeOps, state: AcquireState): StepGe
   const giveUpAt = ops.clock.monotonicMs() + SMB_LEAKED_HANDLE_WAIT_MS;
   // A publish rename can run and still report contention or a denial, and the inspection that
   // follows can fail. Only a stage that is still in place proves that it did not run.
-  if (state.stageDir !== null && (state.renameAttempted || !isStageStillStaged(ops, state))) {
+  if (
+    state.token !== "" &&
+    (state.renameAttempted || (state.stageDir !== null && !isStageStillStaged(ops, state)))
+  ) {
     if (yield* rollbackTokenGen(ops, state, state.token, giveUpAt)) {
       return;
     }

@@ -1216,6 +1216,33 @@ def test_publish_whose_record_cannot_be_reached_is_no_acquisition(
         assert lock.release() is True
         assert _entries(tmp_path) == []
 
+    # Fallback path when os.utime lacks follow_symlinks (e.g. Windows): pre-checks lstat so
+    # symlinks, reparse points, and non-regular files return False without calling os.utime.
+    fallback_dir = tmp_path / "fallback_touch"
+    fallback_dir.mkdir()
+    regular = fallback_dir / "regular.json"
+    regular.write_text("{}", encoding="utf-8")
+    subdir = fallback_dir / "subdir.json"
+    subdir.mkdir()
+    utime_targets: list[Path] = []
+
+    def record_utime(path: Any, *args: Any, **kwargs: Any) -> None:
+        utime_targets.append(Path(path))
+        real_utime(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("os.supports_follow_symlinks", frozenset[object]())
+        patch.setattr("os.utime", record_utime)
+        if sys.platform != "win32":
+            sym = fallback_dir / "symlink.json"
+            sym.symlink_to(regular)
+            assert _fs._touch_owner_file_best_effort(fallback_dir, "symlink.json") is False
+        assert _fs._touch_owner_file_best_effort(fallback_dir, "subdir.json") is False
+        assert utime_targets == []
+        assert _fs._touch_owner_file_best_effort(fallback_dir, "regular.json") is True
+        assert utime_targets == [regular]
+    shutil.rmtree(fallback_dir)
+
 
 def test_pruned_stage_dir_refreshes_and_recovers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -10030,4 +10057,272 @@ def test_release_propagates_eio_from_lock_lstat_and_recovers_on_retry(
     assert _owner_file(lock_path, lease.token).is_file()
     assert _in_sidecar(lock_path) == []
     assert lease.release() is True
+    assert _entries(tmp_path) == []
+
+
+def test_restage_adopted_unsettled_token_rolls_back_on_finish_abort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    When `restage` at `remaining <= 0` adopts an earlier unsettled token `T1` (`stage_dir is None`,
+    `token == T1`, `rename_attempted == True`) and an interrupt fires inside `_finish_acquisition`,
+    outer rollback retires `T1` cleanly instead of stranding `<lock>` on disk.
+    """
+    lock_path = tmp_path / "restage_adopt_abort.lock"
+    real_rename = os.rename
+    real_utime = os.utime
+    real_listdir = os.listdir
+
+    now = 100.0
+    rename_count = 0
+    first_owner_touched: list[str] = []
+    armed = False
+    interrupt_fired: list[bool] = []
+
+    def drive_rename(src: Any, dst: Any, **kwargs: Any) -> None:
+        nonlocal now, rename_count
+        if Path(dst) == lock_path:
+            rename_count += 1
+            if rename_count == 1:
+                real_rename(src, dst, **kwargs)
+                return
+            if rename_count == 2:
+                shutil.rmtree(src)
+                now = 102.0
+                raise FileNotFoundError(errno.ENOENT, "vanished stage T2", str(src))
+        real_rename(src, dst, **kwargs)
+
+    def watch_listdir(path: Any = ".") -> list[str]:
+        nonlocal armed
+        if Path(path) == lock_path and rename_count == 2:
+            armed = True
+        return cast("list[str]", real_listdir(path))
+
+    def drive_utime(path: Any, *args: Any, **kwargs: Any) -> None:
+        nonlocal armed
+        target = Path(path)
+        if target.parent == lock_path and not first_owner_touched:
+            first_owner_touched.append(target.name)
+            raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), str(path))
+        if target == lock_path and armed:
+            armed = False
+            interrupt_fired.append(True)
+            raise KeyboardInterrupt("interrupt in finish_acquisition after restage adoption")
+        real_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(ml.time, "monotonic", lambda: now)
+    monkeypatch.setattr("os.rename", drive_rename)
+    monkeypatch.setattr("os.listdir", watch_listdir)
+    monkeypatch.setattr("os.utime", drive_utime)
+    with pytest.raises(KeyboardInterrupt, match="finish_acquisition") as exc_info:
+        acquire_xflock(lock_path, timeout=1.0, fsync=False)
+    monkeypatch.undo()
+
+    assert rename_count == 2
+    assert len(first_owner_touched) == 1
+    assert first_owner_touched[0].startswith(LOCK_OWNER_FILE_PREFIX)
+    assert interrupt_fired == [True]
+    notes = getattr(exc_info.value, "__notes__", [])
+    assert not any("may still hold" in note for note in notes), notes
+    assert not lock_path.exists()
+    assert _entries(tmp_path) == []
+
+
+def test_rollback_unsettled_tokens_skips_inspect_when_lstat_confirms_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    When `lstat` cleanly confirms an unsettled token is absent, `_find_unsettled_token` returns
+    `None` without listing `<lock>` or reading another holder's record; on Linux SMB, non-dir
+    `lstat` stays ambiguous and falls back to `_inspect_lock_path` with `deadline=inf` so a real
+    regular file settles once without a 6 s stall or false note while a transient cached non-dir
+    still rolls back a committed unsettled token.
+    """
+    real_rename = os.rename
+    real_lstat = os.lstat
+    real_listdir = os.listdir
+    real_open = os.open
+    real_read_regular = _fs._read_regular_file
+
+    def _always_false(_path: Path) -> bool:
+        return False
+
+    # (a) Non-SMB foreign/corrupt <lock> (junk.txt) with unsettled T1: zero listdir, no false note.
+    foreign_lock = tmp_path / "foreign_unsettled.lock"
+    rename_count_a = 0
+    listdir_calls_a = 0
+
+    def rename_a(src: Any, dst: Any, **kwargs: Any) -> None:
+        nonlocal rename_count_a
+        if Path(dst) == foreign_lock:
+            rename_count_a += 1
+            if rename_count_a == 1:
+                shutil.rmtree(src)
+                foreign_lock.mkdir()
+                (foreign_lock / "junk.txt").write_text("foreign", encoding="utf-8")
+                raise FileNotFoundError(errno.ENOENT, "vanished stage T1", str(src))
+            raise OSError(errno.ENOSPC, "no space for stage 2", str(dst))
+        real_rename(src, dst, **kwargs)
+
+    def listdir_a(path: Any = ".") -> list[str]:
+        nonlocal listdir_calls_a
+        if Path(path) == foreign_lock:
+            listdir_calls_a += 1
+        return cast("list[str]", real_listdir(path))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_fs, "_is_linux_smb_filesystem", _always_false)
+        patch.setattr("os.rename", rename_a)
+        patch.setattr("os.listdir", listdir_a)
+        with pytest.raises(OSError) as exc_a:
+            acquire_xflock(foreign_lock, timeout=1.0, fsync=False)
+    assert exc_a.value.errno == errno.ENOSPC
+    assert rename_count_a == 2
+    assert listdir_calls_a == 0
+    assert not any("may still hold" in n for n in getattr(exc_a.value, "__notes__", []))
+    assert real_listdir(foreign_lock) == ["junk.txt"]
+    shutil.rmtree(foreign_lock)
+
+    # (b1) Linux SMB regular file at <lock> after expired deadline: settles once (~2 s, not 6 s),
+    # zero listdir, no false 'may still hold' note.
+    smb_file_lock = tmp_path / "smb_file_unsettled.lock"
+    now_b1 = 100.0
+    slept_b1 = 0.0
+    listdir_calls_b1 = 0
+
+    def sleep_b1(secs: float) -> None:
+        nonlocal now_b1, slept_b1
+        dt = max(0.0, secs)
+        now_b1 += dt
+        slept_b1 += dt
+
+    def rename_b1(src: Any, dst: Any, **kwargs: Any) -> None:
+        nonlocal now_b1
+        if Path(dst) == smb_file_lock:
+            shutil.rmtree(src)
+            smb_file_lock.write_text("not a dir", encoding="utf-8")
+            now_b1 = 102.0
+            raise FileNotFoundError(errno.ENOENT, "vanished stage T1", str(src))
+        real_rename(src, dst, **kwargs)
+
+    def listdir_b1(path: Any = ".") -> list[str]:
+        nonlocal listdir_calls_b1
+        if Path(path) == smb_file_lock:
+            listdir_calls_b1 += 1
+        return cast("list[str]", real_listdir(path))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+        patch.setattr(_fs, "_is_verified_local_filesystem", _always_false)
+        patch.setattr(time, "monotonic", lambda: now_b1)
+        patch.setattr(time, "sleep", sleep_b1)
+        patch.setattr("os.rename", rename_b1)
+        patch.setattr("os.listdir", listdir_b1)
+        with pytest.raises(LockTimeoutError) as exc_b1:
+            acquire_xflock(smb_file_lock, timeout=1.0, fsync=False)
+    assert listdir_calls_b1 == 0
+    assert 1.5 <= slept_b1 < 3.0, f"expected single SMB recheck (~2 s), got {slept_b1:.3f}s"
+    assert not any("may still hold" in n for n in getattr(exc_b1.value, "__notes__", []))
+    assert smb_file_lock.is_file()
+    smb_file_lock.unlink()
+
+    # (b2) Linux SMB transient cached non-dir hiding committed T1 after expired deadline:
+    # fallback resolves once cache clears and retires T1 cleanly without listing <lock>.
+    smb_cached_lock = tmp_path / "smb_cached_nondir.lock"
+    dummy_file = tmp_path / "smb_dummy_regular.txt"
+    dummy_file.write_text("dummy", encoding="utf-8")
+    dummy_st = real_lstat(dummy_file)
+    now_b2 = 100.0
+    spoof_active = False
+    listdir_calls_b2 = 0
+
+    def sleep_b2(secs: float) -> None:
+        nonlocal now_b2
+        now_b2 += max(0.0, secs)
+
+    def rename_b2(src: Any, dst: Any, **kwargs: Any) -> None:
+        nonlocal now_b2, spoof_active
+        if Path(dst) == smb_cached_lock:
+            real_rename(src, dst, **kwargs)
+            now_b2 = 102.0
+            spoof_active = True
+            raise FileNotFoundError(errno.ENOENT, "lost reply T1 under cached non-dir", str(src))
+        real_rename(src, dst, **kwargs)
+
+    def lstat_b2(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if spoof_active and Path(path) == smb_cached_lock and now_b2 < 102.5:
+            return dummy_st
+        return real_lstat(path, *args, **kwargs)
+
+    def listdir_b2(path: Any = ".") -> list[str]:
+        nonlocal listdir_calls_b2
+        if Path(path) == smb_cached_lock:
+            listdir_calls_b2 += 1
+        return cast("list[str]", real_listdir(path))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+        patch.setattr(_fs, "_is_verified_local_filesystem", _always_false)
+        patch.setattr(time, "monotonic", lambda: now_b2)
+        patch.setattr(time, "sleep", sleep_b2)
+        patch.setattr("os.rename", rename_b2)
+        patch.setattr("os.lstat", lstat_b2)
+        patch.setattr("os.listdir", listdir_b2)
+        with pytest.raises(LockTimeoutError) as exc_b2:
+            acquire_xflock(smb_cached_lock, timeout=1.0, fsync=False)
+    assert listdir_calls_b2 == 0
+    assert not any("may still hold" in n for n in getattr(exc_b2.value, "__notes__", []))
+    assert not smb_cached_lock.exists()
+    dummy_file.unlink()
+
+    # (c) Non-SMB healthy successor T2 with unsettled T1: zero listdir, zero open of owner-T2.json.
+    succ_lock = tmp_path / "successor_unsettled.lock"
+    lease2 = acquire_xflock(succ_lock, timeout=0.1, fsync=False)
+    owner_t2 = _owner_file(succ_lock, lease2.token)
+    rename_count_c = 0
+    listdir_calls_c = 0
+    open_calls_c = 0
+
+    def rename_c(src: Any, dst: Any, **kwargs: Any) -> None:
+        nonlocal rename_count_c
+        if Path(dst) == succ_lock:
+            rename_count_c += 1
+            if rename_count_c == 1:
+                shutil.rmtree(src)
+                raise FileNotFoundError(errno.ENOENT, "vanished stage T1", str(src))
+            raise OSError(errno.ENOSPC, "no space for stage 2", str(dst))
+        real_rename(src, dst, **kwargs)
+
+    def listdir_c(path: Any = ".") -> list[str]:
+        nonlocal listdir_calls_c
+        if Path(path) == succ_lock:
+            listdir_calls_c += 1
+        return cast("list[str]", real_listdir(path))
+
+    def open_c(path: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+        nonlocal open_calls_c
+        if Path(path) == owner_t2:
+            open_calls_c += 1
+        return real_open(path, flags, mode, **kwargs)
+
+    def read_regular_c(path: Path, max_bytes: int) -> tuple[os.stat_result | None, bytes | None]:
+        nonlocal open_calls_c
+        if path == owner_t2:
+            open_calls_c += 1
+        return real_read_regular(path, max_bytes)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_fs, "_is_linux_smb_filesystem", _always_false)
+        patch.setattr("os.rename", rename_c)
+        patch.setattr("os.listdir", listdir_c)
+        patch.setattr("os.open", open_c)
+        patch.setattr(_fs, "_read_regular_file", read_regular_c)
+        with pytest.raises(OSError) as exc_c:
+            acquire_xflock(succ_lock, timeout=1.0, fsync=False)
+    assert exc_c.value.errno == errno.ENOSPC
+    assert rename_count_c == 2
+    assert listdir_calls_c == 0
+    assert open_calls_c == 0
+    assert not any("may still hold" in n for n in getattr(exc_c.value, "__notes__", []))
+    assert lease2.release() is True
     assert _entries(tmp_path) == []

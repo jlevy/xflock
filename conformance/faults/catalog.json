@@ -956,6 +956,24 @@
       "injected_fault": "lstat(lock_path) raises EIO throughout the first release attempt, then succeeds on retry.",
       "expected_outcome": "First release propagates OSError (EIO) instead of falsely returning False, leaving <lock> held and retryable; subsequent release succeeds and removes <lock>.",
       "python_test": "test_release_propagates_eio_from_lock_lstat_and_recovers_on_retry"
+    },
+    {
+      "id": "restage-adopted-unsettled-token-rolls-back-on-finish-abort",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
+      "syscall_boundary": "utime(owner-T1) -> ESTALE; rename(stage-T2, lock) -> ENOENT at deadline; abort in finish_acquisition",
+      "injected_fault": "rename(stage-T1, lock) commits and first utime(owner-T1) raises ESTALE; stage-T2 vanishes as the deadline elapses so restage adopts T1 with stage_dir unset; then an interrupt or abort fires inside finish_acquisition.",
+      "expected_outcome": "Outer rollback recognizes state.token (T1) via rename_attempted even with stage_dir unset and retires <lock> cleanly without stranding T1 or attaching a false 'may still hold' note.",
+      "python_test": "test_restage_adopted_unsettled_token_rolls_back_on_finish_abort"
+    },
+    {
+      "id": "unsettled-tokens-rollback-skips-inspect-when-lstat-confirms-absent",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-05", "XF-INS-05"],
+      "syscall_boundary": "find_unsettled_token / lstat(lock) and lstat(owner-<token>.json) during failed-acquire rollback",
+      "injected_fault": "Failed acquire has unsettled_tokens=[T1] while: (a) non-SMB <lock> is a foreign/corrupt directory containing only junk.txt; (b) Linux SMB <lock> is a regular file after the acquire deadline expires (and separately a transient cached non-dir hiding T1); (c) non-SMB <lock> is held by a healthy successor owner-T2.json.",
+      "expected_outcome": "(a) Rollback confirms absence via lstat without listing <lock> and attaches no false 'may still hold' note; (b) Linux SMB regular file settles once as not_a_dir without a 6-second stall or false note, while a transient cached non-dir still resolves and rolls back T1; (c) Rollback does zero listdir and zero open of owner-T2.json.",
+      "python_test": "test_rollback_unsettled_tokens_skips_inspect_when_lstat_confirms_absent"
     }
   ]
 }

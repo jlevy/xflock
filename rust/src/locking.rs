@@ -1874,17 +1874,60 @@ fn find_unsettled_token(
         return None;
     }
     let parent = state.path.parent().unwrap_or_else(|| Path::new(""));
+    let mut ambiguous = false;
     for attempt in 0..=LOSS_RECHECKS {
         if attempt > 0 {
             drop_stale_dir_cache(fs, parent, &[&state.path]);
         }
-        let in_place =
-            |token: &&String| is_record_in_place(&state.path, &protocol::owner_filename(token), fs);
-        if let Some(token) = state.unsettled_tokens.iter().find(in_place) {
-            return Some(token.clone());
+        ambiguous = false;
+        let dir_st = match fs.lstat(&state.path) {
+            Ok(st) => st,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) if is_enotdir_error(&err) => {
+                if fs.is_linux_smb_filesystem(&state.path) {
+                    ambiguous = true;
+                }
+                continue;
+            }
+            Err(_) => {
+                ambiguous = true;
+                continue;
+            }
+        };
+        if dir_st.is_symlink_or_reparse {
+            continue;
+        }
+        if !dir_st.is_dir {
+            if fs.is_linux_smb_filesystem(&state.path) {
+                ambiguous = true;
+            }
+            continue;
+        }
+        for tok in state.unsettled_tokens.iter().rev() {
+            match fs.lstat(&state.path.join(protocol::owner_filename(tok))) {
+                Ok(rec_st) if rec_st.is_file && !rec_st.is_symlink_or_reparse => {
+                    return Some(tok.clone());
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(_) => {
+                    ambiguous = true;
+                }
+            }
         }
     }
-    let insp = look(state, fs, clock);
+    if !ambiguous {
+        return None;
+    }
+    let insp = inspect_lock_path(
+        &state.path,
+        false,
+        &state.unsettled_tokens,
+        f64::INFINITY,
+        fs,
+        clock,
+    )
+    .unwrap_or_else(|err| LockInspection::io_error(0.0, err.to_string()));
     if let Some(token) = insp.token() {
         if state.unsettled_tokens.iter().any(|t| t == token) {
             return Some(token.to_owned());
@@ -1964,7 +2007,10 @@ fn rollback_failed_acquire(
     let give_up_at = clock.monotonic_s() + SMB_LEAKED_HANDLE_WAIT_S;
     // A publish rename can run and still report contention or a denial, and the inspection that
     // follows can fail. Only a stage that is still in place proves that it did not run.
-    if state.stage_dir.is_some() && (state.rename_attempted || !stage_is_still_staged(state, fs)) {
+    if !state.token.is_empty()
+        && (state.rename_attempted
+            || (state.stage_dir.is_some() && !stage_is_still_staged(state, fs)))
+    {
         let (released, note) = rollback_token(&state.path, &state.token, give_up_at, fs, clock);
         if let (Some(n), Some(e)) = (note, err.as_deref_mut()) {
             append_note_to_error(e, &n);

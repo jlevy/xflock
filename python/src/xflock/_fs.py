@@ -844,11 +844,15 @@ def _touch_owner_file_best_effort(path: Path, owner_name: str) -> bool:
     Set the timestamp of `owner-<token>.json`. Return `False` if the error says that no record can
     be reached at its path, and `True` after any other error, such as a refusal.
     """
+    owner_path = path / owner_name
     try:
         if os.utime in os.supports_follow_symlinks:
-            _retry_eintr(os.utime, path / owner_name, None, follow_symlinks=False)
+            _retry_eintr(os.utime, owner_path, None, follow_symlinks=False)
         else:
-            _retry_eintr(os.utime, path / owner_name, None)
+            st = _retry_eintr(os.lstat, owner_path)
+            if _is_symlink_or_reparse_point(st) or not stat.S_ISREG(st.st_mode):
+                return False
+            _retry_eintr(os.utime, owner_path, None)
     except OSError as exc:
         return exc.errno not in _RECORD_UNREACHABLE_ERRNOS
     return True
