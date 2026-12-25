@@ -131,6 +131,10 @@ def _make_token(prefix: str = "now") -> str:
     return f"{now:%Y%m%dT%H%M%SZ}-{now.microsecond:06d}-{_random_base36(64)}"
 
 
+# Windows gives the PID of an ended process to the next one, unless a handle to it is open.
+_ended_processes: list[subprocess.Popen[bytes]] = []
+
+
 def _spawn_guaranteed_dead_pid() -> int:
     proc = subprocess.Popen(
         [sys.executable, "-c", "pass"],
@@ -139,6 +143,7 @@ def _spawn_guaranteed_dead_pid() -> int:
     )
     proc.wait(timeout=15.0)
     assert proc.pid > 0
+    _ended_processes.append(proc)
     return proc.pid
 
 
