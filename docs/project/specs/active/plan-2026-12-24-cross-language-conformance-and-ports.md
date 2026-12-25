@@ -396,8 +396,11 @@ are exercised without exposing them as `pub`), and TypeScript (`vitest`). Expect
 vector outputs are **generated mechanically by executing the pinned Python reference
 implementation** via `devtools/generate_vectors.py` (recording the source commit and
 generation command in file metadata, with a verify-only `--check` mode for CI)—never
-hand-inferred from reading source code—and audited against `docs/xflock-spec.md` as
-versioned contract diffs so a Python defect is never silently encoded into the oracle:
+hand-inferred from reading source code.
+So that a Python defect does not become the expected answer, the generator must also
+reproduce `conformance/vector-goldens.json`: a small set of expectations worked out by
+hand from `docs/xflock-spec.md`, with at least one case per `XF-*` ID that a vector
+cites:
 
 - `conformance/vectors/tokens.json`: valid/invalid token regexes, 48-byte limit,
   uppercase rejection, UTC calendar extraction including impossible dates (`month=13`,
@@ -684,6 +687,7 @@ xflock/
 │   │   ├── hmac_machine_id.json
 │   │   ├── proc_and_mountinfo.json
 │   │   └── liveness_rule6.json
+│   ├── vector-goldens.json               # Hand-worked expectations vectors must match
 │   ├── scenarios/                        # Tier 2: black-box protocol scenario specs
 │   ├── compat/                           # Frozen v0.1.0+ wire regression fixtures
 │   ├── faults/

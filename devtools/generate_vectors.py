@@ -3,9 +3,13 @@
 Generate (or verify with `--check`) Tier 1 language-neutral conformance vectors.
 
 All expected outputs are produced mechanically by executing the pinned Python reference
-Layer 0 implementation (`xflock._protocol`) rather than hand-computed, and serialized
-deterministically (pure ASCII JSON with sorted keys where appropriate and stable
-provenance) so `--check` is 100% reproducible across commits and rebases.
+Layer 0 implementation (`xflock._protocol`), and serialized deterministically (pure ASCII
+JSON with sorted keys where appropriate and stable provenance) so `--check` is 100%
+reproducible across commits and rebases.
+
+A bug in the reference would therefore become the expected answer. To catch it, the
+generated output must reproduce `conformance/vector-goldens.json`, whose expectations were
+worked out by hand from the specification.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from typing import Any, Literal, cast
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VECTORS_DIR = REPO_ROOT / "conformance" / "vectors"
+GOLDENS_PATH = REPO_ROOT / "conformance" / "vector-goldens.json"
 
 # Allow running both via `uv run --project python` and standalone `python3 devtools/...`.
 if str(REPO_ROOT / "python" / "src") not in sys.path:
@@ -2483,6 +2488,40 @@ def _serialize(payload: dict[str, Any]) -> str:
     return json.dumps(payload, indent=2, ensure_ascii=True) + "\n"
 
 
+def check_goldens(vectors: dict[str, dict[str, Any]], goldens: list[dict[str, Any]]) -> list[str]:
+    """
+    Compare generated vectors with the hand-worked goldens. Every golden case must exist with
+    exactly its expectation, and every spec ID that a vector cites needs at least one golden.
+    """
+    cases: dict[tuple[str, str], dict[str, Any]] = {}
+    for filename, payload in vectors.items():
+        for value in payload.values():
+            if isinstance(value, list):
+                for case in cast("list[dict[str, Any]]", value):
+                    cases[filename, case["id"]] = case
+
+    errors: list[str] = []
+    golden_spec_ids: set[str] = set()
+    for golden in goldens:
+        key = (golden["file"], golden["case"])
+        case = cases.get(key)
+        if case is None:
+            errors.append(f"GOLDEN: {key[0]} has no case {key[1]!r}")
+            continue
+        golden_spec_ids.update(case["spec_ids"])
+        generated = case["expected"] if "expected" in case else case["expected_verdict"]
+        # Compare as JSON text: in Python, `True == 1 == 1.0`.
+        want, got = (json.dumps(val, sort_keys=True) for val in (golden["expected"], generated))
+        if want != got:
+            errors.append(f"GOLDEN: {key[1]}: expected {want} ({golden['why']}), generated {got}")
+
+    vector_spec_ids = {sid for case in cases.values() for sid in case["spec_ids"]}
+    errors.extend(
+        f"GOLDEN: no golden case for {sid}" for sid in sorted(vector_spec_ids - golden_spec_ids)
+    )
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Generate or verify Tier 1 conformance JSON vectors from xflock._protocol."
@@ -2490,7 +2529,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Verify committed vector files match generated output without modifying files.",
+        help="Verify that committed vector files match generated output, without writing files.",
     )
     parser.add_argument(
         "--output-dir",
@@ -2502,6 +2541,17 @@ def main(argv: list[str] | None = None) -> int:
 
     vectors = build_all_vectors()
     out_dir: Path = args.output_dir
+
+    goldens = json.loads(GOLDENS_PATH.read_text(encoding="utf-8"))["goldens"]
+    golden_errors = check_goldens(vectors, goldens)
+    if golden_errors:
+        print("\n".join(golden_errors), file=sys.stderr)
+        print(
+            f"xflock._protocol disagrees with {GOLDENS_PATH.relative_to(REPO_ROOT).as_posix()}. "
+            "Check both against docs/xflock-spec.md; no vector was written.",
+            file=sys.stderr,
+        )
+        return 1
 
     if args.check:
         drifts: list[str] = []
@@ -2527,7 +2577,10 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        print(f"OK: {len(vectors)} Tier 1 conformance vector files match xflock._protocol.")
+        print(
+            f"OK: {len(vectors)} Tier 1 conformance vector files match xflock._protocol "
+            f"and {len(goldens)} hand-worked goldens."
+        )
         return 0
 
     out_dir.mkdir(parents=True, exist_ok=True)
