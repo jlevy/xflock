@@ -221,6 +221,9 @@ def test_boot_seconds_of_one_boot_may_differ_by_a_few_seconds() -> None:
     assert fields(identity("boot:100")) != fields(identity(uuid)) != fields(identity(None))
     assert agree(identity("boot:100"), identity("boot:105"))
     assert not agree(identity("boot:100"), identity("boot:106"))
+    # A value outside the grammar stays visible, so it differs from one of another language.
+    for wrong in ("boot:0100", "boot:+100", "boot:1000000000000000", "boot:"):
+        assert fields(identity(wrong)) != fields(identity("boot:100")), wrong
 
 
 @pytest.mark.usefixtures("no_symlinks")

@@ -60,7 +60,8 @@ _OWNER_FILE_RE = re.compile(rf"^owner-({_TOKEN_PAT})\.json$")
 _STAGE_DIR_RE = re.compile(rf"^stage-({_TOKEN_PAT})$")
 _CLEAN_DIR_RE = re.compile(rf"^clean-({_TOKEN_PAT})$")
 _RETIRE_FILE_RE = re.compile(rf"^retire-({_TOKEN_PAT})\.json$")
-_BOOT_SECONDS_RE = re.compile(r"boot:([0-9]+)")
+# The grammar of `XF-LIV-01`.
+_BOOT_SECONDS_RE = re.compile(r"boot:(0|[1-9][0-9]{0,14})")
 _VAR_RE = re.compile(r"\{\{([A-Za-z0-9_]+)\}\}")
 _BASE36_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
