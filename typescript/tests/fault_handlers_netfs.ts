@@ -12,12 +12,7 @@ import {
 import { LockTimeoutError, locktmpDir, ownerFilename } from "../src/protocol.js";
 import type { FaultHandler } from "./fault_handlers_core.js";
 import { expectRefusedPublishRollsBack } from "./fault_handlers_io.js";
-import {
-  TEST_SELF_START_TICKS,
-  createFaultRuntime,
-  patchStat,
-  writeOwnerFile,
-} from "./fault_helpers.js";
+import { TEST_SELF_START, createFaultRuntime, patchStat, writeOwnerFile } from "./fault_helpers.js";
 
 export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
   // ==== nfs_cache (12) ====
@@ -648,7 +643,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     const rt = createFaultRuntime({ linuxSmb: true });
     try {
       const lockPath = path.join(rt.rootDir, "smb_nondir.lock");
-      writeOwnerFile(lockPath, { owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS } });
+      writeOwnerFile(lockPath, { owner: { pid: 4242, start: TEST_SELF_START } });
       const ops = {
         ...rt.ops,
         fs: {
@@ -812,7 +807,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     try {
       const lockPath = path.join(rt.rootDir, "smb_defer.lock");
       const tok = writeOwnerFile(lockPath, {
-        owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+        owner: { pid: 4242, start: TEST_SELF_START },
       });
       const ownerPath = path.join(lockPath, ownerFilename(tok));
       const ops = {
@@ -865,7 +860,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     try {
       const lockPath = path.join(rt.rootDir, "smb_dl.lock");
       const tok = writeOwnerFile(lockPath, {
-        owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+        owner: { pid: 4242, start: TEST_SELF_START },
       });
       // Timeout = 2100ms, poll = 500ms -> even when holder is seen near deadline, record is read for diagnostics.
       try {
@@ -964,7 +959,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     try {
       const lockPath = path.join(rt.rootDir, "smb_trylock.lock");
       const tok = writeOwnerFile(lockPath, {
-        owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+        owner: { pid: 4242, start: TEST_SELF_START },
       });
       const ownerPath = path.join(lockPath, ownerFilename(tok));
       const ops = {

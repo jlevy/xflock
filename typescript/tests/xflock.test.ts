@@ -52,21 +52,19 @@ import {
   withXflockWithOps,
 } from "../src/locking.js";
 import {
-  EXACT_BOOT_ID_RE,
   INITIAL_PIDNS,
   MAX_OWNER_BYTES,
-  isHost,
   locktmpDir,
   newLockToken,
   ownerFilename,
+  parseOwnerRecord,
   serializeOwnerRecord,
   validateLockPath,
 } from "../src/protocol.js";
 import {
-  TEST_BOOT_TIME_UTC,
   TEST_BOOT_UUID,
   TEST_MACHINE_ID_HASH,
-  TEST_SELF_START_TICKS,
+  TEST_SELF_START,
   TEST_TIMENS,
   createFaultRuntime,
   patchStat,
@@ -387,7 +385,7 @@ describe("xflock native mapped tests", () => {
     try {
       const lockPath = path.join(rt.rootDir, "jitter.lock");
       writeOwnerFile(lockPath, {
-        owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+        owner: { pid: 4242, start: TEST_SELF_START },
       });
       const sleepDurations: number[] = [];
       let jitterIdx = 0;
@@ -451,7 +449,7 @@ describe("xflock native mapped tests", () => {
           boot_id: TEST_BOOT_UUID,
           pidns: INITIAL_PIDNS,
           timens: TEST_TIMENS,
-          start_ticks: 100n,
+          start: 100,
         },
       });
       const verdict = probeOwnerLiveness(rt.ops, {
@@ -461,8 +459,7 @@ describe("xflock native mapped tests", () => {
         boot_id: TEST_BOOT_UUID,
         pidns: INITIAL_PIDNS,
         timens: TEST_TIMENS,
-        start_ticks: 100n,
-        create_time: null,
+        start: 100,
       });
       expect(verdict).toBeNull();
       expect(killCalls).toBe(0);
@@ -496,14 +493,16 @@ describe("xflock native mapped tests", () => {
         },
       });
       try {
-        const identity = buildOwnerIdentity(rt.ops);
-        const written = serializeOwnerRecord({ token: newLockToken(), owner: identity });
-        expect((JSON.parse(Buffer.from(written).toString()) as { host: unknown }).host).toBeNull();
-        expect(isHost(identity.host)).toBe(false);
+        const written = serializeOwnerRecord({
+          token: newLockToken(),
+          owner: buildOwnerIdentity(rt.ops),
+        });
+        const { owner } = parseOwnerRecord(written)!;
+        expect(owner.host).toBeNull();
         // The name in the record is not the name of this host, so no process is judged by it: not
         // this one, and not one that is gone.
-        expect(probeOwnerLiveness(rt.ops, identity)).toBeNull();
-        expect(probeOwnerLiveness(rt.ops, { ...identity, pid: 77_777 })).toBeNull();
+        expect(probeOwnerLiveness(rt.ops, owner)).toBeNull();
+        expect(probeOwnerLiveness(rt.ops, { ...owner, pid: 77_777 })).toBeNull();
       } finally {
         rt.cleanup();
       }
@@ -513,23 +512,21 @@ describe("xflock native mapped tests", () => {
   it("local_boot_id_is_in_the_canonical_form_rule_6_2_takes", () => {
     const liveBoot = localBootId(defaultRuntimeOps);
     if (process.platform === "win32") {
-      expect(liveBoot === null || liveBoot.startsWith("boot:")).toBe(true);
+      expect(liveBoot).toBeNull();
     } else if (liveBoot !== null) {
-      expect(EXACT_BOOT_ID_RE.test(liveBoot)).toBe(true);
+      expect(liveBoot).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
       expect(liveBoot).not.toBe("00000000-0000-0000-0000-000000000000");
     }
 
-    // Synthetic lowercase/uppercase UUID canonicalization on Linux & macOS.
-    const rtLinux = createFaultRuntime({
-      platform: "linux",
-      bootId: "aabbccdd-1122-3344-5566-77889900aabb",
+    // macOS prints it in capital letters.
+    const rtMac = createFaultRuntime({
+      platform: "darwin",
+      bootId: "AABBCCDD-1122-3344-5566-77889900AABB",
     });
     try {
-      const b = localBootId(rtLinux.ops);
-      expect(b).toBe("aabbccdd-1122-3344-5566-77889900aabb");
-      expect(b !== null && EXACT_BOOT_ID_RE.test(b)).toBe(true);
+      expect(localBootId(rtMac.ops)).toBe("aabbccdd-1122-3344-5566-77889900aabb");
     } finally {
-      rtLinux.cleanup();
+      rtMac.cleanup();
     }
   });
 
@@ -553,7 +550,7 @@ describe("xflock native mapped tests", () => {
           boot_id: earlierBoot,
           pidns: containerPidns,
           timens: TEST_TIMENS,
-          start_ticks: 50n,
+          start: 50,
         },
       });
       const verdict = probeOwnerLiveness(
@@ -565,8 +562,7 @@ describe("xflock native mapped tests", () => {
           boot_id: earlierBoot,
           pidns: containerPidns,
           timens: TEST_TIMENS,
-          start_ticks: 50n,
-          create_time: null,
+          start: 50,
         },
         { lockPath, token: oldToken },
       );
@@ -602,7 +598,7 @@ describe("xflock native mapped tests", () => {
           boot_id: earlierBoot,
           pidns: INITIAL_PIDNS,
           timens: TEST_TIMENS,
-          start_ticks: TEST_SELF_START_TICKS,
+          start: TEST_SELF_START,
         },
       });
       const lease = acquireXflockSyncWithOps(
@@ -814,8 +810,7 @@ describe("xflock native mapped tests", () => {
             boot_id: TEST_BOOT_UUID,
             pidns: null,
             timens: null,
-            start_ticks: null,
-            create_time: null,
+            start: null,
           },
         });
         fs.writeFileSync(path.join(sd, ownerFilename(tok)), rec);
@@ -888,8 +883,7 @@ describe("xflock native mapped tests", () => {
               boot_id: null,
               pidns: null,
               timens: null,
-              start_ticks: null,
-              create_time: null,
+              start: null,
             },
           });
           fs.writeFileSync(f, rec);
@@ -953,7 +947,7 @@ describe("xflock native mapped tests", () => {
     }
   });
 
-  it("process_identity_cached_and_start_ticks_skips_btime", () => {
+  it("process_identity_is_cached", () => {
     const reads = new Map<string, number>();
     const taken = (key: string): number => {
       const n = reads.get(key) ?? 0;
@@ -965,7 +959,7 @@ describe("xflock native mapped tests", () => {
     };
     const rt = createFaultRuntime({
       platform: "linux",
-      startTicksOf: (pid) => (pid === 4242 ? TEST_SELF_START_TICKS : 500n),
+      startOf: (pid) => (pid === 4242 ? TEST_SELF_START : 500),
       fsOverrides: (base) => ({
         readFileBytes(p) {
           count(p);
@@ -989,7 +983,7 @@ describe("xflock native mapped tests", () => {
       expect(id2).toEqual(id1);
       expect(id1.pidns).toBe(INITIAL_PIDNS);
       expect(id1.timens).toBe(TEST_TIMENS);
-      expect(id1.start_ticks).toBe(TEST_SELF_START_TICKS);
+      expect(id1.start).toBe(TEST_SELF_START);
 
       // Immutable fields cached after first call!
       for (const once of [
@@ -997,26 +991,15 @@ describe("xflock native mapped tests", () => {
         "/proc/self/ns/pid",
         "/proc/thread-self/ns/time",
         "/proc/4242/stat",
-        "/proc/stat",
-        "getconf",
       ]) {
         expect(taken(once), once).toBe(1);
       }
       // The machine ID can change under a running process.
       expect(taken("/etc/machine-id")).toBe(2);
 
-      // Probing an owner record that carries start_ticks skips btime!
-      const owner = testOwner({
-        pid: 9999,
-        start_ticks: 500n,
-        create_time: TEST_BOOT_TIME_UTC + 5,
-      });
-      expect(probeOwnerLiveness(rt.ops, owner)).toBe(true);
+      expect(probeOwnerLiveness(rt.ops, testOwner({ pid: 9999, start: 500 }))).toBe(true);
       expect(taken("/proc/9999/stat")).toBe(1);
       expect(taken("/proc/stat")).toBe(0);
-      expect(probeOwnerLiveness(rt.ops, { ...owner, start_ticks: null })).toBe(true);
-      expect(taken("/proc/stat")).toBe(1);
-      expect(taken("getconf")).toBe(0);
     } finally {
       rt.cleanup();
     }
@@ -1353,8 +1336,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
             boot_id: null,
             pidns: null,
             timens: null,
-            start_ticks: null,
-            create_time: null,
+            start: null,
           },
         }),
       );
@@ -1445,10 +1427,10 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       }
       expect(hSelf.releaseSync()).toBe(true);
 
-      // 2. Unverified live PID (no start_ticks / create_time).
+      // 2. Unverified live PID (no start time).
       const unvLock = path.join(rt.rootDir, "unv.lock");
       writeOwnerFile(unvLock, {
-        owner: { pid: 4242, start_ticks: null, create_time: null },
+        owner: { pid: 4242, start: null },
       });
       try {
         acquireXflockSyncWithOps(unvLock, { timeoutMs: 0, fsync: false }, rt.ops);
@@ -1658,7 +1640,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     const rtAbort = createFaultRuntime();
     try {
       const lockAbort = path.join(rtAbort.rootDir, "syncabort.lock");
-      writeOwnerFile(lockAbort, { owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS } });
+      writeOwnerFile(lockAbort, { owner: { pid: 4242, start: TEST_SELF_START } });
       const ctrl = new AbortController();
       const abortReason = new Error("sync-mid-sleep-abort");
       const opsAbort: RuntimeOps = {
@@ -2341,8 +2323,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
             boot_id: null,
             pidns: null,
             timens: null,
-            start_ticks: null,
-            create_time: null,
+            start: null,
           },
         }),
       );
@@ -2537,7 +2518,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
                 // Replace lockSwap content with valid JSON and simulated new inode!
                 fs.rmSync(lockSwap, { recursive: true, force: true });
                 writeOwnerFile(lockSwap, {
-                  owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+                  owner: { pid: 4242, start: TEST_SELF_START },
                 });
                 return patchStat(rtExtra.baseFs.lstat(p), { ino: st.ino + 7777n });
               }

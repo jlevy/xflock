@@ -26,13 +26,11 @@ export const CROSS_USER_HINT =
 export const REFERENCE_URL = "https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md";
 
 const MAX_POSIX_PID = 0x7fff_ffff;
-const MAX_WIN_PID = 0xffff_ffff;
-const MAX_START_TICKS = 0xffff_ffff_ffff_ffffn;
+const MAX_PID = 0xffff_ffff;
 
-const CREATE_TIME_TOLERANCE_S = 1.0;
-const BOOT_FALLBACK_TOLERANCE_S = 5;
+/** How far two readings of a start time on macOS or Windows may differ. */
+const START_TOLERANCE_MS = 1000;
 const EARLIER_BOOT_MARGIN_S = 60.0;
-const BOOT_PREFIX = "boot:";
 export const INITIAL_PIDNS = "pid:[4026531836]";
 export const TIMENS_UNSUPPORTED = "";
 
@@ -42,9 +40,8 @@ export const MACHINE_ID_HEX_CHARS = 32;
 const MAX_TIMEOUT_MS = 86_400_000 * 365 * 100; // 100 years in ms
 
 // One pattern per text field of a record. A value that is unknown is `null`.
-const HOST_RE = /^[A-Za-z0-9._-]{1,255}$/;
 const RECORD_TEXT_FIELDS = {
-  host: HOST_RE,
+  host: /^[A-Za-z0-9._-]{1,255}$/,
   machine_id: /^[0-9a-f]{32}$/,
   boot_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
   pidns: /^pid:\[[0-9]{1,10}\]$/,
@@ -59,21 +56,16 @@ export const STAGE_ENTRY_RE = new RegExp(`^stage-(${GENERATED_TOKEN_PAT})$`);
 export const RETIRE_ENTRY_RE = new RegExp(`^retire-(${GENERATED_TOKEN_PAT})\\.json$`);
 export const CLEAN_ENTRY_RE = new RegExp(`^clean-(${GENERATED_TOKEN_PAT})$`);
 
-export const EXACT_BOOT_ID_RE =
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const GENERIC_HOST_NAMES: ReadonlySet<string> = new Set([
   "localhost",
   "localhost.localdomain",
   "localhost6",
   "localhost6.localdomain6",
-  "(none)",
 ]);
 const LINUX_MACHINE_ID_RE = /^[0-9a-f]{32}$/;
 // The grammar of `/proc` text is in "Text from `/proc`" in `conformance/fs-policy-matrix.md`.
 const PROC_FIELD_RE = /[^ \t\n]+/g;
-const PROC_NUMBER_RE = /^(?:0|[1-9][0-9]{0,19})$/;
-// 15 digits at most, so that every implementation can hold the value in a native integer.
-const BOOT_SECONDS_RE = /^(?:0|[1-9][0-9]{0,14})$/;
+const PROC_NUMBER_RE = /^(?:0|[1-9][0-9]*)$/;
 const MOUNTINFO_OCTAL_RE = /\\([0-7]{3})/g;
 
 export const LINUX_LOCAL_FS_MAGICS: ReadonlySet<number> = new Set([
@@ -133,8 +125,8 @@ export interface OwnerIdentity {
   readonly boot_id: string | null;
   readonly pidns: string | null;
   readonly timens: string | null;
-  readonly start_ticks: bigint | null;
-  readonly create_time: number | null;
+  /** Clock ticks since boot on Linux, milliseconds since 1970 elsewhere. */
+  readonly start: number | null;
 }
 
 interface OwnerRecord {
@@ -445,11 +437,6 @@ export function parseTokenTimestampUtc(token: string): number | null {
 
 // ---- Bounded Text, Lock Name, and Path Validation ----
 
-/** Whether `raw` is a node name that a record can hold. */
-export function isHost(raw: unknown): raw is string {
-  return typeof raw === "string" && HOST_RE.test(raw);
-}
-
 /** A small alphabet that means the same name on every system and server (`XF-NAM-02`). */
 export function isValidLockName(raw: string): boolean {
   return LOCK_NAME_RE.test(raw) && !WINDOWS_DEVICE_RE.test(raw);
@@ -566,81 +553,69 @@ export function validateTiming(timeoutMs: number, pollIntervalMs: number): void 
   }
 }
 
-export function isValidCreateTime(raw: unknown): raw is number {
-  return typeof raw === "number" && Number.isFinite(raw) && raw > 0;
-}
-
 // ---- Owner Record: the Standard JSON Parser, Then One Check per Field ----
 
 /**
  * Read an owner record. Anything that is not a record of this version or an older one is
- * unreadable, so the lock counts as held. `start` is the holder's start time in the unit of
- * this system: clock ticks since boot on Linux, milliseconds since 1970 elsewhere.
+ * unreadable, so the lock counts as held.
  */
 export function parseOwnerRecordWithDetail(
   raw: Uint8Array,
-  options?: {
-    readonly filename?: string;
-    readonly filenameToken?: string | null;
-    readonly platform?: string;
-  },
+  options?: { readonly filename?: string; readonly filenameToken?: string | null },
 ): ParseOwnerRecordResult {
-  const filename = options?.filename ?? "owner record";
-  const filenameToken = options?.filenameToken ?? null;
-  const bad = (detail: string): ParseOwnerRecordResult => ({ info: null, detail });
-
+  const unreadable = {
+    info: null,
+    detail: `unreadable ${options?.filename ?? "owner record"}`,
+  };
   let parsed: unknown;
   try {
     parsed = JSON.parse(Buffer.from(raw).toString("utf8"));
   } catch {
-    return bad(`invalid ${filename}`);
+    return unreadable;
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return bad(`invalid ${filename}`);
+  if (typeof parsed !== "object" || parsed === null) {
+    return unreadable;
   }
-  const rec = parsed as Record<string, unknown>;
-  const version = rec.xflock;
-  if (!Number.isSafeInteger(version) || (version as number) < 1) {
-    return bad(`invalid ${filename}`);
+  const rec = new Map<string, unknown>(Object.entries(parsed));
+  const version = rec.get("xflock");
+  if (isIntegerFrom(1, version) && version > RECORD_VERSION) {
+    return { info: null, detail: `${UNSUPPORTED_FORMAT_DETAIL}: record version ${version}` };
   }
-  if ((version as number) > RECORD_VERSION) {
-    return bad(`${UNSUPPORTED_FORMAT_DETAIL}: record version ${version as number}`);
-  }
-  const token = rec.token;
-  if (!isValidToken(token)) {
-    return bad(`invalid token in ${filename}`);
-  }
-  if (filenameToken !== null && token !== filenameToken) {
-    return bad(`token mismatch in ${filename}`);
+  const token = rec.get("token");
+  const pid = rec.get("pid");
+  const start = rec.get("start");
+  if (
+    !isIntegerFrom(1, version) ||
+    !isValidToken(token) ||
+    token !== (options?.filenameToken ?? token) ||
+    !isIntegerFrom(1, pid) ||
+    pid > MAX_PID ||
+    !(start === null || isIntegerFrom(0, start))
+  ) {
+    return unreadable;
   }
   const text: Record<string, string | null> = {};
   for (const [key, pattern] of Object.entries(RECORD_TEXT_FIELDS)) {
-    const value = Object.hasOwn(rec, key) ? rec[key] : undefined;
+    const value = rec.get(key);
     if (value !== null && !(typeof value === "string" && pattern.test(value))) {
-      return bad(`invalid owner in ${filename}`);
+      return unreadable;
     }
     text[key] = value;
   }
-  const pid = rec.pid;
-  const start = Object.hasOwn(rec, "start") ? rec.start : undefined;
-  if (!Number.isSafeInteger(pid) || (pid as number) < 1 || (pid as number) > MAX_WIN_PID) {
-    return bad(`invalid owner in ${filename}`);
-  }
-  if (start !== null && !(Number.isSafeInteger(start) && (start as number) >= 0)) {
-    return bad(`invalid owner in ${filename}`);
-  }
-  const linux = (options?.platform ?? process.platform) === "linux";
-  const owner: OwnerIdentity = {
+  const owner = {
     host: text.host!,
-    pid: pid as number,
+    pid,
     machine_id: text.machine_id!,
     boot_id: text.boot_id!,
     pidns: text.pidns!,
     timens: text.timens!,
-    start_ticks: linux && start !== null ? BigInt(start as number) : null,
-    create_time: linux || start === null ? null : (start as number) / 1000,
+    start,
   };
   return { info: { token, owner }, detail: "" };
+}
+
+function isIntegerFrom(min: number, value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= min;
 }
 
 export function parseOwnerRecord(
@@ -651,32 +626,21 @@ export function parseOwnerRecord(
 }
 
 /** Write an owner record. A value that does not fit its field is written as `null`. */
-export function serializeOwnerRecord(
-  record: OwnerRecord,
-  platform: string = process.platform,
-): Uint8Array {
-  const o = record.owner;
+export function serializeOwnerRecord({ token, owner }: OwnerRecord): Uint8Array {
   const field = (key: keyof typeof RECORD_TEXT_FIELDS): string | null => {
-    const raw = o[key];
-    const value = key === "boot_id" && raw !== null ? raw.toLowerCase() : raw;
+    const value = owner[key];
     return value !== null && RECORD_TEXT_FIELDS[key].test(value) ? value : null;
   };
-  let start: number | null;
-  if (platform === "linux") {
-    start = o.start_ticks === null ? null : Number(o.start_ticks);
-  } else {
-    start = isValidCreateTime(o.create_time) ? Math.round(o.create_time * 1000) : null;
-  }
   const rec = {
     xflock: RECORD_VERSION,
-    token: record.token,
+    token,
     host: field("host"),
-    pid: o.pid,
+    pid: owner.pid,
     machine_id: field("machine_id"),
     boot_id: field("boot_id"),
     pidns: field("pidns"),
     timens: field("timens"),
-    start: start !== null && Number.isSafeInteger(start) && start >= 0 ? start : null,
+    start: isIntegerFrom(0, owner.start) ? owner.start : null,
   };
   return Buffer.from(`${JSON.stringify(rec)}\n`, "ascii");
 }
@@ -767,43 +731,10 @@ export function normalizeWindowsMachineId(raw: string): Uint8Array | null {
   return Buffer.from(stripped, "utf-8");
 }
 
-export function isExactBootIdForOs(value: string, platform: PlatformOs): boolean {
-  if (platform === "linux" || platform === "darwin") {
-    return EXACT_BOOT_ID_RE.test(value);
-  }
-  return false;
-}
-
-function parseBootSeconds(digits: string): number | null {
-  return BOOT_SECONDS_RE.test(digits) ? Number(digits) : null;
-}
-
-/** Return `<seconds>` of a grammatical `boot:<seconds>` value, else `null`. */
-function bootFallbackSeconds(bootId: string): number | null {
-  return bootId.startsWith(BOOT_PREFIX) ? parseBootSeconds(bootId.slice(BOOT_PREFIX.length)) : null;
-}
-
-/**
- * Compare two boot IDs: identical strings, exact UUIDs ignoring case, or two `boot:<seconds>`
- * values within 5 s.
- */
-export function bootIdsMatch(recorded: string | null, current: string | null): boolean {
-  if (recorded === null || current === null) {
-    return false;
-  }
-  if (recorded === current) {
-    return true;
-  }
-  if (EXACT_BOOT_ID_RE.test(recorded) && EXACT_BOOT_ID_RE.test(current)) {
-    return recorded.toLowerCase() === current.toLowerCase();
-  }
-  const recordedS = bootFallbackSeconds(recorded);
-  const currentS = bootFallbackSeconds(current);
-  return (
-    recordedS !== null &&
-    currentS !== null &&
-    Math.abs(recordedS - currentS) <= BOOT_FALLBACK_TOLERANCE_S
-  );
+/** Return a boot UUID in the form of a record, or `null` for anything else. */
+export function normalizeBootId(raw: string): string | null {
+  const value = raw.trim().toLowerCase();
+  return RECORD_TEXT_FIELDS.boot_id.test(value) ? value : null;
 }
 
 /** Split `/proc` text at spaces, tabs and LF only (`\s` and `trim()` have other separators too). */
@@ -811,10 +742,10 @@ function procFields(text: string): string[] {
   return text.match(PROC_FIELD_RE) ?? [];
 }
 
-/** Return the number that `field` spells as the kernel would, else `null`. */
-function procNumber(field: string): bigint | null {
-  const value = PROC_NUMBER_RE.test(field) ? BigInt(field) : null;
-  return value === null || value > MAX_START_TICKS ? null : value;
+/** Return the number up to 2^53 - 1 that `field` spells as the kernel would, else `null`. */
+function procNumber(field: string): number | null {
+  const value = PROC_NUMBER_RE.test(field) ? Number(field) : null;
+  return Number.isSafeInteger(value) ? value : null;
 }
 
 export function nstgidNamesOnly(status: string, pid: number): boolean | null {
@@ -831,47 +762,35 @@ export function parseLinuxBtime(procStat: string): number | null {
   for (const line of procStat.split("\n")) {
     if (line.startsWith("btime ")) {
       const seconds = procFields(line)[1];
-      return seconds === undefined ? null : parseBootSeconds(seconds);
+      return seconds === undefined ? null : procNumber(seconds);
     }
   }
   return null;
 }
 
-interface ParsedLinuxProcStat {
+/** What the system says about a PID. `start` has the unit of the member in a record. */
+export interface PidInfo {
   readonly alive: boolean;
-  readonly createTime: number | null;
-  readonly startTicks: bigint | null;
+  readonly start: number | null;
 }
 
-export function parseLinuxProcStat(
-  raw: string,
-  clkTck: number,
-  bootTimeS: number | null,
-): ParsedLinuxProcStat | null {
+export function parseLinuxProcStat(raw: string): PidInfo | null {
   const rparen = raw.lastIndexOf(")");
   const fields = procFields(raw.slice(rparen + 1));
   if (rparen < 0 || fields.length < 20) {
     return null;
   }
   const state = fields[0]!;
-  if (state === "X" || state === "x") {
-    return { alive: false, createTime: null, startTicks: null };
-  }
+  let dead = state === "X" || state === "x";
   if (state === "Z") {
+    // It describes the leader of the thread group only: other threads can still run.
     const threads = procNumber(fields[17]!);
     if (threads === null) {
       return null;
     }
-    if (threads <= 1n) {
-      return { alive: false, createTime: null, startTicks: null };
-    }
+    dead = threads <= 1;
   }
-  // A start time later than the recorded one proves that the PID was reused. A value that no record
-  // can hold must not take part in that comparison: it would prove a live holder dead.
-  const ticks = procNumber(fields[19]!);
-  const ct =
-    ticks !== null && bootTimeS !== null && clkTck > 0 ? bootTimeS + Number(ticks) / clkTck : null;
-  return { alive: true, createTime: ct, startTicks: ticks };
+  return dead ? { alive: false, start: null } : { alive: true, start: procNumber(fields[19]!) };
 }
 
 export function unescapeMountinfoPath(raw: string): string {
@@ -959,147 +878,47 @@ export interface LocalLivenessScope {
   readonly platform: PlatformOs;
   readonly host: string;
   readonly machineId: string | null;
-  readonly pidns?: string | null;
-  readonly bootId?: string | null;
-  /** Linux only: `"time:[...]"` | `TIMENS_UNSUPPORTED` (`""`) on ENOENT | `null` on error/EACCES. */
-  readonly timens?: string | null;
-}
-
-interface LivenessScopeDecision {
-  readonly action: "unknown" | "need_earlier_boot_check" | "need_pid_probe";
-  readonly needCreateTime: boolean;
-}
-
-export interface PidProbeOutcome {
-  readonly state: "alive" | "dead" | "unknown";
-  readonly actualCreateTime?: number | null;
-  readonly actualStartTicks?: bigint | null;
-}
-
-export function isValidPidForOs(pid: unknown, platform: PlatformOs): pid is number {
-  if (typeof pid !== "number" || !Number.isInteger(pid)) {
-    return false;
-  }
-  const maxPid = platform === "win32" ? MAX_WIN_PID : MAX_POSIX_PID;
-  return pid > 0 && pid <= maxPid;
-}
-
-export function needCreateTimeForProbe(
-  platform: PlatformOs,
-  options: {
-    readonly expectedStartTicks: bigint | null;
-    readonly expectedCreateTime: number | null;
-  },
-): boolean {
-  return (
-    platform !== "linux" ||
-    (options.expectedStartTicks === null && options.expectedCreateTime !== null)
-  );
-}
-
-function earlierBootPreconditionsMet(params: {
-  readonly platform: PlatformOs;
-  readonly host: string;
-  readonly machineId: string | null;
   readonly pidns: string | null;
-  readonly recordedBootId: string;
-  readonly currentBootId: string;
-  readonly tokenUtc: number | null;
-}): boolean {
-  if (
-    !isHost(params.host) ||
-    params.machineId === null ||
-    GENERIC_HOST_NAMES.has(params.host.toLowerCase())
-  ) {
-    return false;
-  }
-  if (params.platform === "linux" && params.pidns !== INITIAL_PIDNS) {
-    return false;
-  }
-  if (!(
-    isExactBootIdForOs(params.recordedBootId, params.platform) &&
-    isExactBootIdForOs(params.currentBootId, params.platform)
-  )) {
-    return false;
-  }
-  if (params.recordedBootId.toLowerCase() === params.currentBootId.toLowerCase()) {
-    return false;
-  }
-  return params.tokenUtc !== null && Number.isFinite(params.tokenUtc);
+  readonly bootId: string | null;
+  /** Linux only: `"time:[...]"` | `TIMENS_UNSUPPORTED` (`""`) on ENOENT | `null` on error/EACCES. */
+  readonly timens: string | null;
 }
 
+/** Rule 6 without system calls: which question the caller must ask about a readable `owner`. */
 export function evaluateLivenessScope(
   owner: OwnerIdentity,
   local: LocalLivenessScope,
   tokenUtc: number | null = null,
-): LivenessScopeDecision {
-  if (!isHost(local.host)) {
-    return { action: "unknown", needCreateTime: false };
-  }
-  if (owner.host !== local.host || owner.machine_id !== local.machineId) {
-    return { action: "unknown", needCreateTime: false };
-  }
+): "unknown" | "need_earlier_boot_check" | "need_pid_probe" {
   const linux = local.platform === "linux";
-  const localPidns = local.pidns ?? null;
-  const recPidns = owner.pidns;
-  if (linux) {
-    if (recPidns === null || localPidns === null || recPidns !== localPidns) {
-      return { action: "unknown", needCreateTime: false };
-    }
-  } else if (recPidns !== localPidns) {
-    return { action: "unknown", needCreateTime: false };
+  const windows = local.platform === "win32";
+  if (
+    owner.host !== local.host ||
+    owner.machine_id !== local.machineId ||
+    owner.pidns !== local.pidns ||
+    (linux && local.pidns === null) ||
+    (windows && local.machineId === null)
+  ) {
+    return "unknown";
   }
-
-  if (local.platform === "win32") {
-    if (local.machineId === null || !isValidPidForOs(owner.pid, local.platform)) {
-      return { action: "unknown", needCreateTime: false };
-    }
-    return { action: "need_pid_probe", needCreateTime: true };
+  if (windows) {
+    return "need_pid_probe";
   }
-
-  const localBoot = local.bootId ?? null;
-  const recBoot = owner.boot_id;
-  if (localBoot === null || recBoot === null) {
-    return { action: "unknown", needCreateTime: false };
+  if (owner.boot_id === null || local.bootId === null) {
+    return "unknown";
   }
-  if (!bootIdsMatch(recBoot, localBoot)) {
-    if (
-      earlierBootPreconditionsMet({
-        platform: local.platform,
-        host: owner.host,
-        machineId: local.machineId,
-        pidns: localPidns,
-        recordedBootId: recBoot,
-        currentBootId: localBoot,
-        tokenUtc,
-      })
-    ) {
-      return { action: "need_earlier_boot_check", needCreateTime: false };
-    }
-    return { action: "unknown", needCreateTime: false };
+  if (owner.boot_id !== local.bootId) {
+    const proofIsPossible =
+      local.machineId !== null &&
+      !GENERIC_HOST_NAMES.has(local.host.toLowerCase()) &&
+      (!linux || local.pidns === INITIAL_PIDNS) &&
+      tokenUtc !== null;
+    return proofIsPossible ? "need_earlier_boot_check" : "unknown";
   }
-
-  if (linux) {
-    const localTimens = local.timens ?? null;
-    if (localTimens === null) {
-      return { action: "unknown", needCreateTime: false };
-    }
-    const expectedTimens = localTimens === TIMENS_UNSUPPORTED ? null : localTimens;
-    if (owner.timens !== expectedTimens) {
-      return { action: "unknown", needCreateTime: false };
-    }
+  if (linux && (local.timens === null || owner.timens !== (local.timens || null))) {
+    return "unknown";
   }
-
-  if (!isValidPidForOs(owner.pid, local.platform)) {
-    return { action: "unknown", needCreateTime: false };
-  }
-  return {
-    action: "need_pid_probe",
-    needCreateTime: needCreateTimeForProbe(local.platform, {
-      expectedStartTicks: owner.start_ticks,
-      expectedCreateTime: owner.create_time,
-    }),
-  };
+  return owner.pid <= MAX_POSIX_PID ? "need_pid_probe" : "unknown";
 }
 
 export function evaluateEarlierBoot(params: {
@@ -1107,58 +926,29 @@ export function evaluateEarlierBoot(params: {
   readonly bootTimeUtc: number | null;
   readonly tokenUtc: number | null;
 }): "dead" | "unknown" {
-  if (
-    !params.isVerifiedLocalFs ||
-    params.bootTimeUtc === null ||
-    params.tokenUtc === null ||
-    !(Number.isFinite(params.bootTimeUtc) && Number.isFinite(params.tokenUtc))
-  ) {
+  const { isVerifiedLocalFs, bootTimeUtc, tokenUtc } = params;
+  if (!isVerifiedLocalFs || bootTimeUtc === null || tokenUtc === null) {
     return "unknown";
   }
-  return params.tokenUtc < params.bootTimeUtc - EARLIER_BOOT_MARGIN_S ? "dead" : "unknown";
+  return tokenUtc < bootTimeUtc - EARLIER_BOOT_MARGIN_S ? "dead" : "unknown";
 }
 
+/** Compare the start time of a live process with the recorded one. */
 export function evaluatePidProbe(
   platform: PlatformOs,
-  outcome: PidProbeOutcome,
-  options?: {
-    readonly expectedCreateTime?: number | null;
-    readonly expectedStartTicks?: bigint | null;
-  },
+  state: "alive" | "dead" | "unknown",
+  actualStart: number | null,
+  expectedStart: number | null,
 ): PidIdentityVerdict {
-  if (outcome.state === "unknown") {
-    return null;
+  if (state !== "alive") {
+    return state === "dead" ? "dead" : null;
   }
-  if (outcome.state === "dead") {
-    return "dead";
+  if (expectedStart === null || actualStart === null) {
+    return "unverified";
   }
-  const expectedTicks = options?.expectedStartTicks ?? null;
-  const actualTicks = outcome.actualStartTicks ?? null;
-  if (expectedTicks !== null && actualTicks !== null) {
-    if (expectedTicks === actualTicks) {
-      return "verified";
-    }
-    return expectedTicks < actualTicks ? "dead" : null;
+  const tolerance = platform === "linux" ? 0 : START_TOLERANCE_MS;
+  if (Math.abs(expectedStart - actualStart) <= tolerance) {
+    return "verified";
   }
-  const expectedCt = options?.expectedCreateTime ?? null;
-  const actualCt = outcome.actualCreateTime ?? null;
-  if (expectedCt !== null && actualCt !== null) {
-    if (!(Number.isFinite(expectedCt) && Number.isFinite(actualCt))) {
-      return null;
-    }
-    if (Math.abs(expectedCt - actualCt) <= CREATE_TIME_TOLERANCE_S) {
-      return "verified";
-    }
-    if (platform === "linux") {
-      // On Linux `actual_ct = btime + start_ticks / CLK_TCK`, and `/proc/stat` `btime`
-      // shifts with forward NTP/wall-clock steps. Without `start_ticks`, a `create_time`
-      // mismatch can never prove a live Linux process dead; fail closed (`null` / unknown).
-      return null;
-    }
-    if (expectedCt < actualCt - CREATE_TIME_TOLERANCE_S) {
-      return "dead";
-    }
-    return null;
-  }
-  return "unverified";
+  return expectedStart < actualStart ? "dead" : null;
 }

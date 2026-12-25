@@ -11,7 +11,6 @@ import { ownerFilename } from "../src/protocol.js";
 import {
   type FaultRuntime,
   type FaultRuntimeConfig,
-  TEST_BOOT_TIME_UTC,
   TEST_MACHINE_ID_HASH,
   createFaultRuntime,
   createVirtualClock,
@@ -61,13 +60,12 @@ describe("macOS: probes of the holder while waiting", () => {
     const running = new Set([4242, HOLDER, SUCCESSOR]);
     const { rt, started } = countingRuntime({
       platform: "darwin",
-      startTicksOf: (pid) => (running.has(pid) ? 1000n : null),
+      startOf: (pid) => (running.has(pid) ? 1000 : null),
     });
     const lockPath = path.join(rt.rootDir, "x.lock");
     const publish = (pid: number): string =>
       writeOwnerFile(lockPath, {
-        owner: { ...buildOwnerIdentity(rt.ops), pid, create_time: TEST_BOOT_TIME_UTC + 10 },
-        platform: "darwin",
+        owner: { ...buildOwnerIdentity(rt.ops), pid, start: 1000 },
       });
     publish(HOLDER);
     started.length = 0;

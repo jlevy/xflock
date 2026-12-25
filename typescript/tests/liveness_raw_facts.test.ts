@@ -25,11 +25,10 @@ import {
 import { INITIAL_PIDNS, hashMachineId } from "../src/protocol.js";
 import {
   type FaultRuntimeConfig,
-  TEST_BOOT_TIME_UTC,
   TEST_BOOT_UUID,
   TEST_MAC_UUID,
   TEST_OTHER_BOOT_UUID,
-  TEST_SELF_START_TICKS,
+  TEST_SELF_START,
   createFaultRuntime,
   macosPsLine,
   testOwner,
@@ -94,7 +93,6 @@ describe("the seam between src/ and the operating system", () => {
       "statIdentity",
       "statfsMagic",
       "unlink",
-      "uptimeS",
       "utimes",
       "write",
     ]);
@@ -125,19 +123,17 @@ describe("parsers of command output", () => {
   });
 
   it("reads the state and the start time from ps", () => {
-    const createTime = Date.UTC(2025, 11, 5, 3, 4, 5) / 1000;
+    const start = Date.UTC(2025, 11, 5, 3, 4, 5);
     expect(parseMacosPs("Ss   Fri Dec  5 03:04:05 2025    \n")).toEqual({
       alive: true,
-      createTime,
-      startTicks: null,
+      start,
     });
-    expect(macosPsLine(createTime, "Ss")).toBe("Ss    Fri Dec  5 03:04:05 2025    \n");
+    expect(macosPsLine(start, "Ss")).toBe("Ss    Fri Dec  5 03:04:05 2025    \n");
     // A zombie has exited.
     expect(parseMacosPs("Z    Fri Dec  5 03:04:05 2025    \n")?.alive).toBe(false);
     expect(parseMacosPs("S    Fri Foo  5 03:04:05 2025    \n")).toEqual({
       alive: true,
-      createTime: null,
-      startTicks: null,
+      start: null,
     });
     expect(parseMacosPs("")).toBeNull();
     expect(parseMacosPs("S    ven. 5 déc. 03:04:05 2025\n")).toBeNull();
@@ -255,22 +251,18 @@ describe("macOS processes (XF-LIV-06)", () => {
         boot_id: TEST_BOOT_UUID,
         pidns: null,
         timens: null,
-        start_ticks: null,
-        create_time: TEST_BOOT_TIME_UTC + Number(TEST_SELF_START_TICKS) / 100,
+        start: TEST_SELF_START,
       });
     });
     withRuntime({ ...base, bootId: null, machineIdBytes: null }, (rt) => {
-      expect(buildOwnerIdentity(rt.ops)).toMatchObject({
-        machine_id: null,
-        boot_id: `boot:${TEST_BOOT_TIME_UTC}`,
-      });
+      expect(buildOwnerIdentity(rt.ops)).toMatchObject({ machine_id: null, boot_id: null });
     });
   });
 
   it("are dead only if ps or kill proves it", () => {
     const pid = 9999;
-    const startTicksOf = () => 1000n;
-    const createTime = TEST_BOOT_TIME_UTC + 10;
+    const start = 1_766_150_010_000;
+    const startOf = () => start;
     const ps =
       (output: string | null, kill0: () => void = () => undefined) =>
       (fs: FsOps): Partial<FsOps> => ({
@@ -282,9 +274,9 @@ describe("macOS processes (XF-LIV-06)", () => {
       throw makeErrnoError(code, "kill");
     };
     const cases: readonly (readonly [string, FaultRuntimeConfig, boolean | null])[] = [
-      ["the same process", { startTicksOf }, true],
-      ["a zombie", { fsOverrides: ps(macosPsLine(createTime, "Z")) }, false],
-      ["the PID reused later", { fsOverrides: ps(macosPsLine(createTime + 3600)) }, false],
+      ["the same process", { startOf }, true],
+      ["a zombie", { fsOverrides: ps(macosPsLine(start, "Z")) }, false],
+      ["the PID reused later", { fsOverrides: ps(macosPsLine(start + 2000)) }, false],
       ["no output of ps, and ESRCH", { fsOverrides: ps(null, fails("ESRCH")) }, false],
       ["no output of ps, and EPERM", { fsOverrides: ps(null, fails("EPERM")) }, true],
       ["no output of ps, and another error", { fsOverrides: ps(null, fails("EIO")) }, null],
@@ -294,7 +286,7 @@ describe("macOS processes (XF-LIV-06)", () => {
     ];
     for (const [label, config, expected] of cases) {
       withRuntime({ ...base, ...config }, (rt) => {
-        const owner = { ...buildOwnerIdentity(rt.ops), pid, create_time: createTime };
+        const owner = { ...buildOwnerIdentity(rt.ops), pid, start };
         expect(probeOwnerLiveness(rt.ops, owner), label).toBe(expected);
       });
     }
@@ -315,21 +307,16 @@ describe("Linux processes (XF-LIV-06)", () => {
         }),
       },
       (rt) => {
-        expect(buildOwnerIdentity(rt.ops)).toMatchObject({ pidns: null, start_ticks: null });
+        expect(buildOwnerIdentity(rt.ops)).toMatchObject({ pidns: null, start: null });
         expect(probeOwnerLiveness(rt.ops, testOwner())).toBeNull();
         expect(reads.filter((p) => p.endsWith("/stat"))).toEqual([]);
       },
     );
   });
 
-  it("are never judged dead by a start time that is not a finite number", () => {
-    withRuntime({ pid: 4242, startTicksOf: () => 10n ** 400n }, (rt) => {
-      for (const recorded of [
-        { start_ticks: 500n, create_time: TEST_BOOT_TIME_UTC + 5 },
-        { start_ticks: null, create_time: TEST_BOOT_TIME_UTC + 5 },
-      ]) {
-        expect(probeOwnerLiveness(rt.ops, testOwner(recorded))).toBe(true);
-      }
+  it("are never judged dead by a start time that no record can hold", () => {
+    withRuntime({ startOf: () => 2 ** 60 }, (rt) => {
+      expect(probeOwnerLiveness(rt.ops, testOwner({ start: 500 }))).toBe(true);
     });
   });
 

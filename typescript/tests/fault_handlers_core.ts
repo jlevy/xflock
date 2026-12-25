@@ -37,9 +37,8 @@ import {
   ownerFilename,
 } from "../src/protocol.js";
 import {
-  TEST_BOOT_TIME_UTC,
   TEST_BOOT_UUID,
-  TEST_SELF_START_TICKS,
+  TEST_SELF_START,
   createFaultRuntime,
   patchStat,
   testOwner,
@@ -246,7 +245,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
       );
 
       // EACCES on same-UID held lock waits as contention and times out.
-      writeOwnerFile(lockPath, { owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS } });
+      writeOwnerFile(lockPath, { owner: { pid: 4242, start: TEST_SELF_START } });
       const opsHeld = {
         ...rt.ops,
         fs: {
@@ -275,7 +274,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
     const rt = createFaultRuntime();
     try {
       const lockPath = path.join(rt.rootDir, "otheruid.lock");
-      writeOwnerFile(lockPath, { owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS } });
+      writeOwnerFile(lockPath, { owner: { pid: 4242, start: TEST_SELF_START } });
       const ops = {
         ...rt.ops,
         fs: {
@@ -308,7 +307,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
     const rt = createFaultRuntime();
     try {
       const lockPath = path.join(rt.rootDir, "shutout.lock");
-      writeOwnerFile(lockPath, { owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS } });
+      writeOwnerFile(lockPath, { owner: { pid: 4242, start: TEST_SELF_START } });
       const lt = locktmpDir(lockPath);
 
       // With restrictive 0o700 mode -> fails fast with EACCES.
@@ -432,7 +431,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
     const rt = createFaultRuntime();
     try {
       const lockPath = path.join(rt.rootDir, "rootheld.lock");
-      writeOwnerFile(lockPath, { owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS } });
+      writeOwnerFile(lockPath, { owner: { pid: 4242, start: TEST_SELF_START } });
       const lt = locktmpDir(lockPath);
       const ops = {
         ...rt.ops,
@@ -484,7 +483,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
     try {
       const lockPath = path.join(rt.rootDir, "refresh.lock");
       const holderTok = writeOwnerFile(lockPath, {
-        owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+        owner: { pid: 4242, start: TEST_SELF_START },
       });
       let touches = 0;
       let attempts = 0;
@@ -674,7 +673,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
     try {
       const lockPath = path.join(rt.rootDir, "hidepid.lock");
       const tok = writeOwnerFile(lockPath, {
-        owner: { pid: 8888, start_ticks: 1n, create_time: 100.0 },
+        owner: { pid: 8888, start: 1 },
       });
       try {
         acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, reclaimDead: true }, rt.ops);
@@ -776,7 +775,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
-  "linux-hidepid2-and-ntp-btime-immune": () => {
+  "linux-hidepid2-is-alive": () => {
     // 1. hidepid=2: /proc/9999/stat is hidden (ENOENT). kill(9999, 0) succeeds or gives EPERM.
     for (const kill0 of [() => undefined, eperm]) {
       const rtHide = createFaultRuntime({ fsOverrides: { kill0 } });
@@ -801,21 +800,19 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
       rtGone.cleanup();
     }
 
-    // 2. A clock step moves btime by an hour, and with it every create_time. Start ticks decide.
-    const rtNtp = createFaultRuntime({
-      bootTimeUtc: TEST_BOOT_TIME_UTC + 3600,
-      startTicksOf: () => 500n,
-    });
-    const recorded = (startTicks: bigint | null) =>
-      testOwner({ pid: 9999, start_ticks: startTicks, create_time: TEST_BOOT_TIME_UTC + 5 });
+    // 2. Where /proc shows the process, its start time decides.
+    const rtSeen = createFaultRuntime({ startOf: () => 500 });
     try {
-      expect(probeOwnerLiveness(rtNtp.ops, recorded(500n))).toBe(true);
-      // Without them, a create_time that differs proves nothing on Linux.
-      expect(probeOwnerLiveness(rtNtp.ops, recorded(null))).toBeNull();
-      // Control: the PID was reused by a process that started later.
-      expect(probeOwnerLiveness(rtNtp.ops, recorded(499n))).toBe(false);
+      for (const [start, expected] of [
+        [500, true],
+        [null, true],
+        [499, false], // The PID was reused by a process that started later.
+        [501, null],
+      ] as const) {
+        expect(probeOwnerLiveness(rtSeen.ops, testOwner({ pid: 9999, start }))).toBe(expected);
+      }
     } finally {
-      rtNtp.cleanup();
+      rtSeen.cleanup();
     }
   },
 
@@ -1008,11 +1005,11 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
           pid,
           pidns: null,
           timens: null,
-          start_ticks: null,
-          boot_id: `boot:${TEST_BOOT_TIME_UTC}`,
+          start: null,
+          boot_id: null,
         });
         expect(probeOwnerLiveness(rt.ops, owner)).toBeNull();
-        expect(pidIdentity(rt.ops, pid)).toBeNull();
+        expect(pidIdentity(rt.ops, owner)).toBeNull();
         expect(kills).toEqual([]);
       } finally {
         rt.cleanup();
@@ -1020,10 +1017,8 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
     }
     // The verdict for a backend that can: a signalled process is dead whatever its exit code is,
     // and a process that could not be waited for is never dead.
-    expect(evaluatePidProbe("win32", { state: "dead" }, { expectedCreateTime: 1000 })).toBe("dead");
-    expect(evaluatePidProbe("win32", { state: "alive" }, { expectedCreateTime: 1000 })).toBe(
-      "unverified",
-    );
+    expect(evaluatePidProbe("win32", "dead", null, 1_700_000_000_000)).toBe("dead");
+    expect(evaluatePidProbe("win32", "alive", null, 1_700_000_000_000)).toBe("unverified");
   },
 
   "sticky-parent-overflowuid": () => {
@@ -1146,7 +1141,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
     try {
       const lockPath = path.join(rt.rootDir, "winsize.lock");
       const tok = writeOwnerFile(lockPath, {
-        owner: { pidns: null, timens: null, start_ticks: null },
+        owner: { pidns: null, timens: null, start: null },
       });
       const ownerPath = path.join(lockPath, ownerFilename(tok));
 
@@ -1158,7 +1153,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
 
       // Transient error when lock vanishes returns absent (never unexpected).
       const validTok = writeOwnerFile(lockPath, {
-        owner: { pidns: null, timens: null, start_ticks: null },
+        owner: { pidns: null, timens: null, start: null },
       });
       fs.unlinkSync(ownerPath);
       const vOwnerPath = path.join(lockPath, ownerFilename(validTok));
@@ -1294,7 +1289,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
     try {
       const lockPath = path.join(rt.rootDir, "windp.lock");
       const tok = writeOwnerFile(lockPath, {
-        owner: { pidns: null, timens: null, start_ticks: null },
+        owner: { pidns: null, timens: null, start: null },
       });
       const ownerPath = path.join(lockPath, ownerFilename(tok));
       const ops = {

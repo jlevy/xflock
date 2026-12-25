@@ -130,8 +130,6 @@ export interface FsOps {
   getPid(): number;
   getUid(): number | null;
   hostname(): string;
-  /** Seconds since the system started. */
-  uptimeS(): number;
   /** `kill(pid, 0)`. Throws its error. */
   kill0(pid: number): void;
   /** Standard output of a command, or `null` if it did not run or did not succeed. */
@@ -466,9 +464,6 @@ export function createDefaultFsOps(): FsOps {
     },
     hostname(): string {
       return os.hostname();
-    },
-    uptimeS(): number {
-      return os.uptime();
     },
     kill0(pid: number): void {
       process.kill(pid, 0);

@@ -32,7 +32,6 @@ import {
   INITIAL_PIDNS,
   type LocalLivenessScope,
   type OwnerIdentity,
-  type PidProbeOutcome,
   evaluateEarlierBoot,
   evaluateLivenessScope,
   evaluatePidProbe,
@@ -714,7 +713,7 @@ describe("Seeded deterministic property tests", () => {
     const boots = [TEST_BOOT_UUID, "11111111-1111-4111-8111-111111111111", null];
     const pidnss = [INITIAL_PIDNS, "pid:[4026539999]", null];
     const timenss = [TEST_TIMENS, "time:[4026539999]", "", null];
-    const probeStates: readonly PidProbeOutcome["state"][] = ["dead", "alive", "unknown"];
+    const probeStates: readonly ("alive" | "dead" | "unknown")[] = ["dead", "alive", "unknown"];
     const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rng() * arr.length)]!;
 
     for (let i = 0; i < 500; i += 1) {
@@ -734,28 +733,27 @@ describe("Seeded deterministic property tests", () => {
         boot_id: pick(boots),
         pidns: pick(pidnss),
         timens: pick(timenss),
-        start_ticks: rng() > 0.5 ? 500n : null,
-        create_time: rng() > 0.5 ? 1_700_001_000 : null,
+        start: rng() > 0.5 ? 500 : null,
       };
       const verifiedLocal = rng() > 0.5;
       const bootTimeUtc = 1_700_000_000;
       const tokenEpochS = rng() > 0.5 ? 1_600_000_000 : 1_750_000_000;
 
-      const decision = evaluateLivenessScope(owner, local, tokenEpochS);
+      const action = evaluateLivenessScope(owner, local, tokenEpochS);
 
       // Invariant 1: mismatched machine_id NEVER passes scope.
       if (owner.machine_id !== local.machineId) {
-        expect(decision.action).toBe("unknown");
+        expect(action).toBe("unknown");
       }
       // Invariant 2: on Linux, missing or mismatched pidns NEVER passes scope.
       if (
         platform === "linux" &&
         (owner.pidns === null || local.pidns === null || owner.pidns !== local.pidns)
       ) {
-        expect(decision.action).toBe("unknown");
+        expect(action).toBe("unknown");
       }
       // Invariant 3: earlier-boot NEVER proves dead unless verifiedLocal && token pre-boot margin!
-      if (decision.action === "need_earlier_boot_check") {
+      if (action === "need_earlier_boot_check") {
         expect(platform !== "linux" || local.pidns === INITIAL_PIDNS).toBe(true);
         const eb = evaluateEarlierBoot({
           isVerifiedLocalFs: verifiedLocal,
@@ -768,14 +766,10 @@ describe("Seeded deterministic property tests", () => {
           expect(eb).toBe("dead");
         }
       }
-      // Invariant 4: PID probe NEVER proves dead on "unknown" state or matching ticks.
-      if (decision.action === "need_pid_probe") {
+      // Invariant 4: PID probe NEVER proves dead on "unknown" state or a matching start time.
+      if (action === "need_pid_probe") {
         const st = pick(probeStates);
-        const verdict = evaluatePidProbe(
-          platform,
-          { state: st, actualStartTicks: 500n, actualCreateTime: 1_700_001_000 },
-          { expectedStartTicks: owner.start_ticks, expectedCreateTime: owner.create_time },
-        );
+        const verdict = evaluatePidProbe(platform, st, 500, owner.start);
         if (st === "dead") {
           expect(verdict).toBe("dead");
         } else if (st === "unknown") {
@@ -794,7 +788,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     interface Actor {
       readonly id: number;
       readonly pid: number;
-      startTicks: bigint;
+      start: number;
       alive: boolean;
       holding: boolean;
       token: string | null;
@@ -804,7 +798,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     const actors: Actor[] = Array.from({ length: 5 }, (_, idx) => ({
       id: idx,
       pid: 10_000 + idx,
-      startTicks: BigInt(100 + idx),
+      start: 100 + idx,
       alive: true,
       holding: false,
       token: null,
@@ -818,9 +812,9 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     const rt = createFaultRuntime({
       verifiedLocal: true,
       pid: () => current.pid,
-      startTicksOf(pid) {
+      startOf(pid) {
         const target = actors.find((a) => a.pid === pid);
-        return target?.alive ? target.startTicks : null;
+        return target?.alive ? target.start : null;
       },
     });
     try {
@@ -839,7 +833,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
         if (!actor.alive) {
           // Respawn actor (new process without old hold; orphaned token may remain on disk).
           actor.alive = true;
-          actor.startTicks += 1000n;
+          actor.start += 1000;
           clearIdentityCache(rt.ops);
           if (actor.token !== null) {
             actor.staleTokens.push(actor.token);

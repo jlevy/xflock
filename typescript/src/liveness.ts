@@ -19,10 +19,9 @@ import {
   readText,
 } from "./fs.js";
 import {
-  EXACT_BOOT_ID_RE,
   type OwnerIdentity,
   type PidIdentityVerdict,
-  type PidProbeOutcome,
+  type PidInfo,
   type PlatformOs,
   TIMENS_UNSUPPORTED,
   evaluateEarlierBoot,
@@ -30,10 +29,8 @@ import {
   evaluatePidProbe,
   formatMacosMachineId,
   hashMachineId,
-  isValidCreateTime,
-  isValidPidForOs,
   mountinfoCoversPath,
-  needCreateTimeForProbe,
+  normalizeBootId,
   normalizeLinuxMachineId,
   normalizeWindowsMachineId,
   nstgidNamesOnly,
@@ -65,25 +62,15 @@ const MACOS_PS_LINE_RE =
   /^(\S+)\s+[A-Z][a-z]{2}\s+([A-Z][a-z]{2})\s+([0-9]{1,2})\s+([0-9]{2}):([0-9]{2}):([0-9]{2})\s+([0-9]{4})$/;
 const MACOS_BOOTTIME_RE = /sec\s*=\s*([0-9]+)\s*,\s*usec\s*=\s*([0-9]+)/;
 const MACOS_IOPLATFORM_UUID_RE = /"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]+)"/;
+const UUID_RE = /^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i;
 const WIN_REG_MACHINE_GUID_RE = /^[ \t]*MachineGuid[ \t]+REG_SZ[ \t]+([^\r\n]+)/im;
-
-interface PlatformPidInfo {
-  readonly alive: boolean;
-  readonly createTime: number | null;
-  readonly startTicks: bigint | null;
-}
 
 interface LocalProcessIdentity {
   readonly pid: number;
   readonly bootId: string | null;
-  readonly bootIdField: string | null;
-  readonly procfsOwn: boolean;
   readonly pidns: string | null;
-  readonly pidnsField: string | null;
   readonly timens: string | null;
-  readonly timensField: string | null;
-  readonly startTicks: bigint | null;
-  readonly createTime: number | null;
+  readonly start: number | null;
 }
 
 interface CachedProcessEntry {
@@ -95,7 +82,6 @@ interface CachedProcessEntry {
 // Only what is fixed for the life of the process is cached. The host name and the machine ID are
 // not, because they can change when a snapshot of a running machine is cloned.
 const IDENTITY_CACHE = new WeakMap<RuntimeOps, CachedProcessEntry>();
-const CLK_TCK_CACHE = new WeakMap<RuntimeOps, number>();
 
 export function clearIdentityCache(ops?: RuntimeOps): void {
   if (ops !== undefined) {
@@ -130,7 +116,7 @@ function localHost(ops: RuntimeOps): string {
 /** Return the platform ID that `IOPlatformUUID` gives, from the output of `ioreg`. */
 export function parseMacosPlatformUuid(ioregOut: string): Uint8Array | null {
   const uuid = MACOS_IOPLATFORM_UUID_RE.exec(ioregOut)?.[1];
-  return uuid !== undefined && EXACT_BOOT_ID_RE.test(uuid)
+  return uuid !== undefined && UUID_RE.test(uuid)
     ? formatMacosMachineId(Buffer.from(uuid.replaceAll("-", ""), "hex"))
     : null;
 }
@@ -187,27 +173,21 @@ export function localMachineId(ops: RuntimeOps): string | null {
   return platformId !== null && platformId.byteLength > 0 ? hashMachineId(platformId) : null;
 }
 
+/** Return the UUID of the current boot, or `null`. Windows has none. */
 export function localBootId(ops: RuntimeOps): string | null {
   if (ops.fs.platform === "linux") {
     if (!linuxBootIdIsAuthentic(ops)) {
       return null;
     }
     try {
-      const raw = readText(ops, LINUX_BOOT_ID_PATH).trim();
-      return raw.length > 0 ? raw : null;
+      return normalizeBootId(readText(ops, LINUX_BOOT_ID_PATH));
     } catch {
       return null;
     }
   }
   if (ops.fs.platform === "darwin") {
-    const uuid = ops.fs.execText("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"])?.trim();
-    if (uuid !== undefined && uuid.length > 0) {
-      return uuid;
-    }
-  }
-  if (ops.fs.platform === "darwin" || ops.fs.platform === "win32") {
-    const bootTimeUtc = getCurrentBootTimeUtc(ops);
-    return bootTimeUtc !== null ? `boot:${Math.floor(bootTimeUtc)}` : null;
+    const out = ops.fs.execText("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"]);
+    return out !== null ? normalizeBootId(out) : null;
   }
   return null;
 }
@@ -235,33 +215,17 @@ function getCurrentBootTimeUtc(ops: RuntimeOps): number | null {
     const out = ops.fs.execText("/usr/sbin/sysctl", ["-n", "kern.boottime"]);
     return out !== null ? parseMacosBootTime(out) : null;
   }
-  if (ops.fs.platform === "win32") {
-    return ops.clock.nowMs() / 1000.0 - ops.fs.uptimeS();
-  }
   return null;
 }
 
-function linuxClkTck(ops: RuntimeOps): number {
-  let clkTck = CLK_TCK_CACHE.get(ops);
-  if (clkTck === undefined) {
-    const out =
-      ops.fs.execText("/usr/bin/getconf", ["CLK_TCK"]) ??
-      ops.fs.execText("/bin/getconf", ["CLK_TCK"]);
-    const val = Number(out?.trim());
-    clkTck = Number.isInteger(val) && val > 0 ? val : 0;
-    CLK_TCK_CACHE.set(ops, clkTck);
-  }
-  return clkTck;
-}
-
 /** Parse the output of `ps -o state=,lstart=`, run with `TZ=UTC` and `LC_ALL=C`. */
-export function parseMacosPs(psOut: string): PlatformPidInfo | null {
+export function parseMacosPs(psOut: string): PidInfo | null {
   const m = MACOS_PS_LINE_RE.exec(psOut.trim());
   if (m === null) {
     return null;
   }
   if (m[1]!.startsWith("Z")) {
-    return { alive: false, createTime: null, startTicks: null };
+    return { alive: false, start: null };
   }
   const month = MONTH_ABBR[m[2]!];
   const [day, hh, mm, ss, year] = m.slice(3).map(Number) as [
@@ -272,29 +236,21 @@ export function parseMacosPs(psOut: string): PlatformPidInfo | null {
     number,
   ];
   const utcMs = month !== undefined ? Date.UTC(year, month, day, hh, mm, ss) : Number.NaN;
-  return { alive: true, createTime: utcMs > 0 ? utcMs / 1000.0 : null, startTicks: null };
+  return { alive: true, start: utcMs > 0 ? utcMs : null };
 }
 
 /**
  * Return what the process table says about `pid`, or `null` if it says nothing. On Linux, call it
  * only if `/proc` belongs to this PID namespace.
  */
-function platformPidInfo(
-  ops: RuntimeOps,
-  pid: number,
-  needCreateTime: boolean,
-): PlatformPidInfo | null {
+function platformPidInfo(ops: RuntimeOps, pid: number): PidInfo | null {
   if (ops.fs.platform === "linux") {
-    let raw: string;
     try {
-      raw = readText(ops, `/proc/${pid}/stat`);
+      return parseLinuxProcStat(readText(ops, `/proc/${pid}/stat`));
     } catch {
       // Fall through to `killZero` for `/proc` hidepid=2 safety.
       return null;
     }
-    return needCreateTime
-      ? parseLinuxProcStat(raw, linuxClkTck(ops), getCurrentBootTimeUtc(ops))
-      : parseLinuxProcStat(raw, 0, null);
   }
   if (ops.fs.platform === "darwin") {
     const env = { ...process.env, TZ: "UTC", LC_ALL: "C" };
@@ -345,7 +301,7 @@ function procfsIsOwnPidns(ops: RuntimeOps): boolean {
   }
 }
 
-export function localPidns(ops: RuntimeOps): string | null {
+function localPidns(ops: RuntimeOps): string | null {
   if (ops.fs.platform !== "linux") {
     return null;
   }
@@ -376,41 +332,14 @@ export function localTimens(ops: RuntimeOps): string | null {
 }
 
 function computeLocalProcessIdentity(ops: RuntimeOps, pid: number): LocalProcessIdentity {
-  const linux = ops.fs.platform === "linux";
-  const procfsOwn = linux ? procfsIsOwnPidns(ops) : true;
-  let createTime: number | null = null;
-  let startTicks: bigint | null = null;
-  let pidns: string | null = null;
-
-  if (!linux || procfsOwn) {
-    const info = platformPidInfo(ops, pid, true);
-    if (info?.alive) {
-      createTime = info.createTime;
-      startTicks = info.startTicks;
-    }
-    pidns = localPidns(ops);
-  }
-
-  const bootId = localBootId(ops);
-  const timens = localTimens(ops);
-  const validTicks = startTicks !== null && startTicks >= 0n ? startTicks : null;
-  let validCt = isValidCreateTime(createTime) ? createTime : null;
-  if (linux && validTicks === null) {
-    // Spec XF-JSN-04: never emit `create_time` without `start_ticks` on Linux.
-    validCt = null;
-  }
-
+  // `/proc` of another PID namespace shows other processes under our PIDs.
+  const ownTable = ops.fs.platform !== "linux" || procfsIsOwnPidns(ops);
   return {
     pid,
-    bootId,
-    bootIdField: bootId,
-    procfsOwn,
-    pidns,
-    pidnsField: pidns,
-    timens,
-    timensField: timens,
-    startTicks: validTicks,
-    createTime: validCt,
+    bootId: localBootId(ops),
+    pidns: ownTable ? localPidns(ops) : null,
+    timens: localTimens(ops),
+    start: ownTable ? (platformPidInfo(ops, pid)?.start ?? null) : null,
   };
 }
 
@@ -428,73 +357,22 @@ function getLocalProcessIdentity(ops: RuntimeOps): LocalProcessIdentity {
 
 export function buildOwnerIdentity(ops: RuntimeOps): OwnerIdentity {
   const ident = getLocalProcessIdentity(ops);
-  const host = localHost(ops);
-  const machineId = localMachineId(ops);
   return {
-    host,
+    host: localHost(ops),
     pid: ident.pid,
-    machine_id: machineId,
-    boot_id: ident.bootIdField,
-    pidns: ident.pidnsField,
-    timens: ident.timensField,
-    start_ticks: ident.startTicks,
-    create_time: ident.createTime,
+    machine_id: localMachineId(ops),
+    boot_id: ident.bootId,
+    pidns: ident.pidns,
+    timens: ident.timens,
+    start: ident.start,
   };
 }
 
-export function pidIdentity(
-  ops: RuntimeOps,
-  pid: unknown,
-  options?: {
-    readonly expectedCreateTime?: number | null;
-    readonly expectedStartTicks?: bigint | null;
-  },
-): PidIdentityVerdict {
-  const plat = ops.fs.platform;
-  if (!isValidPidForOs(pid, plat)) {
-    return null;
-  }
-  const expectedCreateTime = options?.expectedCreateTime ?? null;
-  const expectedStartTicks = options?.expectedStartTicks ?? null;
-  const needCreateTime = needCreateTimeForProbe(plat, {
-    expectedStartTicks,
-    expectedCreateTime,
-  });
-
-  const info =
-    plat !== "linux" || getLocalProcessIdentity(ops).procfsOwn
-      ? platformPidInfo(ops, pid, needCreateTime)
-      : null;
-
-  let outcome: PidProbeOutcome;
-  if (info === null) {
-    outcome = { state: killZero(ops, pid) };
-  } else if (info.alive) {
-    outcome = {
-      state: "alive",
-      actualCreateTime: info.createTime,
-      actualStartTicks: info.startTicks,
-    };
-  } else {
-    outcome = { state: "dead" };
-  }
-
-  return evaluatePidProbe(plat, outcome, {
-    expectedCreateTime,
-    expectedStartTicks,
-  });
-}
-
-function probeLocalPid(
-  ops: RuntimeOps,
-  pid: unknown,
-  options?: {
-    readonly expectedCreateTime?: number | null;
-    readonly expectedStartTicks?: bigint | null;
-  },
-): boolean | null {
-  const identity = pidIdentity(ops, pid, options);
-  return identity === null ? null : identity !== "dead";
+/** Judge the process that `owner` names. Call it only for an owner that Rule 6 lets us probe. */
+export function pidIdentity(ops: RuntimeOps, owner: OwnerIdentity): PidIdentityVerdict {
+  const info = platformPidInfo(ops, owner.pid);
+  const state = info === null ? killZero(ops, owner.pid) : info.alive ? "alive" : "dead";
+  return evaluatePidProbe(ops.fs.platform, state, info?.start ?? null, owner.start);
 }
 
 /**
@@ -522,7 +400,7 @@ export function probeOwnerLiveness(
       ? parseTokenTimestampUtc(options.token)
       : null;
 
-  const decision = evaluateLivenessScope(
+  const action = evaluateLivenessScope(
     owner,
     {
       platform: plat,
@@ -535,10 +413,10 @@ export function probeOwnerLiveness(
     tokenUtc,
   );
 
-  if (decision.action === "unknown") {
+  if (action === "unknown") {
     return null;
   }
-  if (decision.action === "need_earlier_boot_check") {
+  if (action === "need_earlier_boot_check") {
     const lp = options?.lockPath ?? null;
     if (lp === null || !isVerifiedLocalFilesystem(ops, lp)) {
       return null;
@@ -551,8 +429,6 @@ export function probeOwnerLiveness(
     return verdict === "dead" ? false : null;
   }
 
-  return probeLocalPid(ops, owner.pid, {
-    expectedCreateTime: owner.create_time,
-    expectedStartTicks: owner.start_ticks,
-  });
+  const identity = pidIdentity(ops, owner);
+  return identity === null ? null : identity !== "dead";
 }

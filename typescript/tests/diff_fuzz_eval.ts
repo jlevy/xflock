@@ -7,24 +7,21 @@ import {
   type LocalLivenessScope,
   OWNER_FILE_RE,
   type OwnerIdentity,
-  type PidProbeOutcome,
   type PlatformOs,
   RETIRE_ENTRY_RE,
   STAGE_ENTRY_RE,
   UNSUPPORTED_FORMAT_DETAIL,
-  bootIdsMatch,
   evaluateEarlierBoot,
   evaluateLivenessScope,
   evaluatePidProbe,
   formatMacosMachineId,
   hashMachineId,
-  isExactBootIdForOs,
   isLinuxLocalFs,
   isMacosLocalFs,
-  isHost,
   isValidLockName,
   isValidToken,
   mountinfoCoversPath,
+  normalizeBootId,
   normalizeLinuxMachineId,
   normalizeWindowsMachineId,
   nstgidNamesOnly,
@@ -73,13 +70,6 @@ function asRecord(raw: unknown, label: string): Record<string, unknown> {
   return raw as Record<string, unknown>;
 }
 
-function parseOptionalU64(raw: unknown): bigint | null {
-  if (typeof raw === "string") {
-    return BigInt(raw);
-  }
-  return null;
-}
-
 function parsePlatform(raw: unknown): PlatformOs {
   if (raw === "linux" || raw === "darwin" || raw === "win32" || raw === "other") {
     return raw;
@@ -95,21 +85,15 @@ function asNullableNumber(raw: unknown): number | null {
   return typeof raw === "number" ? raw : null;
 }
 
-/** NaN and the infinities have no JSON number, so they come as text. */
-function parseOptionalFloat(raw: unknown): number | null {
-  return typeof raw === "string" ? Number(raw) : asNullableNumber(raw);
-}
-
 function ownerFields(raw: Record<string, unknown>): OwnerIdentity {
   return {
-    host: asString(raw.host, "owner.host"),
+    host: asNullableString(raw.host),
     pid: asNumber(raw.pid, "owner.pid"),
     machine_id: asNullableString(raw.machine_id),
     boot_id: asNullableString(raw.boot_id),
     pidns: asNullableString(raw.pidns),
     timens: asNullableString(raw.timens),
-    start_ticks: parseOptionalU64(raw.start_ticks_str),
-    create_time: parseOptionalFloat(raw.create_time),
+    start: asNullableNumber(raw.start),
   };
 }
 
@@ -128,7 +112,6 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
       const raw = asString(inp.raw, "name.raw");
       return {
         valid_lock_name: isValidLockName(raw),
-        host: isHost(raw),
       };
     }
 
@@ -164,18 +147,7 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
       return {
         valid: true,
         unsupported_format: false,
-        token: info.token,
-        owner: {
-          host: info.owner.host,
-          pid: info.owner.pid,
-          machine_id: info.owner.machine_id,
-          boot_id: info.owner.boot_id,
-          pidns: info.owner.pidns,
-          timens: info.owner.timens,
-          start_ticks_str:
-            info.owner.start_ticks !== null ? info.owner.start_ticks.toString() : null,
-          create_time: info.owner.create_time,
-        },
+        record: { xflock: 1, token: info.token, ...info.owner },
       };
     }
 
@@ -228,20 +200,7 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
       const op = asString(inp.op, "proc_mount.op");
       switch (op) {
         case "proc_stat": {
-          const raw = asString(inp.raw, "proc_stat.raw");
-          const clkTck = asNumber(inp.clk_tck, "proc_stat.clk_tck");
-          const bootTimeS = asNullableNumber(inp.boot_time_s);
-          const parsed = parseLinuxProcStat(raw, clkTck, bootTimeS);
-          if (parsed === null) {
-            return { parsed: null };
-          }
-          return {
-            parsed: {
-              alive: parsed.alive,
-              create_time: parsed.createTime,
-              start_ticks_str: parsed.startTicks !== null ? parsed.startTicks.toString() : null,
-            },
-          };
+          return { parsed: parseLinuxProcStat(asString(inp.raw, "proc_stat.raw")) };
         }
         case "nstgid": {
           const status = asString(inp.status, "nstgid.status");
@@ -304,48 +263,30 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
             bootId: asNullableString(rawLocal.boot_id),
             timens: asNullableString(rawLocal.timens),
           };
-          const tokenUtc = parseOptionalFloat(inp.token_utc);
-          const dec = evaluateLivenessScope(owner, local, tokenUtc);
-          return {
-            action: dec.action,
-            need_create_time: dec.needCreateTime,
-          };
+          const tokenUtc = asNullableNumber(inp.token_utc);
+          return { action: evaluateLivenessScope(owner, local, tokenUtc) };
         }
         case "earlier_boot": {
           const verdict = evaluateEarlierBoot({
             isVerifiedLocalFs: asBoolean(inp.is_verified_local_fs, "is_verified_local_fs"),
-            bootTimeUtc: parseOptionalFloat(inp.boot_time_utc),
-            tokenUtc: parseOptionalFloat(inp.token_utc),
+            bootTimeUtc: asNullableNumber(inp.boot_time_utc),
+            tokenUtc: asNullableNumber(inp.token_utc),
           });
           return { verdict };
         }
         case "pid_probe": {
-          const rawOut = asRecord(inp.outcome, "pid_probe.outcome");
-          const rawState = asString(rawOut.state, "outcome.state");
-          if (rawState !== "alive" && rawState !== "dead" && rawState !== "unknown") {
-            throw new Error(`unknown probe state: ${rawState}`);
+          const state = asString(inp.state, "pid_probe.state");
+          if (state !== "alive" && state !== "dead" && state !== "unknown") {
+            throw new Error(`unknown probe state: ${state}`);
           }
-          const outcome: PidProbeOutcome = {
-            state: rawState,
-            actualCreateTime: parseOptionalFloat(rawOut.actual_create_time),
-            actualStartTicks: parseOptionalU64(rawOut.actual_start_ticks_str),
-          };
-          const verdict = evaluatePidProbe(parsePlatform(inp.platform), outcome, {
-            expectedCreateTime: parseOptionalFloat(inp.expected_create_time),
-            expectedStartTicks: parseOptionalU64(inp.expected_start_ticks_str),
-          });
-          return { verdict };
-        }
-        case "boot_match": {
-          const platform = parsePlatform(inp.platform);
-          const recorded = asNullableString(inp.recorded);
-          const current = asNullableString(inp.current);
+          const actual = asNullableNumber(inp.actual_start);
+          const expected = asNullableNumber(inp.expected_start);
           return {
-            matched: bootIdsMatch(recorded, current),
-            recorded_exact: recorded !== null && isExactBootIdForOs(recorded, platform),
-            current_exact: current !== null && isExactBootIdForOs(current, platform),
+            verdict: evaluatePidProbe(parsePlatform(inp.platform), state, actual, expected),
           };
         }
+        case "boot_id":
+          return { boot_id: normalizeBootId(asString(inp.raw, "boot_id.raw")) };
         default:
           throw new Error(`unknown rule6 op: ${op}`);
       }

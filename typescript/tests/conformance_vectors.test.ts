@@ -14,18 +14,17 @@ import {
   RETIRE_ENTRY_RE,
   STAGE_ENTRY_RE,
   UNSUPPORTED_FORMAT_DETAIL,
-  bootIdsMatch,
   evaluateEarlierBoot,
   evaluateLivenessScope,
   evaluatePidProbe,
   formatMacosMachineId,
   hashMachineId,
-  isExactBootIdForOs,
   isLinuxLocalFs,
   isMacosLocalFs,
   isValidLockName,
   isValidToken,
   mountinfoCoversPath,
+  normalizeBootId,
   normalizeLinuxMachineId,
   normalizeWindowsMachineId,
   nstgidNamesOnly,
@@ -58,10 +57,6 @@ function loadVectorFile(name: string): Record<string, unknown> {
   const fullPath = path.join(VECTORS_DIR, name);
   const raw = fs.readFileSync(fullPath, "utf8");
   return JSON.parse(raw) as Record<string, unknown>;
-}
-
-function parseOptionalU64(raw: string | null): bigint | null {
-  return raw !== null ? BigInt(raw) : null;
 }
 
 describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
@@ -198,7 +193,7 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
     interface OwnerRecordCase {
       id: string;
       raw: string;
-      expected: { valid: boolean; newer_version?: boolean; start?: number | null };
+      expected: { valid: boolean; newer_version?: boolean };
     }
     const doc = loadVectorFile("owner_records.json");
     const filenameToken = doc.filename_token as string;
@@ -206,22 +201,14 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       const { info, detail } = parseOwnerRecordWithDetail(Buffer.from(rc.raw, "ascii"), {
         filenameToken,
       });
-      const { valid, start, ...fields } = rc.expected;
+      const { valid, ...fields } = rc.expected;
       if (!valid) {
         expect(info, rc.id).toBeNull();
         expect(detail.startsWith(UNSUPPORTED_FORMAT_DETAIL), rc.id).toBe(fields.newer_version);
         continue;
       }
       expect(info, `${rc.id}: ${detail}`).not.toBeNull();
-      // `start` is in the unit of the system that reads it.
-      const { start_ticks: ticks, create_time: seconds, ...owner } = info!.owner;
-      const known = start !== null && start !== undefined;
-      if (process.platform === "linux") {
-        expect([ticks, seconds], rc.id).toEqual([known ? BigInt(start) : null, null]);
-      } else {
-        expect([ticks, seconds], rc.id).toEqual([null, known ? start / 1000 : null]);
-      }
-      expect(owner, rc.id).toEqual(fields);
+      expect(info!.owner, rc.id).toEqual(fields);
       // What a writer writes, every reader reads as the same record.
       expect(parseOwnerRecordWithDetail(serializeOwnerRecord(info!)).info, rc.id).toEqual(info);
     }
@@ -321,29 +308,9 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
     for (const c of doc.proc_stat_cases as {
       id: string;
       raw: string;
-      clk_tck: number;
-      boot_time_s: number | null;
-      expected: {
-        alive: boolean;
-        create_time: number | null;
-        start_ticks_str: string | null;
-      } | null;
+      expected: { alive: boolean; start: number | null } | null;
     }[]) {
-      const actual = parseLinuxProcStat(c.raw, c.clk_tck, c.boot_time_s);
-      if (c.expected === null) {
-        expect(actual, c.id).toBeNull();
-      } else {
-        expect(actual, c.id).not.toBeNull();
-        expect(actual!.alive, c.id).toBe(c.expected.alive);
-        if (c.expected.create_time === null) {
-          expect(actual!.createTime, c.id).toBeNull();
-        } else {
-          expect(Math.abs(actual!.createTime! - c.expected.create_time), c.id).toBeLessThanOrEqual(
-            1e-9,
-          );
-        }
-        expect(actual!.startTicks, c.id).toBe(parseOptionalU64(c.expected.start_ticks_str));
-      }
+      expect(parseLinuxProcStat(c.raw), c.id).toEqual(c.expected);
     }
 
     for (const c of doc.mountinfo_unescape_cases as {
@@ -404,71 +371,37 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
   it("passes all liveness_rule6.json vectors", () => {
     const doc = loadVectorFile("liveness_rule6.json");
 
-    for (const c of doc.boot_id_cases as {
+    for (const c of doc.local_boot_id_cases as {
       id: string;
-      recorded: string | null;
-      current: string | null;
-      expected: boolean;
+      raw: string;
+      expected: string | null;
     }[]) {
-      expect(bootIdsMatch(c.recorded, c.current), c.id).toBe(c.expected);
-    }
-
-    for (const c of doc.exact_boot_id_cases as {
-      id: string;
-      value: string;
-      platform: PlatformOs;
-      expected: boolean;
-    }[]) {
-      expect(isExactBootIdForOs(c.value, c.platform), c.id).toBe(c.expected);
+      expect(normalizeBootId(c.raw), c.id).toBe(c.expected);
     }
 
     for (const c of doc.stage1_scope_cases as {
       id: string;
-      owner: {
-        host: string;
-        pid: number;
-        machine_id: string | null;
-        boot_id: string | null;
-        pidns: string | null;
-        timens: string | null;
-        create_time: number | null;
-        start_ticks_str: string | null;
-      };
+      owner: OwnerIdentity;
       local: {
         platform: PlatformOs;
-        host: string;
+        host: string | null;
         machine_id: string | null;
         pidns: string | null;
         boot_id: string | null;
         timens: string | null;
       };
       token_utc: number | null;
-      expected: { action: string; need_create_time: boolean };
+      expected: string;
     }[]) {
-      const owner: OwnerIdentity = {
-        host: c.owner.host,
-        pid: c.owner.pid,
-        machine_id: c.owner.machine_id,
-        boot_id: c.owner.boot_id,
-        pidns: c.owner.pidns,
-        timens: c.owner.timens,
-        create_time: c.owner.create_time,
-        start_ticks: parseOptionalU64(c.owner.start_ticks_str),
+      const local = {
+        platform: c.local.platform,
+        host: c.local.host ?? "",
+        machineId: c.local.machine_id,
+        pidns: c.local.pidns,
+        bootId: c.local.boot_id,
+        timens: c.local.timens,
       };
-      const decision = evaluateLivenessScope(
-        owner,
-        {
-          platform: c.local.platform,
-          host: c.local.host,
-          machineId: c.local.machine_id,
-          pidns: c.local.pidns,
-          bootId: c.local.boot_id,
-          timens: c.local.timens,
-        },
-        c.token_utc,
-      );
-      expect(decision.action, c.id).toBe(c.expected.action);
-      expect(decision.needCreateTime, c.id).toBe(c.expected.need_create_time);
+      expect(evaluateLivenessScope(c.owner, local, c.token_utc), c.id).toBe(c.expected);
     }
 
     for (const c of doc.stage2a_earlier_boot_cases as {
@@ -491,28 +424,14 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
     for (const c of doc.stage2b_pid_probe_cases as {
       id: string;
       platform: PlatformOs;
-      outcome: {
-        state: "alive" | "dead" | "unknown";
-        actual_create_time: number | null;
-        actual_start_ticks_str: string | null;
-      };
-      expected_create_time: number | null;
-      expected_start_ticks_str: string | null;
+      state: "alive" | "dead" | "unknown";
+      actual_start: number | null;
+      expected_start: number | null;
       expected_verdict: string | null;
     }[]) {
-      const verdict = evaluatePidProbe(
-        c.platform,
-        {
-          state: c.outcome.state,
-          actualCreateTime: c.outcome.actual_create_time,
-          actualStartTicks: parseOptionalU64(c.outcome.actual_start_ticks_str),
-        },
-        {
-          expectedCreateTime: c.expected_create_time,
-          expectedStartTicks: parseOptionalU64(c.expected_start_ticks_str),
-        },
+      expect(evaluatePidProbe(c.platform, c.state, c.actual_start, c.expected_start), c.id).toBe(
+        c.expected_verdict,
       );
-      expect(verdict, c.id).toBe(c.expected_verdict);
     }
   });
 });

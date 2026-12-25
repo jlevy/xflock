@@ -1189,7 +1189,7 @@ function* prepareStageDirGen(
   fsync: boolean,
   deadlineMonoMs: number | null,
 ): StepGen<{ readonly stageDir: string; readonly stageStat: StatInfo }> {
-  const encoded = serializeOwnerRecord({ token, owner: buildOwnerIdentity(ops) }, ops.fs.platform);
+  const encoded = serializeOwnerRecord({ token, owner: buildOwnerIdentity(ops) });
   const ownerName = ownerFilename(token);
   const candidate = joinChildPath(locktmpDir(lockPath), `stage-${token}`);
   let stageDir: string | null = null;
@@ -1675,7 +1675,6 @@ export function* inspectLockPathGen(
     const { info, detail: parseDetail } = parseOwnerRecordWithDetail(raw, {
       filename: entry,
       filenameToken,
-      platform: ops.fs.platform,
     });
     const liveAfter = yield* lstatLiveDirGen();
     if (liveAfter === null) {
@@ -1776,10 +1775,7 @@ function judgeHolderAtTimeout(
   if (!liveness) {
     return "dead";
   }
-  const identity = pidIdentity(ops, owner.pid, {
-    expectedCreateTime: owner.create_time,
-    expectedStartTicks: owner.start_ticks,
-  });
+  const identity = pidIdentity(ops, owner);
   if (identity === "verified") {
     return owner.pid === ops.fs.getPid() ? "self" : "running";
   }

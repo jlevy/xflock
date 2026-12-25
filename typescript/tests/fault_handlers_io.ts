@@ -31,7 +31,7 @@ import type { FaultHandler } from "./fault_handlers_core.js";
 import {
   type FaultRuntime,
   type FaultRuntimeConfig,
-  TEST_SELF_START_TICKS,
+  TEST_SELF_START,
   createFaultRuntime,
   patchStat,
   writeOwnerFile,
@@ -356,7 +356,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       // 2. Pre-commit interrupt preserves existing holder's lock.
       const lock2 = path.join(rt.rootDir, "preint.lock");
       const existingTok = writeOwnerFile(lock2, {
-        owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+        owner: { pid: 4242, start: TEST_SELF_START },
       });
       const opsPre = {
         ...rt.ops,
@@ -404,7 +404,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       // 2. Commit rename throws EIO BEFORE mutating existing holder -> existing holder preserved!
       const lock2 = path.join(rt.rootDir, "ambig2.lock");
       const otherTok = writeOwnerFile(lock2, {
-        owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+        owner: { pid: 4242, start: TEST_SELF_START },
       });
       const opsUncommitted = {
         ...rt.ops,
@@ -1385,7 +1385,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
               // Another process reclaims tok1 and installs successor tok2 right before retire rename!
               fs.unlinkSync(src);
               tok2 = writeOwnerFile(lockPath, {
-                owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+                owner: { pid: 4242, start: TEST_SELF_START },
               });
             }
             rt.baseFs.rename(src, dst);
@@ -1732,7 +1732,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
             if (p === lockPath && tok2 === "") {
               // Successor acquires lock right before rmdir!
               tok2 = writeOwnerFile(lockPath, {
-                owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+                owner: { pid: 4242, start: TEST_SELF_START },
               });
             }
             rt.baseFs.rmdir(p);

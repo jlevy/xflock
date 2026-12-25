@@ -42,7 +42,9 @@ describe("owner records that no reader understands", () => {
       const byName = path.join(rt.rootDir, "name.lock");
       expect(acquireFails(rt, byName, "owner-abc_DEF-123.json")).toContain("unexpected entry");
       const byBody = path.join(rt.rootDir, "body.lock");
-      expect(acquireFails(rt, byBody, ownerFilename(newLockToken()))).toContain("invalid token");
+      expect(acquireFails(rt, byBody, ownerFilename(newLockToken()))).toContain(
+        "unreadable owner-",
+      );
       expect(fs.readdirSync(rt.rootDir).sort()).toEqual(["body.lock", "name.lock"]);
     });
   });
