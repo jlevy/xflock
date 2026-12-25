@@ -80,6 +80,7 @@ EXPECTED_SCENARIO_IDS = {
     "lock-name-informational-renamed-lock-valid",
     "release-retryable-after-parent-restored",
     "invalid-lock-message-never-advises-removal",
+    "parent-directory-name-with-backslash",
 }
 
 

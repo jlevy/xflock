@@ -397,6 +397,11 @@ def _probe_host_capabilities(driver_caps: dict[str, Any], is_verified_local_fs: 
             caps.add("symlink")
             sym_link.unlink(missing_ok=True)
         probe_lo.unlink()
+        # On Windows the name means two levels, so this `mkdir` fails.
+        with contextlib.suppress(OSError):
+            (tmp / "back\\slash").mkdir()
+            if os.listdir(tmp) == ["back\\slash"]:
+                caps.add("backslash_in_names")
         pathconf = getattr(os, "pathconf", None)
         if pathconf is not None:
             with contextlib.suppress(OSError, ValueError):

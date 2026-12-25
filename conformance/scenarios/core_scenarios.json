@@ -2708,6 +2708,53 @@
           }
         }
       ]
+    },
+    {
+      "id": "parent-directory-name-with-backslash",
+      "description": "A backslash in a parent directory name is an ordinary character on POSIX: the owner record lives inside <lock>/ and a second acquirer waits.",
+      "spec_ids": ["XF-LAY-01", "XF-LAY-02"],
+      "requires_capabilities": ["backslash_in_names"],
+      "setup": [],
+      "steps": [
+        {
+          "op": "mkdir",
+          "path": "we\\ird"
+        },
+        {
+          "op": "hold_start",
+          "handle": "h",
+          "lock": "we\\ird/app.lock",
+          "timeout": 0.5,
+          "save_token_as": "TOK"
+        },
+        {
+          "op": "assert_exists",
+          "present": ["we\\ird/app.lock/owner-{{TOK}}.json"]
+        },
+        {
+          "op": "acquire",
+          "lock": "we\\ird/app.lock",
+          "timeout": 0.0,
+          "expect": {
+            "ok": false,
+            "error_kind": "timeout",
+            "holder_state": "running",
+            "holder_token_var": "TOK"
+          }
+        },
+        {
+          "op": "hold_cmd",
+          "handle": "h",
+          "cmd": "release",
+          "expect": {
+            "released": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "empty_dir": "we\\ird"
+        }
+      ]
     }
   ]
 }
