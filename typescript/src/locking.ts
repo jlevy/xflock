@@ -990,7 +990,7 @@ function* pruneVerifiedRetireFileGen(
   }
 }
 
-export function* pruneExpiredSidecarsGen(
+function* pruneExpiredSidecarsGen(
   ops: RuntimeOps,
   lockPath: string,
   retentionS: number,
@@ -3455,7 +3455,7 @@ function noteReleaseAfterBodyError(bodyErr: unknown, releaseErr: unknown): void 
 
 // ---- Public Entry Points (plus Internal `ops`-injectable Variants for Tier 3 Faults) ----
 
-export type SyncCallback<T> = (lock: XfLock) => T extends PromiseLike<unknown> ? never : T;
+type SyncCallback<T> = (lock: XfLock) => T extends PromiseLike<unknown> ? never : T;
 
 function isAsyncFunction(fn: unknown): boolean {
   return Object.prototype.toString.call(fn) === "[object AsyncFunction]";

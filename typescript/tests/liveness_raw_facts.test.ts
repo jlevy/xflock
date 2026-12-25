@@ -165,11 +165,13 @@ describe("parsers of command output", () => {
     const mounts =
       "/dev/disk3s5 on /Volumes/My Disk (apfs, local, journaled, nobrowse)\n" +
       "//user@server/share on /Volumes/share (smbfs, nodev, nosuid, mounted by user)\n" +
-      "/dev/disk9 on /Volumes/fuse (macfuse, local, synchronous)\n";
+      "/dev/disk9 on /Volumes/fuse (macfuse, local, synchronous)\n" +
+      "/dev/disk7 on /Volumes/remote (apfs, journaled)\n";
     expect(macosMountIsLocal(mounts, "/dev/disk3s5", "/Volumes/My Disk")).toBe(true);
     expect(macosMountIsLocal(mounts, "/dev/disk3s6", "/Volumes/My Disk")).toBe(false);
     expect(macosMountIsLocal(mounts, "//user@server/share", "/Volumes/share")).toBe(false);
     expect(macosMountIsLocal(mounts, "/dev/disk9", "/Volumes/fuse")).toBe(false);
+    expect(macosMountIsLocal(mounts, "/dev/disk7", "/Volumes/remote")).toBe(false);
     expect(macosMountIsLocal("", "/dev/disk3s5", "/")).toBe(false);
   });
 });

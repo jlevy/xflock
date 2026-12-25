@@ -36,22 +36,21 @@ export const NOFOLLOW_OR_NONREG_CODES: ReadonlySet<string> = new Set([
   "ENOTDIR",
   "EISDIR",
 ]);
-export const FSYNC_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
+const FSYNC_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
   "EINVAL",
   "ENOTSUP",
   "EOPNOTSUPP",
   "ENOSYS",
 ]);
-export const DIR_OPEN_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
+const DIR_OPEN_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
   "EINVAL",
   "ENOTSUP",
   "EOPNOTSUPP",
   "ENOSYS",
   "EISDIR",
 ]);
-export const WIN_FLUSH_UNSUPPORTED_ERRORS: ReadonlySet<number> = new Set([1, 50]);
+const WIN_FLUSH_UNSUPPORTED_ERRORS: ReadonlySet<number> = new Set([1, 50]);
 
-export const WIN_RETRY_S = 1.0;
 export const WIN_RETRY_MS = 1000;
 export const WIN_RETRY_POLL_MS = 10;
 export const WIN_ERROR_DIR_NOT_EMPTY = 145;
@@ -82,7 +81,7 @@ export interface ReadRegularFileResult {
   readonly data: Uint8Array | null;
 }
 
-export interface OsConstants {
+interface OsConstants {
   readonly O_RDONLY: number;
   readonly O_WRONLY: number;
   readonly O_CREAT: number;
@@ -296,7 +295,7 @@ export function withEintrRetry(fsOps: FsOps): FsOps {
 
 // ---- Platform Detection & Native Helpers ----
 
-export function detectPlatformOs(rawPlatform: NodeJS.Platform = process.platform): PlatformOs {
+function detectPlatformOs(rawPlatform: NodeJS.Platform = process.platform): PlatformOs {
   if (rawPlatform === "linux") {
     return "linux";
   }
@@ -488,7 +487,7 @@ export function createDefaultFsOps(): FsOps {
   return withEintrRetry(fsOps);
 }
 
-export function createDefaultClockOps(): ClockOps {
+function createDefaultClockOps(): ClockOps {
   return {
     nowMs(): number {
       return Date.now();
@@ -551,7 +550,7 @@ export function createDefaultClockOps(): ClockOps {
   };
 }
 
-export function createDefaultRuntimeOps(): RuntimeOps {
+function createDefaultRuntimeOps(): RuntimeOps {
   return {
     fs: createDefaultFsOps(),
     clock: createDefaultClockOps(),
@@ -649,7 +648,7 @@ export function readText(
   return Buffer.from(ops.fs.readFileBytes(targetPath)).toString(encoding);
 }
 
-export function linuxStatfsMagic(ops: RuntimeOps, targetPath: string): number | null {
+function linuxStatfsMagic(ops: RuntimeOps, targetPath: string): number | null {
   if (ops.fs.platform !== "linux") {
     return null;
   }

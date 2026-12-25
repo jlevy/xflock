@@ -27,13 +27,11 @@ import {
   TIMENS_UNSUPPORTED,
   UNKNOWN_HOST_FALLBACK,
   bootIdsMatch,
-  earlierBootPreconditionsMet,
   evaluateEarlierBoot,
   evaluateLivenessScope,
   evaluatePidProbe,
   formatMacosMachineId,
   hashMachineId,
-  isExactBootIdForOs,
   isTextField,
   isValidCreateTime,
   isValidPidForOs,
@@ -74,13 +72,13 @@ const MACOS_BOOTTIME_RE = /sec\s*=\s*([0-9]+)\s*,\s*usec\s*=\s*([0-9]+)/;
 const MACOS_IOPLATFORM_UUID_RE = /"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]+)"/;
 const WIN_REG_MACHINE_GUID_RE = /^[ \t]*MachineGuid[ \t]+REG_SZ[ \t]+([^\r\n]+)/im;
 
-export interface PlatformPidInfo {
+interface PlatformPidInfo {
   readonly alive: boolean;
   readonly createTime: number | null;
   readonly startTicks: bigint | null;
 }
 
-export interface LocalProcessIdentity {
+interface LocalProcessIdentity {
   readonly pid: number;
   readonly bootId: string | null;
   readonly bootIdField: string | null;
@@ -129,7 +127,7 @@ export function linuxBootIdIsAuthentic(
 }
 
 /** Return the node name, or `""` if it is not UTF-8: Node puts U+FFFD for each invalid byte. */
-export function localHost(ops: RuntimeOps): string {
+function localHost(ops: RuntimeOps): string {
   const host = ops.fs.hostname();
   return host.includes("\ufffd") ? "" : host;
 }
@@ -220,10 +218,6 @@ export function localBootId(ops: RuntimeOps): string | null {
   return null;
 }
 
-export function isExactBootId(value: string, ops: RuntimeOps): boolean {
-  return isExactBootIdForOs(value, ops.fs.platform);
-}
-
 /** Return the boot time in the output of `sysctl -n kern.boottime`, as UTC epoch seconds. */
 export function parseMacosBootTime(sysctlOut: string): number | null {
   const m = MACOS_BOOTTIME_RE.exec(sysctlOut);
@@ -235,7 +229,7 @@ export function parseMacosBootTime(sysctlOut: string): number | null {
   return sec > 0 && usec < 1_000_000 ? sec + usec / 1_000_000.0 : null;
 }
 
-export function getCurrentBootTimeUtc(ops: RuntimeOps): number | null {
+function getCurrentBootTimeUtc(ops: RuntimeOps): number | null {
   if (ops.fs.platform === "linux") {
     try {
       return parseLinuxBtime(readText(ops, "/proc/stat"));
@@ -335,7 +329,7 @@ function killZero(ops: RuntimeOps, pid: number): "alive" | "dead" | "unknown" {
   }
 }
 
-export function procfsIsOwnPidns(ops: RuntimeOps): boolean {
+function procfsIsOwnPidns(ops: RuntimeOps): boolean {
   const pid = ops.fs.getPid();
   try {
     const fd = ops.fs.open("/proc/self/status", ops.fs.osConstants.O_RDONLY);
@@ -429,7 +423,7 @@ function computeLocalProcessIdentity(ops: RuntimeOps, pid: number): LocalProcess
   };
 }
 
-export function getLocalProcessIdentity(ops: RuntimeOps): LocalProcessIdentity {
+function getLocalProcessIdentity(ops: RuntimeOps): LocalProcessIdentity {
   const pid = ops.fs.getPid();
   const platform = ops.fs.platform;
   const cached = IDENTITY_CACHE.get(ops);
@@ -455,48 +449,6 @@ export function buildOwnerIdentity(ops: RuntimeOps): OwnerIdentity {
     start_ticks: ident.startTicks,
     create_time: ident.createTime,
   };
-}
-
-export function isEarlierBootOfThisMachine(
-  ops: RuntimeOps,
-  params: {
-    readonly host: string;
-    readonly machineId: string | null;
-    readonly pidns: string | null;
-    readonly recordedBootId: string;
-    readonly currentBootId: string;
-    readonly lockPath?: string | null;
-    readonly token?: string | null;
-  },
-): boolean {
-  const tokenUtc = params.token != null ? parseTokenTimestampUtc(params.token) : null;
-  if (
-    !earlierBootPreconditionsMet({
-      platform: ops.fs.platform,
-      host: params.host,
-      machineId: params.machineId,
-      pidns: params.pidns,
-      recordedBootId: params.recordedBootId,
-      currentBootId: params.currentBootId,
-      tokenUtc,
-    })
-  ) {
-    return false;
-  }
-  if (
-    params.lockPath === undefined ||
-    params.lockPath === null ||
-    !isVerifiedLocalFilesystem(ops, params.lockPath)
-  ) {
-    return false;
-  }
-  return (
-    evaluateEarlierBoot({
-      isVerifiedLocalFs: true,
-      bootTimeUtc: getCurrentBootTimeUtc(ops),
-      tokenUtc,
-    }) === "dead"
-  );
 }
 
 export function pidIdentity(
@@ -542,7 +494,7 @@ export function pidIdentity(
   });
 }
 
-export function probeLocalPid(
+function probeLocalPid(
   ops: RuntimeOps,
   pid: unknown,
   options?: {

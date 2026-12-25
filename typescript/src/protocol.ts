@@ -12,32 +12,30 @@ import { createHmac, randomBytes } from "node:crypto";
 
 export const DEFAULT_LOCK_TIMEOUT_MS = 30_000;
 export const DEFAULT_LOCK_POLL_INTERVAL_MS = 50;
-export const DEFAULT_LOCK_TIMEOUT_S = 30.0;
-export const DEFAULT_LOCK_POLL_INTERVAL_S = 0.05;
 export const LOCK_OWNER_FILE_PREFIX = "owner-";
 export const LOCK_FORMAT_VERSION = "xflock/v1.0";
 export const SIDECAR_RETENTION_S = 300.0;
 export const MAX_OWNER_BYTES = 65_536;
 
-export const LOCK_FORMAT_MAJOR = 1;
-export const MAX_TEXT_FIELD_CHARS = 255;
+const LOCK_FORMAT_MAJOR = 1;
+const MAX_TEXT_FIELD_CHARS = 255;
 export const UNKNOWN_HOST_FALLBACK = "(none)";
-export const LOCKTMP_SUFFIX = ".locktmp";
+const LOCKTMP_SUFFIX = ".locktmp";
 export const UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format";
 export const CROSS_USER_HINT =
   "every process sharing a lock must run as the same user, or share a group with " +
   "umask 002 on a setgid, non-sticky parent directory";
 export const REFERENCE_URL = "https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md";
 
-export const MAX_POSIX_PID = 0x7fff_ffff;
-export const MAX_WIN_PID = 0xffff_ffff;
-export const MAX_WIN_PID_BIGINT = 0xffff_ffffn;
-export const MAX_START_TICKS = 0xffff_ffff_ffff_ffffn;
+const MAX_POSIX_PID = 0x7fff_ffff;
+const MAX_WIN_PID = 0xffff_ffff;
+const MAX_WIN_PID_BIGINT = 0xffff_ffffn;
+const MAX_START_TICKS = 0xffff_ffff_ffff_ffffn;
 
-export const CREATE_TIME_TOLERANCE_S = 1.0;
-export const BOOT_FALLBACK_TOLERANCE_S = 5;
-export const EARLIER_BOOT_MARGIN_S = 60.0;
-export const BOOT_PREFIX = "boot:";
+const CREATE_TIME_TOLERANCE_S = 1.0;
+const BOOT_FALLBACK_TOLERANCE_S = 5;
+const EARLIER_BOOT_MARGIN_S = 60.0;
+const BOOT_PREFIX = "boot:";
 export const INITIAL_PIDNS = "pid:[4026531836]";
 export const TIMENS_UNSUPPORTED = "";
 
@@ -50,7 +48,7 @@ const MAX_TIMEOUT_MS = 86_400_000 * 365 * 100; // 100 years in ms
 const LOCK_FORMAT_RE = /^xflock\/v([1-9][0-9]{0,8})\.([0-9]{1,9})$/;
 const WINDOWS_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i;
 const GENERATED_TOKEN_PAT = "[0-9]{8}T[0-9]{6}Z-[0-9]{6}-[0-9a-z]{1,24}";
-export const GENERATED_TOKEN_RE = new RegExp(`^${GENERATED_TOKEN_PAT}$`);
+const GENERATED_TOKEN_RE = new RegExp(`^${GENERATED_TOKEN_PAT}$`);
 export const OWNER_FILE_RE = new RegExp(`^owner-(${GENERATED_TOKEN_PAT})\\.json$`);
 export const STAGE_ENTRY_RE = new RegExp(`^stage-(${GENERATED_TOKEN_PAT})$`);
 export const RETIRE_ENTRY_RE = new RegExp(`^retire-(${GENERATED_TOKEN_PAT})\\.json$`);
@@ -58,7 +56,7 @@ export const CLEAN_ENTRY_RE = new RegExp(`^clean-(${GENERATED_TOKEN_PAT})$`);
 
 export const EXACT_BOOT_ID_RE =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-export const GENERIC_HOST_NAMES: ReadonlySet<string> = new Set([
+const GENERIC_HOST_NAMES: ReadonlySet<string> = new Set([
   "localhost",
   "localhost.localdomain",
   "localhost6",
@@ -85,7 +83,7 @@ export const LINUX_LOCAL_FS_MAGICS: ReadonlySet<number> = new Set([
   0x42535041, // apfs
 ]);
 
-export const LINUX_LOCAL_FSTYPES: ReadonlySet<string> = new Set([
+const LINUX_LOCAL_FSTYPES: ReadonlySet<string> = new Set([
   "ext2",
   "ext3",
   "ext4",
@@ -116,7 +114,7 @@ const MACOS_LOCAL_FS_TYPES: ReadonlySet<string> = new Set([
   "exfat",
   "tmpfs",
 ]);
-export const WIN_DRIVE_FIXED = 3;
+const WIN_DRIVE_FIXED = 3;
 
 export type PlatformOs = "linux" | "darwin" | "win32" | "other";
 export type PidIdentityVerdict = "verified" | "unverified" | "dead" | null;
@@ -140,12 +138,12 @@ export interface OwnerRecord {
   readonly owner: OwnerIdentity;
 }
 
-export interface ParseOwnerRecordResult {
+interface ParseOwnerRecordResult {
   readonly info: OwnerRecord | null;
   readonly detail: string;
 }
 
-export type LockInspectionKind =
+type LockInspectionKind =
   "absent" | "empty" | "valid" | "unread" | "not_a_dir" | "unexpected" | "io_error";
 
 export interface LockInspection {
@@ -303,7 +301,7 @@ function splitTail(rest: string, sep: string): readonly [string, string] {
  * Split `targetPath` into `[parentDir, baseName]` without lexically collapsing
  * intermediate `..` segments (matching OS kernel traversal and Python `Path` / Rust `PathBuf`).
  */
-export function splitParentAndBase(
+function splitParentAndBase(
   targetPath: string,
   win: boolean = HOST_WIN,
 ): readonly [string, string] {
@@ -353,7 +351,7 @@ export function locktmpDir(lockPath: string, win: boolean = HOST_WIN): string {
   return joinChildPath(parent, `.${base}${LOCKTMP_SUFFIX}`, win);
 }
 
-export function parseFormatVersion(raw: unknown): readonly [number, number] | null {
+function parseFormatVersion(raw: unknown): readonly [number, number] | null {
   if (typeof raw !== "string") {
     return null;
   }
@@ -1302,7 +1300,7 @@ export function parseLinuxBtime(procStat: string): number | null {
   return null;
 }
 
-export interface ParsedLinuxProcStat {
+interface ParsedLinuxProcStat {
   readonly alive: boolean;
   readonly createTime: number | null;
   readonly startTicks: bigint | null;
@@ -1484,7 +1482,7 @@ export interface LocalLivenessScope {
   readonly timens?: string | null;
 }
 
-export interface LivenessScopeDecision {
+interface LivenessScopeDecision {
   readonly action: "unknown" | "need_earlier_boot_check" | "need_pid_probe";
   readonly needCreateTime: boolean;
 }
@@ -1516,7 +1514,7 @@ export function needCreateTimeForProbe(
   );
 }
 
-export function earlierBootPreconditionsMet(params: {
+function earlierBootPreconditionsMet(params: {
   readonly platform: PlatformOs;
   readonly host: string;
   readonly machineId: string | null;
