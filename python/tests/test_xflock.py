@@ -3662,15 +3662,15 @@ def test_applied_publish_that_reported_a_refusal_is_rolled_back_on_interrupt(
     ("code", "ending"),
     [(errno.EIO, "timeout"), (errno.EIO, "interrupt"), (errno.EIO, "next attempt")]
     + [(errno.ENOTDIR, "timeout"), (errno.ENOTDIR, "interrupt"), (errno.ENOTDIR, "next attempt")]
-    + [(errno.ENOENT, "timeout"), (errno.ENOENT, "next attempt")],
+    + [(errno.ENOENT, "last look"), (errno.ENOENT, "next attempt")],
 )
 def test_linux_smb_applied_publish_that_reported_an_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, ending: str
 ) -> None:
     """
     A waiter on SMB learns from its stage that the rename ran: at the next attempt, or when it
-    gives up. After `ENOENT`, `<lock>` also looks absent at first, so acquire stages again. It then
-    finds its first record by its name.
+    gives up. After `ENOENT`, `<lock>` also looks absent at first, so acquire stages again, or it
+    looks at `<lock>` for the last time. It then finds its first record by its name.
     """
     lock_path = tmp_path / "smb.lock"
     _forbid_a_look_into(monkeypatch, lock_path)
@@ -3689,8 +3689,8 @@ def test_linux_smb_applied_publish_that_reported_an_error(
     def interrupted_sleep(_seconds: float) -> None:
         raise KeyboardInterrupt
 
-    if ending == "next attempt":
-        lease = acquire_xflock(lock_path, timeout=5.0)
+    if ending in {"last look", "next attempt"}:
+        lease = acquire_xflock(lock_path, timeout=0.0 if ending == "last look" else 5.0)
         assert lease.token == seen["token"]
         assert lease.release() is True
     else:

@@ -899,8 +899,8 @@
       "category": "linux_smb",
       "spec_ids": ["XF-PUB-02", "XF-PUB-05", "XF-INS-05"],
       "syscall_boundary": "rename(stage, lock) -> EIO / ENOTDIR / ENOENT on Linux SMB",
-      "injected_fault": "On Linux SMB the publish rename takes effect and then reports EIO, ENOTDIR or ENOENT; after ENOENT, the next two lstat of <lock> report ENOENT too. The call ends by timeout=0, by an interruption in the poll sleep, and separately goes on to its next attempt. Any listing or open of <lock> fails the test.",
-      "expected_outcome": "A later attempt returns the lock that was published. The timeout and the interruption carry no note, <lock> is absent and .locktmp is empty afterwards.",
+      "injected_fault": "On Linux SMB the publish rename takes effect and then reports EIO, ENOTDIR or ENOENT; after ENOENT, the next two lstat of <lock> report ENOENT too. After EIO and ENOTDIR the call ends by timeout=0, by an interruption in the poll sleep, and separately goes on to its next attempt; after ENOENT it runs with timeout=0 and with a longer one. Any listing or open of <lock> fails the test.",
+      "expected_outcome": "A later attempt, or after ENOENT the last look at timeout=0, returns the lock that was published. The timeout and the interruption carry no note, <lock> is absent and .locktmp is empty afterwards.",
       "python_test": "test_linux_smb_applied_publish_that_reported_an_error"
     },
     {

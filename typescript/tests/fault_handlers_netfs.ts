@@ -750,8 +750,8 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         rt.cleanup();
       }
     }
-    // After ENOENT, `<lock>` also looks absent at first, so acquire stages again. It then finds its
-    // first record by its name.
+    // After ENOENT, `<lock>` also looks absent at first, so acquire stages again, or it looks at
+    // `<lock>` for the last time. It then finds its first record by its name.
     for (const timeoutMs of [0, 5000]) {
       let published = false;
       let hidden = 0;
@@ -775,13 +775,9 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         }),
       });
       try {
-        const acquire = () =>
-          acquireXflockSyncWithOps(path.join(rt.rootDir, "x.lock"), { timeoutMs }, rt.ops);
-        if (timeoutMs === 0) {
-          expect(acquire).toThrow(LockTimeoutError);
-        } else {
-          expect(acquire().releaseSync()).toBe(true);
-        }
+        const lockPath = path.join(rt.rootDir, "x.lock");
+        const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs }, rt.ops);
+        expect(lease.releaseSync()).toBe(true);
         expect(hidden).toBe(2);
         expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {

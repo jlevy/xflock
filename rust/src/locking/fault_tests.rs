@@ -1840,25 +1840,22 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     })
                 }));
             };
-            let fs = FaultFs::linux_smb();
-            hide_lock(&fs);
-            assert_applied_publish_is_rolled_back_at_timeout(&fs, &lock, err_enoent);
-            for err in [err_eio, err_enotdir, err_enoent] {
+            let cases: [(fn() -> io::Error, u64, usize); 4] = [
+                (err_eio, 5_000, 1),
+                (err_enotdir, 5_000, 1),
+                (err_enoent, 5_000, 2),
+                (err_enoent, 0, 1),
+            ];
+            for (err, timeout_ms, stages) in cases {
                 let (fs, clock) = (FaultFs::linux_smb(), FakeClock::new());
                 if err().kind() == ErrorKind::NotFound {
                     hide_lock(&fs);
                 }
                 let live = FakeLiveness::new();
                 publish_applies_then_reports(&fs, &lock, err, 0);
-                let held = acquire_xflock_with_ops(&lock, &opts_fast(5_000), &fs, &live, &clock);
-                assert_eq!(
-                    count_events(&fs, "write:"),
-                    if err().kind() == ErrorKind::NotFound {
-                        2
-                    } else {
-                        1
-                    }
-                );
+                let opts = opts_fast(timeout_ms);
+                let held = acquire_xflock_with_ops(&lock, &opts, &fs, &live, &clock);
+                assert_eq!(count_events(&fs, "write:"), stages);
                 assert!(held.unwrap().release_with_ops(&fs, &live, &clock).unwrap());
                 assert_dir_empty(lock.parent().unwrap());
             }
