@@ -3240,34 +3240,22 @@ def test_xflock_context_propagates_release_oserror_and_preserves_body_exception(
     assert _operator_release(lock_path) is True
     assert not lock_path.exists()
 
-    # 2. Normal exit + read-only locktmp directory (POSIX non-root).
+    # 2. Normal exit + a sidecar that somebody made read-only (POSIX non-root) -> the error says
+    #    which rule is broken, and the lock stays held until the sidecar is writable again.
     ro_lock = tmp_path / "g2_ro.lock"
     ro_locktmp = _locktmp(ro_lock)
     geteuid = getattr(os, "geteuid", None)
     if os.name == "posix" and (geteuid is None or geteuid() != 0):
-        # 2a. An empty one is removed and recreated within the bounded denial retry.
-        with xflock(ro_lock, timeout=0.5):
-            ro_locktmp.mkdir(exist_ok=True)
-            ro_locktmp.chmod(0o555)
-        assert not ro_lock.exists()
-        assert not ro_locktmp.exists()
-        # 2b. A non-empty read-only locktmp triggers the Q6 direct-unlink fallback so the
-        #     holder's lock is still released cleanly rather than stranded.
-        pinned = ro_locktmp / "pinned"
         try:
-            with xflock(ro_lock, timeout=0.5):
-                ro_locktmp.mkdir(exist_ok=True)
-                pinned.write_text("pinned", encoding="utf-8")
+            with (
+                pytest.raises(PermissionError, match="must run as the same user"),
+                xflock(ro_lock, timeout=0.5) as ro_lease,
+            ):
                 ro_locktmp.chmod(0o555)
-            assert not ro_lock.exists()
+            assert ml._inspect_lock_path(ro_lock).token == ro_lease.token
         finally:
-            if ro_locktmp.exists():
-                ro_locktmp.chmod(0o755)
-                pinned.unlink(missing_ok=True)
-                try:
-                    ro_locktmp.rmdir()
-                except OSError:
-                    pass
+            ro_locktmp.chmod(0o755)
+        assert _operator_release(ro_lock) is True
         assert not ro_lock.exists()
 
     # 3. Body raises RuntimeError("boom") + retirement rename fails with EIO -> body exception
