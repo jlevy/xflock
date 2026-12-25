@@ -1,0 +1,100 @@
+diff --git a/python/src/xflock/locking.py b/python/src/xflock/locking.py
+index 189b1e4..f043df3 100644
+--- a/python/src/xflock/locking.py
++++ b/python/src/xflock/locking.py
+@@ -122,6 +122,8 @@ _SMB_DENIED_GRACE_S = 2.0
+ # until the share is unmounted, and an open record can refuse the rename that releases the
+ # lock. Each process therefore reads a record only once, and a waiter does not read it at once.
+ _SMB_READ_DELAY_S = 2.0
++# A waiter looks at `<lock>` at most this often; between two looks it only tries the rename.
++_WAITER_INSPECT_INTERVAL_S = 1.0
+ _SMB_MAX_REMEMBERED_RECORDS = 256
+ # Failed uses of `.<name>.locktmp` before a check for a phantom; ordinary races end sooner.
+ _SMB_PHANTOM_AFTER_RETRIES = 4
+@@ -2049,13 +2051,16 @@ class _AcquireState:
+     smb_denied_since: float | None = None
+     retried_after_absent: bool = False
+     retried_after_empty: bool = False
+-    rename_enoent_retries: int = 0
+     restage_retries: int = 0
+     reclaim_denied_logged: bool = False
+     reclaim_denied_token: str | None = None
+     on_linux_smb: bool | None = None
+     smb_holder: str | None = None
+     smb_holder_seen_mono: float = 0.0
++    last_insp: _protocol._LockInspection | None = None
++    last_insp_mono: float = 0.0
++    # True if `_handle_contention()` answered from `last_insp` instead of looking.
++    insp_skipped: bool = False
+ 
+ 
+ def _stage_for_acquire(state: _AcquireState) -> tuple[str, Path, os.stat_result] | None:
+@@ -2298,26 +2303,21 @@ def _try_commit_stage(
+     try:
+         state.rename_attempted = True
+         _fs._retry_eintr(os.rename, state.stage_dir, state.path)
+-    except FileNotFoundError:
++    except FileNotFoundError as exc:
++        if _stage_is_still_staged(state):
++            # The stage is in place, so the rename did not run: it was refused. 9p does that for
++            # a moment, and Samba for as long as another client keeps a removed `<lock>` open.
++            state.rename_attempted = False
++            state.last_denied = exc
++            return "contended", None
+         _fs._drop_stale_dir_cache(state.path.parent, _protocol._locktmp_dir(state.path))
+         if not _fs._is_dir(state.path.parent):
+             raise  # The rename may have run, so the outer cleanup checks.
+         committed = _reconcile_lost_rename(state.path, state.token, state.stage_stat)
+         if committed is not None:
+             return "committed", committed
+-        if not _fs._exists(state.stage_dir):
+-            _abandon_vanished_stage(state)
+-            return "restage", None
+-        if state.rename_enoent_retries < 3:
+-            # Shared/virtualized mounts (such as 9p) can surface a transient `ENOENT` on
+-            # `rename(stage, lock)` while both `<parent>` and `stage` remain intact.
+-            state.rename_enoent_retries += 1
+-            state.rename_attempted = False
+-            if state.rename_enoent_retries > 1:
+-                time.sleep(_fs._WIN_RETRY_POLL_S)
+-            return "retry_now", None
+-        state.rename_attempted = False
+-        raise
++        _abandon_vanished_stage(state)
++        return "restage", None
+     except NotADirectoryError as exc:
+         if _fs._is_linux_smb_filesystem(state.path):
+             # Linux CIFS/SMB3 (`cifs_rename2`) can return `ENOTDIR` on a contended
+@@ -2396,11 +2396,22 @@ def _handle_contention(
+     """Handle one contention cycle after `os.rename()` did not commit."""
+     assert state.stage_stat is not None
+     state.denied_while_absent = False
+-    state.rename_enoent_retries = 0
+     state.restage_retries = 0
++    state.insp_skipped = False
+     if insp is None:
++        now = time.monotonic()
++        if (
++            state.last_insp is not None
++            and now < state.deadline
++            and now - state.last_insp_mono < _WAITER_INSPECT_INTERVAL_S
++        ):
++            # The rename is the poll. Listing `<lock>` at every poll makes an SMB client keep
++            # the directory open, which delays the holder's release.
++            state.insp_skipped = True
++            return "sleep", state.last_insp
+         insp = _inspect_as_waiter(state)
+     insp = _recheck_smb_not_a_dir(state, insp)
++    state.last_insp, state.last_insp_mono = insp, time.monotonic()
+ 
+     if _is_own_committed_inspection(state, insp):
+         # Lost-reply `EEXIST`/`ENOTEMPTY`: our staged rename already committed at `state.path`.
+@@ -2618,7 +2629,7 @@ def acquire_xflock(
+             if action == "retry_now":
+                 continue
+             if time.monotonic() >= state.deadline and insp.kind != "unread":
+-                raise _build_timeout_error(state, insp) from None
++                raise _build_timeout_error(state, None if state.insp_skipped else insp) from None
+             remaining = state.deadline - time.monotonic()
+             if remaining > 0 and state.poll_interval > 0:
+                 time.sleep(min(state.poll_interval * _poll_jitter(), remaining))

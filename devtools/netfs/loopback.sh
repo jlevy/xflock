@@ -18,6 +18,9 @@
 #   SMB_MOUNT_OPTS=nohandlecache devtools/netfs/loopback.sh smb  # more client mount options
 #   devtools/netfs/loopback.sh smb compare  # the two-mount tests with the server's default,
 #                                           # without directory leases, and with nohandlecache
+#   devtools/netfs/loopback.sh smb usage    # time and errors of ordinary use, for this source
+#                                           # tree and for one with usage-variant.patch applied
+#                                           # (USAGE_SECONDS for each of 10 runs, default 40)
 #
 # NFS and SMB are mounted twice with separate client caches. Both mounts are on one
 # host; use multihost_lab.py for tests that need separate hosts.
@@ -352,6 +355,48 @@ smb_compare() {
     cat "$base/compare.txt"
 }
 
+# One workload of `smb usage` for one source tree, with a server and mounts of its own.
+smb_usage_run() {
+    local workload=$1 label=$2 src=$3 run="usage-$1-$2-$$" out code=0
+    smb_down
+    sudo rm -f "$smb"/log.*
+    smb_up >/dev/null
+    mkdir -p "$base/smba/$run"
+    smb_client_trace_start
+    out=$(uv run --project python --locked python devtools/netfs/usage_profile.py --workload "$workload" \
+        --label "$label" --src "$src" --seconds "${USAGE_SECONDS:-40}" "$base/smba/$run" "$base/smbb/$run" 2>&1) || code=$?
+    printf '%s\n' "$out"
+    { grep -E '^usage: label=' <<<"$out" || echo "usage: label=$label workload=$workload no result"; } |
+        sed "s/\$/ exit=$code/" | sudo tee -a "$base/usage.txt" >/dev/null
+    smb_client_trace_report
+    sudo sh -c "cat $smb/log.* 2>/dev/null" | grep -E 'timed out|IO_TIMEOUT' | sort | uniq -c | sed 's/^/  server: /' || true
+}
+
+# Measure ordinary use with the settings that the environment gives (the defaults of the server
+# and of the client if it gives none): each workload for this source tree, and for a copy of it
+# with usage-variant.patch applied.
+smb_usage() {
+    local workload variant
+    variant=$(mktemp -d)
+    cp -r python/src/xflock "$variant/"
+    git -C "$variant" apply -p3 "$PWD/devtools/netfs/usage-variant.patch"
+    sudo rm -f "$base/usage.txt"
+    for workload in a b c d e; do
+        echo "=== workload $workload"
+        smb_usage_run "$workload" head "$PWD/python/src"
+        smb_usage_run "$workload" variant "$variant"
+    done
+    rm -rf "$variant"
+    echo "=== summary (kernel $(uname -r), $(sudo smbd --version), smb3 directory leases = $(testparm -s \
+        --parameter-name='smb3 directory leases' "$smb/smb.conf" 2>/dev/null), mount options: ${SMB_MOUNT_OPTS:-none added})"
+    echo "times in ms: median/99th percentile/worst"
+    sed -E 's/^usage: //; s/ (processes|mounts|seconds|killed_holding|crashed|stop_s)=[^ ]+//g' "$base/usage.txt"
+    if grep -qvE ' overlaps=0 .* exit=0$' "$base/usage.txt"; then
+        echo "error: a run had overlapping holds, a crashed worker, or no result" >&2
+        return 1
+    fi
+}
+
 disk_formats="btrfs xfs vfat exfat"
 
 disks_up() {
@@ -440,10 +485,10 @@ diagnose() {
 
 case "$kind:$step" in
 nfs:up | nfs:test | nfs:down | smb:up | smb:test | smb:down | disks:up | disks:test | disks:down) "${kind}_$step" ;;
-smb:compare)
+smb:compare | smb:usage)
     trap smb_down EXIT
     uname -r
-    smb_compare
+    "smb_$step"
     ;;
 nfs:all | smb:all | disks:all)
     finish() {

@@ -176,6 +176,46 @@ jobs:
           XFLOCK_IMPL: mixed
         run: devtools/netfs/loopback.sh smb
 
+  smb-ordinary-use:
+    name: SMB ordinary use (Samba defaults, two mounts, Python, two source trees)
+    # A diagnostic: how long acquire and release take and which errors occur in five workloads
+    # of ordinary use, for the source tree as it is and for one with
+    # devtools/netfs/usage-variant.patch applied. It fails only if two holds overlap or a
+    # run gives no result: read the table at the end of its log.
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install uv (official Astral action)
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          # uv-x86_64-unknown-linux-gnu.
+          checksum: "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
+          require-checksums: true
+          enable-cache: false
+          python-version: "3.14"
+
+      - name: Set up Python and dependencies
+        run: |
+          uv python install
+          uv sync --project python --locked --all-extras --all-groups
+
+      - name: Install the SMB server and client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y samba cifs-utils
+
+      - name: Measure ordinary use on two SMB mounts
+        run: devtools/netfs/loopback.sh smb usage
+
   disk-formats:
     name: Local disk formats (btrfs, xfs, FAT, tmpfs, overlayfs, 3 languages)
     runs-on: ubuntu-26.04
