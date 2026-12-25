@@ -266,12 +266,10 @@ def _procfs_is_own_pidns() -> bool:
         return False
 
 
-def _local_pidns(*, procfs_known_own: bool = False) -> str | None:
-    """Return the current Linux PID namespace identifier when `/proc` is ours, else `None`."""
+def _local_pidns() -> str | None:
+    """Return the Linux PID namespace identifier, or `None`. Call it only if `/proc` is ours."""
     if sys.platform.startswith("linux"):
         with contextlib.suppress(OSError):
-            if not procfs_known_own and not _procfs_is_own_pidns():
-                return None
             return _fs._retry_eintr(os.readlink, "/proc/self/ns/pid") or None
     return None
 
@@ -527,7 +525,7 @@ def _compute_local_process_identity(pid: int) -> _LocalProcessIdentity:
         create_time, start_ticks, pidns = None, None, None
     else:
         create_time, start_ticks = _process_identity_times(pid, procfs_known_own=True)
-        pidns = _local_pidns(procfs_known_own=True)
+        pidns = _local_pidns()
     boot_id = _local_boot_id()
     timens = _local_timens()
     valid_ticks = start_ticks if start_ticks is not None and start_ticks >= 0 else None

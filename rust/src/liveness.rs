@@ -1170,31 +1170,17 @@ impl LivenessOps for RealLiveness {
         lock_path: Option<&Path>,
         token: Option<&str>,
     ) -> Option<bool> {
-        let plat = PlatformOs::current();
-        let cur_host = local_host();
-        if !protocol::is_text_field(&cur_host, false) {
-            return None;
-        }
-        let cur_mid = local_machine_id();
-        if owner.host != cur_host || owner.machine_id != cur_mid {
-            return None;
-        }
         let ident = get_local_process_identity();
-        let cur_boot = if plat == PlatformOs::Win32 {
-            None
-        } else {
-            ident.boot_id.as_deref()
-        };
         let token_utc = token.and_then(protocol::parse_token_timestamp_utc);
 
         probe_owner_liveness_with(
             owner,
             &LocalLivenessScope {
-                platform: plat,
-                host: &cur_host,
-                machine_id: cur_mid.as_deref(),
+                platform: PlatformOs::current(),
+                host: &local_host(),
+                machine_id: local_machine_id().as_deref(),
                 pidns: ident.pidns.as_deref(),
-                boot_id: cur_boot,
+                boot_id: ident.boot_id.as_deref(),
                 timens: ident.timens.as_deref(),
             },
             token_utc,

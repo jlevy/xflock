@@ -1295,7 +1295,7 @@ def test_stdlib_liveness_edge_cases_and_linux_proc_stat_parser(
         },
     )
 
-    def init_pidns(**_kwargs: bool) -> str:
+    def init_pidns() -> str:
         return "pid:[4026531836]"
 
     monkeypatch.setattr(_liveness, "_local_pidns", init_pidns)
@@ -2351,7 +2351,7 @@ def test_linux_dual_unknown_pidns_fails_closed_without_probing_pid(
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: "11111111-2222-3333-4444-555555555555")
 
-    def no_pidns(**_kwargs: bool) -> None:
+    def no_pidns() -> None:
         return None
 
     monkeypatch.setattr(_liveness, "_local_pidns", no_pidns)
@@ -4990,7 +4990,6 @@ def test_foreign_procfs_makes_local_liveness_unknown(
         lock_path, _dead_owner_record(_tok("foreign-proc"), lock_name=lock_path.name)
     )
     monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: False)
-    assert _liveness._local_pidns() is None
     assert _liveness._platform_pid_info(os.getpid()) is None
     owner = _liveness._build_owner_identity()
     assert (owner["pidns"], owner["create_time"], owner["start_ticks"]) == (None, None, None)
@@ -5471,7 +5470,7 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
     if sys.platform.startswith("linux"):
         # The rule holds only in the initial PID namespace; pin it so the test means the same
         # thing when the suite itself runs in a container.
-        def initial_pidns(**_kwargs: bool) -> str:
+        def initial_pidns() -> str:
             return _liveness._INITIAL_PIDNS
 
         monkeypatch.setattr(_liveness, "_local_pidns", initial_pidns)
@@ -5581,7 +5580,7 @@ def test_earlier_boot_rule_decision_table(
     def probe_must_not_run(*_args: object, **_kwargs: object) -> bool:
         raise AssertionError("a boot mismatch is decided without probing the PID")
 
-    def pidns(**_kwargs: bool) -> str | None:
+    def pidns() -> str | None:
         return local_pidns
 
     monkeypatch.setattr(sys, "platform", platform_name)
@@ -5663,7 +5662,7 @@ def test_earlier_boot_rule_takes_only_rfc4122_boot_uuids(
 
     linux = platform_name == "linux"
 
-    def pidns(**_kwargs: bool) -> str | None:
+    def pidns() -> str | None:
         return _liveness._INITIAL_PIDNS if linux else None
 
     monkeypatch.setattr(sys, "platform", platform_name)
@@ -5714,7 +5713,7 @@ def test_this_boot_written_another_way_never_proves_a_live_owner_dead(
     assert _liveness._is_exact_boot_id(current), current
     if sys.platform.startswith("linux"):
 
-        def initial_pidns(**_kwargs: bool) -> str:
+        def initial_pidns() -> str:
             return _liveness._INITIAL_PIDNS
 
         monkeypatch.setattr(_liveness, "_local_pidns", initial_pidns)
@@ -5850,7 +5849,7 @@ def test_earlier_boot_rule_needs_a_specific_host_name(
     def probe_must_not_run(*_args: object, **_kwargs: object) -> bool:
         raise AssertionError("a boot mismatch is decided without probing the PID")
 
-    def initial_pidns(**_kwargs: bool) -> str:
+    def initial_pidns() -> str:
         return _liveness._INITIAL_PIDNS
 
     monkeypatch.setattr(_liveness, "_local_host", lambda: host)
@@ -5884,7 +5883,7 @@ def test_container_still_reclaims_a_dead_owner_of_its_own_boot(
         probed.append(pid)
         return False
 
-    def pidns(**_kwargs: bool) -> str:
+    def pidns() -> str:
         return _CONTAINER_PIDNS
 
     monkeypatch.setattr(sys, "platform", "linux")
@@ -6199,7 +6198,7 @@ def test_windows_scopes_pid_probes_by_machine_id_not_by_boot(
     def no_machine_id() -> None:
         return None
 
-    def no_pidns(**_kwargs: bool) -> None:
+    def no_pidns() -> None:
         return None
 
     def current_boot() -> str:
@@ -8386,7 +8385,7 @@ def test_linux_timens_distinguishes_enoent_from_eacces_and_prefers_thread_self(
         probed.append(pid)
         return False
 
-    def fake_pidns(**_kw: object) -> str:
+    def fake_pidns() -> str:
         return _liveness._INITIAL_PIDNS
 
     def fake_times(_pid: int, **_kw: object) -> tuple[None, None]:
@@ -9069,7 +9068,7 @@ def test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_ste
     def _fake_sysconf(_name: str | int) -> int:
         return 100
 
-    def _initial_pidns(**_kw: bool) -> str:
+    def _initial_pidns() -> str:
         return cast(str, _liveness._INITIAL_PIDNS)
 
     monkeypatch.setattr(sys, "platform", "linux")
@@ -9248,7 +9247,7 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
     boot_time = 1_700_000_000.0
     local_fs_box = [True]
 
-    def _no_pidns(**_kw: bool) -> None:
+    def _no_pidns() -> None:
         return None
 
     def _check_local_fs(_path: Path) -> bool:
