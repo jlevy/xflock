@@ -644,23 +644,24 @@ describe("xflock native mapped tests", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 
-    // 2. Win32 FlushFileBuffers seam: invoked before fsync, ignores unsupported winerrors, propagates EIO.
+    // 2. libuv calls FlushFileBuffers for fsync. Win32 flushes the owner file, but no directory.
+    // Unsupported winerrors are ignored, others propagate.
     const flushedFds: number[] = [];
     const rtWin = createFaultRuntime({
       platform: "win32",
       pidns: null,
       timens: null,
-      fsOverrides: {
-        flushFileBuffers(fd: number) {
+      fsOverrides: (inner) => ({
+        fsync(fd) {
           flushedFds.push(fd);
-          return true;
+          inner.fsync(fd);
         },
-      },
+      }),
     });
     try {
       const lockPath = path.join(rtWin.rootDir, "winflush.lock");
       const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 500, fsync: true }, rtWin.ops);
-      expect(flushedFds.length).toBeGreaterThanOrEqual(1);
+      expect(flushedFds).toHaveLength(1);
       expect(lease.releaseSync()).toBe(true);
 
       // Unsupported winerrors (ERROR_INVALID_FUNCTION=1, ERROR_NOT_SUPPORTED=50) ignored; EPERM(5) propagates.
@@ -669,7 +670,6 @@ describe("xflock native mapped tests", () => {
           ...rtWin.ops,
           fs: {
             ...rtWin.ops.fs,
-            flushFileBuffers: () => false,
             fsync() {
               const err = makeErrnoError("EPERM", `winerror ${winerr}`);
               err.winerror = winerr;
@@ -685,7 +685,6 @@ describe("xflock native mapped tests", () => {
         ...rtWin.ops,
         fs: {
           ...rtWin.ops.fs,
-          flushFileBuffers: () => false,
           fsync() {
             const err = makeErrnoError("EACCES", "winerror 5");
             err.winerror = 5;
@@ -701,7 +700,7 @@ describe("xflock native mapped tests", () => {
     }
   });
 
-  it("timeout_zero_skips_fs_clock_probe_acl_xattrs_and_macos_machine_id", () => {
+  it("timeout_zero_skips_fs_clock_probe_and_macos_machine_id", () => {
     // 1. timeoutMs=0 skips sidecar pruning and fs-clock probe completely.
     const rt = createFaultRuntime();
     try {
@@ -736,39 +735,11 @@ describe("xflock native mapped tests", () => {
       expect(scanCalls).toBe(0);
       expect(fs.existsSync(oldRetire)).toBe(true);
       expect(lease.releaseSync()).toBe(true);
-
-      // 2. ACL xattrs on .locktmp prevent false cross-user shutout EACCES.
-      const lockAcl = path.join(rt.rootDir, "acl.lock");
-      writeOwnerFile(lockAcl, {
-        owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
-      });
-      const opsAcl: RuntimeOps = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          lstat(p: string) {
-            const st = rt.baseFs.lstat(p);
-            if (p === lockAcl) {
-              return patchStat(st, { uid: 2000, gid: 2000 });
-            }
-            return patchStat(st, { uid: 1000, gid: 1000, mode: (st.mode & ~0o777) | 0o700 });
-          },
-          listxattr(p: string) {
-            if (p === locktmpDir(lockAcl)) {
-              return ["system.posix_acl_access"];
-            }
-            return [];
-          },
-        },
-      };
-      expect(() =>
-        acquireXflockSyncWithOps(lockAcl, { timeoutMs: 0, reclaimDead: false }, opsAcl),
-      ).toThrow(LockTimeoutError);
     } finally {
       rt.cleanup();
     }
 
-    // 3. On macOS, live localMachineId returns a 32-char lowercase hex HMAC-SHA256 digest.
+    // 2. On macOS, live localMachineId returns a 32-char lowercase hex HMAC-SHA256 digest.
     if (process.platform === "darwin") {
       const mid = localMachineId(defaultRuntimeOps);
       expect(mid).not.toBeNull();

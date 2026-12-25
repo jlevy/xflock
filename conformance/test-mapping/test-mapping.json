@@ -616,7 +616,7 @@
     "test_audit_a_timeout_zero_no_disk_probe_acl_xattrs_and_macos_gethostuuid": {
       "native": {
         "typescript": [
-          "typescript/tests/xflock.test.ts::timeout_zero_skips_fs_clock_probe_acl_xattrs_and_macos_machine_id"
+          "typescript/tests/xflock.test.ts::timeout_zero_skips_fs_clock_probe_and_macos_machine_id"
         ],
         "rust": [
           "rust/src/locking/fault_tests.rs::native_timeout_zero_no_disk_probe_and_acl_xattrs"

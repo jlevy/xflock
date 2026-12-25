@@ -14,7 +14,7 @@ function interrupted(): Error {
   return makeErrnoError("EINTR", "interrupted system call");
 }
 
-/** Name every function member of `ops`, including the optional ones that `extra` adds. */
+/** Name every function member of `ops`. */
 function functionMembers(ops: FsOps): (keyof FsOps)[] {
   return (Object.keys(ops) as (keyof FsOps)[]).filter((name) => typeof ops[name] === "function");
 }
@@ -25,14 +25,9 @@ describe("interrupted system calls (EINTR)", () => {
   });
 
   it("repeats every FsOps call except close until it returns anything else", () => {
-    const optional: Partial<FsOps> = {
-      readRegularFile: () => ({ status: "invalid", data: null }),
-      flushFileBuffers: () => true,
-      listxattr: () => [],
-    };
-    const base: FsOps = { ...createDefaultFsOps(), ...optional };
+    const base = createDefaultFsOps();
     const names = functionMembers(base);
-    expect(names).toEqual(expect.arrayContaining(["rename", "read", "close", "listxattr"]));
+    expect(names).toEqual(expect.arrayContaining(["rename", "read", "close"]));
 
     for (const name of names) {
       const calls: unknown[][] = [];

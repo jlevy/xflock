@@ -312,7 +312,7 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
       writeOwnerFile(lockPath, { owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS } });
       const lt = locktmpDir(lockPath);
 
-      // Without ACL xattr and with restrictive 0o700 mode -> fails fast with EACCES.
+      // With restrictive 0o700 mode -> fails fast with EACCES.
       const opsDeny = {
         ...rt.ops,
         fs: {
@@ -327,7 +327,6 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
             }
             return patchStat(st, { uid: 1000, gid: 1000 });
           },
-          listxattr: () => [],
         },
       };
       expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 100 }, opsDeny)).toThrow(
@@ -335,17 +334,22 @@ export const FAULT_HANDLERS_CORE: Readonly<Record<string, FaultHandler>> = {
       );
       expect(fs.existsSync(lt)).toBe(false);
 
-      // With POSIX ACL xattr present -> waiter proceeds and times out cleanly instead of EACCES.
-      const opsAcl = {
-        ...opsDeny,
-        fs: {
-          ...opsDeny.fs,
-          listxattr: () => ["system.posix_acl_access"],
-        },
-      };
-      expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, opsAcl)).toThrow(
-        LockTimeoutError,
-      );
+      // With permission for the holder's group, or for all -> waiter times out instead.
+      for (const access of [{ gid: 2000, mode: 0o040770 }, { mode: 0o041777 }]) {
+        const opsShared = {
+          ...opsDeny,
+          fs: {
+            ...opsDeny.fs,
+            lstat(p: string) {
+              const st = opsDeny.fs.lstat(p);
+              return p === lt ? patchStat(st, access) : st;
+            },
+          },
+        };
+        expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, opsShared)).toThrow(
+          LockTimeoutError,
+        );
+      }
     } finally {
       rt.cleanup();
     }

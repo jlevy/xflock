@@ -106,11 +106,6 @@ const INSPECT_TRANSITION_RETRIES = 4;
 const RECONCILE_ATTEMPTS = 3;
 const RECONCILE_POLL_MS = 10.0;
 
-const ACL_XATTR_NAMES: ReadonlySet<string> = new Set([
-  "system.posix_acl_access",
-  "system.posix_acl_default",
-  "system.nfs4_acl",
-]);
 const SPACE_EXHAUSTED_CODES: ReadonlySet<string> = new Set(["ENOSPC", "EDQUOT"]);
 const LOCKTMP_FALLBACK_CODES: ReadonlySet<string> = new Set([
   "ENOSPC",
@@ -1734,23 +1729,10 @@ function locktmpShutsOutHolder(ops: RuntimeOps, lockPath: string, insp: LockInsp
   if ((st.mode & groupWx) === groupWx && insp.gid >= 0 && st.gid === insp.gid) {
     return false;
   }
-  const otherWx = 0o003;
-  if ((st.mode & otherWx) === otherWx) {
-    return false;
-  }
   // HACK(conformance/fs-policy-matrix.md #12): Pure Node lacks `llistxattr`, so this pure-Node
-  // package does not see ACLs. Only fault tests supply `FsOps.listxattr`.
-  if (ops.fs.listxattr !== undefined) {
-    try {
-      const xattrs = ops.fs.listxattr(locktmp);
-      if (xattrs.some((attr) => ACL_XATTR_NAMES.has(attr))) {
-        return false;
-      }
-    } catch {
-      // Fall through conservatively.
-    }
-  }
-  return true;
+  // package does not see an ACL that lets the holder in.
+  const otherWx = 0o003;
+  return (st.mode & otherWx) !== otherWx;
 }
 
 type TimeoutVerdict =
