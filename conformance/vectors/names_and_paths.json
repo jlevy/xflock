@@ -1824,6 +1824,30 @@
       }
     },
     {
+      "id": "win-path-invalid-digit-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "1:",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-non-ascii-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\u00e9:",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
       "id": "win-path-invalid-verbatim-drive",
       "spec_ids": [
         "XF-NAM-04"
