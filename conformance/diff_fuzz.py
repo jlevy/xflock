@@ -1459,6 +1459,9 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         "café.lock",
         "\U0001f512",
         "x" * 255,
+        # Like a drive, but only at the start of a path.
+        "C:x.lock",
+        ":x.lock",
         # Not lock names.
         "",
         ".",
@@ -1475,7 +1478,7 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     while len(out) < n:
         win = rng.random() < 0.6
-        middle = rng.choices(["dir", "café", ".", "..", ""], k=rng.randint(0, 2))
+        middle = rng.choices(["dir", "café", "C:d", ":d", ".", "..", ""], k=rng.randint(0, 2))
         if win:
             prefix = rng.choice(
                 [
@@ -1490,8 +1493,14 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                     "\\\\.\\C:\\",
                 ]
             )
+            sep = rng.choice("\\/")
+        else:
+            prefix = rng.choice(["", "./", "/", "//", "a\\b/", "C:\\", "/C:/"])
+            sep = "/"
+        raw = prefix + sep.join([*middle, rng.choice(names)]) + sep * rng.choice([0, 0, 0, 1, 2])
+        if win:
             cwds = ["C:\\", "C:\\work", "C:\\work\\x"]
-            if prefix != "C:":
+            if not raw.startswith("C:"):
                 cwds += [
                     "\\\\server\\share",
                     "\\\\server\\share\\",
@@ -1499,12 +1508,8 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                     "\\\\?\\C:\\work",
                     "\\\\?\\UNC\\server\\share\\dir",
                 ]
-            sep = rng.choice("\\/")
         else:
-            prefix = rng.choice(["", "./", "/", "//", "a\\b/", "C:\\", "/C:/"])
             cwds = ["/", "/work", "/work/x", "/we\\ird"]
-            sep = "/"
-        raw = prefix + sep.join([*middle, rng.choice(names)]) + sep * rng.choice([0, 0, 0, 1, 2])
         cwd = rng.choice(cwds)
         literal = win and str(PureWindowsPath(cwd) / raw).startswith(_LITERAL_PREFIX)
         if literal and (prefix == ".\\" or {"", "."} & set(middle)):

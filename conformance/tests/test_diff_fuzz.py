@@ -317,6 +317,27 @@ def test_language_that_normalizes_lock_paths_is_reported(
     assert found and all(case["input"]["win"] for case in found)
 
 
+def test_language_that_takes_a_later_part_of_a_path_for_a_drive_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    anchor = proto._anchor_lock_path
+
+    def drive_is_any_character(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePath:
+        if win and re.match(r"[\\/]:", raw):
+            raise ValueError("its drive is not a letter")
+        return anchor(raw, cwd=cwd, win=win)
+
+    found = _diverging_cases(monkeypatch, "_anchor_lock_path", drive_is_any_character)
+    assert found and all(case["input"]["raw"][1] == ":" for case in found)
+
+    def drive_in_a_later_part(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePath:
+        parts = re.split(r"[\\/]C:", raw) if win and raw[:1] not in {"\\", "/"} else [raw]
+        return anchor("C:" + parts[-1] if len(parts) > 1 else raw, cwd=cwd, win=win)
+
+    found = _diverging_cases(monkeypatch, "_anchor_lock_path", drive_in_a_later_part)
+    assert found and all("C:" in case["input"]["raw"][1:] for case in found)
+
+
 def test_three_way_small_batch_parity() -> None:
     rc = diff_fuzz.main(["--seed", "20261224", "--count", "140"])
     assert rc == 0
