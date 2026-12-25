@@ -67,6 +67,7 @@ describe("macOS: probes of the holder while waiting", () => {
     const publish = (pid: number): string =>
       writeOwnerFile(lockPath, {
         owner: { ...buildOwnerIdentity(rt.ops), pid, create_time: TEST_BOOT_TIME_UTC + 10 },
+        platform: "darwin",
       });
     publish(HOLDER);
     started.length = 0;
@@ -240,10 +241,10 @@ describe("Windows: runs of reg.exe", () => {
         const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
         const file = path.join(lockPath, ownerFilename(held.token));
         const record = JSON.parse(fs.readFileSync(file, "utf8")) as {
-          owner: { machine_id: unknown };
+          machine_id: unknown;
         };
         expect(held.releaseSync()).toBe(true);
-        return record.owner.machine_id;
+        return record.machine_id;
       };
       expect(recorded()).toBeNull();
       expect(recorded()).toBe(TEST_MACHINE_ID_HASH);

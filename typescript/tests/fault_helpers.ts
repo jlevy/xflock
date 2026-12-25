@@ -14,7 +14,6 @@ import {
 } from "../src/fs.js";
 import {
   INITIAL_PIDNS,
-  LOCK_FORMAT_VERSION,
   type OwnerIdentity,
   type PlatformOs,
   newLockToken,
@@ -504,20 +503,20 @@ export function writeOwnerFile(
   lockDir: string,
   options?: {
     readonly token?: string;
-    readonly format?: string;
     readonly owner?: Partial<OwnerIdentity>;
-    readonly lockName?: string;
     readonly mtimeS?: number;
+    readonly platform?: string;
   },
 ): string {
   const token = options?.token ?? newLockToken();
   fs.mkdirSync(lockDir, { recursive: true });
-  const encoded = serializeOwnerRecord({
-    format: options?.format ?? LOCK_FORMAT_VERSION,
-    lock_name: options?.lockName ?? path.basename(lockDir),
-    token,
-    owner: testOwner(options?.owner),
-  });
+  const encoded = serializeOwnerRecord(
+    {
+      token,
+      owner: testOwner(options?.owner),
+    },
+    options?.platform,
+  );
   const filePath = path.join(lockDir, ownerFilename(token));
   fs.writeFileSync(filePath, encoded);
   if (options?.mtimeS !== undefined) {

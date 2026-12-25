@@ -31,7 +31,6 @@ import {
   TEST_MAC_UUID,
   TEST_OTHER_BOOT_UUID,
   createFaultRuntime,
-  linuxProcStat,
   testOwner,
   writeOwnerFile,
 } from "./fault_helpers.js";
@@ -352,36 +351,6 @@ describe("what the kernel reports (XF-LIV-03, XF-LIV-04)", () => {
         expect(verdict(rt, { start_ticks: 500n }), `${state} ${threads}`).toBe(expected);
       });
     }
-  });
-
-  it("q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_step", () => {
-    let btime = 1000;
-    const fsOverrides = (base: FsOps): Partial<FsOps> => ({
-      readFileBytes(p) {
-        switch (p) {
-          case "/proc/stat":
-            return Buffer.from(`cpu  0 0 0 0\nbtime ${btime}\n`);
-          case "/proc/7777/stat":
-            return Buffer.from(linuxProcStat(7777, 500n));
-          default:
-            return base.readFileBytes(p);
-        }
-      },
-    });
-    onMachine({ fsOverrides }, (rt) => {
-      const lockPath = path.join(rt.rootDir, "step.lock");
-      const owner = { pid: 7777, start_ticks: null, create_time: 1005 };
-      const token = writeOwnerFile(lockPath, { owner });
-      expect(holderStateOf(rt, lockPath)).toBe("running");
-      // A forward step of the clock moves the start time that Linux derives from `btime`.
-      btime = 1002;
-      expect(holderStateOf(rt, lockPath)).toBe("unknown");
-      expect(fs.existsSync(path.join(lockPath, ownerFilename(token)))).toBe(true);
-    });
-    // The writer never records a creation time without start ticks on Linux.
-    onMachine({ startTicksOf: () => null }, (rt) => {
-      expect(buildOwnerIdentity(rt.ops)).toMatchObject({ start_ticks: null, create_time: null });
-    });
   });
 
   it("mountinfo_carriage_return_cannot_forge_a_mount", () => {

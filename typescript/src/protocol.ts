@@ -15,11 +15,9 @@ export const DEFAULT_LOCK_POLL_INTERVAL_MS = 50;
 export const LOCK_OWNER_FILE_PREFIX = "owner-";
 export const LOCK_FORMAT_VERSION = "xflock/v1.0";
 export const SIDECAR_RETENTION_S = 300.0;
-export const MAX_OWNER_BYTES = 65_536;
+export const MAX_OWNER_BYTES = 4096;
 
-const LOCK_FORMAT_MAJOR = 1;
-const MAX_TEXT_FIELD_CHARS = 255;
-export const UNKNOWN_HOST_FALLBACK = "(none)";
+const RECORD_VERSION = 1;
 const LOCKTMP_SUFFIX = ".locktmp";
 export const UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format";
 export const CROSS_USER_HINT =
@@ -29,7 +27,6 @@ export const REFERENCE_URL = "https://github.com/jlevy/xflock/blob/main/docs/xfl
 
 const MAX_POSIX_PID = 0x7fff_ffff;
 const MAX_WIN_PID = 0xffff_ffff;
-const MAX_WIN_PID_BIGINT = 0xffff_ffffn;
 const MAX_START_TICKS = 0xffff_ffff_ffff_ffffn;
 
 const CREATE_TIME_TOLERANCE_S = 1.0;
@@ -42,10 +39,17 @@ export const TIMENS_UNSUPPORTED = "";
 export const MACHINE_ID_HMAC_MESSAGE = Buffer.from("xflock/v1.0 machine_id", "ascii");
 export const MACHINE_ID_HEX_CHARS = 32;
 
-const MAX_JSON_DEPTH = 128;
 const MAX_TIMEOUT_MS = 86_400_000 * 365 * 100; // 100 years in ms
 
-const LOCK_FORMAT_RE = /^xflock\/v([1-9][0-9]{0,8})\.([0-9]{1,9})$/;
+// One pattern per text field of a record. A value that is unknown is `null`.
+const HOST_RE = /^[A-Za-z0-9._-]{1,255}$/;
+const RECORD_TEXT_FIELDS = {
+  host: HOST_RE,
+  machine_id: /^[0-9a-f]{32}$/,
+  boot_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  pidns: /^pid:\[[0-9]{1,10}\]$/,
+  timens: /^time:\[[0-9]{1,10}\]$/,
+} as const;
 const LOCK_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$(?<!\.)/;
 const WINDOWS_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 const GENERATED_TOKEN_PAT = "[0-9]{8}T[0-9]{6}Z-[0-9]{6}-[0-9a-z]{1,24}";
@@ -123,7 +127,7 @@ export type PidIdentityVerdict = "verified" | "unverified" | "dead" | null;
 export type LockHolderState = "running" | "contended" | "unknown" | "dead" | "invalid";
 
 export interface OwnerIdentity {
-  readonly host: string;
+  readonly host: string | null;
   readonly pid: number;
   readonly machine_id: string | null;
   readonly boot_id: string | null;
@@ -133,10 +137,8 @@ export interface OwnerIdentity {
   readonly create_time: number | null;
 }
 
-export interface OwnerRecord {
-  readonly format: string;
+interface OwnerRecord {
   readonly token: string;
-  readonly lock_name?: string;
   readonly owner: OwnerIdentity;
 }
 
@@ -251,7 +253,7 @@ export function reprString(value: string): string {
       out += "\\t";
     } else if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) {
       out += `\\x${cp.toString(16).padStart(2, "0")}`;
-    } else if (isForbiddenTextCodePoint(cp)) {
+    } else if ((cp >= 0xd800 && cp <= 0xdfff) || (cp >= 0x2028 && cp <= 0x202e)) {
       out += `\\u${cp.toString(16).padStart(4, "0")}`;
     } else {
       out += ch;
@@ -353,22 +355,6 @@ export function locktmpDir(lockPath: string, win: boolean = HOST_WIN): string {
   return joinChildPath(parent, `.${base}${LOCKTMP_SUFFIX}`, win);
 }
 
-function parseFormatVersion(raw: unknown): readonly [number, number] | null {
-  if (typeof raw !== "string") {
-    return null;
-  }
-  const m = LOCK_FORMAT_RE.exec(raw);
-  if (m === null) {
-    return null;
-  }
-  const major = Number(m[1]);
-  const minor = Number(m[2]);
-  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor)) {
-    return null;
-  }
-  return [major, minor];
-}
-
 export function newLockToken(): string {
   const nowMs = Date.now();
   const hrSubMsUsec = Number((process.hrtime.bigint() / 1_000n) % 1_000n);
@@ -459,45 +445,9 @@ export function parseTokenTimestampUtc(token: string): number | null {
 
 // ---- Bounded Text, Lock Name, and Path Validation ----
 
-function isForbiddenTextCodePoint(cp: number): boolean {
-  return (
-    cp <= 0x1f ||
-    (cp >= 0x7f && cp <= 0x9f) ||
-    (cp >= 0xd800 && cp <= 0xdfff) ||
-    cp === 0x061c ||
-    cp === 0x200e ||
-    cp === 0x200f ||
-    cp === 0x2028 ||
-    cp === 0x2029 ||
-    (cp >= 0x202a && cp <= 0x202e) ||
-    (cp >= 0x2066 && cp <= 0x2069)
-  );
-}
-
-/**
- * Bounded text (`XF-NAM-01`): at most 255 Unicode scalar values (code points, never UTF-16
- * code units) with none of the fixed forbidden control, surrogate, separator, or bidi code points.
- */
-export function isTextField(raw: unknown, allowEmpty: boolean): raw is string {
-  if (typeof raw !== "string") {
-    return false;
-  }
-  let cpCount = 0;
-  for (const ch of raw) {
-    cpCount += 1;
-    if (cpCount > MAX_TEXT_FIELD_CHARS) {
-      return false;
-    }
-    const cp = ch.codePointAt(0)!;
-    if (isForbiddenTextCodePoint(cp)) {
-      return false;
-    }
-  }
-  return allowEmpty || cpCount > 0;
-}
-
-export function optionalTextOrNone(raw: string | null | undefined): string | null {
-  return raw !== null && raw !== undefined && isTextField(raw, false) ? raw : null;
+/** Whether `raw` is a node name that a record can hold. */
+export function isHost(raw: unknown): raw is string {
+  return typeof raw === "string" && HOST_RE.test(raw);
 }
 
 /** A small alphabet that means the same name on every system and server (`XF-NAM-02`). */
@@ -620,481 +570,77 @@ export function isValidCreateTime(raw: unknown): raw is number {
   return typeof raw === "number" && Number.isFinite(raw) && raw > 0;
 }
 
-// ---- Zero-Dependency Strict RFC 8259 JSON Parser with Exact `bigint` Integers ----
+// ---- Owner Record: the Standard JSON Parser, Then One Check per Field ----
 
-type JsonValue =
-  | { readonly kind: "null" }
-  | { readonly kind: "boolean"; readonly value: boolean }
-  | { readonly kind: "string"; readonly value: string }
-  | {
-      readonly kind: "int";
-      readonly raw: string;
-      readonly bigintValue: bigint | null;
-      readonly numberValue: number;
-    }
-  | { readonly kind: "float"; readonly raw: string; readonly numberValue: number }
-  | { readonly kind: "array"; readonly items: JsonValue[] }
-  | { readonly kind: "object"; readonly entries: Map<string, JsonValue> };
-
-class JsonParseError extends Error {}
-
-const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-class StrictRfc8259Parser {
-  private readonly src: string;
-  private pos = 0;
-
-  constructor(src: string) {
-    this.src = src;
-  }
-
-  parseRoot(): JsonValue {
-    this.skipWs();
-    const val = this.parseValue(0);
-    this.skipWs();
-    if (this.pos !== this.src.length) {
-      throw new JsonParseError("trailing characters after JSON value");
-    }
-    return val;
-  }
-
-  private skipWs(): void {
-    while (this.pos < this.src.length) {
-      const code = this.src.charCodeAt(this.pos);
-      if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) {
-        this.pos += 1;
-      } else {
-        break;
-      }
-    }
-  }
-
-  private parseValue(depth: number): JsonValue {
-    if (depth > MAX_JSON_DEPTH) {
-      throw new JsonParseError("JSON nesting depth exceeded");
-    }
-    if (this.pos >= this.src.length) {
-      throw new JsonParseError("unexpected end of JSON input");
-    }
-    const ch = this.src.charCodeAt(this.pos);
-    if (ch === 0x7b) {
-      return this.parseObject(depth + 1);
-    }
-    if (ch === 0x5b) {
-      return this.parseArray(depth + 1);
-    }
-    if (ch === 0x22) {
-      return { kind: "string", value: this.parseString() };
-    }
-    if (ch === 0x74) {
-      this.expectLiteral("true");
-      return { kind: "boolean", value: true };
-    }
-    if (ch === 0x66) {
-      this.expectLiteral("false");
-      return { kind: "boolean", value: false };
-    }
-    if (ch === 0x6e) {
-      this.expectLiteral("null");
-      return { kind: "null" };
-    }
-    if (ch === 0x2d || (ch >= 0x30 && ch <= 0x39)) {
-      return this.parseNumber();
-    }
-    throw new JsonParseError(`unexpected token at position ${this.pos}`);
-  }
-
-  private expectLiteral(lit: string): void {
-    if (!this.src.startsWith(lit, this.pos)) {
-      throw new JsonParseError(`expected ${lit} at position ${this.pos}`);
-    }
-    this.pos += lit.length;
-  }
-
-  private parseObject(depth: number): JsonValue {
-    if (depth > MAX_JSON_DEPTH) {
-      throw new JsonParseError("JSON nesting depth exceeded");
-    }
-    this.pos += 1; // '{'
-    const entries = new Map<string, JsonValue>();
-    this.skipWs();
-    if (this.pos < this.src.length && this.src.charCodeAt(this.pos) === 0x7d) {
-      this.pos += 1;
-      return { kind: "object", entries };
-    }
-    for (;;) {
-      this.skipWs();
-      if (this.pos >= this.src.length || this.src.charCodeAt(this.pos) !== 0x22) {
-        throw new JsonParseError(`expected string key at position ${this.pos}`);
-      }
-      const key = this.parseString();
-      // Resolving a repeated name by position would let two readers see different values.
-      if (entries.has(key)) {
-        throw new JsonParseError("duplicate JSON member name");
-      }
-      this.skipWs();
-      if (this.pos >= this.src.length || this.src.charCodeAt(this.pos) !== 0x3a) {
-        throw new JsonParseError(`expected ':' at position ${this.pos}`);
-      }
-      this.pos += 1;
-      this.skipWs();
-      const val = this.parseValue(depth);
-      entries.set(key, val);
-      this.skipWs();
-      if (this.pos >= this.src.length) {
-        throw new JsonParseError("unterminated JSON object");
-      }
-      const sep = this.src.charCodeAt(this.pos);
-      if (sep === 0x7d) {
-        this.pos += 1;
-        return { kind: "object", entries };
-      }
-      if (sep === 0x2c) {
-        this.pos += 1;
-        continue;
-      }
-      throw new JsonParseError(`expected ',' or '}' at position ${this.pos}`);
-    }
-  }
-
-  private parseArray(depth: number): JsonValue {
-    if (depth > MAX_JSON_DEPTH) {
-      throw new JsonParseError("JSON nesting depth exceeded");
-    }
-    this.pos += 1; // '['
-    const items: JsonValue[] = [];
-    this.skipWs();
-    if (this.pos < this.src.length && this.src.charCodeAt(this.pos) === 0x5d) {
-      this.pos += 1;
-      return { kind: "array", items };
-    }
-    for (;;) {
-      this.skipWs();
-      items.push(this.parseValue(depth));
-      this.skipWs();
-      if (this.pos >= this.src.length) {
-        throw new JsonParseError("unterminated JSON array");
-      }
-      const sep = this.src.charCodeAt(this.pos);
-      if (sep === 0x5d) {
-        this.pos += 1;
-        return { kind: "array", items };
-      }
-      if (sep === 0x2c) {
-        this.pos += 1;
-        continue;
-      }
-      throw new JsonParseError(`expected ',' or ']' at position ${this.pos}`);
-    }
-  }
-
-  private parseString(): string {
-    this.pos += 1; // '"'
-    let out = "";
-    let chunkStart = this.pos;
-    while (this.pos < this.src.length) {
-      const code = this.src.charCodeAt(this.pos);
-      if (code === 0x22) {
-        out += this.src.slice(chunkStart, this.pos);
-        this.pos += 1;
-        return out;
-      }
-      if (code < 0x20) {
-        throw new JsonParseError(`unescaped control character at position ${this.pos}`);
-      }
-      if (code === 0x5c) {
-        out += this.src.slice(chunkStart, this.pos);
-        this.pos += 1;
-        if (this.pos >= this.src.length) {
-          throw new JsonParseError("unterminated escape sequence");
-        }
-        const esc = this.src.charCodeAt(this.pos);
-        this.pos += 1;
-        switch (esc) {
-          case 0x22:
-            out += '"';
-            break;
-          case 0x5c:
-            out += "\\";
-            break;
-          case 0x2f:
-            out += "/";
-            break;
-          case 0x62:
-            out += "\b";
-            break;
-          case 0x66:
-            out += "\f";
-            break;
-          case 0x6e:
-            out += "\n";
-            break;
-          case 0x72:
-            out += "\r";
-            break;
-          case 0x74:
-            out += "\t";
-            break;
-          case 0x75: {
-            if (this.pos + 4 > this.src.length) {
-              throw new JsonParseError("incomplete \\uXXXX escape");
-            }
-            const hex = this.src.slice(this.pos, this.pos + 4);
-            if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
-              throw new JsonParseError(`invalid \\uXXXX escape: ${hex}`);
-            }
-            out += String.fromCharCode(parseInt(hex, 16));
-            this.pos += 4;
-            break;
-          }
-          default:
-            throw new JsonParseError(`invalid escape sequence at position ${this.pos - 1}`);
-        }
-        chunkStart = this.pos;
-        continue;
-      }
-      this.pos += 1;
-    }
-    throw new JsonParseError("unterminated JSON string");
-  }
-
-  private parseNumber(): JsonValue {
-    const start = this.pos;
-    let isFloat = false;
-    if (this.src.charCodeAt(this.pos) === 0x2d) {
-      this.pos += 1;
-    }
-    if (this.pos >= this.src.length) {
-      throw new JsonParseError("incomplete JSON number");
-    }
-    const firstDigit = this.src.charCodeAt(this.pos);
-    if (firstDigit === 0x30) {
-      this.pos += 1;
-      if (
-        this.pos < this.src.length &&
-        this.src.charCodeAt(this.pos) >= 0x30 &&
-        this.src.charCodeAt(this.pos) <= 0x39
-      ) {
-        throw new JsonParseError("leading zero in JSON number");
-      }
-    } else if (firstDigit >= 0x31 && firstDigit <= 0x39) {
-      this.pos += 1;
-      while (
-        this.pos < this.src.length &&
-        this.src.charCodeAt(this.pos) >= 0x30 &&
-        this.src.charCodeAt(this.pos) <= 0x39
-      ) {
-        this.pos += 1;
-      }
-    } else {
-      throw new JsonParseError("expected digit in JSON number");
-    }
-
-    if (this.pos < this.src.length && this.src.charCodeAt(this.pos) === 0x2e) {
-      isFloat = true;
-      this.pos += 1;
-      const fracStart = this.pos;
-      while (
-        this.pos < this.src.length &&
-        this.src.charCodeAt(this.pos) >= 0x30 &&
-        this.src.charCodeAt(this.pos) <= 0x39
-      ) {
-        this.pos += 1;
-      }
-      if (this.pos === fracStart) {
-        throw new JsonParseError("expected digit after decimal point");
-      }
-    }
-
-    if (
-      this.pos < this.src.length &&
-      (this.src.charCodeAt(this.pos) === 0x65 || this.src.charCodeAt(this.pos) === 0x45)
-    ) {
-      isFloat = true;
-      this.pos += 1;
-      if (
-        this.pos < this.src.length &&
-        (this.src.charCodeAt(this.pos) === 0x2b || this.src.charCodeAt(this.pos) === 0x2d)
-      ) {
-        this.pos += 1;
-      }
-      const expStart = this.pos;
-      while (
-        this.pos < this.src.length &&
-        this.src.charCodeAt(this.pos) >= 0x30 &&
-        this.src.charCodeAt(this.pos) <= 0x39
-      ) {
-        this.pos += 1;
-      }
-      if (this.pos === expStart) {
-        throw new JsonParseError("expected digit in exponent");
-      }
-    }
-
-    const raw = this.src.slice(start, this.pos);
-    if (isFloat) {
-      return { kind: "float", raw, numberValue: Number(raw) };
-    }
-    const bigintValue = raw.length <= 25 ? BigInt(raw) : null;
-    return { kind: "int", raw, bigintValue, numberValue: Number(raw) };
-  }
-}
-
-function validateJsonOwner(val: JsonValue | undefined): OwnerIdentity | null {
-  if (val?.kind !== "object") {
-    return null;
-  }
-  const map = val.entries;
-
-  const rawHost = map.get("host");
-  if (rawHost?.kind !== "string" || !isTextField(rawHost.value, false)) {
-    return null;
-  }
-
-  const rawPid = map.get("pid");
-  if (
-    rawPid?.kind !== "int" ||
-    rawPid.bigintValue === null ||
-    rawPid.bigintValue < 1n ||
-    rawPid.bigintValue > MAX_WIN_PID_BIGINT
-  ) {
-    return null;
-  }
-
-  const readOptText = (key: string): { ok: true; value: string | null } | { ok: false } => {
-    const v = map.get(key);
-    if (v === undefined || v.kind === "null") {
-      return { ok: true, value: null };
-    }
-    if (v.kind === "string" && isTextField(v.value, false)) {
-      return { ok: true, value: v.value };
-    }
-    return { ok: false };
-  };
-
-  const machineId = readOptText("machine_id");
-  const bootId = readOptText("boot_id");
-  const pidns = readOptText("pidns");
-  const timens = readOptText("timens");
-  if (!machineId.ok || !bootId.ok || !pidns.ok || !timens.ok) {
-    return null;
-  }
-
-  let createTime: number | null = null;
-  const rawCt = map.get("create_time");
-  if (rawCt !== undefined && rawCt.kind !== "null") {
-    if (rawCt.kind !== "int" && rawCt.kind !== "float") {
-      return null;
-    }
-    if (!isValidCreateTime(rawCt.numberValue)) {
-      return null;
-    }
-    createTime = rawCt.numberValue;
-  }
-
-  let startTicks: bigint | null = null;
-  const rawTicks = map.get("start_ticks");
-  if (rawTicks !== undefined && rawTicks.kind !== "null") {
-    if (
-      rawTicks.kind !== "int" ||
-      rawTicks.bigintValue === null ||
-      rawTicks.bigintValue < 0n ||
-      rawTicks.bigintValue > MAX_START_TICKS
-    ) {
-      return null;
-    }
-    startTicks = rawTicks.bigintValue;
-  }
-
-  return {
-    host: rawHost.value,
-    pid: Number(rawPid.bigintValue),
-    machine_id: machineId.value,
-    boot_id: bootId.value,
-    pidns: pidns.value,
-    timens: timens.value,
-    start_ticks: startTicks,
-    create_time: createTime,
-  };
-}
-
+/**
+ * Read an owner record. Anything that is not a record of this version or an older one is
+ * unreadable, so the lock counts as held. `start` is the holder's start time in the unit of
+ * this system: clock ticks since boot on Linux, milliseconds since 1970 elsewhere.
+ */
 export function parseOwnerRecordWithDetail(
   raw: Uint8Array,
   options?: {
     readonly filename?: string;
     readonly filenameToken?: string | null;
+    readonly platform?: string;
   },
 ): ParseOwnerRecordResult {
   const filename = options?.filename ?? "owner record";
   const filenameToken = options?.filenameToken ?? null;
+  const bad = (detail: string): ParseOwnerRecordResult => ({ info: null, detail });
 
-  if (raw.byteLength > MAX_OWNER_BYTES) {
-    return { info: null, detail: `${filename} exceeds max size` };
-  }
-
-  let decodedText: string;
+  let parsed: unknown;
   try {
-    decodedText = STRICT_UTF8_DECODER.decode(raw);
+    parsed = JSON.parse(Buffer.from(raw).toString("utf8"));
   } catch {
-    return { info: null, detail: `invalid ${filename}` };
+    return bad(`invalid ${filename}`);
   }
-
-  let root: JsonValue;
-  try {
-    root = new StrictRfc8259Parser(decodedText).parseRoot();
-  } catch {
-    return { info: null, detail: `invalid ${filename}` };
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return bad(`invalid ${filename}`);
   }
-
-  if (root.kind !== "object") {
-    return { info: null, detail: `invalid ${filename}` };
+  const rec = parsed as Record<string, unknown>;
+  const version = rec.xflock;
+  if (!Number.isSafeInteger(version) || (version as number) < 1) {
+    return bad(`invalid ${filename}`);
   }
-  const map = root.entries;
-
-  const rawFmt = map.get("format");
-  const parsedFmt = rawFmt?.kind === "string" ? parseFormatVersion(rawFmt.value) : null;
-  if (parsedFmt === null) {
-    if (rawFmt?.kind === "string" && rawFmt.value.length > 0) {
-      const cps = Array.from(rawFmt.value);
-      const shown = cps.length <= 64 ? rawFmt.value : `${cps.slice(0, 61).join("")}...`;
-      return { info: null, detail: `${UNSUPPORTED_FORMAT_DETAIL} ${reprString(shown)}` };
+  if ((version as number) > RECORD_VERSION) {
+    return bad(`${UNSUPPORTED_FORMAT_DETAIL}: record version ${version as number}`);
+  }
+  const token = rec.token;
+  if (!isValidToken(token)) {
+    return bad(`invalid token in ${filename}`);
+  }
+  if (filenameToken !== null && token !== filenameToken) {
+    return bad(`token mismatch in ${filename}`);
+  }
+  const text: Record<string, string | null> = {};
+  for (const [key, pattern] of Object.entries(RECORD_TEXT_FIELDS)) {
+    const value = Object.hasOwn(rec, key) ? rec[key] : undefined;
+    if (value !== null && !(typeof value === "string" && pattern.test(value))) {
+      return bad(`invalid owner in ${filename}`);
     }
-    return { info: null, detail: `missing or invalid lock format in ${filename}` };
+    text[key] = value;
   }
-  if (parsedFmt[0] !== LOCK_FORMAT_MAJOR) {
-    const fmtStr = rawFmt?.kind === "string" ? rawFmt.value : "";
-    return { info: null, detail: `${UNSUPPORTED_FORMAT_DETAIL} ${reprString(fmtStr)}` };
+  const pid = rec.pid;
+  const start = Object.hasOwn(rec, "start") ? rec.start : undefined;
+  if (!Number.isSafeInteger(pid) || (pid as number) < 1 || (pid as number) > MAX_WIN_PID) {
+    return bad(`invalid owner in ${filename}`);
   }
-
-  const rawTok = map.get("token");
-  if (rawTok?.kind !== "string" || !isValidToken(rawTok.value)) {
-    return { info: null, detail: `invalid token in ${filename}` };
+  if (start !== null && !(Number.isSafeInteger(start) && (start as number) >= 0)) {
+    return bad(`invalid owner in ${filename}`);
   }
-  if (filenameToken !== null && rawTok.value !== filenameToken) {
-    return { info: null, detail: `token mismatch in ${filename}` };
-  }
-
-  const owner = validateJsonOwner(map.get("owner"));
-  if (owner === null) {
-    return { info: null, detail: `invalid owner in ${filename}` };
-  }
-
-  const rawLockName = map.get("lock_name");
-  const info: OwnerRecord =
-    rawLockName?.kind === "string"
-      ? {
-          format: rawFmt?.kind === "string" ? rawFmt.value : LOCK_FORMAT_VERSION,
-          token: rawTok.value,
-          lock_name: rawLockName.value,
-          owner,
-        }
-      : {
-          format: rawFmt?.kind === "string" ? rawFmt.value : LOCK_FORMAT_VERSION,
-          token: rawTok.value,
-          owner,
-        };
-
-  return { info, detail: "" };
+  const linux = (options?.platform ?? process.platform) === "linux";
+  const owner: OwnerIdentity = {
+    host: text.host!,
+    pid: pid as number,
+    machine_id: text.machine_id!,
+    boot_id: text.boot_id!,
+    pidns: text.pidns!,
+    timens: text.timens!,
+    start_ticks: linux && start !== null ? BigInt(start as number) : null,
+    create_time: linux || start === null ? null : (start as number) / 1000,
+  };
+  return { info: { token, owner }, detail: "" };
 }
 
 export function parseOwnerRecord(
@@ -1104,35 +650,35 @@ export function parseOwnerRecord(
   return parseOwnerRecordWithDetail(raw, { filenameToken }).info;
 }
 
-/**
- * Deterministic UTF-8 owner-record JSON serializer with sorted keys and exact
- * `bigint` integer serialization (never loses precision for `u64 > 2^53 - 1`).
- */
-export function serializeOwnerRecord(record: OwnerRecord): Uint8Array {
+/** Write an owner record. A value that does not fit its field is written as `null`. */
+export function serializeOwnerRecord(
+  record: OwnerRecord,
+  platform: string = process.platform,
+): Uint8Array {
   const o = record.owner;
-  const ctJson =
-    o.create_time !== null && Number.isFinite(o.create_time) ? String(o.create_time) : "null";
-  const ticksJson = o.start_ticks !== null ? o.start_ticks.toString() : "null";
-  const pidJson = Math.trunc(o.pid).toString();
-  const ownerJson =
-    "{" +
-    `"boot_id":${JSON.stringify(o.boot_id)},` +
-    `"create_time":${ctJson},` +
-    `"host":${JSON.stringify(o.host)},` +
-    `"machine_id":${JSON.stringify(o.machine_id)},` +
-    `"pid":${pidJson},` +
-    `"pidns":${JSON.stringify(o.pidns)},` +
-    `"start_ticks":${ticksJson},` +
-    `"timens":${JSON.stringify(o.timens)}` +
-    "}";
-
-  const parts: string[] = [`"format":${JSON.stringify(record.format)}`];
-  if (record.lock_name !== undefined) {
-    parts.push(`"lock_name":${JSON.stringify(record.lock_name)}`);
+  const field = (key: keyof typeof RECORD_TEXT_FIELDS): string | null => {
+    const raw = o[key];
+    const value = key === "boot_id" && raw !== null ? raw.toLowerCase() : raw;
+    return value !== null && RECORD_TEXT_FIELDS[key].test(value) ? value : null;
+  };
+  let start: number | null;
+  if (platform === "linux") {
+    start = o.start_ticks === null ? null : Number(o.start_ticks);
+  } else {
+    start = isValidCreateTime(o.create_time) ? Math.round(o.create_time * 1000) : null;
   }
-  parts.push(`"owner":${ownerJson}`);
-  parts.push(`"token":${JSON.stringify(record.token)}`);
-  return Buffer.from(`{${parts.join(",")}}`, "utf-8");
+  const rec = {
+    xflock: RECORD_VERSION,
+    token: record.token,
+    host: field("host"),
+    pid: o.pid,
+    machine_id: field("machine_id"),
+    boot_id: field("boot_id"),
+    pidns: field("pidns"),
+    timens: field("timens"),
+    start: start !== null && Number.isSafeInteger(start) && start >= 0 ? start : null,
+  };
+  return Buffer.from(`${JSON.stringify(rec)}\n`, "ascii");
 }
 
 // ---- Pure Machine-ID HMAC, `/proc` & Mountinfo Parsers, and Local-FS Classification ----
@@ -1461,7 +1007,7 @@ function earlierBootPreconditionsMet(params: {
   readonly tokenUtc: number | null;
 }): boolean {
   if (
-    !isTextField(params.host, false) ||
+    !isHost(params.host) ||
     params.machineId === null ||
     GENERIC_HOST_NAMES.has(params.host.toLowerCase())
   ) {
@@ -1487,7 +1033,7 @@ export function evaluateLivenessScope(
   local: LocalLivenessScope,
   tokenUtc: number | null = null,
 ): LivenessScopeDecision {
-  if (!isTextField(local.host, false)) {
+  if (!isHost(local.host)) {
     return { action: "unknown", needCreateTime: false };
   }
   if (owner.host !== local.host || owner.machine_id !== local.machineId) {

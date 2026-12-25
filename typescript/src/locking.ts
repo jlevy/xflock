@@ -1189,12 +1189,7 @@ function* prepareStageDirGen(
   fsync: boolean,
   deadlineMonoMs: number | null,
 ): StepGen<{ readonly stageDir: string; readonly stageStat: StatInfo }> {
-  const encoded = serializeOwnerRecord({
-    format: LOCK_FORMAT_VERSION,
-    lock_name: baseNamePath(lockPath),
-    token,
-    owner: buildOwnerIdentity(ops),
-  });
+  const encoded = serializeOwnerRecord({ token, owner: buildOwnerIdentity(ops) }, ops.fs.platform);
   const ownerName = ownerFilename(token);
   const candidate = joinChildPath(locktmpDir(lockPath), `stage-${token}`);
   let stageDir: string | null = null;
@@ -1680,6 +1675,7 @@ export function* inspectLockPathGen(
     const { info, detail: parseDetail } = parseOwnerRecordWithDetail(raw, {
       filename: entry,
       filenameToken,
+      platform: ops.fs.platform,
     });
     const liveAfter = yield* lstatLiveDirGen();
     if (liveAfter === null) {
@@ -1821,8 +1817,8 @@ function formatTimeoutMessage(params: {
     detail = insp.detail || "unexpected lock path state";
     if (detail.startsWith(UNSUPPORTED_FORMAT_DETAIL)) {
       action =
-        "a newer version of xflock may hold this lock: do not remove it; use the same " +
-        "version in every process that shares the lock";
+        "a newer version of xflock holds this lock: do not remove it; upgrade " +
+        "xflock in this program";
     } else {
       action =
         `this is not a valid ${LOCK_FORMAT_VERSION} lock: check that this is the path ` +
@@ -1832,7 +1828,7 @@ function formatTimeoutMessage(params: {
     }
   } else if (verdict !== "contended" && tok !== null) {
     const owner = inspectionOwner(insp);
-    const shownHost = owner !== null ? owner.host : "?";
+    const shownHost = owner?.host ?? "?";
     const shownPid = owner !== null ? String(owner.pid) : "?";
     const ageS = Math.max(0.0, nowS - insp.mtime).toFixed(1);
     detail = `held by pid=${shownPid} host=${reprString(shownHost)} token=${tok} age=${ageS}s`;

@@ -199,7 +199,7 @@ async function cmdIdentity(api, opts) {
   try {
     const ownerFile = path.join(probeLock, `owner-${lease.token}.json`);
     const record = JSON.parse(fs.readFileSync(ownerFile, "utf8"));
-    owner = { ...record.owner };
+    owner = record;
   } finally {
     await lease.release();
   }
@@ -214,19 +214,11 @@ async function cmdIdentity(api, opts) {
     synthBoot = randomUUID();
   }
   const synthRecord = {
-    format: "xflock/v1.0",
-    lock_name: path.basename(synthLock),
+    ...owner,
     token: synthToken,
-    owner: {
-      host: owner.host ?? null,
-      pid: process.pid,
-      machine_id: owner.machine_id ?? null,
-      boot_id: synthBoot,
-      pidns: owner.pidns ?? null,
-      timens: owner.timens ?? null,
-      start_ticks: null,
-      create_time: null,
-    },
+    pid: process.pid,
+    boot_id: synthBoot,
+    start: null,
   };
 
   let isVerifiedLocalFs;

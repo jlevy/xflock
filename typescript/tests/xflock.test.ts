@@ -55,7 +55,7 @@ import {
   EXACT_BOOT_ID_RE,
   INITIAL_PIDNS,
   MAX_OWNER_BYTES,
-  isTextField,
+  isHost,
   locktmpDir,
   newLockToken,
   ownerFilename,
@@ -65,7 +65,6 @@ import {
 import {
   TEST_BOOT_TIME_UTC,
   TEST_BOOT_UUID,
-  TEST_OTHER_BOOT_UUID,
   TEST_MACHINE_ID_HASH,
   TEST_SELF_START_TICKS,
   TEST_TIMENS,
@@ -498,8 +497,9 @@ describe("xflock native mapped tests", () => {
       });
       try {
         const identity = buildOwnerIdentity(rt.ops);
-        expect(identity.host).toBe("(none)");
-        expect(isTextField(identity.host, false)).toBe(true);
+        const written = serializeOwnerRecord({ token: newLockToken(), owner: identity });
+        expect((JSON.parse(Buffer.from(written).toString()) as { host: unknown }).host).toBeNull();
+        expect(isHost(identity.host)).toBe(false);
         // The name in the record is not the name of this host, so no process is judged by it: not
         // this one, and not one that is gone.
         expect(probeOwnerLiveness(rt.ops, identity)).toBeNull();
@@ -507,23 +507,6 @@ describe("xflock native mapped tests", () => {
       } finally {
         rt.cleanup();
       }
-    }
-
-    // On a host that is really called "(none)", the name matches and the boot ID decides (XF-LIV-01),
-    // so a holder that is gone is dead, as in Python. A generic name without a machine ID never
-    // proves an earlier boot (Rule 6.2).
-    const rtNone = createFaultRuntime({ host: "(none)", machineIdBytes: null });
-    try {
-      const lockPath = path.join(rtNone.rootDir, "none.lock");
-      const token = "20200101T000000Z-000000-1111111111111111";
-      const owner = testOwner({ host: "(none)", machine_id: null });
-      writeOwnerFile(lockPath, { token, owner });
-      const probe = (bootId: string) =>
-        probeOwnerLiveness(rtNone.ops, { ...owner, boot_id: bootId }, { lockPath, token });
-      expect(probe(TEST_BOOT_UUID)).toBe(false);
-      expect(probe(TEST_OTHER_BOOT_UUID)).toBeNull();
-    } finally {
-      rtNone.cleanup();
     }
   });
 
@@ -823,9 +806,7 @@ describe("xflock native mapped tests", () => {
         const sd = path.join(lt, `stage-${tok}`);
         fs.mkdirSync(sd);
         const rec = serializeOwnerRecord({
-          format: LOCK_FORMAT_VERSION,
           token: tok,
-          lock_name: "cap.lock",
           owner: {
             host: "fault-host.local",
             pid: 4242,
@@ -899,9 +880,7 @@ describe("xflock native mapped tests", () => {
           const tok = newLockToken();
           const f = path.join(lt, `retire-${tok}.json`);
           const rec = serializeOwnerRecord({
-            format: LOCK_FORMAT_VERSION,
             token: tok,
-            lock_name: "throttle.lock",
             owner: {
               host: "fault-host.local",
               pid: 4242,
@@ -1366,7 +1345,6 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       fs.writeFileSync(
         path.join(cleanValid, ownerFilename(cleanTok)),
         serializeOwnerRecord({
-          format: LOCK_FORMAT_VERSION,
           token: cleanTok,
           owner: {
             host: "fault-host.local",
@@ -1488,7 +1466,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       fs.mkdirSync(v2Lock);
       fs.writeFileSync(
         path.join(v2Lock, ownerFilename(v2Tok)),
-        JSON.stringify({ format: "xflock/v2.0", token: v2Tok, owner: { host: "h", pid: 1 } }),
+        JSON.stringify({ xflock: 2, token: v2Tok }),
       );
       try {
         acquireXflockSyncWithOps(v2Lock, { timeoutMs: 0, fsync: false }, rt.ops);
@@ -2355,7 +2333,6 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       fs.writeFileSync(
         path.join(vanishRename, ownerFilename(vrTok)),
         serializeOwnerRecord({
-          format: LOCK_FORMAT_VERSION,
           token: vrTok,
           owner: {
             host: "fault-host.local",

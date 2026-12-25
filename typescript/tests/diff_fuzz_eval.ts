@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 
 import {
   CLEAN_ENTRY_RE,
-  LOCK_FORMAT_VERSION,
   type LocalLivenessScope,
   OWNER_FILE_RE,
   type OwnerIdentity,
@@ -22,7 +21,7 @@ import {
   isExactBootIdForOs,
   isLinuxLocalFs,
   isMacosLocalFs,
-  isTextField,
+  isHost,
   isValidLockName,
   isValidToken,
   mountinfoCoversPath,
@@ -129,8 +128,7 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
       const raw = asString(inp.raw, "name.raw");
       return {
         valid_lock_name: isValidLockName(raw),
-        text_non_empty: isTextField(raw, false),
-        text_allow_empty: isTextField(raw, true),
+        host: isHost(raw),
       };
     }
 
@@ -146,8 +144,6 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
 
     case "serialize": {
       const written = serializeOwnerRecord({
-        format: LOCK_FORMAT_VERSION,
-        lock_name: asString(inp.lock_name, "serialize.lock_name"),
         token: asString(inp.token, "serialize.token"),
         owner: ownerFields(asRecord(inp.owner, "serialize.owner")),
       });
@@ -168,9 +164,7 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
       return {
         valid: true,
         unsupported_format: false,
-        format: info.format,
         token: info.token,
-        lock_name: info.lock_name ?? null,
         owner: {
           host: info.owner.host,
           pid: info.owner.pid,

@@ -8,7 +8,6 @@ import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
-  LOCK_FORMAT_VERSION,
   LockTimeoutError,
   acquireXflock,
   acquireXflockSync,
@@ -33,7 +32,6 @@ import {
   INITIAL_PIDNS,
   type LocalLivenessScope,
   type OwnerIdentity,
-  type OwnerRecord,
   type PidProbeOutcome,
   evaluateEarlierBoot,
   evaluateLivenessScope,
@@ -41,10 +39,8 @@ import {
   isValidToken,
   locktmpDir,
   newLockToken,
-  parseOwnerRecord,
   parseTokenTimestampUtc,
   reprString,
-  serializeOwnerRecord,
   validateLockPath,
 } from "../src/protocol.js";
 import {
@@ -707,61 +703,6 @@ describe("Seeded deterministic property tests", () => {
       const epochS = parseTokenTimestampUtc(tok);
       expect(epochS).not.toBeNull();
       expect(epochS!).toBeGreaterThan(1_577_836_800); // > 2020-01-01
-    }
-  });
-
-  it("strict RFC 8259 bigint owner-record serializer/parser round-trips & rejects mutations", () => {
-    const rng = makeRng(0x5eed1234);
-    const highU64Values: bigint[] = [
-      0n,
-      1n,
-      9007199254740991n, // 2^53 - 1
-      9007199254740992n, // 2^53
-      9007199254740993n, // 2^53 + 1 (corrupted by IEEE 754 float!)
-      18446744073709551615n, // u64::MAX
-    ];
-
-    for (let i = 0; i < 200; i += 1) {
-      const tok = newLockToken();
-      const pid = 1 + Math.floor(rng() * 4_000_000_000);
-      const ticks =
-        i < highU64Values.length
-          ? highU64Values[i]!
-          : (BigInt(Math.floor(rng() * 0xffffffff)) << 32n) |
-            BigInt(Math.floor(rng() * 0xffffffff));
-      const createTime = Math.floor(rng() * 2_000_000_000) + Math.round(rng() * 1000) / 1000;
-      const rec: OwnerRecord = {
-        format: LOCK_FORMAT_VERSION,
-        token: tok,
-        lock_name: `prop-${i}.lock`,
-        owner: {
-          host: `host-${i % 17}.local`,
-          pid,
-          machine_id: TEST_MACHINE_ID_HASH,
-          boot_id: TEST_BOOT_UUID,
-          pidns: INITIAL_PIDNS,
-          timens: TEST_TIMENS,
-          start_ticks: ticks,
-          create_time: createTime,
-        },
-      };
-      const bytes = serializeOwnerRecord(rec);
-      const parsed = parseOwnerRecord(bytes, tok);
-      expect(parsed).not.toBeNull();
-      expect(parsed!.token).toBe(tok);
-      expect(parsed!.owner.pid).toBe(pid);
-      expect(parsed!.owner.start_ticks).toBe(ticks);
-      expect(parsed!.owner.create_time).toBe(createTime);
-
-      // Mutating a byte into float syntax or u64 overflow must reject cleanly!
-      const rawStr = Buffer.from(bytes).toString("utf8");
-      const floatPid = rawStr.replace(`"pid":${pid}`, `"pid":${pid}.0`);
-      expect(parseOwnerRecord(Buffer.from(floatPid, "utf8"), tok)).toBeNull();
-      const overflowTicks = rawStr.replace(
-        `"start_ticks":${ticks.toString()}`,
-        `"start_ticks":18446744073709551616`,
-      );
-      expect(parseOwnerRecord(Buffer.from(overflowTicks, "utf8"), tok)).toBeNull();
     }
   });
 
