@@ -257,10 +257,11 @@ pub enum LockError {
         /// Human-readable diagnostic message.
         message: String,
     },
-    /// Lock path or `.<name>.locktmp` is a symlink, reparse point, or non-directory.
+    /// Lock path or `.<name>.locktmp` is a symlink, reparse point, or non-directory, or
+    /// `make_parents` could not create a parent directory below something that is not one.
     #[non_exhaustive]
     NotADirectory {
-        /// Path that failed the real-directory check.
+        /// Path that failed the real-directory check, or the parent that could not be created.
         path: PathBuf,
         /// Human-readable diagnostic message.
         message: String,
