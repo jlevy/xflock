@@ -37,13 +37,18 @@ _WRITE_PERMISSION_RE = re.compile(
 )
 # What release.yml must not contain anywhere: each can skip a check or hide its failure.
 _DISABLES_A_CHECK_RE = re.compile(
-    r"continue-on-error|\|\| *(?:true|:)|set \+e|--allow-dirty|pull_request_target|^ {5,}(?:- )?if:",
+    r"continue-on-error|\|\| *(?:true|:)|set \+e|--allow-dirty|pull_request_target|^ {5,}(?:- )?if:"
+    # `shell: bash {0}` drops the `-e` of the default shell.
+    r"|\bshell[\"']? *:",
     re.MULTILINE,
 )
 _MANIFEST_HASH_CHECK_RE = re.compile(
     r"""^ +printf '%s  (?:release-dist|%s)/release-manifest\.json\\n' "\$EXPECTED_MANIFEST_SHA256\""""
     r"""(?: "\$RELEASE_DIST")? \| sha256sum -c -$""",
     re.MULTILINE,
+)
+_FILE_HASH_CHECK_RE = re.compile(
+    r'^ +assert hashlib\.sha256\(data\)\.hexdigest\(\) == entry\["sha256"\],', re.MULTILINE
 )
 _PACKAGE_AND_COMPARE = """
         run: |
@@ -442,6 +447,10 @@ def _check_release_workflow(workflow_text: str) -> None:
         assert 'test -n "$EXPECTED_MANIFEST_SHA256"' in consumer
         assert "artifact-ids: ${{ needs.build-and-verify.outputs.artifact-id }}\n" in consumer
         assert _MANIFEST_HASH_CHECK_RE.search(consumer)
+    # The jobs without a checkout compare each file with the manifest themselves. publish-crates
+    # leaves that to devtools/verify_release_plan.py.
+    for consumer in (publish_pypi, publish_npm, release_job):
+        assert _FILE_HASH_CHECK_RE.search(consumer)
 
     publish_re = re.compile(r'^ *(.*\b(?:uv|p?npm|cargo)(?: |", ")publish\b.*)$', re.MULTILINE)
     assert publish_re.findall(text) == _PUBLISH_COMMANDS
@@ -523,6 +532,7 @@ def test_release_workflow_guards_every_privileged_job_and_checks_main_ancestry()
         ("          cargo test --manifest-path", "          echo cargo test --manifest-path"),
         ('          XFLOCK_REQUIRE_NAMESPACE_TESTS: "1"\n', ""),
         ("          uv run --project python --locked pytest conformance/tests\n", ""),
+        ("permissions: {}\n", "permissions: {}\n\ndefaults:\n  run:\n    shell: bash {0}\n"),
     ],
 )
 def test_release_workflow_check_detects_a_disabled_protection(old: str, new: str):
@@ -530,6 +540,14 @@ def test_release_workflow_check_detects_a_disabled_protection(old: str, new: str
     assert old in text
     with pytest.raises((AssertionError, ValueError)):
         _check_release_workflow(text.replace(old, new, 1))
+
+
+def _assert_edit_of_job_is_noticed(job_id: str, old: str, new: str) -> None:
+    text = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+    block = _parse_workflow_jobs(text)[job_id]
+    assert old in block
+    with pytest.raises((AssertionError, ValueError)):
+        _check_release_workflow(text.replace(block, block.replace(old, new, 1), 1))
 
 
 @pytest.mark.parametrize(
@@ -542,14 +560,20 @@ def test_release_workflow_check_detects_a_disabled_protection(old: str, new: str
         ("          set -euo pipefail\n", "          set -uo pipefail\n          set +e\n"),
         ("      - name: Verify ", "      - continue-on-error: true\n        name: Verify "),
         ("artifact-ids: ${{ needs.build-and-verify.outputs.artifact-id }}", "name: release-dist"),
+        (
+            "        run: |\n          set -euo pipefail\n",
+            "        shell: bash {0}\n        run: |\n          set -uo pipefail\n",
+        ),
     ],
 )
 def test_release_workflow_check_covers_every_job_that_can_write(job_id: str, old: str, new: str):
-    text = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
-    block = _parse_workflow_jobs(text)[job_id]
-    assert old in block
-    with pytest.raises((AssertionError, ValueError)):
-        _check_release_workflow(text.replace(block, block.replace(old, new, 1), 1))
+    _assert_edit_of_job_is_noticed(job_id, old, new)
+
+
+@pytest.mark.parametrize("job_id", ["publish-pypi", "publish-npm", "github-release"])
+@pytest.mark.parametrize("new", ["# assert hashlib.", "assert True or hashlib."])
+def test_release_workflow_check_requires_the_hash_of_every_file(job_id: str, new: str):
+    _assert_edit_of_job_is_noticed(job_id, "assert hashlib.", new)
 
 
 @pytest.mark.parametrize(
