@@ -16,12 +16,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::fs::{
-    self, ClockOps, FsOps, ReadRegularResult, RealClock, RealFs, StatInfo, drop_stale_dir_cache,
-    is_ebusy_error, is_enotdir_error, is_estale_error, is_linux_smb_silly_rename,
-    is_linux_smb_transient_error, is_locktmp_fallback_errno, is_locktmp_race_error,
-    is_nofollow_errno, is_nofollow_or_nonreg_errno, is_not_empty_error, is_permission_error,
-    is_space_exhausted_errno, lstat_dir_or_recheck_smb, require_real_dir, retry_win_permission,
-    revalidate_parent_dir, touch_dir_nofollow, touch_owner_file_best_effort,
+    self, ClockOps, EintrRetry, FsOps, ReadRegularResult, RealClock, RealFs, StatInfo,
+    drop_stale_dir_cache, is_ebusy_error, is_enotdir_error, is_estale_error,
+    is_linux_smb_silly_rename, is_linux_smb_transient_error, is_locktmp_fallback_errno,
+    is_locktmp_race_error, is_nofollow_errno, is_nofollow_or_nonreg_errno, is_not_empty_error,
+    is_permission_error, is_space_exhausted_errno, lstat_dir_or_recheck_smb, require_real_dir,
+    retry_win_permission, revalidate_parent_dir, touch_dir_nofollow, touch_owner_file_best_effort,
 };
 use crate::liveness::{ForkSafe, LivenessOps, RealLiveness, ReentrantLock, ReentrantLockGuard};
 use crate::protocol::{
@@ -261,6 +261,7 @@ impl XfLock {
         liveness: &dyn LivenessOps,
         clock: &dyn ClockOps,
     ) -> Result<bool, LockError> {
+        let fs: &dyn FsOps = &EintrRetry(fs);
         if !self.is_acquiring_process(liveness) {
             let cur_pid = liveness.current_pid();
             return Err(LockError::WrongProcess {
@@ -313,6 +314,7 @@ impl XfLock {
         liveness: &dyn LivenessOps,
         clock: &dyn ClockOps,
     ) -> Result<bool, LockError> {
+        let fs: &dyn FsOps = &EintrRetry(fs);
         if !self.is_acquiring_process(liveness) {
             return Ok(true);
         }
@@ -2411,6 +2413,7 @@ pub(crate) fn release_checked_with_ops(
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
 ) -> Result<bool, LockError> {
+    let fs: &dyn FsOps = &EintrRetry(fs);
     match retire_lock(path, token, retry_deadline, fs, clock) {
         Ok(v) => Ok(v),
         Err(LockError::Io { source, .. })
@@ -3269,6 +3272,7 @@ pub(crate) fn acquire_xflock_with_ops(
     liveness: &dyn LivenessOps,
     clock: &dyn ClockOps,
 ) -> Result<XfLock, LockError> {
+    let fs: &dyn FsOps = &EintrRetry(fs);
     let path = protocol::validate_lock_path(lock_path)?;
     options.validate()?;
 
@@ -3409,6 +3413,7 @@ pub(crate) fn release_xflock_with_ops(
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
 ) -> Result<bool, LockError> {
+    let fs: &dyn FsOps = &EintrRetry(fs);
     let path = protocol::validate_lock_path(lock_path)?;
     if !protocol::is_valid_token(token) {
         return Err(LockError::invalid_input(format!(
@@ -3460,6 +3465,7 @@ pub(crate) fn with_xflock_with_ops<T, E, F>(
 where
     F: FnOnce(&XfLock) -> Result<T, E>,
 {
+    let fs: &dyn FsOps = &EintrRetry(fs);
     let lease = acquire_xflock_with_ops(lock_path, options, fs, liveness, clock)
         .map_err(WithLockError::Lock)?;
     match f(&lease) {

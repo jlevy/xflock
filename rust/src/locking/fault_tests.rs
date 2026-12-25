@@ -213,6 +213,8 @@ struct FaultFs {
     access_wx_val: AtomicBool,
     xattrs: Mutex<Vec<String>>,
     events: Mutex<Vec<String>>,
+    /// Selects the event of one call, which then fails with `EINTR` and has no effect.
+    interrupt_once: Mutex<Option<fn(&str) -> bool>>,
     hooks: Mutex<FaultHooks>,
 }
 
@@ -227,6 +229,7 @@ impl FaultFs {
             access_wx_val: AtomicBool::new(true),
             xattrs: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
+            interrupt_once: Mutex::new(None),
             hooks: Mutex::new(FaultHooks::default()),
         }
     }
@@ -248,8 +251,18 @@ impl FaultFs {
         Self::new(PlatformOs::Win32)
     }
 
-    fn record(&self, event: String) {
+    fn record(&self, event: String) -> io::Result<()> {
+        let interrupted = self
+            .interrupt_once
+            .lock()
+            .unwrap()
+            .take_if(|selects| selects(&event))
+            .is_some();
         self.events.lock().unwrap().push(event);
+        if interrupted {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        Ok(())
     }
 
     fn events(&self) -> Vec<String> {
@@ -263,7 +276,7 @@ impl FsOps for FaultFs {
     }
 
     fn lstat(&self, path: &Path) -> io::Result<StatInfo> {
-        self.record(format!("lstat:{}", path.display()));
+        self.record(format!("lstat:{}", path.display()))?;
         if let Some(res) = self
             .hooks
             .lock()
@@ -278,11 +291,12 @@ impl FsOps for FaultFs {
     }
 
     fn stat(&self, path: &Path) -> io::Result<StatInfo> {
+        self.record(format!("stat:{}", path.display()))?;
         RealFs.stat(path)
     }
 
     fn mkdir(&self, path: &Path, mode: u32) -> io::Result<()> {
-        self.record(format!("mkdir:{}:{mode:o}", path.display()));
+        self.record(format!("mkdir:{}:{mode:o}", path.display()))?;
         if let Some(res) = self
             .hooks
             .lock()
@@ -297,11 +311,12 @@ impl FsOps for FaultFs {
     }
 
     fn mkdir_all(&self, path: &Path) -> io::Result<()> {
+        self.record(format!("mkdir_all:{}", path.display()))?;
         RealFs.mkdir_all(path)
     }
 
     fn rmdir(&self, path: &Path) -> io::Result<()> {
-        self.record(format!("rmdir:{}", path.display()));
+        self.record(format!("rmdir:{}", path.display()))?;
         if let Some(res) = self
             .hooks
             .lock()
@@ -316,7 +331,7 @@ impl FsOps for FaultFs {
     }
 
     fn unlink(&self, path: &Path) -> io::Result<()> {
-        self.record(format!("unlink:{}", path.display()));
+        self.record(format!("unlink:{}", path.display()))?;
         if let Some(res) = self
             .hooks
             .lock()
@@ -331,7 +346,7 @@ impl FsOps for FaultFs {
     }
 
     fn rename(&self, src: &Path, dst: &Path) -> io::Result<()> {
-        self.record(format!("rename:{}->{}", src.display(), dst.display()));
+        self.record(format!("rename:{}->{}", src.display(), dst.display()))?;
         if let Some(res) = self
             .hooks
             .lock()
@@ -345,8 +360,17 @@ impl FsOps for FaultFs {
         RealFs.rename(src, dst)
     }
 
+    fn rename_file_for_retire(&self, src: &Path, dst: &Path) -> io::Result<()> {
+        self.record(format!(
+            "retire_rename:{}->{}",
+            src.display(),
+            dst.display()
+        ))?;
+        self.rename(src, dst)
+    }
+
     fn listdir(&self, path: &Path) -> io::Result<Vec<String>> {
-        self.record(format!("listdir:{}", path.display()));
+        self.record(format!("listdir:{}", path.display()))?;
         if let Some(res) = self
             .hooks
             .lock()
@@ -361,7 +385,7 @@ impl FsOps for FaultFs {
     }
 
     fn scan_dir_names(&self, path: &Path, max_scan: usize) -> io::Result<Vec<String>> {
-        self.record(format!("scan:{}", path.display()));
+        self.record(format!("scan:{}", path.display()))?;
         if let Some(res) = self
             .hooks
             .lock()
@@ -382,7 +406,7 @@ impl FsOps for FaultFs {
         mode: u32,
         fsync: bool,
     ) -> io::Result<()> {
-        self.record(format!("write:{}:{mode:o}:fsync={fsync}", path.display()));
+        self.record(format!("write:{}:{mode:o}:fsync={fsync}", path.display()))?;
         if let Some(res) = self
             .hooks
             .lock()
@@ -397,7 +421,7 @@ impl FsOps for FaultFs {
     }
 
     fn fsync_dir_if_supported(&self, path: &Path) -> io::Result<bool> {
-        self.record(format!("fsync_dir:{}", path.display()));
+        self.record(format!("fsync_dir:{}", path.display()))?;
         if let Some(res) = self
             .hooks
             .lock()
@@ -412,7 +436,7 @@ impl FsOps for FaultFs {
     }
 
     fn read_regular_file(&self, path: &Path, max_bytes: usize) -> io::Result<ReadRegularResult> {
-        self.record(format!("read_regular:{}", path.display()));
+        self.record(format!("read_regular:{}", path.display()))?;
         if let Some(res) = self
             .hooks
             .lock()
@@ -427,7 +451,7 @@ impl FsOps for FaultFs {
     }
 
     fn utime_now(&self, path: &Path, follow_symlinks: bool) -> io::Result<()> {
-        self.record(format!("utime:{}:follow={follow_symlinks}", path.display()));
+        self.record(format!("utime:{}:follow={follow_symlinks}", path.display()))?;
         if let Some(res) = self
             .hooks
             .lock()
@@ -470,6 +494,7 @@ impl FsOps for FaultFs {
     }
 
     fn fill_random_bytes(&self, buf: &mut [u8]) -> io::Result<()> {
+        self.record(format!("random:{}", buf.len()))?;
         RealFs.fill_random_bytes(buf)
     }
 }
@@ -3814,5 +3839,180 @@ fn native_retire_rename_failed_leaves_handle_retryable() {
     assert!(lock.join(protocol::owner_filename(held.token())).is_file());
     fs.hooks.lock().unwrap().rename = None;
     assert!(held.try_release_with_ops(&fs, &live, &clock).unwrap());
+    assert_dir_empty(dir.path());
+}
+
+// ---- Interrupted System Calls (`EINTR`) ----
+
+#[test]
+fn native_eintr_wrapper_repeats_every_fallible_call_and_forwards_the_rest() {
+    let inner = FaultFs::new(PlatformOs::Win32);
+    let fs = EintrRetry(&inner);
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let calls: [(&str, &dyn Fn() -> io::Result<()>); 15] = [
+        ("mkdir_all:", &|| fs.mkdir_all(&at("a/b"))),
+        ("mkdir:", &|| fs.mkdir(&at("d"), LOCK_DIR_MODE)),
+        ("write:", &|| {
+            fs.write_exclusive_file(&at("d/f"), b"x", OWNER_FILE_MODE, true)
+        }),
+        ("lstat:", &|| fs.lstat(&at("d")).map(drop)),
+        ("stat:", &|| fs.stat(&at("d")).map(drop)),
+        ("listdir:", &|| fs.listdir(&at("d")).map(drop)),
+        ("scan:", &|| fs.scan_dir_names(&at("d"), 1).map(drop)),
+        ("fsync_dir:", &|| {
+            fs.fsync_dir_if_supported(&at("d")).map(drop)
+        }),
+        ("read_regular:", &|| {
+            fs.read_regular_file(&at("d/f"), 1).map(drop)
+        }),
+        ("utime:", &|| fs.utime_now(&at("d/f"), false)),
+        ("retire_rename:", &|| {
+            fs.rename_file_for_retire(&at("d/f"), &at("d/g"))
+        }),
+        ("rename:", &|| fs.rename(&at("d"), &at("e"))),
+        ("unlink:", &|| fs.unlink(&at("e/g"))),
+        ("rmdir:", &|| fs.rmdir(&at("e"))),
+        ("random:", &|| fs.fill_random_bytes(&mut [0u8; 4])),
+    ];
+    for (event, call) in calls {
+        inner.events.lock().unwrap().clear();
+        *inner.interrupt_once.lock().unwrap() = Some(|_| true);
+        call().unwrap_or_else(|err| panic!("{event} {err}"));
+        let events = inner.events();
+        assert!(events[0].starts_with(event), "{event} {events:?}");
+        assert_eq!(events.get(1), Some(&events[0]), "{event}");
+    }
+
+    inner.verified_local.store(false, Ordering::Release);
+    inner.linux_smb.store(true, Ordering::Release);
+    inner.sticky_parent.store(true, Ordering::Release);
+    inner.access_wx_val.store(false, Ordering::Release);
+    *inner.overflow_uid.lock().unwrap() = Some(7);
+    inner.xattrs.lock().unwrap().push(String::from("user.x"));
+    assert_eq!(fs.platform_os(), PlatformOs::Win32);
+    assert!(!fs.is_verified_local_filesystem(dir.path()));
+    assert!(fs.is_linux_smb_filesystem(dir.path()));
+    assert!(fs.parent_is_sticky(dir.path()));
+    assert!(!fs.access_wx(dir.path()));
+    assert_eq!(fs.linux_overflow_uid(), Some(7));
+    assert_eq!(fs.list_xattr_names(dir.path()), ["user.x"]);
+    assert_eq!(fs.realpath(&at("a")), inner.realpath(&at("a")));
+}
+
+#[test]
+fn native_eintr_calls_are_reissued() {
+    // For each case: whether release makes the interrupted call, and which call that is.
+    let cases: [(bool, fn(&str) -> bool); 10] = [
+        (false, |e| e.starts_with("mkdir:") && e.contains("stage-")),
+        (false, |e| e.starts_with("write:")),
+        (false, |e| e.starts_with("fsync_dir:")),
+        (false, |e| e.starts_with("rename:") && e.ends_with("x.lock")),
+        (true, |e| e.starts_with("lstat:") && e.ends_with("x.lock")),
+        (true, |e| e.starts_with("read_regular:")),
+        (true, |e| e.starts_with("utime:") && e.contains("owner-")),
+        (true, |e| e.starts_with("retire_rename:")),
+        (true, |e| e.starts_with("rmdir:") && e.ends_with("x.lock")),
+        (true, |e| e.starts_with("unlink:") && e.contains("retire-")),
+    ];
+    for (index, (in_release, selects)) in cases.into_iter().enumerate() {
+        let fs = FaultFs::new(PlatformOs::Linux);
+        let live = FakeLiveness::new();
+        let clock = FakeClock::new();
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("x.lock");
+        let opts = opts_fast(0).fsync(true);
+        if !in_release {
+            *fs.interrupt_once.lock().unwrap() = Some(selects);
+        }
+        let held = acquire_xflock_with_ops(&lock, &opts, &fs, &live, &clock)
+            .unwrap_or_else(|err| panic!("case {index}: {err:?}"));
+        let before_release = fs.events().len();
+        if in_release {
+            *fs.interrupt_once.lock().unwrap() = Some(selects);
+        }
+        assert!(
+            matches!(held.try_release_with_ops(&fs, &live, &clock), Ok(true)),
+            "case {index}"
+        );
+
+        assert!(fs.interrupt_once.lock().unwrap().is_none(), "case {index}");
+        let events = fs.events();
+        let phase = &events[if in_release { before_release } else { 0 }..];
+        let at = phase.iter().position(|e| selects(e)).unwrap();
+        assert_eq!(phase.get(at + 1), Some(&phase[at]), "case {index}");
+        let stage = protocol::locktmp_dir(&lock).join(format!("stage-{}", held.token()));
+        assert!(
+            events
+                .iter()
+                .filter(|e| e.starts_with("mkdir:") && e.contains("stage-"))
+                .all(|e| e.starts_with(&format!("mkdir:{}:", stage.display()))),
+            "case {index}: staged again"
+        );
+        assert_dir_empty(dir.path());
+    }
+}
+
+/// Make every rename that takes effect report `EINTR`, and return what each rename reported.
+fn interrupt_applied_renames(fs: &FaultFs) -> Arc<Mutex<Vec<ErrorKind>>> {
+    let reported = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&reported);
+    fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
+        let err = real
+            .rename(src, dst)
+            .err()
+            .unwrap_or_else(|| ErrorKind::Interrupted.into());
+        log.lock().unwrap().push(err.kind());
+        Some(Err(err))
+    }));
+    reported
+}
+
+#[test]
+fn native_eintr_after_applied_publish_rename_reconciles_by_own_token() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let reported = interrupt_applied_renames(&fs);
+    let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+    assert_eq!(
+        *reported.lock().unwrap(),
+        [ErrorKind::Interrupted, ErrorKind::NotFound]
+    );
+    let stages: Vec<String> = fs
+        .events()
+        .into_iter()
+        .filter(|e| e.starts_with("mkdir:") && e.contains("stage-"))
+        .collect();
+    assert_eq!(stages.len(), 1, "{stages:?}");
+    assert!(stages[0].contains(held.token()), "{stages:?}");
+    assert!(lock.join(protocol::owner_filename(held.token())).is_file());
+    fs.hooks.lock().unwrap().rename = None;
+    assert!(held.try_release_with_ops(&fs, &live, &clock).unwrap());
+    assert_dir_empty(dir.path());
+}
+
+#[test]
+fn native_eintr_after_applied_retire_rename_reconciles_by_receipt() {
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+    let reported = interrupt_applied_renames(&fs);
+    assert!(held.try_release_with_ops(&fs, &live, &clock).unwrap());
+    assert_eq!(
+        *reported.lock().unwrap(),
+        [ErrorKind::Interrupted, ErrorKind::NotFound]
+    );
+    let receipts: BTreeSet<String> = fs
+        .events()
+        .into_iter()
+        .filter(|e| e.starts_with("retire_rename:"))
+        .collect();
+    assert_eq!(receipts.len(), 1, "{receipts:?}");
     assert_dir_empty(dir.path());
 }

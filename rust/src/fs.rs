@@ -115,9 +115,7 @@ pub(crate) trait FsOps: Send + Sync {
     /// retirers to open the same MFT entry before either renames it so both succeed. This method
     /// instead opens `src` without `FILE_SHARE_DELETE` and renames via
     /// `SetFileInformationByHandle(FileRenameInfo)` so at most one concurrent retirer wins.
-    fn rename_file_for_retire(&self, src: &Path, dst: &Path) -> io::Result<()> {
-        self.rename(src, dst)
-    }
+    fn rename_file_for_retire(&self, src: &Path, dst: &Path) -> io::Result<()>;
     fn listdir(&self, path: &Path) -> io::Result<Vec<String>>;
     fn scan_dir_names(&self, path: &Path, max_scan: usize) -> io::Result<Vec<String>>;
     fn write_exclusive_file(
@@ -138,6 +136,142 @@ pub(crate) trait FsOps: Send + Sync {
     fn linux_overflow_uid(&self) -> Option<u32>;
     fn realpath(&self, path: &Path) -> PathBuf;
     fn fill_random_bytes(&self, buf: &mut [u8]) -> io::Result<()>;
+}
+
+// ---- Interrupted System Calls (`EINTR`) ----
+
+/// Return `op()`, issuing the call again at once while it fails with `EINTR`.
+///
+/// This holds for every call except `close`. An interrupted call may have taken effect. Its repeat
+/// then fails with another error (such as `ENOENT` for `rename`), and that error takes the caller's
+/// normal path.
+pub(crate) fn retry_eintr<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match op() {
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            result => return result,
+        }
+    }
+}
+
+/// Issue one raw system call, again on `EINTR`, and turn its `-1` into the `errno` error.
+#[cfg(unix)]
+fn raw_call<T: From<i8> + PartialEq>(mut call: impl FnMut() -> T) -> io::Result<T> {
+    retry_eintr(|| {
+        let result = call();
+        if result == T::from(-1) {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(result)
+        }
+    })
+}
+
+/// Applies [`retry_eintr`] to every fallible call of the [`FsOps`] in use.
+///
+/// `std::fs` does not repeat calls such as `rename`, `mkdir`, and `lstat`. A [`RealFs`] method that
+/// makes several calls repeats each of them itself, so that it is never run again as a whole after
+/// a part of it took effect.
+pub(crate) struct EintrRetry<'a>(pub(crate) &'a dyn FsOps);
+
+impl FsOps for EintrRetry<'_> {
+    fn platform_os(&self) -> PlatformOs {
+        self.0.platform_os()
+    }
+
+    fn lstat(&self, path: &Path) -> io::Result<StatInfo> {
+        retry_eintr(|| self.0.lstat(path))
+    }
+
+    fn stat(&self, path: &Path) -> io::Result<StatInfo> {
+        retry_eintr(|| self.0.stat(path))
+    }
+
+    fn mkdir(&self, path: &Path, mode: u32) -> io::Result<()> {
+        retry_eintr(|| self.0.mkdir(path, mode))
+    }
+
+    fn mkdir_all(&self, path: &Path) -> io::Result<()> {
+        retry_eintr(|| self.0.mkdir_all(path))
+    }
+
+    fn rmdir(&self, path: &Path) -> io::Result<()> {
+        retry_eintr(|| self.0.rmdir(path))
+    }
+
+    fn unlink(&self, path: &Path) -> io::Result<()> {
+        retry_eintr(|| self.0.unlink(path))
+    }
+
+    fn rename(&self, src: &Path, dst: &Path) -> io::Result<()> {
+        retry_eintr(|| self.0.rename(src, dst))
+    }
+
+    fn rename_file_for_retire(&self, src: &Path, dst: &Path) -> io::Result<()> {
+        retry_eintr(|| self.0.rename_file_for_retire(src, dst))
+    }
+
+    fn listdir(&self, path: &Path) -> io::Result<Vec<String>> {
+        retry_eintr(|| self.0.listdir(path))
+    }
+
+    fn scan_dir_names(&self, path: &Path, max_scan: usize) -> io::Result<Vec<String>> {
+        retry_eintr(|| self.0.scan_dir_names(path, max_scan))
+    }
+
+    fn write_exclusive_file(
+        &self,
+        path: &Path,
+        data: &[u8],
+        mode: u32,
+        fsync: bool,
+    ) -> io::Result<()> {
+        retry_eintr(|| self.0.write_exclusive_file(path, data, mode, fsync))
+    }
+
+    fn fsync_dir_if_supported(&self, path: &Path) -> io::Result<bool> {
+        retry_eintr(|| self.0.fsync_dir_if_supported(path))
+    }
+
+    fn read_regular_file(&self, path: &Path, max_bytes: usize) -> io::Result<ReadRegularResult> {
+        retry_eintr(|| self.0.read_regular_file(path, max_bytes))
+    }
+
+    fn utime_now(&self, path: &Path, follow_symlinks: bool) -> io::Result<()> {
+        retry_eintr(|| self.0.utime_now(path, follow_symlinks))
+    }
+
+    fn access_wx(&self, path: &Path) -> bool {
+        self.0.access_wx(path)
+    }
+
+    fn list_xattr_names(&self, path: &Path) -> Vec<String> {
+        self.0.list_xattr_names(path)
+    }
+
+    fn is_verified_local_filesystem(&self, path: &Path) -> bool {
+        self.0.is_verified_local_filesystem(path)
+    }
+
+    fn is_linux_smb_filesystem(&self, path: &Path) -> bool {
+        self.0.is_linux_smb_filesystem(path)
+    }
+
+    fn parent_is_sticky(&self, lock_path: &Path) -> bool {
+        self.0.parent_is_sticky(lock_path)
+    }
+
+    fn linux_overflow_uid(&self) -> Option<u32> {
+        self.0.linux_overflow_uid()
+    }
+
+    fn realpath(&self, path: &Path) -> PathBuf {
+        self.0.realpath(path)
+    }
+
+    fn fill_random_bytes(&self, buf: &mut [u8]) -> io::Result<()> {
+        retry_eintr(|| self.0.fill_random_bytes(buf))
+    }
 }
 
 // ---- Cross-Platform Error Classification Helpers ----
@@ -756,15 +890,10 @@ fn fsync_fd_if_supported(fd: libc::c_int) -> io::Result<()> {
         reason = "Direct POSIX fsync(2) avoids macOS F_FULLFSYNC latency"
     )]
     // SAFETY: `fd` is a valid open file descriptor borrowed from the caller.
-    let rc = unsafe { libc::fsync(fd) };
-    if rc == 0 {
-        return Ok(());
-    }
-    let err = io::Error::last_os_error();
-    if is_fsync_unsupported_errno(&err) {
-        Ok(())
-    } else {
-        Err(err)
+    let result = raw_call(|| unsafe { libc::fsync(fd) });
+    match result {
+        Err(err) if !is_fsync_unsupported_errno(&err) => Err(err),
+        _ => Ok(()),
     }
 }
 
@@ -849,10 +978,7 @@ fn linux_statfs_magic(path: &Path) -> Option<u64> {
         reason = "Querying Linux statfs(2) filesystem superblock magic"
     )]
     // SAFETY: `c_path` is a valid NUL-terminated path and `st` is a valid mutable `libc::statfs`.
-    let rc = unsafe { libc::statfs(c_path.as_ptr(), &raw mut st) };
-    if rc != 0 {
-        return None;
-    }
+    raw_call(|| unsafe { libc::statfs(c_path.as_ptr(), &raw mut st) }).ok()?;
     #[allow(
         clippy::cast_sign_loss,
         clippy::unnecessary_cast,
@@ -869,10 +995,8 @@ fn linux_mount_id(path: &Path) -> Option<String> {
         reason = "Opening Linux O_PATH reference fd to read /proc/self/fdinfo"
     )]
     // SAFETY: `c_path` is a valid NUL-terminated C string; O_PATH | O_CLOEXEC takes no mode arg.
-    let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return None;
-    }
+    let fd =
+        raw_call(|| unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) }).ok()?;
     let _guard = FdGuard::new(fd);
     let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).ok()?;
     protocol::parse_linux_fdinfo_mnt_id(&info)
@@ -1096,10 +1220,8 @@ impl FsOps for RealFs {
                 reason = "Exclusive O_CREAT|O_EXCL|O_NOFOLLOW open with mode 0o664 and checked close(2)"
             )]
             // SAFETY: `c_path` is a valid NUL-terminated C string and `mode` is passed as `c_uint` for O_CREAT.
-            let fd = unsafe { libc::open(c_path.as_ptr(), flags, mode as libc::c_uint) };
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
+            let fd =
+                raw_call(|| unsafe { libc::open(c_path.as_ptr(), flags, mode as libc::c_uint) })?;
             let guard = FdGuard::new(fd);
 
             let mut written = 0usize;
@@ -1107,15 +1229,9 @@ impl FsOps for RealFs {
                 let remaining = &data[written..];
                 #[expect(unsafe_code, reason = "Writing staged owner record bytes to owned fd")]
                 // SAFETY: `fd` is open for writing and `remaining` is a valid readable slice.
-                let n =
-                    unsafe { libc::write(guard.fd, remaining.as_ptr().cast(), remaining.len()) };
-                if n < 0 {
-                    let err = io::Error::last_os_error();
-                    if err.kind() == ErrorKind::Interrupted {
-                        continue;
-                    }
-                    return Err(err);
-                }
+                let n = raw_call(|| unsafe {
+                    libc::write(guard.fd, remaining.as_ptr().cast(), remaining.len())
+                })?;
                 if n == 0 {
                     return Err(io::Error::other(
                         "short write while staging lock owner record",
@@ -1177,17 +1293,12 @@ impl FsOps for RealFs {
                 reason = "Opening directory with O_DIRECTORY|O_NOFOLLOW for fsync(2)"
             )]
             // SAFETY: `c_path` is a valid NUL-terminated C string; O_RDONLY takes no mode arg.
-            let fd = unsafe { libc::open(c_path.as_ptr(), flags) };
-            if fd < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == ErrorKind::NotFound {
-                    return Ok(false);
-                }
-                if is_dir_open_unsupported_errno(&err) {
-                    return Ok(true);
-                }
-                return Err(err);
-            }
+            let fd = match raw_call(|| unsafe { libc::open(c_path.as_ptr(), flags) }) {
+                Ok(fd) => fd,
+                Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+                Err(err) if is_dir_open_unsupported_errno(&err) => return Ok(true),
+                Err(err) => return Err(err),
+            };
             let guard = FdGuard::new(fd);
             fsync_fd_if_supported(guard.fd)?;
             checked_close_guard(guard)?;
@@ -1210,17 +1321,13 @@ impl FsOps for RealFs {
                 reason = "Non-blocking O_NOFOLLOW open prevents hanging on planted FIFOs or following symlinks"
             )]
             // SAFETY: `c_path` is a valid NUL-terminated C string.
-            let fd = unsafe { libc::open(c_path.as_ptr(), flags) };
-            if fd < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == ErrorKind::NotFound {
-                    return Err(err);
-                }
-                if is_nofollow_or_nonreg_errno(&err) {
+            let fd = match raw_call(|| unsafe { libc::open(c_path.as_ptr(), flags) }) {
+                Ok(fd) => fd,
+                Err(err) if is_nofollow_or_nonreg_errno(&err) => {
                     return Ok(ReadRegularResult::Invalid);
                 }
-                return Err(err);
-            }
+                Err(err) => return Err(err),
+            };
             let guard = FdGuard::new(fd);
 
             let mut st: libc::stat = {
@@ -1235,9 +1342,7 @@ impl FsOps for RealFs {
             };
             #[expect(unsafe_code, reason = "Calling libc::fstat on owned open fd")]
             // SAFETY: `guard.fd` is an open fd and `st` is valid mutable memory.
-            if unsafe { libc::fstat(guard.fd, &raw mut st) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
+            raw_call(|| unsafe { libc::fstat(guard.fd, &raw mut st) })?;
             if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
                 return Ok(ReadRegularResult::Invalid);
             }
@@ -1252,14 +1357,8 @@ impl FsOps for RealFs {
                 let want = (max_bytes + 1 - raw.len()).min(buf.len());
                 #[expect(unsafe_code, reason = "Bounded libc::read on verified regular file fd")]
                 // SAFETY: `guard.fd` is a valid open fd and `buf[..want]` is writable.
-                let n = unsafe { libc::read(guard.fd, buf.as_mut_ptr().cast(), want) };
-                if n < 0 {
-                    let err = io::Error::last_os_error();
-                    if err.kind() == ErrorKind::Interrupted {
-                        continue;
-                    }
-                    return Err(err);
-                }
+                let n =
+                    raw_call(|| unsafe { libc::read(guard.fd, buf.as_mut_ptr().cast(), want) })?;
                 if n == 0 {
                     break;
                 }
@@ -1413,14 +1512,10 @@ impl FsOps for RealFs {
                 reason = "POSIX utimensat with NULL timespec uses server clock without following symlinks"
             )]
             // SAFETY: `c_path` is a valid NUL-terminated C string; NULL timespec sets mtime/atime to now.
-            let rc = unsafe {
+            raw_call(|| unsafe {
                 libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), std::ptr::null(), flags)
-            };
-            if rc == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
+            })?;
+            Ok(())
         }
         #[cfg(windows)]
         {
@@ -1512,9 +1607,9 @@ impl FsOps for RealFs {
                 reason = "Checking W_OK|X_OK directory permissions via libc::access"
             )]
             // SAFETY: `c_path` is a valid NUL-terminated C string.
-            unsafe {
-                libc::access(c_path.as_ptr(), libc::W_OK | libc::X_OK) == 0
-            }
+            let result =
+                raw_call(|| unsafe { libc::access(c_path.as_ptr(), libc::W_OK | libc::X_OK) });
+            result.is_ok()
         }
         #[cfg(not(unix))]
         {
@@ -1534,7 +1629,9 @@ impl FsOps for RealFs {
                 reason = "Querying POSIX/NFSv4 ACL xattrs without following symlinks"
             )]
             // SAFETY: `c_path` is a valid NUL-terminated C string; NULL buffer queries required size.
-            let needed = unsafe { libc::llistxattr(c_path.as_ptr(), std::ptr::null_mut(), 0) };
+            let needed =
+                raw_call(|| unsafe { libc::llistxattr(c_path.as_ptr(), std::ptr::null_mut(), 0) })
+                    .unwrap_or(0);
             if needed <= 0 {
                 return Vec::new();
             }
@@ -1545,8 +1642,10 @@ impl FsOps for RealFs {
             let mut buf = vec![0u8; needed as usize];
             #[expect(unsafe_code, reason = "Reading xattr name list via libc::llistxattr")]
             // SAFETY: `c_path` is valid and `buf` has length `buf.len()`.
-            let actual =
-                unsafe { libc::llistxattr(c_path.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+            let actual = raw_call(|| unsafe {
+                libc::llistxattr(c_path.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
+            })
+            .unwrap_or(0);
             if actual <= 0 {
                 return Vec::new();
             }
@@ -1568,14 +1667,15 @@ impl FsOps for RealFs {
             };
             #[expect(unsafe_code, reason = "Querying macOS xattrs with XATTR_NOFOLLOW")]
             // SAFETY: `c_path` is a valid NUL-terminated C string; NULL buffer queries size.
-            let needed = unsafe {
+            let needed = raw_call(|| unsafe {
                 libc::listxattr(
                     c_path.as_ptr(),
                     std::ptr::null_mut(),
                     0,
                     libc::XATTR_NOFOLLOW,
                 )
-            };
+            })
+            .unwrap_or(0);
             if needed <= 0 {
                 return Vec::new();
             }
@@ -1586,14 +1686,15 @@ impl FsOps for RealFs {
             let mut buf = vec![0u8; needed as usize];
             #[expect(unsafe_code, reason = "Reading macOS xattr names with XATTR_NOFOLLOW")]
             // SAFETY: `c_path` is valid and `buf` has length `buf.len()`.
-            let actual = unsafe {
+            let actual = raw_call(|| unsafe {
                 libc::listxattr(
                     c_path.as_ptr(),
                     buf.as_mut_ptr().cast(),
                     buf.len(),
                     libc::XATTR_NOFOLLOW,
                 )
-            };
+            })
+            .unwrap_or(0);
             if actual <= 0 {
                 return Vec::new();
             }
@@ -1648,7 +1749,7 @@ impl FsOps for RealFs {
                 reason = "Querying macOS statfs(2) MNT_LOCAL flag and fstype"
             )]
             // SAFETY: `c_path` is valid NUL-terminated path and `st` is valid mutable `libc::statfs`.
-            if unsafe { libc::statfs(c_path.as_ptr(), &raw mut st) } != 0 {
+            if raw_call(|| unsafe { libc::statfs(c_path.as_ptr(), &raw mut st) }).is_err() {
                 return false;
             }
             #[expect(clippy::cast_sign_loss, reason = "C char array bytes converted to u8")]
@@ -1711,8 +1812,7 @@ impl FsOps for RealFs {
                 reason = "libc::S_ISVTX is u16 on macOS and u32 on Linux"
             )]
             let sticky_bit = libc::S_ISVTX as u32;
-            self.stat(parent)
-                .is_ok_and(|st| (st.mode & sticky_bit) != 0)
+            retry_eintr(|| self.stat(parent)).is_ok_and(|st| (st.mode & sticky_bit) != 0)
         }
         #[cfg(not(unix))]
         {
@@ -1743,7 +1843,7 @@ impl FsOps for RealFs {
         }
         #[cfg(not(windows))]
         {
-            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+            retry_eintr(|| std::fs::canonicalize(path)).unwrap_or_else(|_| path.to_path_buf())
         }
     }
 
@@ -1767,20 +1867,18 @@ impl FsOps for RealFs {
                 let rem = &mut buf[offset..];
                 #[expect(unsafe_code, reason = "Filling CSPRNG entropy via Linux getrandom(2)")]
                 // SAFETY: `rem` is a valid mutable byte slice of length `rem.len()`.
-                let n = unsafe { libc::getrandom(rem.as_mut_ptr().cast(), rem.len(), 0) };
-                if n < 0 {
-                    let err = io::Error::last_os_error();
-                    if err.kind() == ErrorKind::Interrupted {
-                        continue;
-                    }
-                    if err.raw_os_error() == Some(libc::ENOSYS) {
+                let n = match raw_call(|| unsafe {
+                    libc::getrandom(rem.as_mut_ptr().cast(), rem.len(), 0)
+                }) {
+                    Ok(n) => n,
+                    Err(err) if err.raw_os_error() == Some(libc::ENOSYS) => {
                         use std::io::Read;
                         let mut f = std::fs::File::open("/dev/urandom")?;
                         f.read_exact(rem)?;
                         return Ok(());
                     }
-                    return Err(err);
-                }
+                    Err(err) => return Err(err),
+                };
                 if n == 0 {
                     return Err(io::Error::other("getrandom(2) returned 0 bytes"));
                 }
@@ -1838,7 +1936,11 @@ where
     // Detach fd BEFORE close(2) so NFS writeback errors propagate and `FdGuard::drop`
     // never double-closes the descriptor.
     let raw_fd = guard.into_raw();
-    close_fn(raw_fd)
+    match close_fn(raw_fd) {
+        // The descriptor is closed, and its number may be in use again.
+        Err(err) if err.kind() == ErrorKind::Interrupted => Ok(()),
+        result => result,
+    }
 }
 
 #[cfg(unix)]
@@ -1896,6 +1998,41 @@ mod tests {
         let fcntl_rc = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         assert_eq!(fcntl_rc, -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_close_eintr_is_success_and_close_is_issued_once() {
+        let file = tempfile::tempfile().unwrap();
+        let guard = FdGuard::new(std::os::fd::IntoRawFd::into_raw_fd(file));
+        let fd = guard.fd;
+        let mut closed = Vec::new();
+        let result = checked_close_guard_with(guard, |raw_fd| {
+            closed.push(raw_fd);
+            #[expect(unsafe_code, reason = "Closing test fd once and simulating EINTR")]
+            // SAFETY: `raw_fd` was detached from its guard and is closed only here.
+            let rc = unsafe { libc::close(raw_fd) };
+            assert_eq!(rc, 0);
+            Err(io::Error::from_raw_os_error(libc::EINTR))
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(closed, [fd]);
+    }
+
+    #[test]
+    fn retry_eintr_repeats_until_any_other_result() {
+        for last in [Ok(7), Err(ErrorKind::NotFound)] {
+            let mut calls = 0;
+            let result = retry_eintr(|| {
+                calls += 1;
+                if calls <= 3 {
+                    return Err(ErrorKind::Interrupted.into());
+                }
+                last.map_err(io::Error::from)
+            });
+            assert_eq!(result.map_err(|err| err.kind()), last);
+            assert_eq!(calls, 4);
+        }
     }
 
     #[test]
