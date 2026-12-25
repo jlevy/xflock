@@ -8,7 +8,7 @@
 //!
 //! Zero OS bindings and zero internal dependencies.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::io;
@@ -1020,6 +1020,22 @@ struct JsonString {
     has_lone_surrogate: bool,
 }
 
+impl JsonString {
+    /// A `String` cannot hold an unpaired surrogate, so `text` is only for display if there is one.
+    fn from_units(units: &[u16]) -> Self {
+        match String::from_utf16(units) {
+            Ok(text) => Self {
+                text,
+                has_lone_surrogate: false,
+            },
+            Err(_) => Self {
+                text: String::from_utf16_lossy(units),
+                has_lone_surrogate: true,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum JsonNumber {
     Int(i128),
@@ -1086,7 +1102,9 @@ impl<'a> JsonParser<'a> {
         match b {
             b'{' => self.parse_object(),
             b'[' => self.parse_array(),
-            b'"' => self.parse_string().map(JsonValue::Str),
+            b'"' => self
+                .parse_string()
+                .map(|units| JsonValue::Str(JsonString::from_units(&units))),
             b't' => self.expect_bytes(b"true").map(|()| JsonValue::Bool),
             b'f' => self.expect_bytes(b"false").map(|()| JsonValue::Bool),
             b'n' => self.expect_bytes(b"null").map(|()| JsonValue::Null),
@@ -1113,6 +1131,9 @@ impl<'a> JsonParser<'a> {
         self.pos += 1; // '{'
         self.skip_ws();
         let mut map = BTreeMap::new();
+        // Keeping one of two equal names would let two readers see different owners in one record.
+        // The names are compared as UTF-16, which also tells unpaired surrogates apart.
+        let mut names = HashSet::new();
         if self.peek() == Some(b'}') {
             self.pos += 1;
             self.depth -= 1;
@@ -1123,7 +1144,11 @@ impl<'a> JsonParser<'a> {
             if self.peek() != Some(b'"') {
                 return Err(());
             }
-            let key = self.parse_string()?;
+            let name = self.parse_string()?;
+            let key = JsonString::from_units(&name);
+            if !names.insert(name) {
+                return Err(());
+            }
             self.skip_ws();
             if self.peek() != Some(b':') {
                 return Err(());
@@ -1194,63 +1219,31 @@ impl<'a> JsonParser<'a> {
         Ok(val)
     }
 
-    fn parse_string(&mut self) -> Result<JsonString, ()> {
+    /// Return the UTF-16 code units of the unescaped string, the only form that keeps the value of
+    /// an unpaired surrogate escape.
+    fn parse_string(&mut self) -> Result<Vec<u16>, ()> {
         self.pos += 1; // '"'
-        let mut out = String::new();
-        let mut has_lone_surrogate = false;
+        let mut units = Vec::new();
         while let Some(&b) = self.bytes.get(self.pos) {
             match b {
                 b'"' => {
                     self.pos += 1;
-                    return Ok(JsonString {
-                        text: out,
-                        has_lone_surrogate,
-                    });
+                    return Ok(units);
                 }
                 b'\\' => {
                     self.pos += 1;
                     let esc = *self.bytes.get(self.pos).ok_or(())?;
                     self.pos += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{0008}'),
-                        b'f' => out.push('\u{000C}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let code = self.parse_hex4()?;
-                            if (0xD800..=0xDBFF).contains(&code) {
-                                // Check for low surrogate pair `\uXXXX`.
-                                if self.bytes.get(self.pos..self.pos + 2) == Some(b"\\u") {
-                                    let saved = self.pos;
-                                    self.pos += 2;
-                                    let low = self.parse_hex4()?;
-                                    if (0xDC00..=0xDFFF).contains(&low) {
-                                        let scalar = 0x10000
-                                            + ((u32::from(code) - 0xD800) << 10)
-                                            + (u32::from(low) - 0xDC00);
-                                        let ch = char::from_u32(scalar).ok_or(())?;
-                                        out.push(ch);
-                                    } else {
-                                        // Not a valid low surrogate; rewind and mark lone high surrogate.
-                                        self.pos = saved;
-                                        has_lone_surrogate = true;
-                                    }
-                                } else {
-                                    has_lone_surrogate = true;
-                                }
-                            } else if (0xDC00..=0xDFFF).contains(&code) {
-                                has_lone_surrogate = true;
-                            } else {
-                                let ch = char::from_u32(u32::from(code)).ok_or(())?;
-                                out.push(ch);
-                            }
-                        }
+                    units.push(match esc {
+                        b'"' | b'\\' | b'/' => u16::from(esc),
+                        b'b' => 0x08,
+                        b'f' => 0x0C,
+                        b'n' => 0x0A,
+                        b'r' => 0x0D,
+                        b't' => 0x09,
+                        b'u' => self.parse_hex4()?,
                         _ => return Err(()),
-                    }
+                    });
                 }
                 0x00..=0x1F => return Err(()),
                 _ => {
@@ -1265,7 +1258,7 @@ impl<'a> JsonParser<'a> {
                     }
                     let chunk =
                         std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
-                    out.push_str(chunk);
+                    units.extend(chunk.encode_utf16());
                 }
             }
         }
@@ -3051,6 +3044,73 @@ mod tests {
             } else {
                 prop_assert_eq!(verdict, EarlierBootVerdict::Dead);
             }
+        }
+    }
+
+    #[test]
+    fn owner_record_rejects_duplicate_member_names() {
+        const TOKEN: &str = "20261223T193000Z-123456-abc123def456";
+        for (ext, valid) in [
+            // Every nesting level, including objects under an unknown key and inside an array.
+            (r#"{"a":1,"a":2}"#, false),
+            (r#"{"a":1,"a":1}"#, false),
+            (r#"[{"a":1,"a":2}]"#, false),
+            (r#"{"b":{"a":1,"a":2}}"#, false),
+            // Names are compared after resolving escapes, by code point.
+            (r#"{"pid":1,"p\u0069d":2}"#, false),
+            (r#"{"\ud800":1,"\ud800":2}"#, false),
+            (r#"{"\ud800":1,"\ud801":2}"#, true),
+            (r#"{"\ud800":1,"\udc00":2}"#, true),
+            ("{\"\u{1F600}\":1,\"\\ud83d\\ude00\":2}", false),
+            // No Unicode normalization and no case folding.
+            (r#"{"\u00e9":1,"e\u0301":2}"#, true),
+            (r#"{"a":1,"A":2}"#, true),
+            // The same name in two different objects is not a duplicate.
+            (r#"{"a":{"a":1},"b":{"a":1}}"#, true),
+        ] {
+            let raw = format!(
+                r#"{{"format":"xflock/v1.1","token":"{TOKEN}","owner":{{"host":"worker-01","pid":42}},"ext":{ext}}}"#
+            );
+            assert_eq!(
+                parse_owner_record(raw.as_bytes(), Some(TOKEN)).is_some(),
+                valid,
+                "{ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn owner_record_duplicate_of_a_known_field_is_malformed_json() {
+        const TOKEN: &str = "20261223T193000Z-123456-abc123def456";
+        let format = r#""format":"xflock/v1.0""#;
+        let newer = r#""format":"xflock/v2.0""#;
+        let token = format!(r#""token":"{TOKEN}""#);
+        let fields = r#""host":"worker-01","pid":42"#;
+        let owner = format!(r#""owner":{{{fields}}}"#);
+        let deep = format!(
+            "{}{}",
+            "[".repeat(MAX_JSON_DEPTH),
+            "]".repeat(MAX_JSON_DEPTH)
+        );
+
+        let valid = format!("{{{format},{token},{owner}}}");
+        assert!(parse_owner_record(valid.as_bytes(), Some(TOKEN)).is_some());
+        for raw in [
+            format!("{{{format},{token},{token},{owner}}}"),
+            format!("{{{newer},{format},{token},{owner}}}"),
+            format!("{{{format},{newer},{token},{owner}}}"),
+            format!(r#"{{{format},{token},"owner":{{{fields},"pid":43}}}}"#),
+            format!("{{{format},{token},{owner},{owner}}}"),
+            // An unknown key whose first value is nested too deeply and whose last value is not.
+            format!(r#"{{{format},{token},{owner},"x":{deep},"x":0}}"#),
+        ] {
+            // Not an "unsupported format", also when the repeated name is `format`.
+            assert_eq!(
+                parse_owner_record_with_detail(raw.as_bytes(), "owner record", Some(TOKEN))
+                    .unwrap_err(),
+                "invalid owner record",
+                "{raw}"
+            );
         }
     }
 
