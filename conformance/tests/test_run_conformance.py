@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,3 +53,33 @@ def test_a_skipped_scenario_is_named_with_the_capability_it_needs(
     out = capsys.readouterr().out
     assert "executed=1" in out
     assert f"skipped {GATED}: this host lacks time_travel" in out
+
+
+@pytest.mark.parametrize(
+    ("release", "tried"),
+    [
+        ("5.7.19-generic", False),
+        ("4.19.0", False),
+        ("custom", False),
+        ("5.8.0", True),
+        ("6.1", True),
+    ],
+)
+def test_hidepid_is_never_mounted_on_a_kernel_where_it_would_reach_the_host(
+    monkeypatch: pytest.MonkeyPatch, release: str, tried: bool
+) -> None:
+    commands: list[tuple[str, ...]] = []
+
+    def failing_run(argv: tuple[str, ...], **_: object) -> SimpleNamespace:
+        commands.append(argv)
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(os, "uname", lambda: SimpleNamespace(release=release), raising=False)
+    monkeypatch.setattr(shutil, "which", str)
+    monkeypatch.setattr(subprocess, "run", failing_run)
+    driver = run_conformance.DriverSpec(name="python", argv=("unused",), raw="unused")
+
+    assert run_conformance.can_hide_a_second_uid(driver) is False
+    assert commands == ([("sudo", "-n", "true")] if tried else [])

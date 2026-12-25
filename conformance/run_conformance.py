@@ -14,9 +14,11 @@ Bare `PATH` fallback is forbidden so parity runs always exercise verified packag
 from __future__ import annotations
 
 import argparse
+import atexit
 import base64
 import concurrent.futures
 import contextlib
+import functools
 import json
 import os
 import re
@@ -337,11 +339,69 @@ def build_packaged_python_driver(repo_root: Path = REPO_ROOT) -> Generator[Drive
         yield spec
 
 
+_EXEC_WITH_ENV = (
+    "import json,os,sys; "
+    "os.execvpe(sys.argv[2], sys.argv[2:], json.load(open(sys.argv[1], encoding='utf-8')))"
+)
+_HIDEPID_SH = (
+    "mount -t proc -o hidepid=2 proc /proc && uid=$1 && gid=$2 && shift 2 && "
+    'exec setpriv --reuid="$uid" --regid="$gid" --init-groups "$@"'
+)
+
+
+@functools.cache
+def _hidepid_prefix() -> tuple[str, ...]:
+    """
+    Command prefix that runs a command as this user behind a procfs mounted with `hidepid=2`.
+
+    The mount is made in a private mount namespace, so the host's `/proc` stays as it is.
+    `sudo` resets the environment, so the command gets the runner's own back from a file that
+    only this user can read, and no value appears on a command line.
+    """
+    if sys.platform == "win32":
+        raise RuntimeError("hidepid is a Linux procfs option")
+    fd, env_file = tempfile.mkstemp(prefix="xflock-conf-env-")
+    atexit.register(os.unlink, env_file)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(_scrubbed_env(), fh)
+    return (
+        *("sudo", "-n", "unshare", "--mount", "sh", "-c", _HIDEPID_SH, "sh"),
+        *(str(os.getuid()), str(os.getgid())),
+        *(sys.executable, "-I", "-c", _EXEC_WITH_ENV, env_file),
+    )
+
+
+def can_hide_a_second_uid(driver: DriverSpec) -> bool:
+    """Probe `linux_hidepid_two_uid`: `sudo` without a password, and `hidepid` per mount."""
+    if sys.platform != "linux" or os.geteuid() == 0:
+        return False
+    # Before Linux 5.8, `hidepid` belongs to the PID namespace: mounting procfs with it, even in
+    # a private mount namespace, would change the host's `/proc`.
+    release = re.match(r"(\d+)\.(\d+)", os.uname().release)
+    if release is None or (int(release[1]), int(release[2])) < (5, 8):
+        return False
+    if any(shutil.which(tool) is None for tool in ("sudo", "unshare", "setpriv", "mount")):
+        return False
+
+    def succeeds(*argv: str) -> bool:
+        return subprocess.run(argv, capture_output=True, timeout=30.0, check=False).returncode == 0
+
+    if not succeeds("sudo", "-n", "true"):
+        return False
+    if not succeeds(*_hidepid_prefix(), "sh", "-c", "test ! -e /proc/1"):
+        return False
+    try:
+        run_driver_json(driver, ["meta"], prefix=_hidepid_prefix())
+    except RuntimeError:
+        return False
+    return True
+
+
 def run_driver_json(
-    driver: DriverSpec, args: list[str], *, timeout: float = 30.0
+    driver: DriverSpec, args: list[str], *, timeout: float = 30.0, prefix: tuple[str, ...] = ()
 ) -> tuple[int, dict[str, Any]]:
     proc = subprocess.run(
-        [*driver.argv, *args],
+        [*prefix, *driver.argv, *args],
         env=_scrubbed_env(),
         capture_output=True,
         text=True,
@@ -370,7 +430,9 @@ def _bool_arg(value: bool) -> str:
     return "true" if value else "false"
 
 
-def _probe_host_capabilities(driver_caps: dict[str, Any], is_verified_local_fs: bool) -> set[str]:
+def _probe_host_capabilities(
+    driver: DriverSpec, driver_caps: dict[str, Any], is_verified_local_fs: bool
+) -> set[str]:
     caps: set[str] = set()
     for key, val in driver_caps.items():
         if val:
@@ -382,6 +444,8 @@ def _probe_host_capabilities(driver_caps: dict[str, Any], is_verified_local_fs: 
     geteuid = getattr(os, "geteuid", None)
     if geteuid is None or geteuid() != 0:
         caps.add("non_root")
+    if can_hide_a_second_uid(driver):
+        caps.add("linux_hidepid_two_uid")
     with tempfile.TemporaryDirectory(prefix="xflock-cap-probe-") as tmp_str:
         tmp = Path(tmp_str)
         probe_lo = tmp / "case_probe_lo"
@@ -538,6 +602,56 @@ class _ActiveHold:
 
 
 @dataclass
+class _ForeignProcess:
+    """A `sleep` that runs under a uid no account on this host has."""
+
+    sudo: subprocess.Popen[str]
+    pid: int
+    start_ticks: int
+    create_time: float
+
+    @classmethod
+    def start(cls) -> _ForeignProcess:
+        if sys.platform == "win32":
+            raise RuntimeError("a second uid needs POSIX")
+        import pwd
+
+        uid = 61000
+        with contextlib.suppress(KeyError):
+            while pwd.getpwuid(uid):
+                uid += 1
+        sudo = subprocess.Popen(
+            [
+                *("sudo", "-n", "setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups"),
+                *("sh", "-c", "echo $$; exec sleep 600"),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        pid = int(_readline_with_timeout(sudo, timeout=30.0))
+        # `comm`, field 2, is in parentheses and may itself contain any character.
+        fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()
+        start_ticks = int(fields[22 - 3])
+        btime = re.search(r"^btime (\d+)$", Path("/proc/stat").read_text(encoding="utf-8"), re.M)
+        assert btime is not None
+        create_time = int(btime[1]) + start_ticks / os.sysconf("SC_CLK_TCK")
+        return cls(sudo, pid, start_ticks, create_time)
+
+    def kill(self) -> None:
+        # `sudo` outlives its command, so while it runs the PID cannot belong to anyone else.
+        if self.sudo.poll() is None:
+            subprocess.run(["sudo", "-n", "kill", "-KILL", str(self.pid)], timeout=30.0, check=True)
+        self.sudo.wait(timeout=15.0)
+        _close_proc_pipes(self.sudo)
+        wait_until = time.monotonic() + 5.0
+        while Path(f"/proc/{self.pid}").exists():
+            if time.monotonic() >= wait_until:
+                raise RuntimeError(f"foreign process {self.pid} did not go away")
+            time.sleep(0.005)
+
+
+@dataclass
 class _ScenarioContext:
     root: Path
     driver: DriverSpec
@@ -548,6 +662,7 @@ class _ScenarioContext:
     vars: dict[str, str] = field(default_factory=dict)
     owners: dict[str, dict[str, Any]] = field(default_factory=dict)
     holds: dict[str, _ActiveHold] = field(default_factory=dict)
+    foreign: dict[str, _ForeignProcess] = field(default_factory=dict)
     chmod_paths: list[Path] = field(default_factory=list)
 
     def subst(self, raw: str) -> str:
@@ -573,6 +688,8 @@ class _ScenarioContext:
             with contextlib.suppress(OSError):
                 if p.exists():
                     os.chmod(p, 0o755)
+        while self.foreign:
+            self.foreign.popitem()[1].kill()
 
 
 def _apply_fs_op(ctx: _ScenarioContext, op_spec: dict[str, Any]) -> None:
@@ -622,6 +739,13 @@ def _apply_fs_op(ctx: _ScenarioContext, op_spec: dict[str, Any]) -> None:
                     "create_time": 1.0 if ctx.local_owner.get("create_time") is not None else None,
                     "start_ticks": 1 if ctx.local_owner.get("start_ticks") is not None else None,
                 }
+            elif preset == "foreign_live":
+                proc = ctx.foreign[str(op_spec["foreign_handle"])]
+                owner = {**ctx.local_owner, "pid": proc.pid}
+                # A field the driver does not record on this host stays null.
+                for key in ("create_time", "start_ticks"):
+                    if owner.get(key) is not None:
+                        owner[key] = getattr(proc, key)
             elif preset == "remote":
                 owner = {
                     "host": "elsewhere.example",
@@ -993,14 +1117,23 @@ def run_scenario(
                     _apply_fs_op(ctx, step)
                     continue
 
+                if op == "foreign_process_start":
+                    ctx.foreign[str(step["handle"])] = _ForeignProcess.start()
+                    continue
+
+                if op == "foreign_process_kill":
+                    ctx.foreign.pop(str(step["handle"])).kill()
+                    continue
+
                 if op == "acquire":
                     lock_path = root / ctx.subst(str(step["lock"]))
                     args = _build_lock_cli_args("acquire", lock_path, step, default_timeout=0.0)
                     args.extend(
                         ["--release-after", _bool_arg(bool(step.get("release_after", False)))]
                     )
+                    prefix = _hidepid_prefix() if step.get("procfs") == "hidepid" else ()
                     t0 = time.monotonic()
-                    rc, res = run_driver_json(driver, args)
+                    rc, res = run_driver_json(driver, args, prefix=prefix)
                     elapsed = time.monotonic() - t0
                     if "max_elapsed_seconds" in step and elapsed >= float(
                         step["max_elapsed_seconds"]
@@ -1014,7 +1147,7 @@ def run_scenario(
                     _check_expect(ctx, scenario_id, idx, res, dict(step.get("expect", {})))
                     tree = capture_normalized_tree(root, ctx.normalizer)
                     if step.get("retry_on_failure") and res.get("ok") is False:
-                        rc2, res2 = run_driver_json(driver, args)
+                        rc2, res2 = run_driver_json(driver, args, prefix=prefix)
                         tree2 = capture_normalized_tree(root, ctx.normalizer)
                         if (
                             rc2 != rc
@@ -1340,7 +1473,7 @@ def run_driver_suite(
 
     surface = str(meta["surface"])
     caps = _probe_host_capabilities(
-        dict(meta.get("capabilities", {})), bool(identity.get("is_verified_local_fs"))
+        driver, dict(meta.get("capabilities", {})), bool(identity.get("is_verified_local_fs"))
     )
     if missing := required_capabilities - caps:
         raise RuntimeError(

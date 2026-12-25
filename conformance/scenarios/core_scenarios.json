@@ -2755,6 +2755,75 @@
           "empty_dir": "we\\ird"
         }
       ]
+    },
+    {
+      "id": "hidden-procfs-live-foreign-uid-never-dead",
+      "description": "Linux, two uids, procfs mounted with hidepid=2: a live holder that this user cannot see in /proc and cannot signal (EPERM) is never judged dead. The waiter times out with holder_state unknown and leaves the record; once the process is gone, the same waiter reclaims.",
+      "spec_ids": ["XF-LIV-05", "XF-LIV-06"],
+      "requires_capabilities": ["linux_hidepid_two_uid"],
+      "setup": [],
+      "steps": [
+        {
+          "op": "foreign_process_start",
+          "handle": "other"
+        },
+        {
+          "op": "write_owner",
+          "dir": "hidden.lock",
+          "owner_preset": "foreign_live",
+          "foreign_handle": "other",
+          "save_token_as": "HID_TOK"
+        },
+        {
+          "op": "acquire",
+          "lock": "hidden.lock",
+          "timeout": 0.0,
+          "reclaim_dead": true,
+          "expect": {
+            "ok": false,
+            "error_kind": "timeout",
+            "holder_state": "running",
+            "holder_token_var": "HID_TOK"
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": "hidden.lock",
+          "timeout": 0.0,
+          "reclaim_dead": true,
+          "procfs": "hidepid",
+          "expect": {
+            "ok": false,
+            "error_kind": "timeout",
+            "holder_state": "unknown",
+            "holder_token_var": "HID_TOK"
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": ["hidden.lock/owner-{{HID_TOK}}.json"]
+        },
+        {
+          "op": "foreign_process_kill",
+          "handle": "other"
+        },
+        {
+          "op": "acquire",
+          "lock": "hidden.lock",
+          "timeout": 0.5,
+          "reclaim_dead": true,
+          "release_after": true,
+          "procfs": "hidepid",
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "empty_dir": "."
+        }
+      ]
     }
   ]
 }

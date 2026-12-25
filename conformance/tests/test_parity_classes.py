@@ -81,6 +81,7 @@ EXPECTED_SCENARIO_IDS = {
     "release-retryable-after-parent-restored",
     "invalid-lock-message-never-advises-removal",
     "parent-directory-name-with-backslash",
+    "hidden-procfs-live-foreign-uid-never-dead",
 }
 
 

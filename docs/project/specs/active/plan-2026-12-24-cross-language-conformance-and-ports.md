@@ -467,6 +467,9 @@ source shortcuts or `PATH` lookups):
     The runner names every scenario it skips and the capability the host lacks.
     CI passes `--require-capabilities` with the capabilities each runner must have, so a
     missing one fails the job instead of dropping scenarios.
+    The capability `linux_hidepid_two_uid` needs a non-root user with passwordless `sudo`;
+    the runner then mounts a second procfs in a private mount namespace and leaves the
+    host's `/proc` alone.
   - `identity --path <dir>`: uses **only the public API**—acquires a lock in `<dir>` to
     capture the live on-disk `owner` JSON record, and determines `is_verified_local_fs`
     **behaviorally** by planting a synthetic earlier-boot lock on `<dir>` (matching
