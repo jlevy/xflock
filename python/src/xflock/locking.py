@@ -1004,6 +1004,15 @@ def _remember_smb_record(lock_path: Path, token: str, raw: bytes) -> None:
         _smb_records[str(lock_path), token] = raw
 
 
+def _is_other_object(a: os.stat_result, b: os.stat_result) -> bool:
+    """
+    Whether the file IDs prove that `a` and `b` are two objects. An ID of 0 is unknown: Windows
+    gives none for a path that it does not let us open, and it can do so at one moment and not at
+    another.
+    """
+    return a.st_ino != 0 and b.st_ino != 0 and (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino)
+
+
 def _inspect_lock_path(
     lock_path: Path,
     *,
@@ -1078,7 +1087,7 @@ def _inspect_lock_path(
         live = _lstat_live_dir()
         if live is None:
             return False
-        return dir_st.st_ino == 0 or (live.st_dev, live.st_ino) == (dir_st.st_dev, dir_st.st_ino)
+        return not _is_other_object(dir_st, live)
 
     def _bad(detail: str) -> _protocol._LockInspection:
         return _protocol._LockInspection(
@@ -1265,11 +1274,7 @@ def _inspect_lock_path(
         if live_after is None:
             return _protocol._LockInspection(kind="absent")
         if info is None:
-            if (
-                dir_st.st_ino != 0
-                and (live_after.st_dev, live_after.st_ino) != (dir_st.st_dev, dir_st.st_ino)
-                and attempt + 1 < _INSPECT_TRANSITION_RETRIES
-            ):
+            if _is_other_object(dir_st, live_after) and attempt + 1 < _INSPECT_TRANSITION_RETRIES:
                 dir_st = live_after
                 continue
             return _bad(parse_detail)

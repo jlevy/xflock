@@ -823,6 +823,16 @@
         ]
       }
     },
+    "test_an_unknown_file_id_does_not_make_a_lock_look_replaced": {
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::an_unknown_file_id_does_not_make_a_lock_look_replaced"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::an_unknown_file_id_does_not_make_a_lock_look_replaced"
+        ]
+      }
+    },
     "test_release_can_be_retried_after_the_parent_was_missing": {
       "covered_by": [
         "scenario:release-retryable-after-parent-restored"

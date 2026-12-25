@@ -42,11 +42,13 @@ import {
   acquireXflockSyncWithOps,
   acquireXflockWithOps,
   clearRuntimeState,
+  inspectLockPathGen,
   pruneExpiredSidecarsSync,
   releaseForContextExitAsync,
   releaseForContextExitSync,
   releaseXflockSyncWithOps,
   releaseXflockWithOps,
+  runSync,
   withXflockWithOps,
 } from "../src/locking.js";
 import {
@@ -2698,6 +2700,68 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       expect(enotdirOnce).toBe(false);
     } finally {
       rtSmb.cleanup();
+    }
+  });
+
+  // A file ID can be unknown (0) at one look only, for example while Windows does not let us open
+  // the path, and that can last as long as the record cannot be read. The lock is still there: a
+  // release must not say it was lost. Two known IDs do show that another directory is there now.
+  it("an_unknown_file_id_does_not_make_a_lock_look_replaced", () => {
+    for (const { listedId, readId, replaced } of [
+      { listedId: 7, readId: 0, replaced: false },
+      { listedId: 0, readId: 7, replaced: false },
+      { listedId: 7, readId: 8, replaced: true },
+    ]) {
+      const rt = createFaultRuntime();
+      try {
+        const lockPath = path.join(rt.rootDir, "x.lock");
+        const token = writeOwnerFile(lockPath);
+        let readable = false;
+        let reads = 0;
+        let afterRead = false;
+        const ops: RuntimeOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            readdir(p: string) {
+              afterRead = false;
+              return rt.baseFs.readdir(p);
+            },
+            open(p: string, flags: number, mode?: number) {
+              if (path.dirname(p) === lockPath) {
+                reads += 1;
+                afterRead = true;
+                if (!readable) {
+                  throw makeErrnoError("EIO", "Input/output error", p);
+                }
+              }
+              return rt.baseFs.open(p, flags, mode);
+            },
+            lstat(p: string) {
+              const st = rt.baseFs.lstat(p);
+              const id = afterRead ? readId : listedId;
+              return p === lockPath ? patchStat(st, { dev: id, ino: id }) : st;
+            },
+          },
+        };
+        const release = () => releaseXflockSyncWithOps(lockPath, { token }, ops);
+        if (replaced) {
+          expect(release()).toBe(false);
+        } else {
+          expect(release).toThrow("Input/output error");
+        }
+        // A corrupt record is read again only if another directory is there now.
+        const ownerFile = path.join(lockPath, ownerFilename(token));
+        const record = fs.readFileSync(ownerFile);
+        fs.writeFileSync(ownerFile, "{");
+        [readable, reads] = [true, 0];
+        expect(runSync(inspectLockPathGen(ops, lockPath), ops).kind).toBe("unexpected");
+        expect(reads).toBe(replaced ? 4 : 1);
+        fs.writeFileSync(ownerFile, record);
+        expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
+      } finally {
+        rt.cleanup();
+      }
     }
   });
 

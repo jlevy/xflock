@@ -1343,6 +1343,15 @@ function rememberSmbRecord(
   }
 }
 
+/**
+ * Whether the file IDs prove that `a` and `b` are two objects. An ID of 0 is unknown: if Windows
+ * does not let libuv open a path, the ID comes from the entry in the parent directory, and a file
+ * system need not give one there.
+ */
+function isOtherObject(a: StatInfo, b: StatInfo): boolean {
+  return a.ino !== 0 && b.ino !== 0 && (a.dev !== b.dev || a.ino !== b.ino);
+}
+
 export function* inspectLockPathGen(
   ops: RuntimeOps,
   lockPath: string,
@@ -1436,7 +1445,7 @@ export function* inspectLockPathGen(
     if (live === null) {
       return false;
     }
-    return dirSt.ino === 0 || (live.dev === dirSt.dev && live.ino === dirSt.ino);
+    return !isOtherObject(dirSt, live);
   }
 
   const makeBad = (detail: string): LockInspection =>
@@ -1677,11 +1686,7 @@ export function* inspectLockPathGen(
       return makeLockInspection("absent");
     }
     if (info === null) {
-      if (
-        dirSt.ino !== 0 &&
-        (liveAfter.dev !== dirSt.dev || liveAfter.ino !== dirSt.ino) &&
-        attempt + 1 < INSPECT_TRANSITION_RETRIES
-      ) {
+      if (isOtherObject(dirSt, liveAfter) && attempt + 1 < INSPECT_TRANSITION_RETRIES) {
         dirSt = liveAfter;
         continue;
       }

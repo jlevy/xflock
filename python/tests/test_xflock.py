@@ -10352,6 +10352,70 @@ def test_linux_smb_transient_eio_retried_only_on_smb_mounts(
     assert release_xflock(local_lock, token=local_lease.token) is True
 
 
+@pytest.mark.parametrize(
+    ("listed_id", "read_id", "replaced"), [(7, 0, False), (0, 7, False), (7, 8, True)]
+)
+def test_an_unknown_file_id_does_not_make_a_lock_look_replaced(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    listed_id: int,
+    read_id: int,
+    replaced: bool,
+) -> None:
+    """
+    Windows gives no file ID (0) for a path that it does not let us open, and that can last as
+    long as the record cannot be read. The lock is still there: a release must not say it was
+    lost. Two known IDs do show that another directory is there now.
+    """
+    lock = tmp_path / "x.lock"
+    token = acquire_xflock(lock).token
+    real_lstat, real_listdir = os.lstat, os.listdir
+    record: bytes | None = None
+    reads = 0
+    after_read = False
+
+    def read_record(*_args: Any) -> tuple[Literal["ok"], bytes]:
+        nonlocal reads, after_read
+        reads += 1
+        after_read = True
+        if record is None:
+            raise OSError(errno.EIO, "Input/output error")
+        return "ok", record
+
+    def listdir(path: str | os.PathLike[str]) -> list[str]:
+        nonlocal after_read
+        after_read = False
+        return real_listdir(path)
+
+    def lstat(path: Any, **kwargs: Any) -> os.stat_result:
+        st = real_lstat(path, **kwargs)
+        if Path(path) != lock:
+            return st
+        file_id = read_id if after_read else listed_id
+        windows_fields = {
+            name: getattr(st, name)
+            for name in ("st_file_attributes", "st_reparse_tag")
+            if hasattr(st, name)
+        }
+        return os.stat_result((st.st_mode, file_id, file_id, *st[3:]), windows_fields)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_fs, "_read_regular_file", read_record)
+        patched.setattr(os, "listdir", listdir)
+        patched.setattr(os, "lstat", lstat)
+        if replaced:
+            assert release_xflock(lock, token=token) is False
+        else:
+            with pytest.raises(OSError, match="Input/output error"):
+                release_xflock(lock, token=token)
+        # A corrupt record is read again only if another directory is there now.
+        record, reads = b"{", 0
+        assert ml._inspect_lock_path(lock).kind == "unexpected"
+        assert reads == (ml._INSPECT_TRANSITION_RETRIES if replaced else 1)
+    assert (lock / f"owner-{token}.json").is_file()
+    assert release_xflock(lock, token=token) is True
+
+
 def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
