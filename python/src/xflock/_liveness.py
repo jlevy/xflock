@@ -12,7 +12,6 @@ import contextlib
 import errno
 import functools
 import os
-import platform
 import socket
 import stat
 import struct
@@ -309,7 +308,7 @@ def _platform_pid_info(
 ) -> tuple[bool, float | None, int | None] | None:
     """Query platform process state as `(alive, create_time_s, start_ticks)`, or `None`."""
     if sys.platform.startswith("linux"):
-        if not procfs_known_own and not _cached_procfs_is_own_pidns():
+        if not procfs_known_own and not _get_local_process_identity().procfs_own:
             return None
         try:
             raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
@@ -503,16 +502,6 @@ class _LocalProcessIdentity:
 
 
 _self_identity_cache: tuple[tuple[object, int, str], _LocalProcessIdentity] | None = None
-_ORIG_PLATFORM_NODE = platform.node
-_ORIG_OS_OPEN = os.open
-_ORIG_OS_READLINK = os.readlink
-_ORIG_PATH_READ_TEXT = Path.read_text
-_ORIG_LOCAL_BOOT_ID = _local_boot_id
-_ORIG_LOCAL_PIDNS = _local_pidns
-_ORIG_LOCAL_TIMENS = _local_timens
-_ORIG_PROCFS_IS_OWN_PIDNS = _procfs_is_own_pidns
-_ORIG_PROCESS_IDENTITY_TIMES = _process_identity_times
-_ORIG_PLATFORM_PID_INFO = _platform_pid_info
 
 
 def _local_host() -> str:
@@ -522,29 +511,12 @@ def _local_host() -> str:
     `platform.node()` caches `uname()` for the lifetime of the process, so a process
     running before a VM snapshot or hostname change would keep the old hostname forever.
     Calling `os.uname().nodename` (POSIX) or `socket.gethostname()` (Windows) reads the
-    live kernel hostname while honoring `platform.node` monkeypatches in tests.
+    live kernel hostname.
     """
-    if platform.node is not _ORIG_PLATFORM_NODE:
-        return platform.node()
     uname_fn = getattr(os, "uname", None)
     if uname_fn is not None:
         return str(uname_fn().nodename)
     return socket.gethostname()
-
-
-def _identity_hooks_unpatched() -> bool:
-    """Return `True` when none of the cached identity-probing callables are monkeypatched."""
-    return (
-        os.open is _ORIG_OS_OPEN
-        and os.readlink is _ORIG_OS_READLINK
-        and Path.read_text is _ORIG_PATH_READ_TEXT
-        and _local_boot_id is _ORIG_LOCAL_BOOT_ID
-        and _local_pidns is _ORIG_LOCAL_PIDNS
-        and _local_timens is _ORIG_LOCAL_TIMENS
-        and _procfs_is_own_pidns is _ORIG_PROCFS_IS_OWN_PIDNS
-        and _process_identity_times is _ORIG_PROCESS_IDENTITY_TIMES
-        and _platform_pid_info is _ORIG_PLATFORM_PID_INFO
-    )
 
 
 def _compute_local_process_identity(pid: int) -> _LocalProcessIdentity:
@@ -590,13 +562,6 @@ def _get_local_process_identity() -> _LocalProcessIdentity:
     return ident
 
 
-def _cached_procfs_is_own_pidns() -> bool:
-    """Return cached `_procfs_is_own_pidns()` when unpatched, else probe directly."""
-    if _identity_hooks_unpatched():
-        return _get_local_process_identity().procfs_own
-    return _procfs_is_own_pidns()
-
-
 def _build_owner_identity() -> dict[str, object]:
     """
     Build the current process's `owner` object with all eight `xflock/v1.0` keys.
@@ -608,11 +573,7 @@ def _build_owner_identity() -> dict[str, object]:
     `host` is recorded as `"(none)"`, and any invalid optional field becomes `None` so every
     written record passes validation.
     """
-    ident = (
-        _get_local_process_identity()
-        if _identity_hooks_unpatched()
-        else _compute_local_process_identity(os.getpid())
-    )
+    ident = _get_local_process_identity()
     host = _local_host()
     machine_id = _local_machine_id()
     return {
@@ -643,51 +604,17 @@ def _probe_owner_liveness(
     Returns `True` (alive/unverified), `False` (strictly proven dead), or `None` (unknown /
     out of scope). Any missing, remote, generic, or mismatched scope fails closed (`None`).
     """
-    plat = _current_platform_os()
-    cached_ident = _get_local_process_identity() if _identity_hooks_unpatched() else None
-    local_host = _local_host()
-    if not _protocol._is_text_field(local_host, allow_empty=False):
-        return None
-    host = owner.get("host")
-    machine_id = _local_machine_id()
-    if not (isinstance(host, str) and host == local_host and owner.get("machine_id") == machine_id):
-        return None
-    cur_pidns = cached_ident.pidns if cached_ident is not None else _local_pidns()
-    raw_pidns = owner.get("pidns")
-    if raw_pidns is not None and not isinstance(raw_pidns, str):
-        return None
-    if plat == "linux":
-        if raw_pidns is None or cur_pidns is None or raw_pidns != cur_pidns:
-            return None
-    elif raw_pidns != cur_pidns:
-        return None
-    cur_boot = (
-        None
-        if plat == "win32"
-        else (cached_ident.boot_id if cached_ident is not None else _local_boot_id())
-    )
-    # Keep `_local_timens()` strictly lazy: only probe on Linux after pidns and boot_id match.
-    local_timens: str | None = None
-    raw_boot = owner.get("boot_id")
-    if (
-        plat == "linux"
-        and cur_pidns is not None
-        and owner.get("pidns") == cur_pidns
-        and cur_boot is not None
-        and isinstance(raw_boot, str)
-        and _boot_ids_match(raw_boot, cur_boot)
-    ):
-        local_timens = cached_ident.timens if cached_ident is not None else _local_timens()
+    ident = _get_local_process_identity()
     token_utc = _protocol._parse_token_timestamp_utc(token) if token is not None else None
     decision = _protocol._evaluate_liveness_scope(
         owner,
         _protocol._LocalLivenessScope(
-            platform=plat,
-            host=local_host,
-            machine_id=machine_id,
-            pidns=cur_pidns,
-            boot_id=cur_boot,
-            timens=local_timens,
+            platform=_current_platform_os(),
+            host=_local_host(),
+            machine_id=_local_machine_id(),
+            pidns=ident.pidns,
+            boot_id=ident.boot_id,
+            timens=ident.timens,
         ),
         token_utc=token_utc,
     )

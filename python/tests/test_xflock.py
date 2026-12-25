@@ -1299,6 +1299,7 @@ def test_stdlib_liveness_edge_cases_and_linux_proc_stat_parser(
         return "pid:[4026531836]"
 
     monkeypatch.setattr(_liveness, "_local_pidns", init_pidns)
+    _liveness._clear_identity_cache()
     with pytest.raises(LockTimeoutError):
         acquire_xflock(lock_path, timeout=0.0)
     assert _operator_release(lock_path) is True
@@ -5386,7 +5387,7 @@ def test_unusual_node_name_is_recorded_as_unknown_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, node: str
 ) -> None:
     """An empty or text-invalid OS node name is recorded as `"(none)"` and never matches local scope."""
-    monkeypatch.setattr(platform, "node", lambda: node)
+    monkeypatch.setattr(_liveness, "_local_host", lambda: node)
     lock_path = tmp_path / "node.lock"
     lease = acquire_xflock(lock_path, timeout=1.0)
     info = json.loads(_owner_file(lock_path, lease.token).read_text(encoding="utf-8"))
@@ -5652,7 +5653,7 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
         assert _operator_release(lock_path) is True
 
     # A generic host name is shared by unrelated machines, so it never qualifies.
-    monkeypatch.setattr(platform, "node", lambda: "localhost")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "localhost")
     _write_owner_record(
         lock_path,
         _dead_owner_record(
@@ -5703,7 +5704,7 @@ def test_earlier_boot_rule_decision_table(
         return local_pidns
 
     monkeypatch.setattr(sys, "platform", platform_name)
-    monkeypatch.setattr(platform, "node", lambda: "worker-01.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: "11111111-2222-4333-8444-555555555555")
     monkeypatch.setattr(_liveness, "_local_pidns", pidns)
@@ -5784,7 +5785,7 @@ def test_earlier_boot_rule_takes_only_rfc4122_boot_uuids(
         return _liveness._INITIAL_PIDNS if linux else None
 
     monkeypatch.setattr(sys, "platform", platform_name)
-    monkeypatch.setattr(platform, "node", lambda: "worker-01.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: local_boot_id)
     monkeypatch.setattr(_liveness, "_local_pidns", pidns)
@@ -5836,7 +5837,7 @@ def test_this_boot_written_another_way_never_proves_a_live_owner_dead(
         monkeypatch.setattr(_liveness, "_local_pidns", initial_pidns)
     # A known machine id and a specific host name, so that only the boot id decides.
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
-    monkeypatch.setattr(platform, "node", lambda: "worker-01.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
     if not _fs._is_verified_local_filesystem(tmp_path):
         monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _always_local_fs)
     owner = _liveness._build_owner_identity()
@@ -5968,7 +5969,7 @@ def test_earlier_boot_rule_needs_a_specific_host_name(
     def initial_pidns(**_kwargs: bool) -> str:
         return _liveness._INITIAL_PIDNS
 
-    monkeypatch.setattr(platform, "node", lambda: host)
+    monkeypatch.setattr(_liveness, "_local_host", lambda: host)
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _LINUX_BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", initial_pidns)
@@ -6002,7 +6003,7 @@ def test_container_still_reclaims_a_dead_owner_of_its_own_boot(
         return _CONTAINER_PIDNS
 
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(platform, "node", lambda: "worker-01.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _EARLIER_BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", pidns)
@@ -6288,6 +6289,7 @@ def test_same_named_machine_never_takes_a_live_lock(
 
     monkeypatch.setattr(_liveness, "_local_boot_id", other_boot)
     monkeypatch.setattr(_liveness, "_local_machine_id", other_machine)
+    _liveness._clear_identity_cache()
     with pytest.raises(LockTimeoutError):
         acquire_xflock(lock_path, timeout=0.2)
     monkeypatch.undo()
@@ -8531,7 +8533,7 @@ def test_linux_timens_distinguishes_enoent_from_eacces_and_prefers_thread_self(
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr("os.readlink", fake_readlink)
-    monkeypatch.setattr(platform, "node", lambda: "worker-01.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _LINUX_BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", fake_pidns)
@@ -8564,6 +8566,7 @@ def test_linux_timens_distinguishes_enoent_from_eacces_and_prefers_thread_self(
 
     # (b) ENOENT on both paths (kernel < 5.6) returns _TIMENS_UNSUPPORTED, emits None in JSON,
     #     and matches owner["timens"] is None (while rejecting non-null timens).
+    _liveness._clear_identity_cache()
     responses["/proc/thread-self/ns/time"] = FileNotFoundError(errno.ENOENT, "missing")
     responses["/proc/self/ns/time"] = FileNotFoundError(errno.ENOENT, "missing")
     readlink_calls.clear()
@@ -8577,6 +8580,7 @@ def test_linux_timens_distinguishes_enoent_from_eacces_and_prefers_thread_self(
     # (c) ENOENT on thread-self falls back to /proc/self/ns/time; real "time:[...]" matches
     #     identical timens and fails closed on mismatch or None.
     probed.clear()
+    _liveness._clear_identity_cache()
     responses["/proc/thread-self/ns/time"] = FileNotFoundError(errno.ENOENT, "missing")
     responses["/proc/self/ns/time"] = "time:[4026531834]"
     assert _liveness._local_timens() == "time:[4026531834]"
@@ -9208,7 +9212,7 @@ def test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_ste
         return cast(str, _liveness._INITIAL_PIDNS)
 
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(platform, "node", lambda: "worker-q1.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-q1.example")
     monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _LINUX_BOOT_ID)
@@ -9253,6 +9257,7 @@ def test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_ste
         return 1005.0, None
 
     monkeypatch.setattr(_liveness, "_process_identity_times", _ct_without_ticks)
+    _liveness._clear_identity_cache()
     own = _liveness._build_owner_identity()
     assert own["start_ticks"] is None
     assert own["create_time"] is None
@@ -9404,7 +9409,7 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
         return local_fs_box[0]
 
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(platform, "node", lambda: "clone-vm.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "clone-vm.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _MACOS_BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", _no_pidns)
@@ -10192,6 +10197,10 @@ def test_q16_process_identity_cached_per_fork_generation_and_ticks_skip_btime(
     monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(Path, "read_text", fake_read_text)
     monkeypatch.setattr(os, "sysconf", _fake_sysconf, raising=False)
+    # Our own identity reads `btime` once, and it is cached.
+    _liveness._clear_identity_cache()
+    _liveness._build_owner_identity()
+    btime_calls[0] = 0
 
     assert (
         _liveness._pid_identity(4242, expected_create_time=1700000005.0, expected_start_ticks=500)
@@ -12363,7 +12372,7 @@ def _calls_outside_eintr_helpers(source: str) -> list[str]:
             for argument in (*node.args, *node.keywords):
                 visit(argument, function, allowed=repeated)
             return
-        # `os.utime in os.supports_follow_symlinks` and `os.open is _ORIG_OS_OPEN` call nothing.
+        # `os.utime in os.supports_follow_symlinks` calls nothing.
         is_operand = isinstance(node, ast.Compare)
         for child in ast.iter_child_nodes(node):
             visit(child, function, allowed=allowed, compared=is_operand)
@@ -12406,8 +12415,5 @@ def test_layer1_calls_use_eintr_helpers() -> None:
             "_platform_machine_id: Path(raw_path).read_bytes",
             '_linux_boot_time_s: Path("/proc/stat").read_text',
             '_platform_pid_info: Path(f"/proc/{pid}/stat").read_text',
-            # The unpatched functions, kept only to compare them with the current ones.
-            "<module>: os.open",
-            "<module>: os.readlink",
         ],
     }
