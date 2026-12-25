@@ -310,8 +310,8 @@ function detectPlatformOs(rawPlatform: NodeJS.Platform = process.platform): Plat
 
 function statsToStatInfo(st: fs.Stats): StatInfo {
   // HACK(conformance/fs-policy-matrix.md #4): Pure Node.js `fs.Stats` exposes `isSymbolicLink()`
-  // but omits Win32 `dwFileAttributes` / `st_reparse_tag`, so non-symlink Windows reparse points
-  // are invisible until an optional `napi-rs` backend is plugged into `FsOps`.
+  // but omits Win32 `dwFileAttributes` / `st_reparse_tag`, so this pure-Node package does not see
+  // Windows reparse points that are not symbolic links.
   return {
     isDirectory: st.isDirectory(),
     isFile: st.isFile(),
@@ -378,8 +378,8 @@ export function createDefaultFsOps(): FsOps {
       // On Windows, `fs.renameSync` invokes libuv `uv_fs_rename` -> `MoveFileExW` which opens
       // `src` with `FILE_SHARE_DELETE`, so concurrent cross-process `releaseXflock` races for
       // the same token on NTFS cannot guarantee single-winner exclusivity. Pure Node also lacks
-      // Win32 reparse-tag inspection and no-follow handle reads; full Windows v1 conformance is
-      // explicitly gated on a native Win32 Layer 1 adapter (`xf-zdkt`).
+      // Win32 reparse-tag inspection and no-follow handle reads. These are limits of this pure-Node
+      // package.
       fs.renameSync(src, dst);
     },
     readdir(targetPath: string): string[] {

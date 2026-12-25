@@ -309,7 +309,7 @@ function platformPidInfo(
   }
   // HACK(conformance/fs-policy-matrix.md #19): Pure Node lacks Win32 `OpenProcess` /
   // `WaitForSingleObject` / `GetProcessTimes`, and spec `XF-LIV-06` forbids POSIX-emulated
-  // `kill(pid, 0)` on Windows. Fail closed to `null` (`unknown`) until optional `napi-rs`.
+  // `kill(pid, 0)` on Windows. So this pure-Node package answers `null` (`unknown`) there.
   return null;
 }
 

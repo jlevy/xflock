@@ -1717,8 +1717,8 @@ function locktmpShutsOutHolder(ops: RuntimeOps, lockPath: string, insp: LockInsp
   if ((st.mode & otherWx) === otherWx) {
     return false;
   }
-  // HACK(conformance/fs-policy-matrix.md #12): Pure Node lacks `llistxattr`; optional
-  // `FsOps.listxattr` hook lets mock fault harnesses and future `napi-rs` check ACL xattrs.
+  // HACK(conformance/fs-policy-matrix.md #12): Pure Node lacks `llistxattr`, so this pure-Node
+  // package does not see ACLs. Only fault tests supply `FsOps.listxattr`.
   if (ops.fs.listxattr !== undefined) {
     try {
       const xattrs = ops.fs.listxattr(locktmp);

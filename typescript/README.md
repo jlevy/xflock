@@ -141,22 +141,28 @@ Top-level `xflock` exports:
   - `fs.renameSync` uses libuv `MoveFileExW`, so concurrent cross-process
     `releaseXflock` races for the same token on NTFS cannot guarantee single-winner
     exclusivity; and
-  - non-symlink reparse points and no-follow handle verification are not available
-    without an optional native Win32 Layer 1 adapter.
-  Basic single-process lock/release and packaging smoke tests run on Windows, while full
-  Windows `xflock/v1.0` conformance requires a native Win32 adapter plus synchronized
-  NTFS concurrency evidence. Use the Python or Rust `xflock` package when full Windows
-  v1 conformance is required. See
-  [conformance/fs-policy-matrix.md](../conformance/fs-policy-matrix.md) for the exact
-  per-OS capability matrix.
+  - non-symlink reparse points and no-follow handle verification are not available.
+  These are limits of this pure-Node package.
+  If Windows users come to need reclaim or single-winner release, that will be a separate
+  native package. Basic single-process lock/release and packaging smoke tests run on Windows.
+  Use the Python or Rust `xflock` package when full Windows v1 conformance is required.
+  See
+  [conformance/fs-policy-matrix.md](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md)
+  for the exact per-OS capability matrix.
+- **Clocks on network file systems:** On a network file system, keep the clock of the client
+  within 300 seconds of the clock of the server.
+  Otherwise clients remove each other’s staged directories too early.
+  Waiting then takes longer, but the lock stays exclusive.
+- **Terminated workers:** If you terminate a worker thread that holds a lock, the lock stays
+  held until the process exits, unless `releaseXflock` releases it by its token.
 
 ## References
 
 For design rationale, operational boundaries, normative wire rules, and port notes, see
 the [xflock repository](https://github.com/jlevy/xflock),
-[lock reference](../docs/xflock-reference.md),
-[wire specification](../docs/xflock-spec.md), and
-[implementation notes](../docs/xflock-notes.md#implementing-xflockv10-in-typescript).
+[lock reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md),
+[wire specification](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md), and
+[implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md#implementing-xflockv10-in-typescript).
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
