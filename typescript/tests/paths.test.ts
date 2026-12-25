@@ -151,7 +151,7 @@ describe("lock path anchoring (XF-NAM-04)", () => {
     }
   });
 
-  it("refuses a drive that is not a letter, which Python accepts and node:fs cannot open", () => {
+  it("refuses a drive that is not a letter, which node:fs cannot open", () => {
     for (const input of ["1:\\x.lock", "1:/a/x.lock", "1:x.lock", "é:\\x.lock", "::x.lock"]) {
       // Node.js takes the whole text for a name below the working directory.
       expect(path.win32.isAbsolute(input), input).toBe(false);
