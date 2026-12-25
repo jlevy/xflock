@@ -70,7 +70,7 @@ import time
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeVar
 
 import xflock._fs as _fs
 import xflock._liveness as _liveness
@@ -100,6 +100,8 @@ __all__ = (
 
 log = logging.getLogger(__name__)
 
+_T = TypeVar("_T")
+
 _MAX_PRUNE_CANDIDATES_PER_ACQUIRE = 64
 _MAX_PRUNE_EXPIRED_ATTEMPT_MULTIPLIER = 4
 _MAX_PRUNE_SCAN_MULTIPLIER = 16
@@ -114,15 +116,14 @@ _SMB_NOT_A_DIR_RECHECK_S = 2.0
 # How often release looks again, each time with a refreshed view, before it reports a loss.
 _LOSS_RECHECKS = 2
 
-# On Linux SMB, killing a process while it opens a file can leave the file open on the server
-# until the share is unmounted, and an open record can refuse the rename that releases the
-# lock. Each process therefore reads a record only once, and a waiter does not read it at once.
-_SMB_READ_DELAY_S = 2.0
-_SMB_MAX_REMEMBERED_RECORDS = 256
+# On Linux SMB, a waiter lists `<lock>` once `lstat` has shown the same directory for this long.
+_SMB_LOOK_AFTER_S = 1.0
+# On Linux SMB, killing a process while it opens a file can leave the file open on the server.
 # Such a leaked handle blocks the rename that releases the lock until the server gives up on
 # it (35 s on Samba). The slowest release measured with such a handle took 43 s.
 _SMB_LEAKED_HANDLE_WAIT_S = 60.0
-_WIN_DELETE_PENDING_RETRIES = 5
+# Windows refuses to open an entry that is being deleted, for a moment.
+_WIN_DELETE_PENDING_S = 0.05
 _INSPECT_TRANSITION_RETRIES = 4
 
 _SPACE_EXHAUSTED_ERRNOS: frozenset[int] = frozenset(
@@ -466,14 +467,7 @@ def _verify_sidecar_dir(
         read_status, raw = _fs._read_regular_file(dir_path / entry, _protocol._MAX_OWNER_BYTES)
         if read_status != "ok" or raw is None:
             return "skip", None
-        live = _fs._retry_eintr(os.lstat, dir_path)
     except OSError:
-        return "skip", None
-    if (
-        _fs._is_symlink_or_reparse_point(live)
-        or not stat.S_ISDIR(live.st_mode)
-        or (st.st_ino != 0 and (live.st_dev, live.st_ino) != (st.st_dev, st.st_ino))
-    ):
         return "skip", None
     if len(raw) == 0:
         return "abandoned", entry
@@ -570,17 +564,6 @@ def _prune_verified_retire_file(
     if read_status != "ok" or raw is None:
         return False
     if raw and _protocol._parse_owner_record(raw) is None:
-        return False
-    try:
-        cur = _fs._retry_eintr(os.lstat, file_path)
-    except OSError:
-        return False
-    if (
-        _fs._is_symlink_or_reparse_point(cur)
-        or not stat.S_ISREG(cur.st_mode)
-        or (st.st_ino != 0 and (cur.st_dev, cur.st_ino) != (st.st_dev, st.st_ino))
-        or _retire_receipt_age_s(cur, now_s) <= _protocol._SIDECAR_RETENTION_S
-    ):
         return False
     with contextlib.suppress(FileNotFoundError):
         _fs._retry_win_permission(functools.partial(os.unlink, file_path))
@@ -804,25 +787,38 @@ def _prepare_stage_dir(lock_path: Path, token: str, *, fsync: bool = True) -> Pa
 # ---- Lock Path Inspection (Rule 2) ----
 
 
-# Records read on Linux SMB mounts, by lock path and token. A record never changes, and no
-# token is used twice, so listing `<lock>` is enough to see that the holder is still the same.
-_smb_records: dict[tuple[str, str], bytes] = {}
+def _retry_delete_pending(op: Callable[[], _T]) -> _T:
+    return _fs._retry_win_permission(op, deadline=time.monotonic() + _WIN_DELETE_PENDING_S)
 
 
-def _remember_smb_record(lock_path: Path, token: str, raw: bytes) -> None:
-    if (str(lock_path), token) not in _smb_records and _fs._is_linux_smb_filesystem(lock_path):
-        if len(_smb_records) >= _SMB_MAX_REMEMBERED_RECORDS:
-            _smb_records.clear()
-        _smb_records[str(lock_path), token] = raw
-
-
-def _is_other_object(a: os.stat_result, b: os.stat_result) -> bool:
+def _lstat_lock_dir(
+    lock_path: Path, *, raise_on_error: bool = False
+) -> os.stat_result | _protocol._LockInspection:
     """
-    Whether the file IDs prove that `a` and `b` are two objects. An ID of 0 is unknown: Windows
-    gives none for a path that it does not let us open, and it can do so at one moment and not at
-    another.
+    `lstat` of `lock_path` if it is a real directory, otherwise the inspection that says what it
+    is (`"absent"`, `"not_a_dir"`, or `"io_error"`). Lists nothing.
     """
-    return a.st_ino != 0 and b.st_ino != 0 and (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino)
+    try:
+        st = _retry_delete_pending(functools.partial(_fs._lstat_dir_or_recheck_smb, lock_path))
+    except FileNotFoundError:
+        return _protocol._LockInspection("absent")
+    except NotADirectoryError:
+        return _protocol._LockInspection("not_a_dir", detail="lock path is not a directory")
+    except OSError as exc:
+        if exc.errno in _fs._NOFOLLOW_ERRNOS:
+            return _protocol._LockInspection("not_a_dir", detail="lock path is a symlink")
+        if raise_on_error:
+            raise
+        if exc.errno == errno.ESTALE:
+            return _protocol._LockInspection("absent")
+        return _protocol._LockInspection("io_error", detail=str(exc))
+    if _fs._is_symlink_or_reparse_point(st):
+        return _protocol._LockInspection(
+            "not_a_dir", detail="lock path is a symlink or reparse point"
+        )
+    if not stat.S_ISDIR(st.st_mode):
+        return _protocol._LockInspection("not_a_dir", detail="lock path is not a directory")
+    return st
 
 
 def _is_record_in_place(lock_path: Path, owner_name: str) -> bool:
@@ -845,12 +841,10 @@ def _inspect_lock_path(
     *,
     raise_on_error: bool = False,
     target_token: str | None = None,
-    defer_read: Callable[[str], bool] | None = None,
 ) -> _protocol._LockInspection:
     """
     Inspect `lock_path` into `"absent"`, `"not_a_dir"`, `"empty"`, `"valid"`, `"unexpected"`,
-    or `"io_error"`. Returns `"unread"` for a held lock if its record was not read before and
-    `defer_read(token)` returns `True`.
+    or `"io_error"`.
 
     Unified path-based implementation across POSIX, macOS, and Windows: refuses symlinks
     and reparse points via `os.lstat`, reads `owner-<token>.json` through `_read_regular_file`
@@ -859,238 +853,72 @@ def _inspect_lock_path(
     Operational `OSError`s (`EMFILE`, `EIO`, `EACCES`, `ETIMEDOUT`, etc.) produce `"io_error"`
     so callers report `holder_state="unknown"` rather than advising deletion of a healthy lock.
     """
-    st: os.stat_result | None = None
-    for dp_attempt in range(_WIN_DELETE_PENDING_RETRIES):
-        try:
-            st = _fs._lstat_dir_or_recheck_smb(lock_path)
-            break
-        except FileNotFoundError:
-            return _protocol._LockInspection(kind="absent")
-        except NotADirectoryError:
-            return _protocol._LockInspection(
-                kind="not_a_dir", detail="lock path is not a directory"
-            )
-        except PermissionError as exc:
-            if sys.platform == "win32" and dp_attempt + 1 < _WIN_DELETE_PENDING_RETRIES:
-                time.sleep(_fs._WIN_RETRY_POLL_S)
-                continue
-            if raise_on_error:
-                raise
-            return _protocol._LockInspection(kind="io_error", detail=str(exc))
-        except OSError as exc:
-            if exc.errno in _fs._NOFOLLOW_ERRNOS:
-                return _protocol._LockInspection(kind="not_a_dir", detail="lock path is a symlink")
-            if raise_on_error:
-                raise
-            if exc.errno == errno.ESTALE:
-                return _protocol._LockInspection(kind="absent")
-            return _protocol._LockInspection(kind="io_error", detail=str(exc))
-    assert st is not None
-    dir_st: os.stat_result = st
-
-    if _fs._is_symlink_or_reparse_point(dir_st):
-        return _protocol._LockInspection(
-            kind="not_a_dir", detail="lock path is a symlink or reparse point"
-        )
-    if not stat.S_ISDIR(dir_st.st_mode):
-        return _protocol._LockInspection(kind="not_a_dir", detail="lock path is not a directory")
-
-    def _lstat_live_dir() -> os.stat_result | None:
-        try:
-            live = _fs._lstat_dir_or_recheck_smb(lock_path)
-        except FileNotFoundError:
-            return None
-        except NotADirectoryError:
-            return None
-        except OSError:
-            if raise_on_error:
-                raise
-            return None
-        if _fs._is_symlink_or_reparse_point(live) or not stat.S_ISDIR(live.st_mode):
-            return None
-        return live
-
-    def _still_same_dir() -> bool:
-        live = _lstat_live_dir()
-        if live is None:
-            return False
-        return not _is_other_object(dir_st, live)
+    got = _lstat_lock_dir(lock_path, raise_on_error=raise_on_error)
+    if isinstance(got, _protocol._LockInspection):
+        return got
+    mtime = got.st_mtime
 
     def _bad(detail: str) -> _protocol._LockInspection:
-        return _protocol._LockInspection(
-            "unexpected",
-            dir_st.st_dev,
-            dir_st.st_ino,
-            dir_st.st_mtime,
-            detail=detail,
-        )
+        return _protocol._LockInspection("unexpected", mtime, detail=detail)
 
-    def _io_err(detail: str) -> _protocol._LockInspection:
-        return _protocol._LockInspection(
-            "io_error",
-            dir_st.st_dev,
-            dir_st.st_ino,
-            dir_st.st_mtime,
-            detail=detail,
-        )
+    def _failed(exc: OSError) -> _protocol._LockInspection:
+        """What an error from inside `<lock>` means, which may be gone by now."""
+        now = _lstat_lock_dir(lock_path, raise_on_error=raise_on_error)
+        if isinstance(now, _protocol._LockInspection):
+            return now
+        if raise_on_error:
+            raise exc
+        return _protocol._LockInspection("io_error", mtime, detail=str(exc))
 
-    last_detail = ""
     for attempt in range(_INSPECT_TRANSITION_RETRIES):
-        entries: list[str] | None = None
-        for dp_attempt in range(_WIN_DELETE_PENDING_RETRIES):
-            try:
-                entries = _fs._retry_eintr(os.listdir, lock_path)
-                break
-            except FileNotFoundError:
-                return _protocol._LockInspection(kind="absent")
-            except PermissionError as exc:
-                if sys.platform == "win32" and dp_attempt + 1 < _WIN_DELETE_PENDING_RETRIES:
-                    time.sleep(_fs._WIN_RETRY_POLL_S)
-                    if not _still_same_dir():
-                        return _protocol._LockInspection(kind="absent")
-                    continue
-                if not _still_same_dir():
-                    return _protocol._LockInspection(kind="absent")
-                if raise_on_error:
-                    raise
-                return _io_err(str(exc))
-            except OSError as exc:
-                if not _still_same_dir():
-                    return _protocol._LockInspection(kind="absent")
-                if raise_on_error:
-                    raise
-                if exc.errno == errno.ESTALE:
-                    return _protocol._LockInspection(kind="absent")
-                return _io_err(str(exc))
-        assert entries is not None
-
-        live_dir = _lstat_live_dir()
-        if live_dir is None:
-            return _protocol._LockInspection(kind="absent")
-        dir_st = live_dir
-        visible_entries = [
-            name for name in entries if not _fs._is_linux_smb_silly_rename(name, lock_path)
-        ]
-        if not visible_entries:
-            return _protocol._LockInspection(
-                "empty",
-                dir_st.st_dev,
-                dir_st.st_ino,
-                dir_st.st_mtime,
-            )
-        if len(visible_entries) > 1:
-            if target_token is not None:
-                target_name = _protocol._owner_filename(target_token)
-                if target_name in visible_entries:
-                    entry = target_name
-                else:
-                    if any(_protocol._OWNER_FILE_RE.fullmatch(n) for n in visible_entries):
-                        return _protocol._LockInspection(kind="absent")
-                    return _bad(f"lock directory contains {len(visible_entries)} entries")
-            else:
-                return _bad(f"lock directory contains {len(visible_entries)} entries")
-        else:
-            entry = visible_entries[0]
-
+        try:
+            entries = _retry_delete_pending(functools.partial(os.listdir, lock_path))
+        except FileNotFoundError:
+            return _protocol._LockInspection("absent")
+        except OSError as exc:
+            if exc.errno == errno.ESTALE and attempt + 1 < _INSPECT_TRANSITION_RETRIES:
+                continue  # Another directory is there now.
+            return _failed(exc)
+        names = [name for name in entries if not _fs._is_linux_smb_silly_rename(name, lock_path)]
+        if not names:
+            return _protocol._LockInspection("empty", mtime)
+        entry = names[0]
+        if len(names) > 1:
+            # A holder may release its lock although foreign entries are in it.
+            entry = "" if target_token is None else _protocol._owner_filename(target_token)
+            if entry not in names:
+                if target_token is not None and any(
+                    _protocol._OWNER_FILE_RE.fullmatch(name) for name in names
+                ):
+                    return _protocol._LockInspection("absent")
+                return _bad(f"lock directory contains {len(names)} entries")
         m = _protocol._OWNER_FILE_RE.fullmatch(entry)
         if m is None:
             return _bad(f"unexpected entry {entry!r} in lock directory")
-        filename_token = m.group(1)
-        rec_path = lock_path / entry
 
-        raw: bytes | None = None
-        read_error: OSError | None = None
-        remembered = _smb_records.get((str(lock_path), filename_token))
-        if remembered is not None:
-            raw = remembered
-        elif defer_read is not None and defer_read(filename_token):
-            return _protocol._LockInspection(
-                "unread",
-                dir_st.st_dev,
-                dir_st.st_ino,
-                dir_st.st_mtime,
-                owner_file=entry,
-                detail="record not read yet",
+        try:
+            _, raw = _retry_delete_pending(
+                functools.partial(
+                    _fs._read_regular_file, lock_path / entry, _protocol._MAX_OWNER_BYTES
+                )
             )
-        for dp_attempt in range(_WIN_DELETE_PENDING_RETRIES):
-            if raw is not None:
-                break
-            try:
-                _, read_bytes = _fs._read_regular_file(rec_path, _protocol._MAX_OWNER_BYTES)
-                # What is no regular file, or too large, is as unreadable as an empty file.
-                raw = read_bytes or b""
-                break
-            except PermissionError as exc:
-                if sys.platform == "win32" and dp_attempt + 1 < _WIN_DELETE_PENDING_RETRIES:
-                    time.sleep(_fs._WIN_RETRY_POLL_S)
-                    if not _still_same_dir():
-                        return _protocol._LockInspection(kind="absent")
-                    continue
-                read_error = exc
-                break
-            except OSError as exc:
-                read_error = exc
-                break
-
-        if isinstance(read_error, FileNotFoundError):
-            if not _still_same_dir():
-                return _protocol._LockInspection(kind="absent")
-            last_detail = str(read_error)
-            if attempt + 1 < _INSPECT_TRANSITION_RETRIES:
-                continue
-            if _try_rmdir_empty_lock(lock_path) or not _still_same_dir():
-                return _protocol._LockInspection(kind="absent")
-            return _io_err(f"missing {entry}")
-        if read_error is not None:
-            if not _still_same_dir():
-                return _protocol._LockInspection(kind="absent")
-            if read_error.errno == errno.ESTALE:
-                last_detail = str(read_error)
-                if raise_on_error:
-                    still_listed = False
-                    with contextlib.suppress(OSError):
-                        still_listed = entry in _fs._retry_eintr(os.listdir, lock_path)
-                    if still_listed:
-                        if _try_rmdir_empty_lock(lock_path) or not _still_same_dir():
-                            return _protocol._LockInspection(kind="absent")
-                        raise read_error
+        except OSError as exc:
+            if isinstance(exc, FileNotFoundError) or exc.errno == errno.ESTALE:
                 if attempt + 1 < _INSPECT_TRANSITION_RETRIES:
-                    continue
-                if _try_rmdir_empty_lock(lock_path) or not _still_same_dir():
-                    return _protocol._LockInspection(kind="absent")
-                if raise_on_error:
-                    raise read_error
-                return _io_err(last_detail)
-            if read_error.errno in _fs._NOFOLLOW_OR_NONREG_ERRNOS:
+                    continue  # The listing is out of date.
+                if _try_rmdir_empty_lock(lock_path):
+                    return _protocol._LockInspection("absent")
+            elif exc.errno in _fs._NOFOLLOW_OR_NONREG_ERRNOS:
                 return _bad(f"unreadable {entry}")
-            if raise_on_error:
-                raise read_error
-            return _io_err(str(read_error))
-
-        assert raw is not None
+            return _failed(exc)
+        # What is no regular file, or too large, is as unreadable as an empty file.
         info, parse_detail = _protocol._parse_owner_record_with_detail(
-            raw, filename=entry, filename_token=filename_token
+            raw or b"", filename=entry, filename_token=m.group(1)
         )
-        live_after = _lstat_live_dir()
-        if live_after is None:
-            return _protocol._LockInspection(kind="absent")
         if info is None:
-            if _is_other_object(dir_st, live_after) and attempt + 1 < _INSPECT_TRANSITION_RETRIES:
-                dir_st = live_after
-                continue
             return _bad(parse_detail)
-        dir_st = live_after
-        if defer_read is not None or target_token is not None:
-            _remember_smb_record(lock_path, filename_token, raw)
-        return _protocol._LockInspection(
-            "valid",
-            dir_st.st_dev,
-            dir_st.st_ino,
-            dir_st.st_mtime,
-            info=info,
-            owner_file=entry,
-        )
-    return _io_err(last_detail or "lock directory changed repeatedly during inspection")
+        return _protocol._LockInspection("valid", mtime, info=info, owner_file=entry)
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 #
@@ -1291,13 +1119,11 @@ def _finalize_lock_dir_after_retire(
     """
     Remove `<lock>` after retiring `owner-<token>.json`, raising `ForeignEntriesLeftoverError`
     if `<lock>` cannot be removed solely because unexpected foreign entries remain inside it.
+
+    On Linux SMB, a release that finds `<lock>` not empty does not list it. It is usually the lock
+    of a successor by then, and the listing would hold up the next publish and release. Foreign
+    entries are therefore not reported here, but the next waiter reports them.
     """
-    try:
-        st = _fs._retry_eintr(os.lstat, path)
-    except (FileNotFoundError, OSError):
-        return
-    if _fs._is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
-        return
     try:
         if sys.platform == "win32":
             _fs._retry_win_permission(
@@ -1314,7 +1140,7 @@ def _finalize_lock_dir_after_retire(
             exc.errno in {errno.ENOTEMPTY, errno.EEXIST}
             or getattr(exc, "winerror", None) == _fs._WIN_ERROR_DIR_NOT_EMPTY
         )
-        if not is_not_empty:
+        if not is_not_empty or _fs._is_linux_smb_filesystem(path):
             return
         try:
             entries = _fs._retry_eintr(os.listdir, path)
@@ -1324,27 +1150,10 @@ def _finalize_lock_dir_after_retire(
             with contextlib.suppress(OSError):
                 _fs._retry_eintr(os.rmdir, path)
             return
-        foreign = [name for name in entries if not _fs._is_linux_smb_silly_rename(name, path)]
-        if not foreign:
-            # Ephemeral Linux CIFS/SMB `.__smb*` silly-rename placeholders vanish automatically
-            # once concurrent readers close their handles; retry `rmdir` briefly and leave any
-            # remaining empty-dir cleanup to waiters.
-            for _ in range(5):
-                if (remaining := effective_deadline - time.monotonic()) <= 0:
-                    return
-                time.sleep(min(_fs._WIN_RETRY_POLL_S, remaining))
-                try:
-                    _fs._retry_eintr(os.rmdir, path)
-                    return
-                except FileNotFoundError:
-                    return
-                except OSError:
-                    continue
-            return
-        if any(_protocol._OWNER_FILE_RE.fullmatch(name) is not None for name in foreign):
+        if any(_protocol._OWNER_FILE_RE.fullmatch(name) is not None for name in entries):
             # A successor legitimately acquired `<lock>` right after our retirement.
             return
-        shown = sorted(foreign)
+        shown = sorted(entries)
         listed = ", ".join(repr(n) for n in shown[:10])
         if len(shown) > 10:
             listed += f" (+{len(shown) - 10} more)"
@@ -1382,6 +1191,7 @@ def _retire_lock(
         retire_name = f"retire-{attempt_id}.json"
         locktmp = _protocol._locktmp_dir(path)
         missing_retries = 0
+        look = False  # Whether to inspect `<lock>` although `lstat` shows the record in place.
         smb_rename_eio_retries = 0
         rename_tried = False  # It may have run on the server even if it reported an error.
         in_place = False
@@ -1409,64 +1219,41 @@ def _retire_lock(
             return _verify_retire_receipt(locktmp, retire_name, token=token)
 
         while True:
-            try:
-                insp = _fs._retry_win_permission(
-                    functools.partial(
-                        _inspect_lock_path, path, raise_on_error=True, target_token=token
-                    ),
-                    deadline=effective_deadline,
-                )
-            except OSError as exc:
-                if (
-                    _fs._is_linux_smb_transient_error(exc, path)
-                    and (remaining := effective_deadline - time.monotonic()) > 0
-                ):
-                    _fs._revalidate_parent_dir(path.parent)
-                    time.sleep(min(_fs._WIN_RETRY_POLL_S, remaining))
-                    continue
-                raise
-            if not _check_release_inspection(path, insp, token=token):
-                if has_receipt():
-                    break
-                if not confirm_loss():
-                    continue
-                log.debug(
-                    "Retire inspection returned False for %s token=%s: kind=%s token_seen=%s",
-                    path,
-                    token,
-                    insp.kind,
-                    insp.token,
-                )
-                return False
+            if look or not _is_record_in_place(path, owner_name):
+                look = False
+                try:
+                    insp = _fs._retry_win_permission(
+                        functools.partial(
+                            _inspect_lock_path, path, raise_on_error=True, target_token=token
+                        ),
+                        deadline=effective_deadline,
+                    )
+                except OSError as exc:
+                    if (
+                        _fs._is_linux_smb_transient_error(exc, path)
+                        and (remaining := effective_deadline - time.monotonic()) > 0
+                    ):
+                        _fs._revalidate_parent_dir(path.parent)
+                        time.sleep(min(_fs._WIN_RETRY_POLL_S, remaining))
+                        continue
+                    raise
+                if not _check_release_inspection(path, insp, token=token):
+                    if has_receipt():
+                        break
+                    if not confirm_loss():
+                        continue
+                    log.debug(
+                        "Retire inspection returned False for %s token=%s: kind=%s token_seen=%s",
+                        path,
+                        token,
+                        insp.kind,
+                        insp.token,
+                    )
+                    return False
 
             if not touched:
                 _fs._touch_owner_file_best_effort(path, owner_name)
                 touched = True
-            try:
-                _fs._retry_win_permission(
-                    functools.partial(
-                        _fs._require_real_dir,
-                        path,
-                        f"refusing to release lock path {path}: not a directory",
-                    ),
-                    deadline=effective_deadline,
-                )
-            except FileNotFoundError:
-                if has_receipt():
-                    break
-                if not confirm_loss():
-                    continue
-                return False
-            except OSError as exc:
-                if (
-                    _fs._is_linux_smb_transient_error(exc, path)
-                    and (remaining := effective_deadline - time.monotonic()) > 0
-                ):
-                    _fs._revalidate_parent_dir(path.parent)
-                    time.sleep(min(_fs._WIN_RETRY_POLL_S, remaining))
-                    continue
-                raise
-
             try:
                 if in_place:
                     _fs._retry_win_permission(
@@ -1523,32 +1310,14 @@ def _retire_lock(
                     or exc.errno == errno.EINVAL
                     or (sys.platform == "win32" and isinstance(exc, FileExistsError))
                 ):
-                    # Without a receipt, look at `<lock>` again.
-                    if missing_retries == 0:
-                        # The listing may be stale. Open the record once to make sure.
-                        _smb_records.pop((str(path), token), None)
-                    fresh = _inspect_lock_path(path, raise_on_error=True, target_token=token)
-                    if _check_release_inspection(path, fresh, token=token):
-                        missing_retries += 1
-                        if (
-                            missing_retries > _LOSS_RECHECKS
-                            and time.monotonic() >= effective_deadline
-                        ):
-                            raise
-                        time.sleep(_fs._WIN_RETRY_POLL_S)
-                        continue
-                    if not confirm_loss():
-                        continue
-                    log.debug(
-                        "Retire race re-inspection returned False for %s token=%s: "
-                        "exc=%r kind=%s token_seen=%s",
-                        path,
-                        token,
-                        exc,
-                        fresh.kind,
-                        fresh.token,
-                    )
-                    return False
+                    # The record is gone, or the view of this client is old. `lstat` can answer
+                    # from that view, so inspect `<lock>` before the next attempt.
+                    missing_retries += 1
+                    if missing_retries > _LOSS_RECHECKS and time.monotonic() >= effective_deadline:
+                        raise
+                    look = True
+                    time.sleep(_fs._WIN_RETRY_POLL_S)
+                    continue
                 raise
 
         leftover_error: ForeignEntriesLeftoverError | None = None
@@ -1578,16 +1347,18 @@ def _release_checked(path: Path, *, token: str, retry_deadline: float | None = N
 def _reclaim_dead_lock(
     lock_path: Path, inspection: _protocol._LockInspection, *, deadline: float | None = None
 ) -> bool:
-    """Retire the record of a verified dead holder via unified retirement (Rule 4)."""
+    """
+    Retire the record of a verified dead holder via unified retirement (Rule 4). Returns whether
+    the record is gone, no matter which waiter retired it.
+    """
     if (token := inspection.token) is None:
         return False
     try:
-        if _retire_lock(lock_path, token=token, retry_deadline=deadline):
-            return True
+        _retire_lock(lock_path, token=token, retry_deadline=deadline)
     except OSError as exc:
         log.debug("Could not retire dead lock %s (token=%s): %s", lock_path, token, exc)
         return False
-    return _inspect_lock_path(lock_path).kind in {"absent", "empty"}
+    return True
 
 
 #
@@ -1622,8 +1393,12 @@ class _AcquireState:
     retried_after_empty: bool = False
     restage_retries: int = 0
     on_linux_smb: bool | None = None
-    smb_holder: str | None = None
-    smb_holder_seen_mono: float = 0.0
+    # Linux SMB only, see `_look_on_smb()`: the mtime that `lstat` last showed for `<lock>`, since
+    # when, whether this acquire has listed that directory, and what it found.
+    seen_dir: int | None = None
+    seen_since: float = 0.0
+    listed: bool = False
+    look: _protocol._LockInspection | None = None
 
 
 def _stage_for_acquire(state: _AcquireState) -> tuple[str, Path] | None:
@@ -1675,7 +1450,8 @@ def _build_timeout_error(
     state: _AcquireState, insp: _protocol._LockInspection | None
 ) -> LockTimeoutError:
     if insp is None:
-        insp = _inspect_lock_path(state.path)
+        # This acquire did not look at `<lock>` (Linux SMB), so it knows nothing about a holder.
+        insp = _protocol._LockInspection(kind="absent")
     verdict = _judge_holder_at_timeout(insp, state.path)
     return LockTimeoutError(
         _format_timeout_message(
@@ -1776,27 +1552,41 @@ def _rollback_token(path: Path, token: str, exc: BaseException, *, give_up_at: f
     return False
 
 
-def _inspect_as_waiter(state: _AcquireState) -> _protocol._LockInspection:
-    """
-    Inspect `<lock>` during acquire. On Linux SMB mounts, do not read the record of a holder
-    first seen less than 2 s ago, unless the timeout is shorter or has passed.
-    """
+def _inspect_as_waiter(state: _AcquireState) -> _protocol._LockInspection | None:
+    """Look at `<lock>` during acquire. Returns `None` if there is nothing to say yet (Linux SMB)."""
     if state.on_linux_smb is None:
         state.on_linux_smb = _fs._is_linux_smb_filesystem(state.path)
+    return _look_on_smb(state) if state.on_linux_smb else _inspect_lock_path(state.path)
 
-    def defer_read(token: str) -> bool:
-        if (
-            token == state.token
-            or token in state.unsettled_tokens
-            or state.timeout < _SMB_READ_DELAY_S
-        ):
-            return False
-        now = time.monotonic()
-        if token != state.smb_holder:
-            state.smb_holder, state.smb_holder_seen_mono = token, now
-        return now < min(state.smb_holder_seen_mono + _SMB_READ_DELAY_S, state.deadline)
 
-    return _inspect_lock_path(state.path, defer_read=defer_read if state.on_linux_smb else None)
+def _look_on_smb(state: _AcquireState) -> _protocol._LockInspection | None:
+    """
+    Look at `<lock>` on a Linux SMB mount, listing it at most once for each holder.
+
+    A listing makes the client keep `<lock>` open with a lease, and the release and the next
+    publish then wait for that lease: for seconds, or for good if the listing and a publish of the
+    same mount meet. So `<lock>` is listed only once `lstat` has shown the same directory for
+    `_SMB_LOOK_AFTER_S`. After that, `lstat` of the record tells whether its holder still holds.
+
+    A directory is a new one if its mtime is, or if the record found in the last one is gone,
+    because two that were staged at the same moment have the same mtime. Its file ID says nothing:
+    the client makes up its own IDs once it distrusts those of the server.
+    """
+    if state.look is not None and state.look.owner_file is not None:
+        if _is_record_in_place(state.path, state.look.owner_file):
+            return state.look
+        state.seen_dir = None
+    seen = _lstat_lock_dir(state.path)
+    if isinstance(seen, _protocol._LockInspection):
+        return seen
+    now = time.monotonic()
+    if seen.st_mtime_ns != state.seen_dir:
+        state.seen_dir, state.seen_since = seen.st_mtime_ns, now
+        state.listed, state.look = False, None
+    elif not state.listed and now - state.seen_since >= _SMB_LOOK_AFTER_S:
+        state.listed = True
+        state.look = _inspect_lock_path(state.path)
+    return state.look
 
 
 def _is_own_committed_inspection(state: _AcquireState, insp: _protocol._LockInspection) -> bool:
@@ -1816,8 +1606,8 @@ def _is_own_committed_inspection(state: _AcquireState, insp: _protocol._LockInsp
 
 
 def _recheck_smb_not_a_dir(
-    state: _AcquireState, insp: _protocol._LockInspection
-) -> _protocol._LockInspection:
+    state: _AcquireState, insp: _protocol._LockInspection | None
+) -> _protocol._LockInspection | None:
     """
     Inspect `<lock>` again while a Linux SMB mount says it is not a directory.
 
@@ -1827,21 +1617,20 @@ def _recheck_smb_not_a_dir(
     results, other filesystems, and symlinks.
     """
     if (
-        insp.kind != "not_a_dir"
-        or not _fs._is_linux_smb_filesystem(state.path)
+        insp is None
+        or insp.kind != "not_a_dir"
+        or not state.on_linux_smb
         or _fs._is_symlink(state.path)
     ):
         return insp
     give_up = min(state.deadline, time.monotonic() + _SMB_NOT_A_DIR_RECHECK_S)
-    while (
-        insp.kind == "not_a_dir"
-        and not _fs._is_symlink(state.path)
-        and (remaining := give_up - time.monotonic()) > 0
-    ):
+    while (remaining := give_up - time.monotonic()) > 0:
         time.sleep(min(5 * _fs._WIN_RETRY_POLL_S, remaining))
         _fs._revalidate_parent_dir(state.path.parent)
         insp = _inspect_as_waiter(state)
-    if insp.kind == "not_a_dir" and not _fs._is_symlink(state.path) and give_up == state.deadline:
+        if insp is None or insp.kind != "not_a_dir" or _fs._is_symlink(state.path):
+            return insp
+    if give_up == state.deadline:
         return _protocol._LockInspection(
             kind="io_error",
             detail=f"{insp.detail}, but an SMB mount can say so wrongly for up to "
@@ -1895,10 +1684,13 @@ def _try_commit_stage(state: _AcquireState) -> Literal["committed", "contended",
 
 def _handle_contention(
     state: _AcquireState,
-) -> tuple[Literal["committed", "retry_now", "sleep"], _protocol._LockInspection]:
+) -> tuple[Literal["committed", "retry_now", "sleep"], _protocol._LockInspection | None]:
     """Handle one contention cycle after `os.rename()` did not commit."""
     state.restage_retries = 0
     insp = _recheck_smb_not_a_dir(state, _inspect_as_waiter(state))
+    if insp is None:
+        state.retried_after_absent = False
+        return "sleep", None
 
     if _is_own_committed_inspection(state, insp):
         # Lost-reply `EEXIST`/`ENOTEMPTY`: our staged rename already committed at `state.path`.
@@ -1943,11 +1735,6 @@ def _handle_contention(
         return "sleep", insp
 
     state.retried_after_empty = False
-
-    if insp.kind == "unread":
-        # `acquire_xflock()` does not time out on this result: past the deadline, the next
-        # inspection reads the record.
-        return "sleep", insp
 
     if insp.kind == "io_error":
         log.debug("Could not inspect lock path %s: %s", state.path, insp.detail)
@@ -2072,14 +1859,14 @@ def acquire_xflock(
             remaining = state.deadline - time.monotonic()
             if outcome == "restage":
                 if remaining <= 0:
-                    raise _build_timeout_error(state, None) from None
+                    raise _build_timeout_error(state, _inspect_as_waiter(state)) from None
                 if state.restage_retries > 0:
                     time.sleep(min(_fs._WIN_RETRY_POLL_S, remaining))
                 state.restage_retries += 1
                 continue
-            if remaining <= 0 and insp is not None and insp.kind != "unread":
+            if remaining <= 0:
                 raise _build_timeout_error(state, insp) from None
-            if remaining > 0 and state.poll_interval > 0:
+            if state.poll_interval > 0:
                 time.sleep(min(state.poll_interval * _poll_jitter(), remaining))
     except BaseException as exc:
         _rollback_failed_acquire(state, exc)

@@ -485,9 +485,7 @@ def _serialize_owner_record(token: str, owner: Mapping[str, object]) -> bytes:
 
 @dataclass(frozen=True)
 class _LockInspection:
-    kind: Literal["absent", "empty", "valid", "unread", "not_a_dir", "unexpected", "io_error"]
-    dev: int = 0
-    ino: int = 0
+    kind: Literal["absent", "empty", "valid", "not_a_dir", "unexpected", "io_error"]
     mtime: float = 0.0
     info: dict[str, Any] | None = None
     owner_file: str | None = None

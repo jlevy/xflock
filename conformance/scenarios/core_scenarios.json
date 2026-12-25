@@ -2040,8 +2040,8 @@
       ]
     },
     {
-      "id": "release-same-inode-empty-vs-corrupt-owner",
-      "description": "Release on a same-inode empty lock directory returns false (or LockLostError in scoped block), whereas a corrupt owner file fails closed with io_error.",
+      "id": "release-empty-vs-unreadable-record",
+      "description": "Release of an empty lock directory returns false (or LockLostError in a scoped block), whereas a record that its holder can no longer read does not stop the release.",
       "spec_ids": ["XF-LAY-01", "XF-INS-01", "XF-RET-01"],
       "setup": [],
       "steps": [
@@ -2098,20 +2098,10 @@
         {
           "op": "hold_cmd",
           "handle": "h2",
-          "cmd": "try-release",
+          "cmd": "release",
           "expect": {
-            "ok": false,
-            "error_kind": "io_error"
+            "released": true
           }
-        },
-        {
-          "op": "hold_cmd",
-          "handle": "h2",
-          "cmd": "exit"
-        },
-        {
-          "op": "rmtree",
-          "path": "same_corrupt.lock"
         },
         {
           "op": "assert_exists",

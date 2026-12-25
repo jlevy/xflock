@@ -121,13 +121,22 @@
       "python_test": "test_local_stale_inspection_race_never_synthesizes_unexpected"
     },
     {
-      "id": "release-unreadable-lock-or-owner-raises-oserror",
+      "id": "release-neither-lists-the-lock-nor-reads-the-record",
       "category": "release_retire",
-      "spec_ids": ["XF-INS-04", "XF-RET-01"],
+      "spec_ids": ["XF-RET-01", "XF-INS-04"],
       "syscall_boundary": "listdir(lock_path) / read_regular_file(owner)",
-      "injected_fault": "Reading lock_path or owner-<token>.json raises EACCES during release.",
-      "expected_outcome": "Release fails closed by propagating OSError (io_error) rather than falsely returning False.",
-      "python_test": "test_lease_release_raises_oserror_on_unreadable_lock_and_owner_file"
+      "injected_fault": "The record of the holder is damaged, and listing <lock> and opening the record are refused with EACCES.",
+      "expected_outcome": "A waiter times out with holder state unknown. Release returns true and leaves nothing behind, without listing <lock> or opening the record.",
+      "python_test": "test_release_neither_lists_the_lock_nor_reads_the_record"
+    },
+    {
+      "id": "release-lists-a-nonempty-lock-only-off-smb",
+      "category": "release_retire",
+      "spec_ids": ["XF-RET-04"],
+      "syscall_boundary": "rmdir(lock) -> ENOTEMPTY / listdir(lock)",
+      "injected_fault": "A foreign file is in <lock> when its holder releases, on Linux SMB and on another file system.",
+      "expected_outcome": "The lock is released and the file stays. On Linux SMB, release returns true without listing <lock>; elsewhere it lists <lock> once and reports the file.",
+      "python_test": "test_release_lists_a_lock_that_is_not_empty_only_off_smb"
     },
     {
       "id": "linux-hidepid2-is-alive",
@@ -209,15 +218,6 @@
       "injected_fault": "The commit rename takes effect and reports EIO or ETIMEDOUT; separately, it reports the same without taking effect while another process holds the lock.",
       "expected_outcome": "The same call returns the lock that it published; the lock of the other holder stays, and the wait ends in LockTimeoutError.",
       "python_test": "test_publish_that_ran_and_reported_an_io_error_is_adopted"
-    },
-    {
-      "id": "release-live-path-lstat-eio-propagates-and-retries",
-      "category": "release_retire",
-      "spec_ids": ["XF-INS-04", "XF-RET-01"],
-      "syscall_boundary": "lstat(lock_path)",
-      "injected_fault": "lstat inside live-path verification raises EIO on first release attempt, then succeeds on retry.",
-      "expected_outcome": "First release propagates OSError instead of falsely returning False; subsequent retry succeeds and unlocks.",
-      "python_test": "test_release_propagates_eio_from_live_path_check_and_recovers_on_retry"
     },
     {
       "id": "locktmp-deleted-by-hand",
@@ -670,31 +670,22 @@
       "python_test": "test_linux_smb_release_outlasts_a_leaked_handle"
     },
     {
-      "id": "smb-waiter-deferred-single-record-read",
+      "id": "smb-waiter-lists-the-lock-once-per-holder",
       "category": "linux_smb",
-      "spec_ids": ["XF-INS-01"],
-      "syscall_boundary": "read_regular_file(owner) on Linux SMB",
-      "injected_fault": "Contended waiter polls held lock on Linux SMB across multiple poll intervals.",
-      "expected_outcome": "Waiter defers reading owner record until SMB read delay and reads each distinct owner record once to minimize leaked handles.",
-      "python_test": "test_linux_smb_waiter_reads_each_record_once_after_a_delay"
+      "spec_ids": ["XF-INS-05"],
+      "syscall_boundary": "lstat(lock) / listdir(lock) by a waiter",
+      "injected_fault": "A waiter polls for 10 s, and the holder changes after about 2 s, 2.5 s, and 4 to 6 s. The first two directories have one mtime, and so do the last two. Each lstat of <lock> gives a new inode number. On Linux SMB and on another file system.",
+      "expected_outcome": "On Linux SMB the waiter lists <lock> 1 s after it first saw the first, the third, and the fourth holder, never for the second, and its timeout names the fourth. Elsewhere it lists <lock> at each attempt.",
+      "python_test": "test_linux_smb_waiter_lists_the_lock_once_for_each_holder"
     },
     {
-      "id": "smb-short-timeout-reclaims-dead-immediately",
+      "id": "smb-dead-holder-taken-over-after-the-look",
       "category": "linux_smb",
-      "spec_ids": ["XF-PUB-07", "XF-INS-01"],
-      "syscall_boundary": "read_regular_file(owner) on Linux SMB with short timeout",
-      "injected_fault": "Dead lock on Linux SMB is contended with timeout shorter than SMB read delay.",
-      "expected_outcome": "Read delay does not block short timeouts; dead lock is inspected and reclaimed immediately.",
-      "python_test": "test_linux_smb_short_timeout_recovers_a_dead_lock_at_once"
-    },
-    {
-      "id": "smb-read-delay-ends-at-deadline",
-      "category": "linux_smb",
-      "spec_ids": ["XF-PUB-07", "XF-INS-01"],
-      "syscall_boundary": "read_regular_file(owner) near deadline on Linux SMB",
-      "injected_fault": "New holder appears shortly before acquire deadline on Linux SMB.",
-      "expected_outcome": "Holder record is still read at deadline for accurate timeout diagnostics without extending the wait.",
-      "python_test": "test_linux_smb_read_delay_ends_at_the_deadline"
+      "spec_ids": ["XF-INS-05", "XF-PUB-07"],
+      "syscall_boundary": "listdir(lock) / read_regular_file(owner) on Linux SMB",
+      "injected_fault": "A dead process holds the lock on Linux SMB; acquire runs with a timeout of 0 s, 0.2 s and 5 s.",
+      "expected_outcome": "With 5 s, acquire takes the lock over after about 1 s and has read the record once. The short ones time out with holder state contended and no token, and leave the record unread and in place.",
+      "python_test": "test_linux_smb_dead_holder_is_taken_over_after_the_look"
     },
     {
       "id": "smb-release-survives-missing-errors-between-refusals",
@@ -704,15 +695,6 @@
       "injected_fault": "Linux SMB release sees spurious ENOENT interleaved with EIO refusals while lock is held, vs truly gone record.",
       "expected_outcome": "Spurious ENOENT between refusals does not abort release early; truly vanished record reports False promptly.",
       "python_test": "test_linux_smb_release_survives_missing_file_errors_between_refusals"
-    },
-    {
-      "id": "smb-repeated-try-locks-read-once",
-      "category": "linux_smb",
-      "spec_ids": ["XF-INS-01"],
-      "syscall_boundary": "read_regular_file(owner) across repeated timeout=0 calls on Linux SMB",
-      "injected_fault": "Caller executes repeated try-lock (timeout=0) probes against a held lock on Linux SMB.",
-      "expected_outcome": "Owner record is not repeatedly reopened in a tight loop that would hold server handles blocking release.",
-      "python_test": "test_linux_smb_repeated_try_locks_read_the_record_once"
     },
     {
       "id": "smb-refused-reclaim-does-not-reopen-record",
@@ -805,11 +787,11 @@
       "python_test": "test_acquire_never_leaves_its_own_lock_behind_after_a_lost_reply"
     },
     {
-      "id": "release-survives-one-wrong-lstat-or-listdir",
+      "id": "release-survives-one-wrong-lstat",
       "category": "release_retire",
       "spec_ids": ["XF-RET-01", "XF-INS-03"],
-      "syscall_boundary": "lstat(lock_path) / listdir(lock_path)",
-      "injected_fault": "Inject one wrong ENOENT/empty answer at each lstat or listdir call site during release in turn.",
+      "syscall_boundary": "lstat(lock_path)",
+      "injected_fault": "Each lstat of <lock> during release in turn fails once with ENOENT, and separately with ENOTDIR.",
       "expected_outcome": "Single wrong answer never causes false LockLostError or leaves lock held; release returns True.",
       "python_test": "test_release_survives_one_wrong_answer_about_the_lock_path"
     },
@@ -886,13 +868,13 @@
       "python_test": "test_applied_publish_with_a_stage_that_only_lstat_shows_is_not_left_behind"
     },
     {
-      "id": "applied-publish-refused-unreadable-names-token",
+      "id": "applied-publish-refused-unreadable-rolls-back",
       "category": "publish_commit",
       "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
       "syscall_boundary": "rename(stage, lock) -> ENOTEMPTY / EACCES; listdir(lock) -> EIO (lasting)",
       "injected_fault": "Publish rename takes effect and then reports ENOTEMPTY or EACCES; every later listing of <lock> fails with EIO; timeout=0.",
-      "expected_outcome": "LockTimeoutError names the token that <lock> may still hold; the record stays; release_xflock(path, token=...) returns True once listings work again.",
-      "python_test": "test_applied_publish_that_stays_unreadable_names_its_token"
+      "expected_outcome": "LockTimeoutError without a note; <lock> is absent and .locktmp is empty afterwards.",
+      "python_test": "test_applied_publish_that_stays_unreadable_is_rolled_back"
     },
     {
       "id": "applied-publish-refused-interrupt-rolls-back",
@@ -904,13 +886,13 @@
       "python_test": "test_applied_publish_that_reported_a_refusal_is_rolled_back_on_interrupt"
     },
     {
-      "id": "smb-applied-publish-eio-rolls-back",
+      "id": "smb-applied-publish-eio-settled-without-listing",
       "category": "linux_smb",
       "spec_ids": ["XF-PUB-02", "XF-PUB-05"],
       "syscall_boundary": "rename(stage, lock) -> EIO / ENOTDIR on Linux SMB; listdir(lock) -> EIO",
-      "injected_fault": "On Linux SMB the publish rename takes effect and then reports EIO or ENOTDIR; the next listing of <lock> fails once with EIO; the call ends by timeout=0, and separately by an interruption in the poll sleep.",
-      "expected_outcome": "LockTimeoutError, or the interruption, without a note; <lock> is absent and .locktmp is empty afterwards.",
-      "python_test": "test_linux_smb_applied_publish_that_reported_eio_is_rolled_back"
+      "injected_fault": "On Linux SMB the publish rename takes effect and then reports EIO or ENOTDIR; the next listing of <lock> would fail; the call ends by timeout=0, by an interruption in the poll sleep, and separately goes on to its next attempt.",
+      "expected_outcome": "The next attempt returns the lock that was published. The timeout and the interruption carry no note, <lock> is absent and .locktmp is empty afterwards. <lock> is never listed.",
+      "python_test": "test_linux_smb_applied_publish_that_reported_eio"
     },
     {
       "id": "plain-timeout-runs-no-rollback",

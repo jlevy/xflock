@@ -196,6 +196,13 @@ All transitions MUST refuse symlinks, NTFS junctions, and reparse points at `<lo
 verify regular-file type without blocking before reading `owner-<token>.json` or
 `retire-<attempt_id>.json` (so planted FIFOs or device nodes never hang callers)
 [`XF-PUB-03`].
+A transition checks each path once, with `lstat`, before it uses it.
+It does not check again for a path that is replaced in the meantime: whoever can write
+`<parent>` can also remove the lock, so such a check would protect nothing.
+
+No rule of this specification compares inode numbers.
+Two locks are told apart by the token in the name of the record, and an SMB client can
+make up a new inode number for each answer.
 
 ### 3.1 Publish (Acquire)
 
@@ -280,6 +287,19 @@ On a filesystem not verified as local, a waiter may set the timestamps of `<lock
 - **Transient I/O failure [`XF-INS-04`]:** An inspection I/O error (such as `EMFILE` or
   `EIO`) MUST NOT be classified as invalid on-disk content; it MUST fail closed as
   `unknown`.
+- **When a waiter looks [`XF-INS-05`]:** A waiter inspects `<lock>/` after each refused
+  commit, except on a Linux SMB mount.
+  There, a listing of `<lock>/` makes the client keep that directory open with a lease,
+  and the release of the holder and the next commit wait for the lease.
+  So a waiter on such a mount:
+  - MUST NOT list `<lock>/` before `lstat` has shown the same directory for 1 second of
+    its waiting. It is a new directory if its `mtime` is new, or if the record that the
+    waiter found in the last one is gone;
+  - lists the same directory at most once. From then on, `lstat` of the record that it
+    found tells whether that holder still holds, and the waiter probes the process
+    (Section 4) at each attempt without reading the record again;
+  - does not look for the sake of its timeout. If the timeout comes before the look, the
+    waiter reports contention without a holder, and does not retire a dead one.
 - **Anything else [`XF-INS-01`]** (non-owner entries with no valid owner file, multiple
   owner files, symlink/FIFO owner file, or an unreadable record): invalid (fail closed;
   never auto-reclaimed).
@@ -296,10 +316,12 @@ and dead-owner reclaim:
   NFS remounts, or FAT/exFAT/SMB `noserverino` inode reloads).
 - **Normal retirement via sidecar receipt [`XF-RET-01`]:**
   1. Generate a fresh unique `<attempt_id>` matching the token grammar.
-  2. Verify `<lock>/` is a real directory containing a valid `owner-<token>.json` for
-     the target `<token>`. If `<lock>/` is absent, empty, or holds a different token,
-     return `false`. Foreign non-owner siblings alongside `owner-<token>.json` MUST NOT
-     block retiring `owner-<token>.json`.
+  2. Verify with `lstat` that `<lock>/` is a real directory and `owner-<token>.json` for
+     the target `<token>` is a regular file in it. That is enough: release neither lists
+     `<lock>/` nor reads the record, so foreign siblings and an unreadable record do not
+     block it. Only if this check fails, inspect `<lock>/`
+     ([Section 3.2](#32-inspection)): if it is absent, empty, or holds a different token,
+     return `false`.
   3. Ensure `.<name>.locktmp/` exists.
   4. Best-effort refresh `owner-<token>.json`’s modification timestamp so long-held
      locks produce a fresh receipt timestamp.
@@ -336,6 +358,9 @@ and dead-owner reclaim:
   `owner-<token>.json` for a successor is present), implementations MUST NOT blindly
   delete those foreign entries and SHOULD report the leftover entries clearly so an
   operator can inspect and remove them.
+  On a Linux SMB mount, release MUST NOT list `<lock>/` after a refused `rmdir`, because
+  that would hold up a successor ([`XF-INS-05`]). It returns `true`, and the next waiter
+  that looks reports the entries.
 
 ### 3.4 Bounded Sidecar Pruning
 

@@ -69,7 +69,7 @@ EXPECTED_SCENARIO_IDS = {
     "same-hostname-different-machine-id-waits",
     "early-release-inside-scoped-block",
     "two-operators-racing-release-at-most-one-wins",
-    "release-same-inode-empty-vs-corrupt-owner",
+    "release-empty-vs-unreadable-record",
     "early-release-after-external-loss-reports-lost",
     "dirs-mode-0775-never-world-writable",
     "release-retires-owner-with-foreign-siblings",

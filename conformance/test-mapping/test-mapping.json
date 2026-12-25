@@ -481,9 +481,9 @@
         "scenario:two-operators-racing-release-at-most-one-wins"
       ]
     },
-    "test_guard_7_release_on_same_inode_empty_lock_returns_false_not_oserror": {
+    "test_guard_7_release_on_an_empty_lock_returns_false_not_oserror": {
       "covered_by": [
-        "scenario:release-same-inode-empty-vs-corrupt-owner"
+        "scenario:release-empty-vs-unreadable-record"
       ]
     },
     "test_audit_a_timeout_zero_no_disk_probe_and_macos_gethostuuid": {
@@ -645,16 +645,6 @@
         ],
         "rust": [
           "rust/src/fs.rs::mountinfo_carriage_return_cannot_forge_a_mount"
-        ]
-      }
-    },
-    "test_an_unknown_file_id_does_not_make_a_lock_look_replaced": {
-      "native": {
-        "typescript": [
-          "typescript/tests/xflock.test.ts::an_unknown_file_id_does_not_make_a_lock_look_replaced"
-        ],
-        "rust": [
-          "rust/src/locking/fault_tests.rs::an_unknown_file_id_does_not_make_a_lock_look_replaced"
         ]
       }
     },
