@@ -27,7 +27,7 @@ import {
   runSync,
   withXflockSyncWithOps,
 } from "../src/locking.js";
-import { type RuntimeOps, makeErrnoError } from "../src/fs.js";
+import { type RuntimeOps, makeErrnoError, throwIfAborted } from "../src/fs.js";
 import { clearIdentityCache } from "../src/liveness.js";
 import {
   INITIAL_PIDNS,
@@ -39,9 +39,11 @@ import {
   evaluateLivenessScope,
   evaluatePidProbe,
   isValidToken,
+  locktmpDir,
   newLockToken,
   parseOwnerRecord,
   parseTokenTimestampUtc,
+  reprString,
   serializeOwnerRecord,
   validateLockPath,
 } from "../src/protocol.js";
@@ -223,7 +225,7 @@ describe("an abort while an acquisition cleans up", () => {
   function abortDuringSleep(
     ops: RuntimeOps,
     ctrl: AbortController,
-    reason: Error,
+    reason: unknown,
     when: () => boolean,
   ): RuntimeOps {
     return {
@@ -241,7 +243,7 @@ describe("an abort while an acquisition cleans up", () => {
           if (when()) {
             ctrl.abort(reason);
           }
-          signal?.throwIfAborted();
+          throwIfAborted(signal);
         },
       },
     };
@@ -299,6 +301,61 @@ describe("an abort while an acquisition cleans up", () => {
         expect(fs.readdirSync(rt.rootDir)).toEqual([]);
       } finally {
         rt.cleanup();
+      }
+    });
+
+    it(`${name}: tells the caller how to release a lock that it could not roll back`, async () => {
+      const frozen = Object.freeze(new Error("cancelled"));
+      for (const reason of [undefined, "stop", new Error("cancelled"), frozen]) {
+        const rt = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
+        try {
+          // After the publish, the removal of an expired stage has to wait, and the abort comes.
+          const lockPath = path.join(rt.rootDir, "stays.lock");
+          const expired = path.join(locktmpDir(lockPath), `stage-${newLockToken()}`);
+          fs.mkdirSync(expired, { recursive: true });
+          const oldS = rt.clock.nowMs() / 1000 - 7200;
+          fs.utimesSync(expired, oldS, oldS);
+          const ctrl = new AbortController();
+          const ops = abortDuringSleep(
+            {
+              ...rt.ops,
+              fs: {
+                ...rt.ops.fs,
+                rmdir(p) {
+                  if (p === expired) {
+                    throw makeErrnoError("EBUSY", "sharing violation", p);
+                  }
+                  rt.baseFs.rmdir(p);
+                },
+                rename(src, dst) {
+                  if (path.basename(dst).startsWith("retire-")) {
+                    throw makeErrnoError("EIO", "retire failed", src);
+                  }
+                  rt.baseFs.rename(src, dst);
+                },
+              },
+            },
+            ctrl,
+            reason,
+            () => fs.existsSync(lockPath),
+          );
+          const options = { timeoutMs: 5000, fsync: false, signal: ctrl.signal };
+          const err: unknown = await acquire(lockPath, options, ops).catch((e: unknown) => e);
+          const [ownerFile] = fs.readdirSync(lockPath);
+          const token = /^owner-(.*)\.json$/.exec(ownerFile!)![1]!;
+          expect(err).toBeInstanceOf(Error);
+          expect((err as Error).message).toContain(`{ token: ${reprString(token)} }) releases it`);
+          if (reason === frozen) {
+            expect(err).toMatchObject({ code: "EIO", cause: frozen });
+          } else if (reason === "stop") {
+            expect(err).toMatchObject({ name: "AbortError" });
+          } else {
+            expect(err).toBe(ctrl.signal.reason);
+          }
+          expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
+        } finally {
+          rt.cleanup();
+        }
       }
     });
 
@@ -1001,7 +1058,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
       "/base/dir/sym/../foo.lock",
     );
 
-    // L2: Frozen body Error is never masked when release fails in `withXflockSync`.
+    // L2: A frozen body error is the cause of the release error in `withXflockSync`.
     const rt = createFaultRuntime();
     try {
       const lockPath = path.join(rt.rootDir, "frozen-body.lock");
@@ -1027,7 +1084,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
           },
           ops,
         );
-      }).toThrow(frozenErr);
+      }).toThrow(expect.objectContaining({ code: "EIO", cause: frozenErr }));
     } finally {
       rt.cleanup();
     }

@@ -336,27 +336,40 @@ class StageVanishedError extends Error {
   }
 }
 
-function addErrorNote(err: unknown, note: string): void {
-  if (typeof err === "object" && err !== null) {
-    try {
-      const carrier = err as { notes?: string[] };
-      if (Array.isArray(carrier.notes)) {
-        carrier.notes.push(note);
-      } else {
-        Object.defineProperty(carrier, "notes", {
-          value: [note],
-          writable: true,
-          enumerable: false,
-          configurable: true,
-        });
-      }
-      if (err instanceof Error && !err.message.includes(note)) {
-        err.message = `${err.message}\n${note}`;
-      }
-    } catch {
-      // Ignore frozen or non-extensible error objects so we never mask the caller's exception.
-    }
+/** Append `note` to the message of `err`. Return false if `err` has no message or is frozen. */
+function addErrorNote(err: unknown, note: string): boolean {
+  if (typeof err !== "object" || err === null || !("message" in err)) {
+    return false;
   }
+  const { message } = err;
+  if (typeof message !== "string") {
+    return false;
+  }
+  // Not an assignment, because the message of a `DOMException`, such as the default reason of an
+  // abort, is only a getter.
+  return (
+    message.includes(note) ||
+    Reflect.defineProperty(err, "message", {
+      value: `${message}\n${note}`,
+      writable: true,
+      configurable: true,
+    })
+  );
+}
+
+/**
+ * Return the error to throw for `err` after a release that failed with `releaseErr`.
+ *
+ * That is `err` with `note`. If `err` cannot carry the note, it is `releaseErr` with `err` as its
+ * `cause`, so that the caller always learns what became of the lock.
+ */
+function withReleaseNote(err: unknown, note: string, releaseErr: unknown): unknown {
+  if (addErrorNote(err, note)) {
+    return err;
+  }
+  const thrown = toError(releaseErr);
+  Object.defineProperty(thrown, "cause", { value: err, writable: true, configurable: true });
+  return thrown;
 }
 
 function errorMessage(err: unknown): string {
@@ -2563,6 +2576,8 @@ interface AcquireState {
   smbHolderSeenMonoMs: number;
   probedToken: string | null;
   probedMonoMs: number;
+  /** What the failed acquisition throws. */
+  error: unknown;
 }
 
 function* stageForAcquireGen(
@@ -2664,28 +2679,31 @@ function* finishAcquisitionGen(ops: RuntimeOps, state: AcquireState): StepGen<Xf
   return lease;
 }
 
+/** Release `token`. If that keeps failing, make `state.error` say so, and return false. */
 function* rollbackTokenGen(
   ops: RuntimeOps,
-  lockPath: string,
+  state: AcquireState,
   token: string,
-  exc: unknown,
   giveUpAtMs: number,
 ): StepGen<boolean> {
+  let lastErr: unknown;
   for (let attempt = 0; attempt < RECONCILE_ATTEMPTS; attempt += 1) {
     try {
-      return yield* releaseCheckedGen(ops, lockPath, token, giveUpAtMs);
+      return yield* releaseCheckedGen(ops, state.path, token, giveUpAtMs);
     } catch (releaseErr) {
       rethrowIfNonFsError(releaseErr);
+      lastErr = releaseErr;
       if (attempt + 1 < RECONCILE_ATTEMPTS) {
         yield { sleepMs: RECONCILE_POLL_MS };
       }
     }
   }
   const note =
-    `lock ${lockPath} may still hold this process's record (token=${token}): ` +
+    `lock ${state.path} may still hold this process's record (token=${token}): ` +
     `other processes wait until this process exits, or until ` +
-    `releaseXflock(${reprString(lockPath)}, { token: ${reprString(token)} }) releases it`;
-  addErrorNote(exc, note);
+    `releaseXflock(${reprString(state.path)}, { token: ${reprString(token)} }) releases it`;
+  addErrorNote(lastErr, note);
+  state.error = withReleaseNote(state.error, note, lastErr);
   return false;
 }
 
@@ -2712,20 +2730,16 @@ function* findUnsettledTokenGen(ops: RuntimeOps, state: AcquireState): StepGen<s
     : state.unsettledTokens[state.unsettledTokens.length - 1]!;
 }
 
-function* rollbackFailedAcquireGen(
-  ops: RuntimeOps,
-  state: AcquireState,
-  exc: unknown,
-): StepGen<void> {
+function* rollbackFailedAcquireGen(ops: RuntimeOps, state: AcquireState): StepGen<void> {
   const giveUpAt = ops.clock.monotonicMs() + SMB_LEAKED_HANDLE_WAIT_MS;
   if (state.renameAttempted && state.stageStat !== null) {
-    if (yield* rollbackTokenGen(ops, state.path, state.token, exc, giveUpAt)) {
+    if (yield* rollbackTokenGen(ops, state, state.token, giveUpAt)) {
       return;
     }
   }
   const unsettled = yield* findUnsettledTokenGen(ops, state);
   if (unsettled !== null) {
-    yield* rollbackTokenGen(ops, state.path, unsettled, exc, giveUpAt);
+    yield* rollbackTokenGen(ops, state, unsettled, giveUpAt);
   }
 }
 
@@ -3143,6 +3157,7 @@ function* acquireXflockGen(
     smbHolderSeenMonoMs: 0,
     probedToken: null,
     probedMonoMs: 0,
+    error: undefined,
   };
 
   try {
@@ -3206,9 +3221,9 @@ function* acquireXflockGen(
       }
     }
   } catch (exc) {
-    const reason = exc instanceof GeneratorAbort ? exc.reason : exc;
-    yield* uninterruptible(rollbackFailedAcquireGen(ops, state, reason));
-    throw reason;
+    state.error = exc instanceof GeneratorAbort ? exc.reason : exc;
+    yield* uninterruptible(rollbackFailedAcquireGen(ops, state));
+    throw state.error;
   } finally {
     if (!state.stageConsumed && state.stageDir !== null) {
       try {
@@ -3459,12 +3474,13 @@ function endScopeSync(lease: XfLock): void {
   throwIfLost(lease, released);
 }
 
-function noteReleaseAfterBodyError(bodyErr: unknown, releaseErr: unknown): void {
+/** Return what a scope throws if its body threw `bodyErr` and its end threw `releaseErr`. */
+function errorOfBodyAndRelease(bodyErr: unknown, releaseErr: unknown): unknown {
   const outcome =
     releaseErr instanceof ForeignEntriesLeftoverError
       ? "the lock was released after the error above, but its directory remains"
       : "releasing the lock after the error above did not succeed";
-  addErrorNote(bodyErr, `${outcome}: ${errorMessage(releaseErr)}`);
+  return withReleaseNote(bodyErr, `${outcome}: ${errorMessage(releaseErr)}`, releaseErr);
 }
 
 // ---- Public Entry Points (plus Internal `ops`-injectable Variants for Tier 3 Faults) ----
@@ -3559,7 +3575,7 @@ export async function withXflockWithOps<T>(
     try {
       await endScopeAsync(lease);
     } catch (releaseErr) {
-      noteReleaseAfterBodyError(bodyErr, releaseErr);
+      throw errorOfBodyAndRelease(bodyErr, releaseErr);
     }
     throw bodyErr;
   }
@@ -3591,7 +3607,7 @@ export function withXflockSyncWithOps<T>(
     try {
       endScopeSync(lease);
     } catch (releaseErr) {
-      noteReleaseAfterBodyError(bodyErr, releaseErr);
+      throw errorOfBodyAndRelease(bodyErr, releaseErr);
     }
     throw bodyErr;
   }

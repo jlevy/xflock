@@ -82,6 +82,12 @@ Every scoped form (`withXflock`, `withXflockSync`, `await using`, and `using`) t
 `LockLostError` at the end of the scope if the lock was no longer held.
 If the release fails, the error names the lock path, the token, and the `releaseXflock`
 call that releases it.
+If the body of `withXflock` or `withXflockSync` throws too, you get its error, with a note
+about the release at the end of its message.
+A value that cannot carry the note, such as a string or a frozen error, becomes the `cause`
+of the release error, and you get that one instead.
+The same holds for the error or the abort reason of an acquisition that could not remove
+its own record from the lock.
 
 ## Public API
 

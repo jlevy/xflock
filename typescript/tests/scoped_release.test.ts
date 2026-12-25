@@ -179,6 +179,49 @@ describe("the end of a lock scope (one release attempt, never silent)", () => {
   }
 
   for (const name of ["withXflock", "withXflockSync"] as const) {
+    it(`${name}: a body that throws what cannot carry a note never hides the release error`, async () => {
+      const rt = createFaultRuntime();
+      try {
+        const lockPath = path.join(rt.rootDir, "x.lock");
+        for (const thrown of [
+          "boom",
+          undefined,
+          null,
+          { status: 1 },
+          Object.freeze(new Error("e")),
+        ]) {
+          let token = "";
+          const label = `thrown: ${JSON.stringify(thrown)}`;
+          const body = (held: XfLock): never => {
+            token = held.token;
+            // eslint-disable-next-line @typescript-eslint/only-throw-error -- that is the case here
+            throw thrown;
+          };
+          const lost = await errorOf(() =>
+            SCOPES[name]!(lockPath, rt.ops, (held) => {
+              releaseXflockSyncWithOps(lockPath, { token: held.token }, rt.ops);
+              body(held);
+            }),
+          );
+          expect(lost, label).toBeInstanceOf(LockLostError);
+          expect(lost).toHaveProperty("cause", thrown);
+
+          let failing = true;
+          const ops = withFailingRetire(rt, () => failing);
+          const failed = await errorOf(() => SCOPES[name]!(lockPath, ops, body));
+          expect(failed, label).toMatchObject({ code: "EIO" });
+          expect(failed).toHaveProperty("cause", thrown);
+          expect((failed as Error).message).toContain(
+            `releaseXflock(${reprString(lockPath)}, { token: '${token}' })`,
+          );
+          failing = false;
+          expect(releaseXflockSyncWithOps(lockPath, { token }, ops)).toBe(true);
+        }
+      } finally {
+        rt.cleanup();
+      }
+    });
+
     it(`${name}: the error of the body wins and carries the release error or the loss`, async () => {
       const rt = createFaultRuntime();
       try {

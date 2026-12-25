@@ -1590,7 +1590,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         expect.unreachable();
       } catch (err) {
         expect((err as Error).message).toContain("async body boom");
-        expect((err as { notes?: string[] }).notes?.[0]).toContain("failed to release lock");
+        expect((err as Error).message).toContain("failed to release lock");
       }
       failRename = false;
       expect(await releaseXflockWithOps(asyncBodyLock, { token: capturedTok }, rt.ops)).toBe(true);
