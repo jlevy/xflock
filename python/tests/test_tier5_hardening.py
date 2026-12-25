@@ -9,18 +9,20 @@ Covers:
    across live acquire/contend/release, dead-owner reclaim, and `.<name>.locktmp/` sidecars.
 2. POSIX non-UTF-8 parent directory bytes (with valid UTF-8 lock basename) on Linux/POSIX
    (skipping cleanly only on macOS APFS where the kernel rejects non-UTF-8 filenames).
-3. Windows native NTFS directory junctions (`cmd /c mklink /J`) and `\\?\` verbatim
-   paths strictly exceeding `MAX_PATH` (260 chars).
+3. Windows native NTFS directory junctions (`cmd /c mklink /J`), and lock paths longer
+   than `MAX_PATH` (260 chars) with and without the `\\?\` prefix.
 """
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import shutil
 import stat
 import subprocess
 import sys
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -255,7 +257,59 @@ def test_non_utf8_posix_parent_directory_and_basename_rejection(tmp_path: Path) 
     assert os.listdir(non_utf8_parent) == []
 
 
-# ---- 3. Windows Native NTFS Junction & Verbatim >260-Char Path ----
+# ---- 3. Windows Native NTFS Junction & >260-Char Paths ----
+
+
+def _windows_long_paths_enabled() -> bool:
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    key_path = "SYSTEM\\CurrentControlSet\\Control\\FileSystem"
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
+        try:
+            return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
+        except FileNotFoundError:
+            return False
+
+
+@contextlib.contextmanager
+def _windows_long_directory(tmp_path: Path) -> Generator[Path, None, None]:
+    """Make a directory whose name has more than 260 characters, given with a `\\\\?\\` prefix."""
+    base = str(tmp_path.resolve())
+    long_root = Path(base if base.startswith("\\\\?\\") else f"\\\\?\\{base}") / "longpath_root"
+    directory = long_root
+    idx = 0
+    while len(str(directory)) < 275:
+        directory = directory / f"seg_{idx:02d}_0123456789abcdef0123456789"
+        idx += 1
+    try:
+        os.makedirs(directory)
+        yield directory
+    finally:
+        if long_root.exists():
+            shutil.rmtree(long_root)
+
+
+def _exercise_long_path(lock_path: Path) -> None:
+    length = len(str(lock_path).removeprefix("\\\\?\\"))
+    assert length > 260, f"expected >260 char lock path, got {length}"
+
+    lease = acquire_xflock(lock_path, timeout=2.0, fsync=False)
+    assert (lock_path / f"owner-{lease.token}.json").is_file()
+
+    with pytest.raises(LockTimeoutError) as contend_exc:
+        acquire_xflock(lock_path, timeout=0.0, fsync=False)
+    assert contend_exc.value.holder_state == "running"
+    assert contend_exc.value.holder_token == lease.token
+
+    assert lease.release() is True
+    assert not lock_path.exists()
+
+    with xflock(lock_path, timeout=2.0, fsync=False) as ctx_lease:
+        assert (lock_path / f"owner-{ctx_lease.token}.json").is_file()
+    assert not lock_path.exists()
+    assert list(lock_path.parent.iterdir()) == []
 
 
 @pytest.mark.skipif(
@@ -312,36 +366,17 @@ def test_windows_native_ntfs_junction_and_verbatim_long_path(tmp_path: Path) -> 
                 os.rmdir(jp)
 
     # 2. `\\?\` verbatim path strictly > 260 chars.
-    base_str = str(tmp_path.resolve())
-    verbatim_base = Path(base_str if base_str.startswith("\\\\?\\") else f"\\\\?\\{base_str}")
-    long_root = verbatim_base / "longpath_root"
-    deep_parent = long_root
-    idx = 0
-    while len(str(deep_parent)) < 275:
-        deep_parent = deep_parent / f"seg_{idx:02d}_0123456789abcdef0123456789"
-        idx += 1
+    with _windows_long_directory(tmp_path) as deep_parent:
+        _exercise_long_path(deep_parent / "verbatim_long.lock")
 
-    try:
-        os.makedirs(deep_parent, exist_ok=True)
-        long_lock = deep_parent / "verbatim_long.lock"
-        plain_len = len(str(long_lock).removeprefix("\\\\?\\"))
-        assert plain_len > 260, f"expected >260 char lock path, got {plain_len}"
 
-        lease = acquire_xflock(long_lock, timeout=2.0, fsync=False)
-        assert (long_lock / f"owner-{lease.token}.json").is_file()
-
-        with pytest.raises(LockTimeoutError) as contend_exc:
-            acquire_xflock(long_lock, timeout=0.0, fsync=False)
-        assert contend_exc.value.holder_state == "running"
-        assert contend_exc.value.holder_token == lease.token
-
-        assert lease.release() is True
-        assert not long_lock.exists()
-
-        with xflock(long_lock, timeout=2.0, fsync=False) as ctx_lease:
-            assert (long_lock / f"owner-{ctx_lease.token}.json").is_file()
-        assert not long_lock.exists()
-        assert list(deep_parent.iterdir()) == []
-    finally:
-        if long_root.exists():
-            shutil.rmtree(long_root)
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows long path test")
+def test_windows_long_path_without_a_prefix(tmp_path: Path) -> None:
+    """
+    Python passes a path to Windows as it is, so a long one without the `\\\\?\\` prefix works
+    exactly where the system setting `LongPathsEnabled` allows it.
+    """
+    if not _windows_long_paths_enabled():
+        pytest.skip("LongPathsEnabled is 0, so Windows refuses long paths without a prefix")
+    with _windows_long_directory(tmp_path) as deep_parent:
+        _exercise_long_path(Path(str(deep_parent).removeprefix("\\\\?\\")) / "plain_long.lock")

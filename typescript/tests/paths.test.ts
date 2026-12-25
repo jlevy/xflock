@@ -2,9 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { LockTimeoutError, acquireXflock } from "../src/index.js";
+import { LockTimeoutError, acquireXflock, releaseXflock } from "../src/index.js";
 import {
   baseNamePath,
   joinChildPath,
@@ -210,3 +210,59 @@ describe("lock path anchoring (XF-NAM-04)", () => {
     );
   });
 });
+
+if (process.platform === "win32") {
+  describe("real directories on Windows", () => {
+    const token = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n";
+    const options = { timeoutMs: 0, fsync: false } as const;
+    const notADirectory = { code: "ENOTDIR" };
+    let tmpDir = "";
+
+    beforeEach(() => {
+      tmpDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "xflock-win-"));
+    });
+
+    afterEach(() => {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    it("refuses a junction as the lock and as its .locktmp directory", async () => {
+      const target = path.join(tmpDir, "target");
+      const sentinel = path.join(target, "keep.txt");
+      fs.mkdirSync(target);
+      fs.writeFileSync(sentinel, "untouched");
+
+      const lockPath = path.join(tmpDir, "junction.lock");
+      fs.symlinkSync(target, lockPath, "junction");
+      await expect(acquireXflock(lockPath, options)).rejects.toMatchObject(notADirectory);
+      await expect(releaseXflock(lockPath, { token })).rejects.toMatchObject(notADirectory);
+
+      const other = path.join(tmpDir, "other.lock");
+      fs.symlinkSync(target, path.join(tmpDir, ".other.lock.locktmp"), "junction");
+      await expect(acquireXflock(other, options)).rejects.toMatchObject(notADirectory);
+
+      expect(fs.readdirSync(tmpDir).sort()).toEqual([
+        ".other.lock.locktmp",
+        "junction.lock",
+        "target",
+      ]);
+      expect(fs.readFileSync(sentinel, "utf8")).toBe("untouched");
+    });
+
+    it("locks a path of more than 260 characters with and without a prefix", async () => {
+      let parent = tmpDir;
+      while (parent.length < 275) {
+        parent = path.join(parent, "seg_0123456789abcdef0123456789");
+      }
+      fs.mkdirSync(parent, { recursive: true });
+      const plain = path.join(parent, "long.lock");
+      for (const lockPath of [plain, `\\\\?\\${plain}`]) {
+        const held = await acquireXflock(lockPath, options);
+        expect(fs.readdirSync(plain), lockPath).toEqual([ownerFilename(held.token)]);
+        await expect(acquireXflock(plain, options), lockPath).rejects.toThrow(LockTimeoutError);
+        expect(await held.release(), lockPath).toBe(true);
+        expect(fs.readdirSync(parent), lockPath).toEqual([]);
+      }
+    });
+  });
+}

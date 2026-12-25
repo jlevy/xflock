@@ -687,3 +687,29 @@ fn test_windows_native_ntfs_junction_and_long_path() {
     // Remove the >260-char tree via verbatim path so `tempfile::TempDir` drop succeeds cleanly.
     fs::remove_dir_all(&long_root).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn test_windows_long_path_without_a_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parent = dir.path().to_path_buf();
+    while parent.as_os_str().len() < 275 {
+        parent.push("seg_0123456789abcdef0123456789");
+    }
+    fs::create_dir_all(&parent).unwrap();
+    let lock = parent.join("plain_long.lock");
+    assert!(!lock.to_str().unwrap().starts_with(r"\\?\"));
+
+    let opts = LockOptions::new().timeout(Duration::ZERO).fsync(false);
+    let lease = acquire_xflock(&lock, &opts).unwrap();
+    assert!(lock.join(format!("owner-{}.json", lease.token())).is_file());
+    assert!(matches!(
+        acquire_xflock(&lock, &opts),
+        Err(LockError::Timeout {
+            holder_state: LockHolderState::Running,
+            ..
+        })
+    ));
+    assert!(lease.release().unwrap());
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+}
