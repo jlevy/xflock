@@ -483,6 +483,20 @@ def test_core_scenarios_has_exact_ids_and_valid_spec_ids(
             validate_declined_scenarios(scenarios)
 
 
+@pytest.mark.parametrize(
+    "change",
+    [{"op": "release"}, {"reclaim_dead": False}, {"expect": {"ok": False}}],
+)
+def test_a_declined_step_must_reclaim_a_lock(
+    monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    step = {"op": "acquire", "reclaim_dead": True, "expect": {"ok": True}}
+    monkeypatch.setattr(parity_classes, "DECLINED_SCENARIOS", {"rust": {"s": 0}})
+    validate_declined_scenarios([{"id": "s", "steps": [step]}])
+    with pytest.raises(ValueError, match="step 0 of s does not reclaim a lock"):
+        validate_declined_scenarios([{"id": "s", "steps": [step | change]}])
+
+
 def test_parity_and_scenario_expectations_reject_bool_int_and_missing_vs_null(
     tmp_path: Path,
 ) -> None:
