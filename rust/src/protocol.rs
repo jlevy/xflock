@@ -173,7 +173,8 @@ impl LockOptions {
         self
     }
 
-    /// Whether to reclaim locks whose holder is strictly proven dead under Rule 6.
+    /// Whether to reclaim locks whose holder is strictly proven dead under Rule 6. On a Linux SMB
+    /// mount, no lock is reclaimed.
     #[must_use]
     pub fn reclaim_dead(mut self, reclaim_dead: bool) -> Self {
         self.reclaim_dead = reclaim_dead;
@@ -217,7 +218,8 @@ pub enum LockError {
     Timeout {
         /// Absolute lock path that timed out.
         lock_path: PathBuf,
-        /// Token of the valid holder observed at timeout, if any.
+        /// Token of the valid holder observed at timeout, if any. Always `None` on a Linux SMB
+        /// mount.
         holder_token: Option<String>,
         /// Diagnostic classification of the lock path at timeout.
         holder_state: LockHolderState,
@@ -503,6 +505,8 @@ pub(crate) enum InspectionKind {
     Absent,
     Empty,
     Valid,
+    /// A directory on a Linux SMB mount, whose content is not known.
+    Unlisted,
     NotADir,
     Unexpected,
     IoError,
@@ -548,8 +552,9 @@ impl LockInspection {
         }
     }
 
+    /// The token in the name of the record that was found.
     pub(crate) fn token(&self) -> Option<&str> {
-        self.record.as_ref().map(|r| r.token.as_str())
+        self.owner_file.as_deref().and_then(match_owner_file)
     }
 
     pub(crate) fn owner(&self) -> Option<&OwnerIdentity> {

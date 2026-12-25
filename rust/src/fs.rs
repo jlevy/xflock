@@ -552,10 +552,6 @@ pub(crate) fn is_linux_smb_transient_error(fs: &dyn FsOps, err: &io::Error, path
     is_eio_error(err) && fs.is_linux_smb_filesystem(path)
 }
 
-pub(crate) fn is_linux_smb_silly_rename(fs: &dyn FsOps, name: &str, path: &Path) -> bool {
-    name.starts_with(".__smb") && fs.is_linux_smb_filesystem(path)
-}
-
 // ---- Windows `\\?\` Verbatim Long-Path Normalization ----
 
 /// Normalize an absolute Windows path to a `\\?\` (or `\\?\UNC\`) verbatim path so deep
