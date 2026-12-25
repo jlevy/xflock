@@ -5527,6 +5527,43 @@ fn drop_after_failed_release_tries_once_more() {
     assert_dir_empty(dir.path());
 }
 
+/// Windows gives no ID for a lock that it does not let us open, and that can last as long as the
+/// record cannot be read. The lock is still there, and a release must not say that it was lost.
+#[test]
+fn an_unknown_file_id_does_not_make_a_lock_look_replaced() {
+    for unknown_after_read in [true, false] {
+        let fs = FaultFs::new(PlatformOs::Linux);
+        let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("x.lock");
+        let token = plant_lock(&lock, &live.build_owner_identity());
+        let after_read = Arc::new(AtomicBool::new(false));
+        let (read, listed, path) = (after_read.clone(), after_read.clone(), lock.clone());
+        let mut hooks = fs.hooks.lock().unwrap();
+        hooks.listdir = Some(Box::new(move |_, _| {
+            listed.store(false, Ordering::Release);
+            None
+        }));
+        hooks.read_regular = Some(Box::new(move |_, _, _| {
+            read.store(true, Ordering::Release);
+            Some(Err(err_eio()))
+        }));
+        hooks.lstat = Some(Box::new(move |at, real| {
+            let mut st = real.lstat(at).ok().filter(|_| at == path)?;
+            let unknown = after_read.load(Ordering::Acquire) == unknown_after_read;
+            (st.dev, st.ino) = if unknown { (0, 0) } else { (7, 7) };
+            Some(Ok(st))
+        }));
+        drop(hooks);
+        let released = retire_lock(&lock, &token, None, &fs, &clock);
+        assert!(
+            matches!(released, Err(LockError::Io { .. })),
+            "{released:?}"
+        );
+        assert!(lock.join(protocol::owner_filename(&token)).is_file());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn cleaning_up_a_failed_stage_follows_and_removes_no_symlink() {
