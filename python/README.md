@@ -43,8 +43,8 @@ finally:
 ```
 
 The last component of a lock path is its name: up to 128 ASCII letters, digits, `_`, `-`,
-and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device name
-such as `NUL`.
+and `.`, not starting with `-`, not ending with `.` or `.locktmp`, and not a Windows device
+name such as `NUL`.
 
 ## Public API
 
@@ -63,12 +63,21 @@ Top-level `xflock` exports:
 
 - **One hidden directory stays:** `.<name>.locktmp/` stays, empty, next to an unlocked lock.
   Use a fixed set of lock names, not a new one for each job.
-- **FUSE mounts are not supported:** That includes `sshfs`, `gcsfuse`, and host folders
-  shared through virtiofs. On Linux, an acquire there fails with `ENOTSUP`.
+- **FUSE mounts are not supported in `v0.1`:** That includes `gcsfuse`, `s3fs`, `sshfs`,
+  `virtiofs` host-folder shares (Docker Desktop, OrbStack, Podman Desktop, Lima, Colima,
+  QEMU), and rootless container `fuse-overlayfs`. On Linux, acquire refuses any
+  `FUSE_SUPER_MAGIC` (`0x65735546`) mount with `ENOTSUP`; macOS FUSE mounts remain
+  unsupported without automatic runtime refusal. Local block-device disks inside a VM or
+  container are supported; `virtiofs` validation is planned after `v0.1`.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
   the holder. An operator finds the token and releases the lock with `release_xflock`, see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
-- **Paths on Windows:** A path relative to a drive (`C:name`, `\name`) is refused.
+- **Paths on Windows:** A path relative to a drive (`C:name`, `\name`), on a non-letter
+  drive (`1:\name`), or naming a device (`\\.\C:\name`) is refused. Paths whose staged
+  record exceeds `MAX_PATH` (260 characters) need Windows `LongPathsEnabled` or a `\\?\`
+  path; see
+  [Lock Paths on Windows](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md#lock-paths-on-windows)
+  for cross-language path details.
 
 See [Operational Boundaries](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operational-boundaries)
 for all limits.

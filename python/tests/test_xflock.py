@@ -1989,7 +1989,7 @@ def test_pruner_preserves_unrelated_dirs_and_independent_live_locks(
     (report_dir / "payload.txt").write_text("precious payload", encoding="utf-8")
     os.utime(report_dir, (old_mtime, old_mtime))
 
-    # 2. Aged locktmp/stage-<id>/ with valid v1.0 owner file + extra payload.txt -> survives.
+    # 2. Aged locktmp/stage-<id>/ with valid v1 owner file + extra payload.txt -> survives.
     gen_with_extra_tok = _protocol._new_lock_token()
     hex_with_extra = locktmp / f"stage-{gen_with_extra_tok}"
     extra_rec = _dead_owner_record(gen_with_extra_tok)
@@ -3251,23 +3251,66 @@ def test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition(tmp_path: Pa
         "\u00e9.lock",
         "bad\udcff.lock",
         "index.lock\n",
+        ".",
+        "..",
+        "...",
+        ".foo.",
+        ".locktmp",
+        ".LOCKTMP",
         ".a.lock.locktmp",
+        ".foo.locktmp",
+        ".foo.LOCKTMP",
+        "foo.locktmp",
+        "foo.LockTmp",
         "-x.lock",
+        "-app.lock",
         "trailing.",
         "NUL",
+        "NUL.lock",
         "con.lock",
+        "COM1.lock",
     ]
     if sys.platform != "win32":  # On Windows a backslash separates path components.
         names.append("back\\slash.lock")
     for name in names:
+        raw_path = f"{tmp_path}{os.sep}{name}"
         with pytest.raises(ValueError, match="invalid lock path name.* 1 to 128 ASCII letters"):
-            acquire_xflock(tmp_path / name, timeout=0.0)
+            acquire_xflock(raw_path, timeout=0.0)
         with pytest.raises(ValueError, match="invalid lock path name"):
-            release_xflock(tmp_path / name, token=_protocol._new_lock_token())
+            release_xflock(raw_path, token=_protocol._new_lock_token())
     assert _entries(tmp_path) == []
-    for valid_name in ("x" * 128, "_My-app_2..lock", "COM0.lock"):
-        with xflock(tmp_path / valid_name):
+    for valid_name in (
+        "x" * 128,
+        "_My-app_2..lock",
+        "COM0.lock",
+        "locktmp",
+        ".xflock",
+        ".app.lock",
+        ".cache.lock",
+        ".NUL",
+        ".con.lock",
+        "..a",
+        ".a-b_c",
+    ):
+        with xflock(tmp_path / valid_name, fsync=False):
             pass
+
+    dot_lock = tmp_path / ".app.lock"
+    dot_sidecar = tmp_path / "..app.lock.locktmp"
+    assert _protocol._locktmp_dir(dot_lock) == dot_sidecar
+    held = acquire_xflock(dot_lock, timeout=1.0, fsync=False)
+    try:
+        assert (dot_lock / _protocol._owner_filename(held.token)).is_file()
+        assert dot_sidecar.is_dir()
+        with pytest.raises(LockTimeoutError) as exc_info:
+            acquire_xflock(dot_lock, timeout=0.0, fsync=False)
+        assert exc_info.value.holder_state == "running"
+        assert exc_info.value.holder_token == held.token
+    finally:
+        assert held.release() is True
+    assert not dot_lock.exists()
+    assert dot_sidecar.is_dir() and list(dot_sidecar.iterdir()) == []
+    assert _entries(tmp_path) == []
     assert _entries(tmp_path) == []
 
 
@@ -5207,7 +5250,7 @@ def test_early_release_inside_the_with_block_ends_it_cleanly(
 
 def test_public_function_signatures_and_trimmed_exports() -> None:
     """
-    Public signatures reflect the v1.0 protocol: token-bound `release_xflock(lock_path, token)`,
+    Public signatures reflect the `xflock v1` protocol: token-bound `release_xflock(lock_path, token)`,
     default `fsync=True` on `acquire_xflock`/`xflock`, no `instance_id`, and protocol
     constants live on `xflock.locking` rather than top-level `xflock`.
     """
@@ -5242,7 +5285,7 @@ def test_public_function_signatures_and_trimmed_exports() -> None:
 
 
 #
-# ---- Astra regression probes & xflock/v1.0 adversarial guards ----
+# ---- Astra regression probes & xflock v1 adversarial guards ----
 
 
 _ASTRA_FORK_COLLISION_SCRIPT = """

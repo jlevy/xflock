@@ -1,7 +1,7 @@
 # `xflock` (TypeScript)
 
 Zero-dependency, `flock`-free advisory directory mutex for Node.js, wire-compatible
-with the Python and Rust `xflock/v1.0` implementations on **Linux and macOS** across
+with the Python and Rust `xflock v1` implementations on **Linux and macOS** across
 local disks (also in VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4
 (see [Platform and Implementation Notes](#platform-and-implementation-notes) for its
 limits on Windows).
@@ -90,8 +90,8 @@ The same holds for the error or the abort reason of an acquisition that could no
 its own record from the lock.
 
 The last component of a lock path is its name: up to 128 ASCII letters, digits, `_`, `-`,
-and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device name
-such as `NUL`.
+and `.`, not starting with `-`, not ending with `.` or `.locktmp`, and not a Windows device
+name such as `NUL`.
 
 ## Public API
 
@@ -129,7 +129,7 @@ Top-level `xflock` exports:
 ## Platform and Implementation Notes
 
 - **Pure Node.js with zero native addons:** Runs out of the box without binary downloads or
-  install scripts. Conforms fully to `xflock/v1.0` on **Linux and macOS**, and passes the
+  install scripts. Conforms fully to `xflock v1` on **Linux and macOS**, and passes the
   same vectors, scenarios, and fault tests as the Python and Rust packages there.
 - **What blocks the thread:** The synchronous API blocks the thread until it returns.
   The asynchronous API yields to the event loop between polls, also when `pollIntervalMs`
@@ -162,8 +162,12 @@ Top-level `xflock` exports:
   for the differences per system.
 - **One hidden directory stays:** `.<name>.locktmp/` stays, empty, next to an unlocked lock.
   Use a fixed set of lock names, not a new one for each job.
-- **FUSE mounts are not supported:** That includes `sshfs`, `gcsfuse`, and host folders
-  shared through virtiofs. On Linux, an acquire there fails with `ENOTSUP`.
+- **FUSE mounts are not supported in `v0.1`:** That includes `gcsfuse`, `s3fs`, `sshfs`,
+  `virtiofs` host-folder shares (Docker Desktop, OrbStack, Podman Desktop, Lima, Colima,
+  QEMU), and rootless container `fuse-overlayfs`. On Linux, acquire refuses any
+  `FUSE_SUPER_MAGIC` (`0x65735546`) mount with `ENOTSUP`; macOS FUSE mounts remain
+  unsupported without automatic runtime refusal. Local block-device disks inside a VM or
+  container are supported; `virtiofs` validation is planned after `v0.1`.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
   the holder. An operator finds the token and releases the lock with `releaseXflock`, see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
@@ -185,7 +189,7 @@ For design rationale, operational boundaries, normative wire rules, and port not
 the [xflock repository](https://github.com/jlevy/xflock),
 [lock reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md),
 [wire specification](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md), and
-[implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md#implementing-xflockv10-in-typescript).
+[implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md#implementing-xflock-v1-in-typescript).
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

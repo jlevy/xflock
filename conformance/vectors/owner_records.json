@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generator": "devtools/generate_vectors.py",
-  "source_commit": "xflock/v1.0",
+  "source_commit": "xflock v1",
   "domain": "owner_records",
   "description": "Owner records: the example record of each version, and records that no reader accepts. Every case is read as the file owner-<filename_token>.json, which has one byte for each character of raw.",
   "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",

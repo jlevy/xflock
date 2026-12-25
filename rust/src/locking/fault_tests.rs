@@ -5283,17 +5283,30 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let too_long = "x".repeat(129);
-    let names: [std::ffi::OsString; 10] = [
+    let names: [std::ffi::OsString; 23] = [
         &too_long,
         "my index.lock",
         "host:port.lock",
         "\u{e9}.lock",
         "index.lock\n",
+        ".",
+        "..",
+        "...",
+        ".foo.",
+        ".locktmp",
+        ".LOCKTMP",
         ".a.lock.locktmp",
+        ".foo.locktmp",
+        ".foo.LOCKTMP",
+        "foo.locktmp",
+        "foo.LockTmp",
         "-x.lock",
+        "-app.lock",
         "trailing.",
         "NUL",
+        "NUL.lock",
         "con.lock",
+        "COM1.lock",
     ]
     .map(Into::into);
     #[cfg(unix)]
@@ -5317,10 +5330,49 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
     }
     assert_eq!(fs.events(), Vec::<String>::new());
 
-    for name in [&"x".repeat(128), "_My-app_2..lock", "COM0.lock"] {
+    for name in [
+        &"x".repeat(128),
+        "_My-app_2..lock",
+        "COM0.lock",
+        "locktmp",
+        ".xflock",
+        ".app.lock",
+        ".cache.lock",
+        ".NUL",
+        ".con.lock",
+        "..a",
+        ".a-b_c",
+    ] {
         let held = acquire_xflock(dir.path().join(name), &opts_fast(0)).unwrap();
         assert!(held.release().unwrap(), "{name}");
     }
+
+    let dot_lock = dir.path().join(".app.lock");
+    let dot_sidecar = dir.path().join("..app.lock.locktmp");
+    assert_eq!(protocol::locktmp_dir(&dot_lock), dot_sidecar);
+    let held = acquire_xflock(&dot_lock, &opts_fast(0)).unwrap();
+    assert!(
+        dot_lock
+            .join(protocol::owner_filename(held.token()))
+            .is_file()
+    );
+    assert!(dot_sidecar.is_dir());
+    let err = acquire_xflock(&dot_lock, &opts_fast(0)).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            LockError::Timeout {
+                holder_state: LockHolderState::Running,
+                holder_token: Some(tok),
+                ..
+            } if tok == held.token()
+        ),
+        "{err:?}"
+    );
+    assert!(held.release().unwrap());
+    assert!(!dot_lock.exists());
+    assert!(dot_sidecar.is_dir());
+    assert!(std::fs::read_dir(&dot_sidecar).unwrap().next().is_none());
     assert_dir_empty(dir.path());
 }
 

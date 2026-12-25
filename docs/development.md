@@ -95,9 +95,9 @@ dependencies in Python and TypeScript and OS-binding-only dependencies (`libc`,
   `typescript/package.json` each own their ecosystem lockfile, cool-off policy, and
   packaged distribution metadata cleanly without escaping `..`.
 - **One normative wire contract:** [xflock-spec.md](xflock-spec.md) is the single
-  language-neutral specification. Python and Rust verify full `xflock/v1.0` conformance
+  language-neutral specification. Python and Rust verify full `xflock v1` conformance
   across Linux, macOS, Windows, NFS, and SMB; pure-Node TypeScript verifies full
-  `xflock/v1.0` conformance and 3-way interop on Linux, macOS, NFS, and SMB and
+  `xflock v1` conformance and 3-way interop on Linux, macOS, NFS, and SMB and
   documents its limits on Windows (see
   [conformance/fs-policy-matrix.md](../conformance/fs-policy-matrix.md) and
   [typescript/README.md](../typescript/README.md#platform-and-implementation-notes)).
@@ -218,9 +218,14 @@ So before a fix, ask:
 Lock names are the example.
 They could once be almost any text, which led to rules for Unicode, reserved characters,
 aliases, and lengths. A small set of ASCII characters is enough.
-Until v0.1.0 is released, accept less when in doubt: accepting more later breaks nobody.
-After that, refusing something that a release accepted is a breaking change: it needs the
-owner's decision and a version number that says so.
+Follow `tbd guidelines backward-compatibility-rules` and check the `decisions` policy
+grant (`tbd policy show`; `decisions: tentative` in this repo) before cutting scope.
+Until v0.1.0 is released, accept less when in doubt (accepting more later breaks nobody),
+and record every user-facing scope cut or spec tightening as a decision for owner
+sign-off rather than dropping it silently; under `decisions: tentative`, implementation
+may proceed provisionally while sign-off is pending.
+After v0.1.0, refusing an input, option, or mode that a release accepted is a breaking
+SemVer change: it requires an explicit owner decision and a major version bump.
 
 **Support only common and reliable file systems:** xflock supports a file system only if
 both are true: many people really use it for shared work, and it is reliable under heavy
@@ -244,10 +249,21 @@ Handle case by case only what remains: real bugs and real limits of that platfor
 Slow test runs confirm such a model. They do not replace it.
 
 **Compatibility goes one way:** Every released version reads what all earlier versions wrote.
-An older version does not have to understand what a newer one writes: it treats such a lock
-as held, and says that it needs an upgrade.
-So where several hosts share locks, a release that changes the record must reach all of them
-before the first one writes the new form.
+An older `v(n)` peer does not have to understand what a newer `v(n+1)` peer writes: it
+treats a `v(n+1)` record as an unreadable, unsupported lock (`holder_state="invalid"`, with
+no `holder_token`) and reports that it needs an upgrade.
+On multi-host deployments sharing locks (NFS and SMB), older `v(n)` peers cannot inspect
+or auto-reclaim a crashed `v(n+1)` holder (and cannot acquire the lock until the `v(n+1)`
+lock is released or removed), so they time out instead.
+Because of that, bumping the record version on a shared mount requires a **two-phase
+rolling upgrade**:
+
+1. **Phase 1 (deploy readers):** Deploy the new release across all hosts on the share
+   while keeping writers emitting `v(n)`, so every host can read `v(n+1)` before any host
+   writes it.
+2. **Phase 2 (enable writers):** Enable `v(n+1)` writes only after no `v(n)` peers remain
+   on the share.
+
 Do not add rules or code for more than that.
 
 **Fix rounds are quick:** Resolve as many corner cases as possible, each with:
@@ -256,13 +272,15 @@ Do not add rules or code for more than that.
 - the smallest change, in the place that already owns the rule;
 - no new option, abstraction, or tool that only one case needs.
 
-**A senior review follows each batch of fixes:** The strongest model available, or a senior
-engineer, reviews the code as a whole. It must not be the author.
-Where agents may not delegate, a person does it.
-Besides correctness, the review asks:
+**A senior review follows each batch of fixes:** Check `tbd policy show` for the
+`subagents` grant.
+When `subagents` is granted, delegate a review of the code as a whole to a strong-tier
+reviewer separate from the author, following `tbd guidelines agent-model-tiers`.
+When `subagents` is not granted, a human reviewer does it.
+Besides correctness, the review weighs every simplification against user impact and asks:
 
-- What can xflock refuse or drop, so that the code for it goes away? Which real use would
-  that break?
+- What can xflock refuse or drop, so that the code for it goes away? *Which real use
+  would that break?*
 - What can be removed, merged, or said in one place?
 - Would a different approach make a whole group of these cases impossible?
 - Can each handled case occur on a supported system, and what harm would it do?
@@ -292,13 +310,13 @@ nothing worth simplifying.
 
 ## Cross-Language Maintenance Modes
 
-Use one of two maintenance modes depending on whether a change alters `xflock/v1.0`
+Use one of two maintenance modes depending on whether a change alters `xflock v1`
 observable behavior:
 
 ### Mode A: Single-Language Stabilization
 
 For internal refactors, performance work, bug fixes restricted to one language's
-deviant behavior, or toolchain updates that leave `xflock/v1.0` wire semantics
+deviant behavior, or toolchain updates that leave `xflock v1` wire semantics
 unchanged:
 
 1. Implement the change and add targeted native unit or regression tests in that
@@ -317,7 +335,7 @@ unchanged:
 
 ### Mode B: Cross-Language Spec or Behavioral Update
 
-For any change to `xflock/v1.0` behavior, edge-case handling, or fault recovery across
+For any change to `xflock v1` behavior, edge-case handling, or fault recovery across
 implementations:
 
 1. Update [docs/xflock-spec.md](xflock-spec.md) (and assign or update `XF-*` IDs if

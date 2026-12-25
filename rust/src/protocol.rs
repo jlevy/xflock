@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-//! Layer 0 (`xflock/v1.0` wire protocol): public types, constants, owner record
+//! Layer 0 (`xflock v1` wire protocol): public types, constants, owner record
 //! reader and writer, token grammar, path/name validation, keyed HMAC-SHA256 `machine_id`, `/proc`
 //! and `mountinfo` parsers, and the two-stage lazy pure Rule 6 liveness evaluator.
 //!
@@ -824,7 +824,7 @@ pub(crate) fn encode_base36_96(rand_bytes: [u8; 12]) -> String {
     String::from_utf8(digits).expect("BASE36_CHARS is valid ASCII UTF-8")
 }
 
-/// Format a normative `xflock/v1.0` token from UTC Unix seconds, microseconds, and 96 random bits.
+/// Format a normative `xflock v1` token from UTC Unix seconds, microseconds, and 96 random bits.
 pub(crate) fn format_token(unix_secs: i64, micros: u32, rand_bytes: [u8; 12]) -> String {
     // Clamp before civil_from_days so out-of-range synthetic clocks always emit a valid UTC date
     // in 1970-01-01T00:00:00Z..=9999-12-31T23:59:59Z (never e.g. 19700229 or 99990229).
@@ -874,8 +874,9 @@ pub(crate) fn is_valid_lock_name(raw: &str) -> bool {
         && raw
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-        && !raw.starts_with(['-', '.'])
+        && !raw.starts_with('-')
         && !raw.ends_with('.')
+        && !raw.to_ascii_lowercase().ends_with(LOCKTMP_SUFFIX)
         && !is_windows_device
 }
 
@@ -953,7 +954,7 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
         return Err(LockError::invalid_input(format!(
             "invalid lock path name: {} (the path must not contain a NUL character, and its final \
              component must be 1 to 128 ASCII letters, digits, '_', '-' or '.', not start with \
-             '-' or '.', not end with '.', and not be a Windows device name such as NUL)",
+             '-', not end with '.' or '.locktmp', and not be a Windows device name such as NUL)",
             escape_diagnostic_str(&lock_path.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
         )));
     };
@@ -2512,6 +2513,54 @@ mod tests {
             let anchored = validate_lock_path(Path::new(raw)).unwrap();
             assert_eq!(anchored, cwd.join("x.lock"), "{raw}");
         }
+    }
+
+    #[test]
+    fn leading_dot_and_locktmp_suffix_rules() {
+        for accepted in [
+            ".xflock",
+            ".app.lock",
+            ".cache.lock",
+            ".NUL",
+            ".con.lock",
+            "..a",
+            ".a-b_c",
+            "locktmp",
+            ".app.locktmp.bak",
+        ] {
+            assert!(
+                is_valid_lock_name(accepted),
+                "expected accepted: {accepted:?}"
+            );
+        }
+        for rejected in [
+            ".",
+            "..",
+            "...",
+            ".foo.",
+            ".locktmp",
+            ".LOCKTMP",
+            ".foo.locktmp",
+            ".foo.LOCKTMP",
+            "foo.locktmp",
+            "foo.LockTmp",
+            "-app.lock",
+            "NUL.lock",
+            "COM1.lock",
+        ] {
+            assert!(
+                !is_valid_lock_name(rejected),
+                "expected rejected: {rejected:?}"
+            );
+        }
+        assert_eq!(
+            locktmp_dir(Path::new("/tmp/.app.lock")),
+            PathBuf::from("/tmp/..app.lock.locktmp")
+        );
+        assert_eq!(
+            locktmp_dir(Path::new("/tmp/..a")),
+            PathBuf::from("/tmp/...a.locktmp")
+        );
     }
 
     #[test]

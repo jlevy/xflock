@@ -927,7 +927,7 @@
     },
     {
       "id": "lock-name-rule",
-      "description": "The longest lock name works end-to-end. One more character, or a Windows device name, fails with invalid_input and creates nothing.",
+      "description": "The longest lock name and dotfile lock names work end-to-end. One more character, a .locktmp suffix, trailing dots, or a Windows device name fails with invalid_input and creates nothing.",
       "spec_ids": ["XF-NAM-02"],
       "steps": [
         {
@@ -942,7 +942,72 @@
         },
         {
           "op": "acquire",
+          "lock": ".app.lock",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": ".xflock",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": ".NUL",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": [
+            "..app.lock.locktmp",
+            "..xflock.locktmp",
+            "..NUL.locktmp"
+          ]
+        },
+        {
+          "op": "acquire",
           "lock": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "timeout": 0.0,
+          "expect": {
+            "ok": false,
+            "error_kind": "invalid_input"
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": ".foo.LOCKTMP",
+          "timeout": 0.0,
+          "expect": {
+            "ok": false,
+            "error_kind": "invalid_input"
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": "foo.LockTmp",
+          "timeout": 0.0,
+          "expect": {
+            "ok": false,
+            "error_kind": "invalid_input"
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": "...",
           "timeout": 0.0,
           "expect": {
             "ok": false,

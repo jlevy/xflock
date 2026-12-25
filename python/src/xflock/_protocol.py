@@ -1,5 +1,5 @@
 """
-Layer 0 (`xflock/v1.0` wire protocol): public types/constants, token grammar, and record validation.
+Layer 0 (`xflock v1` wire protocol): public types/constants, token grammar, and record validation.
 
 Zero internal `xflock` imports and zero `ctypes` imports.
 """
@@ -103,7 +103,7 @@ _SIDECAR_RETENTION_S = 3600.0
 """How old an entry of `.<name>.locktmp/` must be before the holder of the lock prunes it."""
 
 _RECORD_VERSION = 1
-_LOCK_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?<!\.)")
+_LOCK_NAME_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,127}(?<!\.)")
 _WINDOWS_DEVICE_RE = re.compile(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)")
 # One pattern per text field of a record. A value that is unknown is `null`.
 _HOST_RE = re.compile(r"[A-Za-z0-9._-]{1,255}")
@@ -341,7 +341,11 @@ def _is_valid_token(raw: object) -> bool:
 
 def _is_valid_lock_name(raw: str) -> bool:
     """A small alphabet that means the same name on every system and server (`XF-NAM-02`)."""
-    return _LOCK_NAME_RE.fullmatch(raw) is not None and _WINDOWS_DEVICE_RE.match(raw) is None
+    return (
+        _LOCK_NAME_RE.fullmatch(raw) is not None
+        and _WINDOWS_DEVICE_RE.match(raw) is None
+        and not raw.lower().endswith(_LOCKTMP_SUFFIX)
+    )
 
 
 def _win_split_root(path: str) -> tuple[str, str, str]:
@@ -364,8 +368,8 @@ def _win_split_root(path: str) -> tuple[str, str, str]:
 def _invalid_lock_name(raw: str) -> ValueError:
     return ValueError(
         f"invalid lock path name: {raw!r} (the final component must be 1 to 128 ASCII letters, "
-        f"digits, '_', '-' or '.', not start with '-' or '.', not end with '.', and not be a "
-        f"Windows device name such as NUL)"
+        f"digits, '_', '-' or '.', not start with '-', not end with '.' or '.locktmp', and not "
+        f"be a Windows device name such as NUL)"
     )
 
 

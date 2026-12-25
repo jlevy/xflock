@@ -2,7 +2,7 @@
 """
 Seeded 3-way Layer 0 differential fuzzer across Python, Rust, and TypeScript.
 
-Deterministically generates mutated inputs across all `xflock/v1.0` Layer 0 protocol families
+Deterministically generates mutated inputs across all `xflock v1` Layer 0 protocol families
 (`ALL_FAMILIES`), evaluates the identical JSONL batch through each selected implementation, and
 asserts canonical output agreement case-by-case.
 
@@ -236,9 +236,26 @@ def _gen_name_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         "",
         ".",
         "..",
+        "...",
+        ".xflock",
+        ".app.lock",
+        ".cache.lock",
+        ".NUL",
+        ".con.lock",
+        "..a",
+        ".a-b_c",
+        ".foo.",
+        ".locktmp",
+        ".LOCKTMP",
+        ".foo.locktmp",
+        ".foo.LOCKTMP",
+        "foo.locktmp",
+        "foo.LockTmp",
+        "locktmp",
         "app.lock",
         "_My-app_2..lock",
         "-x.lock",
+        "-app.lock",
         ".x.lock.locktmp",
         "x.lock.",
         "x.lock\n",
@@ -252,21 +269,32 @@ def _gen_name_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if n >= len(curated):
         out.extend({"raw": s} for s in curated)
+    else:
+        out.extend({"raw": s} for s in rng.sample(curated, k=min(n // 2, len(curated))))
 
     alphabet = string.ascii_letters + string.digits + "._-"
     while len(out) < n:
-        kind = rng.randint(0, 3)
+        kind = rng.randint(0, 4)
         if kind == 0:
-            # A Windows device name or almost one, in any letter case.
+            # A Windows device name or almost one, in any letter case, with or without leading `.`.
             stem = rng.choice([*_WINDOWS_DEVICES, "COM", "LPT0", "COM10", "CON1", "NULX", "AUX_"])
             cased = "".join(rng.choice([c.lower(), c.upper()]) for c in stem)
-            raw = cased + rng.choice(["", ".lock", ".a.b", "-1.lock", " .lock"])
+            prefix = rng.choice(["", "", "."])
+            raw = prefix + cased + rng.choice(["", ".lock", ".a.b", "-1.lock", " .lock"])
         elif kind == 1:
             # Around both length limits, which count code points.
             raw = rng.choice("xé中😀") * rng.choice([127, 128, 129, 130, 254, 255, 256, 257])
+        elif kind == 2:
+            # `.locktmp` suffix (exact, mixed case, leading dot, or near-miss).
+            suffix = "".join(
+                rng.choice([c.lower(), c.upper()])
+                for c in rng.choice([".locktmp", "locktmp", ".locktmp.bak"])
+            )
+            lead = rng.choice(["", ".", "..", "foo", ".foo", "-foo"])
+            raw = lead + suffix
         else:
             raw = "".join(rng.choices(alphabet, k=rng.randint(1, 20)))
-            if kind == 2:
+            if kind == 3:
                 # One other character at any place.
                 at = rng.randint(0, len(raw))
                 other = rng.choice([*string.printable, *_FORBIDDEN_SCALAR_CHARS, *"éſ\u212a中😀"])
@@ -981,12 +1009,19 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     """
     names = [
         *["app.lock"] * 6,
+        ".app.lock",
+        ".xflock",
+        ".NUL",
         "a",
         "x" * 128,
         # Not lock names.
         "",
         ".",
         "..",
+        "...",
+        ".foo.",
+        ".locktmp",
+        ".foo.LOCKTMP",
         "C:x.lock",
         "x y.lock",
         "café.lock",

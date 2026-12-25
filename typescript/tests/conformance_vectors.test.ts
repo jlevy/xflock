@@ -67,7 +67,7 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       const doc = loadVectorFile(filename);
       expect(doc.schema_version).toBe(1);
       expect(doc.generator).toBe("devtools/generate_vectors.py");
-      expect(doc.source_commit).toBe("xflock/v1.0");
+      expect(doc.source_commit).toBe("xflock v1");
       let fileCases = 0;
       for (const value of Object.values(doc)) {
         if (Array.isArray(value)) {

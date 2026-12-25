@@ -6,7 +6,7 @@ Documentation = "https://github.com/jlevy/xflock/blob/main/docs/xflock-reference
 
 [project]
 name = "xflock"
-description = "Cross-platform, flock-free directory mutex safe across local disks, VM volumes, NFS, and SMB"
+description = "Cross-platform, flock-free directory mutex safe across local disks (including inside VMs and containers), NFS, and SMB"
 authors = [
     { name = "Joshua Levy", email = "joshua@cal.berkeley.edu" },
 ]

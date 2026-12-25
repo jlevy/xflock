@@ -1,7 +1,7 @@
-# xflock/v1.0 Wire and Interoperability Specification
+# xflock v1 Wire and Interoperability Specification
 
 This document is the language-neutral wire and interoperability specification for
-`xflock/v1.0`. Independent implementations in Python, Rust, TypeScript, Go, or other
+`xflock v1`. Independent implementations in Python, Rust, TypeScript, Go, or other
 languages that conform to this specification interoperate safely on shared lock paths.
 For design rationale, operational boundaries, and operator recovery, see
 [`xflock-reference.md`](xflock-reference.md); for non-normative CPython, Rust, and
@@ -45,7 +45,7 @@ For a lock at `<parent>/<name>`:
 - **Recommended `.gitignore` entries:** Name lock paths `*.lock` and ignore both:
 
 ```gitignore
-# xflock/v1.0 lock directories and sidecar directories
+# xflock v1 lock directories and sidecar directories
 *.lock/
 .*.locktmp/
 ```
@@ -92,18 +92,23 @@ Before performing filesystem mutations, implementations MUST validate the lock p
    the ASCII letter of its drive (`C:\dir`, `\\?\C:\dir`), and not start with `\\.\` (the
    name of a device).
 3. [`XF-NAM-02`] On every system, reject a `<name>` that does not match
-   `^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`, that ends with `.`, or whose part before the
-   first `.` is, in any letter case, a Windows device name: `CON`, `PRN`, `AUX`, `NUL`,
-   `COM1`–`COM9`, or `LPT1`–`LPT9`.
+   `^[A-Za-z0-9._][A-Za-z0-9._-]{0,127}$`, that ends with `.`, that ends with `.locktmp`
+   in any ASCII letter case, or whose part before the first `.` is, in any ASCII letter
+   case, a Windows device name: `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, or `LPT1`–`LPT9`.
    This small alphabet means the same thing on every system and file server, and no such
    name is that of a sidecar directory.
-   A hidden lock goes into a hidden directory, such as `.mytool/app.lock`.
+   A dotfile lock such as `.app.lock` is valid; its sidecar directory is
+   `..app.lock.locktmp/`.
    No other rule applies to parent components.
 4. [`XF-NAM-05`] On Linux, refuse to acquire a lock whose parent directory is on a FUSE
-   mount (`statfs` type `0x65735546`, which virtiofs has too).
+   mount (`statfs` type `FUSE_SUPER_MAGIC`, `0x65735546`) with `ENOTSUP` (`Unsupported` in
+   Rust). That magic covers userspace FUSE mounts (`gcsfuse`, `s3fs`, `rclone mount`,
+   `sshfs`), `virtiofs` host-folder shares, and rootless container `fuse-overlayfs`.
    If the caller asks for missing parent directories, check the deepest directory that
    exists before making any, and the parent again after.
    A release does not check this.
+   Runtime refusal is Linux-only; FUSE mounts on macOS (such as `sshfs`) remain
+   unsupported without automatic detection.
 
 ## 2. Owner Record
 
@@ -178,7 +183,9 @@ record:
 
 - **`machine_id` derivation (normative) [`XF-JSN-05`]:** Strip surrounding ASCII
   whitespace from the raw platform identifier bytes and encode the first 32 lowercase
-  hex digits of `HMAC-SHA256(key=identifier_bytes, msg=UTF8("xflock/v1.0 machine_id"))`:
+  hex digits of `HMAC-SHA256(key=identifier_bytes, msg=UTF8("xflock/v1.0 machine_id"))`.
+  The opaque HMAC domain string `"xflock/v1.0 machine_id"` is frozen for wire stability
+  even though the protocol is named `xflock v1` (`"xflock": 1`).
   - **Linux:** `/etc/machine-id`, falling through to `/var/lib/dbus/machine-id` if
     `/etc/machine-id` is missing, unreadable, malformed, uninitialized, or all zeros (32
     lowercase hex digits, not all zeros).

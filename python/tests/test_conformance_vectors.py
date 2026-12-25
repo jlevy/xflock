@@ -49,7 +49,7 @@ def test_vector_files_metadata_and_global_id_uniqueness() -> None:
         doc = _load_vector_file(filename)
         assert doc["schema_version"] == 1
         assert doc["generator"] == "devtools/generate_vectors.py"
-        assert doc["source_commit"] == "xflock/v1.0"
+        assert doc["source_commit"] == "xflock v1"
         file_cases = 0
         for value in doc.values():
             if isinstance(value, list):

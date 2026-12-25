@@ -1,6 +1,6 @@
 // Port of Python: python/src/xflock/_protocol.py
 /**
- * Layer 0 (`xflock/v1.0` wire protocol): public types/constants, owner record
+ * Layer 0 (`xflock v1` wire protocol): public types/constants, owner record
  * parser, token grammar, path validation, HMAC-SHA256
  * machine-ID derivation, Linux `/proc` & `mountinfo` parsers, local-FS allow-lists,
  * and two-stage lazy pure Rule 6 liveness evaluator.
@@ -53,7 +53,7 @@ const WS = String.raw`[ \t\n\r]*`;
 const STR = String.raw`"[ !#-\[\]-~]*"`;
 const MEMBER = `${STR}${WS}:${WS}(?:${STR}|0|[1-9][0-9]{0,15}|null)${WS}`;
 const RECORD_RE = new RegExp(String.raw`^${WS}\{${WS}(?:${MEMBER}(?:,${WS}${MEMBER})*)?\}${WS}$`);
-const LOCK_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$(?<!\.)/;
+const LOCK_NAME_RE = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,127}$(?<!\.)/;
 const WINDOWS_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 const GENERATED_TOKEN_PAT = "[0-9]{8}T[0-9]{6}Z-[0-9]{6}-[0-9a-z]{1,24}";
 const GENERATED_TOKEN_RE = new RegExp(`^${GENERATED_TOKEN_PAT}$`);
@@ -441,7 +441,11 @@ export function parseTokenTimestampUtc(token: string): number | null {
 
 /** A small alphabet that means the same name on every system and server (`XF-NAM-02`). */
 export function isValidLockName(raw: string): boolean {
-  return LOCK_NAME_RE.test(raw) && !WINDOWS_DEVICE_RE.test(raw);
+  return (
+    LOCK_NAME_RE.test(raw) &&
+    !WINDOWS_DEVICE_RE.test(raw) &&
+    !raw.toLowerCase().endsWith(LOCKTMP_SUFFIX)
+  );
 }
 
 /**
@@ -477,8 +481,8 @@ export function validateLockPath(
   if (!isValidLockName(baseName)) {
     throw new RangeError(
       `invalid lock path name: ${reprString(lockPath)} (the final component must be 1 to 128 ` +
-        `ASCII letters, digits, '_', '-' or '.', not start with '-' or '.', not end with '.', ` +
-        `and not be a Windows device name such as NUL)`,
+        `ASCII letters, digits, '_', '-' or '.', not start with '-', not end with '.' or ` +
+        `'.locktmp', and not be a Windows device name such as NUL)`,
     );
   }
   if (win && (drive === "") !== (root === "")) {

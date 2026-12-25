@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generator": "devtools/generate_vectors.py",
-  "source_commit": "xflock/v1.0",
+  "source_commit": "xflock v1",
   "domain": "liveness_rule6",
   "description": "Two-stage lazy pure Rule 6 liveness truth table: the local boot ID, Stage 1 scope/routing, Stage 2a earlier-boot 60s margin, and Stage 2b PID-reuse verdicts.",
   "local_boot_id_cases": [

@@ -16,7 +16,7 @@ status: active
 ## Overview
 
 This specification defines the architecture, language-neutral testing strategy, quality
-gates, and multi-channel release choreography required to port `xflock/v1.0` from Python
+gates, and multi-channel release choreography required to port `xflock v1` from Python
 into exact, wire-compatible **Rust** (`rust/`) and **TypeScript** (`typescript/`)
 implementations without duplicating test logic or allowing behavioral drift.
 
@@ -60,7 +60,7 @@ and TypeScript artifacts on every commit.
 
 ## Non-Goals
 
-- **Redesigning the locking protocol:** The steps of `xflock/v1.0` are already hardened and
+- **Redesigning the locking protocol:** The steps of `xflock v1` are already hardened and
   verified against live NFS and SMB kernels; this plan ports and verifies them faithfully.
 - **PyO3 or single-engine language bindings for Python:** Python stays a zero-dependency
   pure-stdlib package (`python/`, universal `py3-none-any` wheel); Rust (`rust/`) is an
@@ -145,7 +145,7 @@ four predictable failure modes:
    `rust/`, and `typescript/` causes edge cases fixed in one language to go untested in
    the others.
 3. **Host-runtime syscall and parser traps:** Higher-level standard libraries silently
-   violate `xflock/v1.0` invariants:
+   violate `xflock v1` invariants:
    - Rust’s `std::fs::rename` and Node.js/libuv’s `uv_fs_rename` on Windows both pass
      `MOVEFILE_REPLACE_EXISTING`, which can overwrite a directory symlink, NTFS
      junction, or existing retire receipt.
@@ -661,7 +661,7 @@ parity erosion across initial ports and future updates:
 5. **Two-mode monorepo maintenance workflow:**
    - **Mode A (Single-language stabilization or internal refactor, unchanged spec):**
      Modifies one language’s internals, performance, or toolchain without changing
-     `xflock/v1.0` behavior. Still gated by full Tier 1–3 differential parity
+     `xflock v1` behavior. Still gated by full Tier 1–3 differential parity
      (`make conformance`) and `devtools/check_test_mapping.py`.
    - **Mode B (Spec or behavioral update across all languages):** Updates
      `docs/xflock-spec.md` (when normative), updates Python and regenerates shared
@@ -723,7 +723,7 @@ xflock/
 │   ├── verify_network_fs.py              # Extended with --impl python|rust|ts|mixed
 │   └── netfs/                            # Extended with --impl python|rust|ts|mixed
 ├── docs/
-│   ├── xflock-spec.md                    # Normative xflock/v1.0 spec with XF-* IDs
+│   ├── xflock-spec.md                    # Normative xflock v1 spec with XF-* IDs
 │   ├── xflock-reference.md               # Background, rationale, boundaries, recovery
 │   ├── xflock-notes.md                   # CPython, Rust, and TypeScript notes
 │   ├── development.md                    # Repository layout, roadmap, and dev workflows
@@ -1046,7 +1046,7 @@ one-time registry Trusted Publisher setup (`xf-gk07`) is complete:
 ## References
 
 - [docs/xflock-reference.md](../../../xflock-reference.md): Current design rationale,
-  `xflock/v1.0` normative wire contract, CPython reference notes, and Rust syscall
+  `xflock v1` normative wire contract, CPython reference notes, and Rust syscall
   appendix (split into `xflock-reference.md`, `xflock-spec.md`, and `xflock-notes.md`
   in PR #5)
 - [docs/development.md](../../../development.md): Multi-language repository layout,

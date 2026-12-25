@@ -25,6 +25,7 @@ describe("path syntax belongs to the host (XF-LAY-01)", () => {
     expect(locktmpDir("/tmp/a\\b/app.lock", false)).toBe("/tmp/a\\b/.app.lock.locktmp");
     expect(locktmpDir("/tmp/C:dir/app.lock", false)).toBe("/tmp/C:dir/.app.lock.locktmp");
     expect(locktmpDir("C:/app.lock", false)).toBe("C:/.app.lock.locktmp");
+    expect(locktmpDir("/tmp/.app.lock", false)).toBe("/tmp/..app.lock.locktmp");
   });
 
   it("splits at both separators and joins with a backslash on Windows", () => {
@@ -39,6 +40,7 @@ describe("path syntax belongs to the host (XF-LAY-01)", () => {
     expect(joinChildPath("dir", "x", true)).toBe("dir\\x");
     expect(joinChildPath("C:\\", "x", true)).toBe("C:\\x");
     expect(locktmpDir("C:\\app.lock", true)).toBe("C:\\.app.lock.locktmp");
+    expect(locktmpDir("C:\\.app.lock", true)).toBe("C:\\..app.lock.locktmp");
   });
 
   it("excludes a second acquirer below a parent whose name looks like a Windows path", async () => {
@@ -87,9 +89,12 @@ const WINDOWS_CASES: readonly (readonly [string, string, string | null])[] = [
   [String.raw`sub\app.lock`, String.raw`C:\work`, String.raw`C:\work\sub\app.lock`],
   ["sub/app.lock", String.raw`C:\work`, String.raw`C:\work\sub\app.lock`],
   [String.raw`.\app.lock`, String.raw`C:\work`, String.raw`C:\work\app.lock`],
+  [".app.lock", String.raw`C:\work`, String.raw`C:\work\.app.lock`],
+  [String.raw`.\.app.lock`, String.raw`C:\work`, String.raw`C:\work\.app.lock`],
   [String.raw`..\app.lock`, String.raw`C:\work\x`, String.raw`C:\work\x\..\app.lock`],
   // Absolute.
   [String.raw`C:\app.lock`, String.raw`D:\work`, String.raw`C:\app.lock`],
+  [String.raw`C:\dir\.app.lock`, String.raw`D:\work`, String.raw`C:\dir\.app.lock`],
   ["C:/app.lock", String.raw`D:\work`, String.raw`C:\app.lock`],
   ["C:\\dir\\app.lock\\", String.raw`D:\work`, String.raw`C:\dir\app.lock`],
   ["C:\\dir\\app.lock\\\\", String.raw`D:\work`, String.raw`C:\dir\app.lock`],
@@ -125,6 +130,8 @@ const WINDOWS_CASES: readonly (readonly [string, string, string | null])[] = [
     "C:..",
     String.raw`C:\dir\CON.lock`,
     "C:nul.lock",
+    String.raw`C:\dir\.foo.LOCKTMP`,
+    String.raw`C:\dir\foo.LockTmp`,
     "1:",
     "é:",
     // A `:` follows only the letter of a drive, and `\\.\` starts the name of a device.

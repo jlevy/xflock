@@ -9,12 +9,12 @@ TypeScript packages.
 
 ## [0.1.0]
 
-Initial multi-language release implementing the normative `xflock/v1.0` wire protocol
+Initial multi-language release implementing the normative `xflock v1` wire protocol
 across Python, Rust, and TypeScript.
 
 ### Features
 
-- **Normative `xflock/v1.0` directory mutex protocol**: Cross-platform, `flock`-free
+- **Normative `xflock v1` directory mutex protocol**: Cross-platform, `flock`-free
   advisory file locking safe across local disks (also in VMs and containers), SMB,
   FAT/exFAT, and default-option NFSv3/v4, using staged `owner-<token>.json` commits,
   token-named ABA-safe retirement, bounded sidecar pruning, and fail-closed local
@@ -45,12 +45,17 @@ across Python, Rust, and TypeScript.
 - **Hidden directory**: One empty directory, `.<name>.locktmp/`, stays next to each lock.
   You may delete it when no process uses the lock.
 - **Lock names**: The last component of a lock path is up to 128 ASCII letters, digits, `_`,
-  `-`, and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device
-  name such as `NUL`.
+  `-`, and `.`, not starting with `-`, not ending with `.` or `.locktmp`, and not a Windows
+  device name such as `NUL`.
 - **SMB mounts on Linux**: The lock of a dead holder is not taken over, and a timeout names no
   holder, because a look into a held lock can hang the kernel of the client. An operator
   releases the lock by its token. Automatic takeover there is planned.
-- **FUSE mounts**: Not supported. On Linux, an acquire on one fails with an error.
+- **FUSE mounts**: Not supported in `v0.1`. On Linux, an acquire on any `FUSE_SUPER_MAGIC`
+  (`0x65735546`) mount fails with `ENOTSUP` (`Unsupported` in Rust), including `virtiofs`
+  host-folder shares (Docker Desktop, OrbStack, Podman Desktop, Lima, Colima, QEMU) and
+  rootless container `fuse-overlayfs`. Local block-device disks inside VMs and containers
+  are supported; `virtiofs` validation is planned after `v0.1`. On macOS, FUSE mounts such
+  as `sshfs` remain unsupported without automatic runtime refusal.
 - **Windows paths**: `C:name`, `\name`, and a drive that is not a letter are refused.
 - **TypeScript on Windows**: Never reclaims the lock of a dead holder, and two concurrent
   releases of one lock can both report success. A file or link that another program creates
@@ -65,7 +70,7 @@ See the [TypeScript README](typescript/README.md#platform-and-implementation-not
 
 ### Documentation
 
-- **Protocol and operations documentation**: Added the normative `xflock/v1.0` wire
+- **Protocol and operations documentation**: Added the normative `xflock v1` wire
   specification (`docs/xflock-spec.md`), design rationale and operational boundaries
   (`docs/xflock-reference.md`), implementation notes (`docs/xflock-notes.md`),
   network-filesystem QA runbook (`docs/network-fs-qa.md`), and release publishing guide

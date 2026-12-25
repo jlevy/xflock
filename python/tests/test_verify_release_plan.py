@@ -81,7 +81,7 @@ def _write_minimal_repo(
             "## [Unreleased]\n\n"
             f"## [{version}]\n\n"
             "### Features\n\n"
-            "- **Initial release**: Multi-language `xflock/v1.0` support.\n\n"
+            "- **Initial release**: Multi-language `xflock v1` support.\n\n"
             "<!-- This document follows common-doc-guidelines.md.\n"
             "See github.com/jlevy/practical-prose and review guidelines before editing.\n"
             "-->\n"
@@ -540,7 +540,7 @@ def test_changelog_extraction_and_error_modes(tmp_path: Path):
         "```\n\n"
         "## [0.1.0]\n\n"
         "### Features\n\n"
-        "- **First release**: Initial `xflock/v1.0`.\n\n"
+        "- **First release**: Initial `xflock v1`.\n\n"
         "<!-- This document follows common-doc-guidelines.md.\n"
         "See github.com/jlevy/practical-prose and review guidelines before editing.\n"
         "-->\n"
@@ -551,7 +551,7 @@ def test_changelog_extraction_and_error_modes(tmp_path: Path):
     assert "First release" not in notes_020
 
     notes_010 = vrp.extract_changelog_notes(multi_changelog, "0.1.0")
-    assert notes_010 == "### Features\n\n- **First release**: Initial `xflock/v1.0`."
+    assert notes_010 == "### Features\n\n- **First release**: Initial `xflock v1`."
 
     with pytest.raises(vrp.ReleasePlanError, match="missing release section"):
         vrp.extract_changelog_notes(multi_changelog, "0.3.0")

@@ -1,9 +1,9 @@
 """
-Zero-dependency, cross-platform advisory directory mutex (`xflock/v1.0`).
+Zero-dependency, cross-platform advisory directory mutex (`xflock v1`).
 
 Designed for everyday lower-bandwidth cross-process file locking in CLIs, developer tools,
-and coding-agent apps, where local disks and virtualized or network-backed mounts
-(disks of VMs and containers, SMB, FAT/exFAT, default-option NFSv3/v4) routinely sit behind
+and coding-agent apps, where local disks (including inside VMs and containers) and
+network-backed mounts (SMB, FAT/exFAT, default-option NFSv3/v4) routinely sit behind
 ordinary user paths. For hot local state, prefer SQLite (WAL mode), another transactional
 database, or a single-writer daemon; for dedicated host-local regular files, kernel
 advisory locks (`filelock.FileLock`) are faster.
@@ -48,10 +48,12 @@ Contract in brief (full specification in the reference below):
   `.<name>.locktmp/`; never create, edit, or delete entries there by hand. Operators
   release a stuck lock with `release_xflock(lock_path, token=...)`. When no process uses the
   lock, `.<name>.locktmp/` may be deleted.
-- Not for FUSE mounts of any kind (`gcsfuse`, `s3fs`, `rclone mount`, `sshfs`, virtiofs),
-  which lack atomic directory rename or POSIX status/cache guarantees.
+- Not for FUSE mounts of any kind in `v0.1` (`gcsfuse`, `s3fs`, `rclone mount`, `sshfs`,
+  `virtiofs` host-folder shares, or rootless container `fuse-overlayfs`). On Linux, acquire
+  refuses `FUSE_SUPER_MAGIC` (`0x65735546`) mounts with `ENOTSUP`; macOS FUSE mounts remain
+  unsupported without automatic runtime refusal.
 
-Design rationale, the `xflock/v1.0` specification, semantics and limits, and the
+Design rationale, the `xflock v1` specification, semantics and limits, and the
 verification boundary:
     https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md
 """
@@ -1946,7 +1948,8 @@ def xflock(
     Hold an exclusive advisory directory lock at `lock_path` for the `with` block.
 
     Built for everyday lower-bandwidth cross-process file locking in CLIs, developer
-    tools, and coding-agent apps across local and shared/virtualized mounts; for hot local
+    tools, and coding-agent apps across local disks (including inside VMs and containers),
+    SMB, FAT/exFAT, and default-option NFSv3/v4; for hot local
     state, prefer SQLite (WAL mode) or a transactional database. Yields an `XfLock`
     (`lock_path`, `token`, `released`, `release()`); calling `release()` early inside the
     block (or from a same-thread signal handler) ends the critical section cleanly without

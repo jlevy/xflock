@@ -210,13 +210,14 @@ def test_language_that_recognizes_other_file_names_is_reported(
 def test_language_with_another_lock_name_rule_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    first, rest, no_final_dot = "[A-Za-z0-9_]", "[A-Za-z0-9._-]", r"(?<!\.)"
+    first, rest, no_final_dot = "[A-Za-z0-9._]", "[A-Za-z0-9._-]", r"(?<!\.)"
     for name, pattern in (
         ("_LOCK_NAME_RE", f"{first}{rest}{{0,128}}{no_final_dot}"),
         ("_LOCK_NAME_RE", f"{first}{rest}{{0,126}}{no_final_dot}"),
         ("_LOCK_NAME_RE", f"{first}{rest}{{0,127}}"),
         ("_LOCK_NAME_RE", f"{first}{rest}{{0,127}}{no_final_dot}\n?"),
         ("_LOCK_NAME_RE", f"{rest}{{1,128}}{no_final_dot}"),
+        ("_LOCK_NAME_RE", f"[A-Za-z0-9_]{rest}{{0,127}}{no_final_dot}"),
         ("_LOCK_NAME_RE", f"[A-Za-z0-9]{rest}{{0,127}}{no_final_dot}"),
         ("_LOCK_NAME_RE", rf"\w[\w.-]{{0,127}}{no_final_dot}"),
         ("_WINDOWS_DEVICE_RE", r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)"),
@@ -225,6 +226,31 @@ def test_language_with_another_lock_name_rule_is_reported(
     ):
         found = _diverging_cases(monkeypatch, name, re.compile(pattern))
         assert "name" in {case["family"] for case in found}, pattern
+
+    real_valid = proto._is_valid_lock_name
+    lock_name_re = re.compile(f"{first}{rest}{{0,127}}{no_final_dot}")
+    device_re = re.compile(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)")
+
+    def allows_locktmp(raw: str) -> bool:
+        return lock_name_re.fullmatch(raw) is not None and device_re.match(raw) is None
+
+    def case_sensitive_locktmp(raw: str) -> bool:
+        return allows_locktmp(raw) and not raw.endswith(".locktmp")
+
+    def rejects_bare_locktmp(raw: str) -> bool:
+        return real_valid(raw) and not raw.endswith("locktmp")
+
+    def rejects_leading_dot_device(raw: str) -> bool:
+        return real_valid(raw) and device_re.match(raw.lstrip(".")) is None
+
+    for wrong in (
+        allows_locktmp,
+        case_sensitive_locktmp,
+        rejects_bare_locktmp,
+        rejects_leading_dot_device,
+    ):
+        found = _diverging_cases(monkeypatch, "_is_valid_lock_name", wrong)
+        assert "name" in {case["family"] for case in found}, wrong.__name__
 
 
 def test_writer_of_another_record_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "spec_version": "xflock/v1.0",
+  "spec_version": "xflock v1",
   "description": "Declarative Tier 3 commit-boundary and OS-boundary fault catalog covering the fault-injection tests in python/tests/test_xflock.py.",
   "faults": [
     {

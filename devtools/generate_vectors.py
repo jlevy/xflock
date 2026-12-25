@@ -34,7 +34,7 @@ import xflock._protocol as proto  # noqa: E402
 
 SCHEMA_VERSION = 1
 GENERATOR_PATH = "devtools/generate_vectors.py"
-SOURCE_COMMIT_TAG = "xflock/v1.0"
+SOURCE_COMMIT_TAG = "xflock v1"
 
 _SAMPLE_TOKEN = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n"
 _SAMPLE_TOKEN_MIN = "20261219T143012Z-000000-0"
@@ -190,7 +190,7 @@ def _build_tokens_vectors() -> dict[str, Any]:
 
     return _envelope(
         "tokens",
-        "Strict xflock/v1.0 token grammar, UTC timestamp extraction, and protocol filename matching.",
+        "Strict xflock v1 token grammar, UTC timestamp extraction, and protocol filename matching.",
         {
             "token_cases": token_cases,
             "filename_cases": filename_cases,
@@ -211,9 +211,12 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     ("relative-nested", r"sub\app.lock", r"C:\work", r"C:\work\sub\app.lock"),
     ("relative-nested-slash", "sub/app.lock", r"C:\work", r"C:\work\sub\app.lock"),
     ("relative-leading-dot", r".\app.lock", r"C:\work", r"C:\work\app.lock"),
+    ("relative-dotfile", ".app.lock", r"C:\work", r"C:\work\.app.lock"),
+    ("relative-leading-dot-dotfile", r".\.app.lock", r"C:\work", r"C:\work\.app.lock"),
     ("relative-dotdot-is-kept", r"..\app.lock", r"C:\work\x", r"C:\work\x\..\app.lock"),
     # Absolute: the working directory plays no part.
     ("absolute-drive", r"C:\app.lock", r"D:\work", r"C:\app.lock"),
+    ("absolute-drive-dotfile", r"C:\dir\.app.lock", r"D:\work", r"C:\dir\.app.lock"),
     ("absolute-drive-slash", "C:/app.lock", r"D:\work", r"C:\app.lock"),
     ("absolute-trailing-separator", "C:\\dir\\app.lock\\", r"D:\work", r"C:\dir\app.lock"),
     ("absolute-trailing-separators", "C:\\dir\\app.lock\\\\", r"D:\work", r"C:\dir\app.lock"),
@@ -262,6 +265,8 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     ("invalid-relative-drive-like-name", r"dir\c:app.lock", r"C:\work", None),
     ("invalid-dos-tail", r"C:\dir\CON.lock", r"C:\work", None),
     ("invalid-drive-relative-dos-tail", "C:nul.lock", r"C:\work", None),
+    ("invalid-locktmp-tail", r"C:\dir\.app.lock.locktmp", r"C:\work", None),
+    ("invalid-locktmp-mixed-tail", r"C:\dir\foo.LockTmp", r"C:\work", None),
 )
 
 # `(id, input, working directory)` of paths that have a lock name, but whose form is not supported.
@@ -341,6 +346,15 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("name-valid-typical", "index.lock"),
         ("name-valid-each-class", "My-app_2..lock"),
         ("name-valid-leading-underscore", "_"),
+        ("name-valid-leading-dot", ".xflock"),
+        ("name-valid-leading-dot-ext", ".app.lock"),
+        ("name-valid-leading-dot-cache", ".cache.lock"),
+        ("name-valid-leading-dot-device-after-dot", ".NUL"),
+        ("name-valid-leading-dot-device-lower", ".con.lock"),
+        ("name-valid-double-leading-dot", "..a"),
+        ("name-valid-leading-dot-classes", ".a-b_c"),
+        ("name-valid-locktmp-no-dot", "locktmp"),
+        ("name-valid-locktmp-not-suffix", ".app.locktmp.bak"),
         ("name-valid-128", "x" * 128),
         ("name-valid-com0-not-reserved", "COM0.lock"),
         ("name-valid-console-not-reserved", "console.lock"),
@@ -352,7 +366,16 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("name-invalid-final-lf", "index.lock\n"),
         ("name-invalid-slash", "a/b"),
         ("name-invalid-backslash", "a\\b"),
-        ("name-invalid-leading-dot", ".hidden.lock"),
+        ("name-invalid-dot", "."),
+        ("name-invalid-dotdot", ".."),
+        ("name-invalid-triple-dot", "..."),
+        ("name-invalid-leading-and-trailing-dot", ".foo."),
+        ("name-invalid-locktmp-bare", ".locktmp"),
+        ("name-invalid-locktmp-bare-upper", ".LOCKTMP"),
+        ("name-invalid-locktmp-leading-dot", ".foo.locktmp"),
+        ("name-invalid-locktmp-leading-dot-upper", ".foo.LOCKTMP"),
+        ("name-invalid-locktmp-suffix", "foo.locktmp"),
+        ("name-invalid-locktmp-mixed-case", "foo.LockTmp"),
         ("name-invalid-leading-hyphen", "-x.lock"),
         ("name-invalid-trailing-dot", "index."),
         ("name-invalid-device", "CON"),
@@ -377,6 +400,8 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("path-valid-relative-simple", ["XF-NAM-04"], "app.lock"),
         ("path-valid-relative-nested", ["XF-NAM-04"], "nested/app.lock"),
         ("path-valid-trailing-slash", ["XF-NAM-04"], "nested/app.lock/"),
+        ("path-valid-dotfile", ["XF-NAM-02", "XF-NAM-04"], "nested/.app.lock"),
+        ("path-valid-relative-dotfile", ["XF-NAM-02", "XF-NAM-04"], ".xflock"),
         ("path-invalid-empty", ["XF-NAM-04"], ""),
         ("path-invalid-root", ["XF-NAM-04"], "/"),
         ("path-invalid-multi-slash", ["XF-NAM-04"], "///"),
@@ -386,6 +411,9 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("path-invalid-trailing-dotdot-component", ["XF-NAM-04"], "/tmp/.."),
         ("path-invalid-trailing-dot-slash", ["XF-NAM-04"], "/tmp/./"),
         ("path-invalid-trailing-dotdot-slash", ["XF-NAM-04"], "dir/../"),
+        ("path-invalid-triple-dot-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/..."),
+        ("path-invalid-locktmp-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/.app.lock.locktmp"),
+        ("path-invalid-locktmp-upper-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/foo.LOCKTMP"),
         ("path-invalid-dos-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/CON.lock"),
         ("path-valid-odd-parents", ["XF-NAM-04"], "srv/host, port/.\u00e9 /app.lock"),
     ]
