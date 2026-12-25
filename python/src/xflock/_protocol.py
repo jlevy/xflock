@@ -16,10 +16,10 @@ import os
 import re
 import secrets
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, Literal, cast, final
 
 __all__ = (
@@ -66,6 +66,7 @@ __all__ = (
     "_UNKNOWN_HOST_FALLBACK",
     "_UNSUPPORTED_FORMAT_DETAIL",
     "_WIN_DRIVE_FIXED",
+    "_anchor_lock_path",
     "_boot_ids_match",
     "_earlier_boot_preconditions_met",
     "_evaluate_earlier_boot",
@@ -504,11 +505,17 @@ def _is_valid_lock_name(raw: object) -> bool:
     return not (raw.startswith(".") and raw.translate(_LOCKTMP_CASE_FOLD).endswith(_LOCKTMP_SUFFIX))
 
 
-def _validate_lock_path(lock_path: str | os.PathLike[str]) -> Path:
-    raw = os.fspath(lock_path)
+def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePath:
+    """
+    Check the lock name in `raw` and anchor a relative path to `cwd()`, by the path rules of
+    Windows if `win`, else of POSIX. Either set of rules can be evaluated on any host.
+
+    `cwd` is not called for an absolute path, so that works in a deleted working directory. The
+    result is not absolute only for a Windows path relative to another drive (`D:app.lock`).
+    """
     if not raw:
         raise ValueError(f"invalid lock path name: {raw!r}")
-    seps = os.sep + (os.altsep or "")
+    seps = "\\/" if win else "/"
     trimmed = raw.rstrip(seps)
     if not trimmed:
         raise ValueError(f"invalid lock path name: {raw!r}")
@@ -516,7 +523,8 @@ def _validate_lock_path(lock_path: str | os.PathLike[str]) -> Path:
     raw_tail = trimmed[last_sep + 1 :]
     if raw_tail in {".", ".."}:
         raise ValueError(f"invalid lock path name: {raw!r}")
-    path = Path(raw)
+    flavour = PureWindowsPath if win else PurePosixPath
+    path = flavour(raw)
     if not _is_valid_lock_name(path.name):
         raise ValueError(
             f"invalid lock path name: {raw!r} (the final component must be at most "
@@ -525,10 +533,14 @@ def _validate_lock_path(lock_path: str | os.PathLike[str]) -> Path:
             f"or ' ', no Windows reserved device name, and must not match the reserved "
             f"'.<name>{_LOCKTMP_SUFFIX}' administration-directory pattern in any letter case)"
         )
-    if not path.is_absolute():
-        anchored = Path(os.getcwd()) / path
-        path = anchored if anchored.is_absolute() else Path(os.path.abspath(raw))
-    return path
+    return path if path.is_absolute() else flavour(cwd()) / path
+
+
+def _validate_lock_path(lock_path: str | os.PathLike[str]) -> Path:
+    raw = os.fspath(lock_path)
+    path = Path(_anchor_lock_path(raw, cwd=os.getcwd, win=os.name == "nt"))
+    # Only Windows knows the working directory of another drive.
+    return path if path.is_absolute() else Path(os.path.abspath(raw))
 
 
 def _validate_timing(timeout: float, poll_interval: float) -> None:
