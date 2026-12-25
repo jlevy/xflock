@@ -6139,6 +6139,14 @@ def test_machine_id_is_a_keyed_hash_of_the_platform_id(
     assert json.loads(text)["owner"]["machine_id"] == _liveness._hash_machine_id(raw)
 
 
+def test_windows_machine_guid_that_is_not_unicode_text_is_unavailable() -> None:
+    """A corrupt `MachineGuid` with an unpaired surrogate gives no machine ID, not an exception."""
+    normalize = _protocol._normalize_windows_machine_id
+    assert normalize(" 1a2b-3c\x00") == b"1a2b-3c"
+    for unavailable in ("", "\x00", "1a2b\ud800", "\udc00", "\udc00\ud800"):
+        assert normalize(unavailable) is None, ascii(unavailable)
+
+
 def test_text_grammar_is_a_fixed_list_of_code_points() -> None:
     """The text and lock-name rule never depends on the interpreter's Unicode database."""
     forbidden = {
@@ -10142,6 +10150,24 @@ def test_refresh_does_not_list_or_touch_a_local_parent(
     monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _never_local)
     _fs._revalidate_parent_dir(tmp_path)
     assert "listdir" in calls
+
+
+def test_linux_statfs_type_is_read_at_the_width_of_the_machine() -> None:
+    """s390x has a 32-bit `f_type` followed by `f_bsize`; elsewhere `f_type` is a native word."""
+    ext4, smb2, bsize = 0xEF53, 0xFE534D42, 4096
+    decode = _fs._decode_linux_statfs_type
+    for magic in (ext4, smb2):
+        s390x = struct.pack(">IIQQ", magic, bsize, 1, 1)
+        assert decode(s390x, machine="s390x", byteorder="big", word_size=8) == magic
+        ppc64 = struct.pack(">QQQ", magic, bsize, 1)
+        assert decode(ppc64, machine="ppc64", byteorder="big", word_size=8) == magic
+        x86_64 = struct.pack("<QQQ", magic, bsize, 1)
+        assert decode(x86_64, machine="x86_64", byteorder="little", word_size=8) == magic
+        i686 = struct.pack("<IIQ", magic, bsize, 1)
+        assert decode(i686, machine="i686", byteorder="little", word_size=4) == magic
+    # A signed 32-bit `f_type` with the high bit set is sign-extended in a 64-bit word.
+    extended = struct.pack("<q", smb2 - (1 << 32))
+    assert decode(extended, machine="x86_64", byteorder="little", word_size=8) == smb2
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux mountinfo")

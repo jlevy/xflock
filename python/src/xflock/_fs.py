@@ -11,6 +11,7 @@ import contextlib
 import errno
 import functools
 import os
+import platform
 import stat
 import struct
 import sys
@@ -376,6 +377,18 @@ def _read_regular_file(
 # ---- Filesystem Classification & Mountinfo ----
 
 
+def _decode_linux_statfs_type(
+    raw: bytes, *, machine: str, byteorder: Literal["little", "big"], word_size: int
+) -> int:
+    """
+    Decode the 32-bit magic number in `f_type`, the first field of Linux `struct statfs`.
+
+    `f_type` is a native word, except on s390x, where it has 32 bits and `f_bsize` follows.
+    """
+    width = 4 if machine == "s390x" else word_size
+    return int.from_bytes(raw[:width], byteorder) & 0xFFFFFFFF
+
+
 def _linux_statfs_magic(path: Path) -> int | None:
     """Return Linux `struct statfs.f_type` magic for `path`, or `None` if unavailable."""
     if not sys.platform.startswith("linux"):
@@ -399,8 +412,12 @@ def _linux_statfs_magic(path: Path) -> int | None:
         buf = ct.create_string_buffer(4096)
         if statfs_fn(os.fsencode(path), buf) != 0:
             return None
-        # `struct statfs.f_type` is the first field (`__fsword_t`, word-sized) on all Linux ABIs.
-        return int(ct.c_ulong.from_buffer(buf).value) & 0xFFFFFFFF
+        return _decode_linux_statfs_type(
+            buf[:8],
+            machine=platform.machine(),
+            byteorder=sys.byteorder,
+            word_size=ct.sizeof(ct.c_long),
+        )
     except (OSError, AttributeError, TypeError, ValueError):
         return None
 

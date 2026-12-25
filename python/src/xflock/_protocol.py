@@ -680,9 +680,15 @@ def _format_macos_machine_id(uuid_bytes: bytes) -> bytes | None:
 
 
 def _normalize_windows_machine_id(raw: str) -> bytes | None:
-    """Strip trailing NULs and surrounding ASCII whitespace from Windows `MachineGuid`."""
+    """
+    Strip trailing NULs and surrounding ASCII whitespace from Windows `MachineGuid`; return
+    `None` if nothing is left or if it is not valid Unicode (an unpaired surrogate).
+    """
     stripped = raw.rstrip("\x00").strip(" \t\r\n\x0b\x0c")
-    return stripped.encode("utf-8") if stripped else None
+    try:
+        return stripped.encode("utf-8") or None
+    except UnicodeEncodeError:
+        return None
 
 
 def _is_exact_boot_id_for_os(value: str, platform: _PlatformOS) -> bool:
