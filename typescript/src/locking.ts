@@ -3447,10 +3447,11 @@ function endScopeSync(lease: XfLock): void {
 }
 
 function noteReleaseAfterBodyError(bodyErr: unknown, releaseErr: unknown): void {
-  addErrorNote(
-    bodyErr,
-    `releasing the lock after the error above did not succeed: ${errorMessage(releaseErr)}`,
-  );
+  const outcome =
+    releaseErr instanceof ForeignEntriesLeftoverError
+      ? "the lock was released after the error above, but its directory remains"
+      : "releasing the lock after the error above did not succeed";
+  addErrorNote(bodyErr, `${outcome}: ${errorMessage(releaseErr)}`);
 }
 
 // ---- Public Entry Points (plus Internal `ops`-injectable Variants for Tier 3 Faults) ----

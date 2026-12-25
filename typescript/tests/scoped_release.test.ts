@@ -133,6 +133,32 @@ describe("the end of a lock scope (one release attempt, never silent)", () => {
       }
     });
 
+    it(`${name}: after an error of the body, foreign entries left over still mean released`, async () => {
+      const rt = createFaultRuntime();
+      try {
+        const lockPath = path.join(rt.rootDir, "x.lock");
+        const seen: XfLock[] = [];
+        const boom = new Error("boom");
+        const err = (await errorOf(() =>
+          scope(lockPath, rt.ops, (held) => {
+            seen.push(held);
+            fs.writeFileSync(path.join(lockPath, "a.txt"), "");
+            throw boom;
+          }),
+        )) as Error & { error?: Error; suppressed?: Error };
+        expect(seen[0]!.released).toBe(true);
+        // `using` throws a SuppressedError that carries both. The functions add a note to `boom`.
+        const inUsing = err !== boom;
+        expect(inUsing ? err.suppressed : err).toBe(boom);
+        const { message } = inUsing ? err.error! : err;
+        expect(message).toContain("released lock");
+        expect(message).toContain("foreign entries remain: 'a.txt'");
+        expect(message).not.toMatch(/did not succeed|failed to release|releaseXflock\(/);
+      } finally {
+        rt.cleanup();
+      }
+    });
+
     it(`${name}: a released handle or another process ends the scope quietly`, async () => {
       const rt = createFaultRuntime();
       try {
