@@ -163,7 +163,7 @@ def _match_diagnostic_message_text(hunk: ParityHunk) -> bool:
     )
 
 
-# Surfaces that cannot read when a process started: they record no `create_time`, and the state
+# Surfaces that cannot read when a process started: they record no `start`, and the state
 # of every holder is `unknown` to them. Pure Node has no process times on Windows.
 _WITHOUT_PROCESS_TIMES: frozenset[str] = frozenset({"typescript@win32"})
 
@@ -176,7 +176,7 @@ def reads_process_times(surface: str) -> bool:
 def _match_no_process_times(hunk: ParityHunk) -> bool:
     """
     Match ONLY what follows if one surface cannot read when a process started: its records have
-    a null `create_time`, in otherwise identical trees, and it reports `unknown` for a holder
+    a null `start`, in otherwise identical trees, and it reports `unknown` for a holder
     that the other surface calls `running` or `dead`. The message text may differ too.
     """
     fields = hunk.changed_fields - {"message"}
@@ -202,12 +202,12 @@ def _match_no_process_times(hunk: ParityHunk) -> bool:
     for path, entry in filled.items():
         other_entry = other_tree.get(path, {})
         if entry["type"] == other_entry.get("type") == "owner_file":
-            owner, other_owner = entry["content"].get("owner"), other_entry["content"].get("owner")
-            if isinstance(owner, dict) and isinstance(other_owner, dict):
-                owner = cast("dict[str, Any]", owner)
-                recorded = cast("dict[str, Any]", other_owner).get("create_time")
-                if owner.get("create_time", "") is None and recorded == "<CREATE_TIME>":
-                    owner["create_time"] = recorded
+            content = entry["content"]
+            if (
+                content.get("start", "") is None
+                and other_entry["content"].get("start") == "<START>"
+            ):
+                content["start"] = "<START>"
     return json_equal_strict(filled, other_tree)
 
 
@@ -224,7 +224,7 @@ DEVIATION_CLASSES: dict[str, DeviationClass] = {
     ),
     "no-process-times": DeviationClass(
         name="no-process-times",
-        description="Null `create_time` and holder state `unknown` of a surface that cannot read process times.",
+        description="Null `start` and holder state `unknown` of a surface that cannot read process times.",
         matcher=_match_no_process_times,
     ),
 }
@@ -241,10 +241,10 @@ DECLINED_SCENARIOS: dict[str, dict[str, int | None]] = {
     # Pure Node cannot judge a holder on Windows, so it never reclaims a lock there.
     "typescript@win32": {
         "live-process-reclaim-zombie-recycled-scope": 8,
-        "lock-name-informational-renamed-lock-valid": 9,
         "mixed-case-volume-alias-interop": 5,
-        "start-time-malformed-future-and-recycled": 11,
-        "v1x-minor-forward-compat-and-v2-fail-closed": 4,
+        "other-record-versions-fail-closed": 4,
+        "renamed-lock-stays-valid": 7,
+        "start-time-malformed-future-and-recycled": 9,
         # Expects a single winner of two concurrent releases. NTFS can let both renames succeed,
         # but need not, so neither result would say anything about the port.
         "two-operators-racing-release-at-most-one-wins": None,

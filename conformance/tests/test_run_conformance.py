@@ -93,8 +93,7 @@ UNJUDGING_DRIVER = """
 import contextlib, io, runpy, sys
 from xflock import _liveness
 
-real_times = _liveness._process_identity_times
-_liveness._process_identity_times = lambda *a, **k: (None, real_times(*a, **k)[1])
+_liveness._process_identity_times = lambda *a, **k: (None, None)
 if sys.argv[1] != "identity":  # which reports a reclaim after a reboot as a local file system
     _liveness._probe_owner_liveness = lambda *a, **k: None
 sys.argv = [DRIVER, *sys.argv[1:]]
@@ -142,7 +141,7 @@ def test_a_port_that_cannot_judge_holders_runs_as_far_as_it_can(
     assert run_conformance.main(argv) == 0
     out = capsys.readouterr().out
     assert f"executed={len(wanted) - len(WINDOWS_DECLINED)} declined={len(WINDOWS_DECLINED)}" in out
-    assert "declined start-time-malformed-future-and-recycled: run up to step 11, which" in out
+    assert "declined start-time-malformed-future-and-recycled: run up to step 9, which" in out
     assert "declined two-operators-racing-release-at-most-one-wins: not run" in out
 
 
@@ -163,8 +162,8 @@ def _edit_steps(tmp_path: Path, scenario_id: str, edits: dict[int, dict[str, Any
         # A late release that removes the lock of the next holder.
         ("aba-evicted-holder-late-release", 3, {"released": True}),
         # In a declined scenario, before the step that the port refuses.
-        ("v1x-minor-forward-compat-and-v2-fail-closed", 0, {"holder_state": "contended"}),
-        ("lock-name-informational-renamed-lock-valid", 3, {"released": False}),
+        ("other-record-versions-fail-closed", 0, {"holder_state": "contended"}),
+        ("renamed-lock-stays-valid", 3, {"released": False}),
     ],
 )
 def test_a_failure_before_the_declined_step_fails_the_run(
@@ -185,7 +184,7 @@ def test_a_port_that_reclaims_in_the_declined_step_fails_the_run(
     with pytest.raises(AssertionError, match=message):
         run_conformance.main([*argv, f"--scenario={sid}"])
 
-    sid = "v1x-minor-forward-compat-and-v2-fail-closed"
+    sid = "other-record-versions-fail-closed"
     monkeypatch.setitem(parity_classes.DECLINED_SCENARIOS, here, {sid: WINDOWS_DECLINED[sid]})
     with pytest.raises(AssertionError, match=rf"{sid}#4: expected ok=False, got True"):
         run_conformance.main([*argv, f"--scenario={sid}"])
@@ -225,8 +224,8 @@ def test_the_declined_step_must_time_out_twice_with_an_unknown_holder(
     change: dict[str, Any],
     message: str,
 ) -> None:
-    sid = "v1x-minor-forward-compat-and-v2-fail-closed"
-    _change_answers(monkeypatch, "v11.lock", change, first=first)
+    sid = "other-record-versions-fail-closed"
+    _change_answers(monkeypatch, "v1.lock", change, first=first)
     with pytest.raises(AssertionError, match=f"{sid}#4: {message}"):
         run_conformance.main([unjudging, f"--scenario={sid}"])
 
@@ -234,7 +233,7 @@ def test_the_declined_step_must_time_out_twice_with_an_unknown_holder(
 def test_the_steps_before_the_declined_one_must_have_parity(
     unjudging: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sid = "v1x-minor-forward-compat-and-v2-fail-closed"
+    sid = "other-record-versions-fail-closed"
     # No expectation of the scenario mentions the token.
     _change_answers(monkeypatch, "bare.lock", {"holder_token": "another"})
     argv = [f"--driver=python={DRIVER}", unjudging, f"--scenario={sid}", f"--scenario={UNGATED}"]
@@ -258,22 +257,6 @@ def test_every_failing_scenario_is_reported(argv: list[str]) -> None:
     with pytest.raises(AssertionError) as exc_info:
         run_conformance.main([*argv, f"--scenario={other}"])
     assert UNGATED in str(exc_info.value) and other in str(exc_info.value)
-
-
-def test_boot_seconds_of_one_boot_may_differ_by_a_few_seconds() -> None:
-    def identity(boot_id: str | None) -> dict[str, Any]:
-        return {"owner": {"host": "h", "boot_id": boot_id}}
-
-    fields = run_conformance._stable_identity_fields  # pyright: ignore[reportPrivateUsage]
-    agree = run_conformance._boot_seconds_agree  # pyright: ignore[reportPrivateUsage]
-    uuid = "0b0e1a5c-7f3a-4a63-9f4e-0a4c9d3f2b11"
-    assert fields(identity("boot:100")) == fields(identity("boot:105"))
-    assert fields(identity("boot:100")) != fields(identity(uuid)) != fields(identity(None))
-    assert agree(identity("boot:100"), identity("boot:105"))
-    assert not agree(identity("boot:100"), identity("boot:106"))
-    # A value outside the grammar stays visible, so it differs from one of another language.
-    for wrong in ("boot:0100", "boot:+100", "boot:1000000000000000", "boot:"):
-        assert fields(identity(wrong)) != fields(identity("boot:100")), wrong
 
 
 @pytest.mark.usefixtures("no_symlinks")
@@ -528,7 +511,7 @@ os.execv(sys.executable, [*{shlex.split(DRIVER)!r}, *sys.argv[1:]])
             time.sleep(0.02)
         assert len(os.listdir(tmp)) == 1
         driver_pid, _, owner = pids.read_text(encoding="utf-8").partition(" ")
-        foreign_pid = int(json.loads(owner)["owner"]["pid"])
+        foreign_pid = int(json.loads(owner)["pid"])
         assert Path(f"/proc/{foreign_pid}").exists()
         runner.terminate()
         assert runner.wait(timeout=20.0) == 128 + signal.SIGTERM

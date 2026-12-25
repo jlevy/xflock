@@ -49,19 +49,17 @@ EXPECTED_SCENARIO_IDS = {
     "aba-evicted-holder-late-release",
     "refuse-symlink-file-and-foreign-dir",
     "live-process-reclaim-zombie-recycled-scope",
-    "boot-id-non-uuid-mismatch-unknown",
     "sidecar-retention-and-scaled-pruning",
     "pruner-preserves-foreign-and-live-locks",
     "fifo-owner-and-retire-nonblocking",
     "mixed-case-volume-alias-interop",
     "lock-name-rule",
-    "pruner-foreign-json-and-optional-lock-name",
-    "v1x-minor-forward-compat-and-v2-fail-closed",
+    "pruner-preserves-foreign-json",
+    "other-record-versions-fail-closed",
     "locktmp-ephemeral-and-symlink-refusal",
-    "prune-retire-with-nul-and-surrogate-lock-name",
     "operator-release-token-validation",
     "lost-lock-normal-exit-vs-body-exception",
-    "duplicate-key-owner-record-fails-closed",
+    "unreadable-record-counts-as-held",
     "start-time-malformed-future-and-recycled",
     "hostile-owner-host-rejected-or-neutralized",
     "prune-zero-length-crash-leftovers",
@@ -76,7 +74,7 @@ EXPECTED_SCENARIO_IDS = {
     "release-retires-owner-with-foreign-siblings",
     "release-handles-appledouble-sibling",
     "release-unwritable-locktmp-direct-unlink-fallback",
-    "lock-name-informational-renamed-lock-valid",
+    "renamed-lock-stays-valid",
     "release-retryable-after-parent-restored",
     "invalid-lock-message-never-advises-removal",
     "parent-directory-name-with-backslash",
@@ -183,11 +181,8 @@ def test_zero_orphan_enforcement_fails_hard_on_unused_active_class() -> None:
 # ---- 2. Polluted-fixture negative probes for EVERY DeviationClass ----
 
 
-def _owner_tree(create_time: object, **owner: object) -> dict[str, Any]:
-    content = {
-        "token": "<TOKEN_1>",
-        "owner": {"pid": "<PID_1>", "create_time": create_time, **owner},
-    }
+def _owner_tree(start: object, **members: object) -> dict[str, Any]:
+    content = {"token": "<TOKEN_1>", "pid": "<PID_1>", "start": start, **members}
     return {
         "a.lock": {"type": "dir"},
         "a.lock/owner-<TOKEN_1>.json": {"type": "owner_file", "content": content},
@@ -230,7 +225,7 @@ def _clean_fixture_for_class(class_name: str) -> tuple[ParityHunk, dict[str, Any
         return hunk, leg_a, leg_b
 
     if class_name == "no-process-times":
-        rec_a = _step_record("s1#0", message="Python message", tree=_owner_tree("<CREATE_TIME>"))
+        rec_a = _step_record("s1#0", message="Python message", tree=_owner_tree("<START>"))
         rec_b = _step_record(
             "s1#0",
             message="TypeScript message",
@@ -320,14 +315,14 @@ def _pollutions_for_class(class_name: str, clean_hunk: ParityHunk) -> list[tuple
         mutate("altered_ok", right_updates={"ok": True})
         mutate("altered_holder_token", right_updates={"holder_token": "<TOKEN_2>"})
         mutate("empty_message", right_updates={"message": ""})
-        mutate("other_owner_field", right_updates={"tree": _owner_tree(None, pid="<PID_2>")})
-        mutate("invalid_create_time", left_updates={"tree": _owner_tree(True)})
+        mutate("other_member", right_updates={"tree": _owner_tree(None, pid="<PID_2>")})
+        mutate("invalid_start", left_updates={"tree": _owner_tree(True)})
         mutate("extra_entry", right_updates={"tree": {**_owner_tree(None), "b": {"type": "dir"}}})
         mutate("surface_that_can_read_it", right_surface="rust")
         mutate(
             "null_on_the_other_side",
             left_updates={"tree": _owner_tree(None)},
-            right_updates={"tree": _owner_tree("<CREATE_TIME>")},
+            right_updates={"tree": _owner_tree("<START>")},
         )
         return polluted
 
