@@ -3016,11 +3016,7 @@ function* acquireXflockGen(
   const makeParents = options?.makeParents ?? false;
   const fsync = options?.fsync ?? true;
 
-  const validatedPath = validateLockPath(
-    lockPath,
-    ops.fs.getCwd(),
-    process.platform === "win32" || ops.fs.platform === "win32" ? "win32" : "linux",
-  );
+  const validatedPath = validateLockPath(lockPath, ops.fs.getCwd());
   validateTiming(timeoutMs, pollIntervalMs);
 
   const parentDir = parentDirPath(validatedPath);
@@ -3374,11 +3370,7 @@ export async function releaseXflockWithOps(
   ops: RuntimeOps,
 ): Promise<boolean> {
   const token = options.token;
-  const validatedPath = validateLockPath(
-    lockPath,
-    ops.fs.getCwd(),
-    process.platform === "win32" || ops.fs.platform === "win32" ? "win32" : "linux",
-  );
+  const validatedPath = validateLockPath(lockPath, ops.fs.getCwd());
   if (!isValidToken(token)) {
     throw new RangeError(`invalid lock token: ${reprString(String(token))}`);
   }
@@ -3393,11 +3385,7 @@ export function releaseXflockSyncWithOps(
   ops: RuntimeOps,
 ): boolean {
   const token = options.token;
-  const validatedPath = validateLockPath(
-    lockPath,
-    ops.fs.getCwd(),
-    process.platform === "win32" || ops.fs.platform === "win32" ? "win32" : "linux",
-  );
+  const validatedPath = validateLockPath(lockPath, ops.fs.getCwd());
   if (!isValidToken(token)) {
     throw new RangeError(`invalid lock token: ${reprString(String(token))}`);
   }

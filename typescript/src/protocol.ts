@@ -264,16 +264,20 @@ export function reprString(value: string): string {
 
 // ---- Naming, Path, and Token Helpers ----
 
-function isWindowsStylePath(targetPath: string): boolean {
-  return process.platform === "win32" || targetPath.includes("\\") || /^[A-Za-z]:/.test(targetPath);
-}
+/**
+ * Path syntax belongs to the host that runs this code. Never derive it from the text of a path (a
+ * backslash is an ordinary character on POSIX) or from `FsOps.platform`, which selects OS policy.
+ */
+const HOST_WIN = process.platform === "win32";
 
 /**
  * Split `targetPath` into `[parentDir, baseName]` without lexically collapsing
  * intermediate `..` segments (matching OS kernel traversal and Python `Path` / Rust `PathBuf`).
  */
-export function splitParentAndBase(targetPath: string): readonly [string, string] {
-  const win = isWindowsStylePath(targetPath);
+export function splitParentAndBase(
+  targetPath: string,
+  win: boolean = HOST_WIN,
+): readonly [string, string] {
   const isSep = (ch: string): boolean => ch === "/" || (win && ch === "\\");
   let end = targetPath.length;
   while (end > 1 && isSep(targetPath[end - 1]!)) {
@@ -303,38 +307,36 @@ export function splitParentAndBase(targetPath: string): readonly [string, string
   return [trimmed.slice(0, lastSep), base];
 }
 
-export function parentDirPath(targetPath: string): string {
-  return splitParentAndBase(targetPath)[0];
+export function parentDirPath(targetPath: string, win: boolean = HOST_WIN): string {
+  return splitParentAndBase(targetPath, win)[0];
 }
 
-export function baseNamePath(targetPath: string): string {
-  return splitParentAndBase(targetPath)[1];
+export function baseNamePath(targetPath: string, win: boolean = HOST_WIN): string {
+  return splitParentAndBase(targetPath, win)[1];
 }
 
 /**
  * Join a single child entry onto `parent` without calling `path.join` / `path.normalize`,
  * preserving intermediate `..` segments so symlinked parents resolve identically to `lockPath`.
  */
-export function joinChildPath(parent: string, child: string): string {
+export function joinChildPath(parent: string, child: string, win: boolean = HOST_WIN): string {
   if (parent.length === 0 || parent === ".") {
     return child;
   }
-  const win = isWindowsStylePath(parent);
   const last = parent[parent.length - 1]!;
   if (last === "/" || (win && last === "\\")) {
     return `${parent}${child}`;
   }
-  const sep = win ? (parent.includes("/") && !parent.includes("\\") ? "/" : "\\") : "/";
-  return `${parent}${sep}${child}`;
+  return `${parent}${win ? "\\" : "/"}${child}`;
 }
 
 export function ownerFilename(token: string): string {
   return `${LOCK_OWNER_FILE_PREFIX}${token}.json`;
 }
 
-export function locktmpDir(lockPath: string): string {
-  const [parent, base] = splitParentAndBase(lockPath);
-  return joinChildPath(parent, `.${base}${LOCKTMP_SUFFIX}`);
+export function locktmpDir(lockPath: string, win: boolean = HOST_WIN): string {
+  const [parent, base] = splitParentAndBase(lockPath, win);
+  return joinChildPath(parent, `.${base}${LOCKTMP_SUFFIX}`, win);
 }
 
 export function parseFormatVersion(raw: unknown): readonly [number, number] | null {
