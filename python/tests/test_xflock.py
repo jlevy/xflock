@@ -1299,6 +1299,7 @@ def test_stdlib_liveness_edge_cases_and_linux_proc_stat_parser(
         return "pid:[4026531836]"
 
     monkeypatch.setattr(_liveness, "_local_pidns", init_pidns)
+    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     _liveness._clear_identity_cache()
     with pytest.raises(LockTimeoutError):
         acquire_xflock(lock_path, timeout=0.0)
@@ -5474,6 +5475,7 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
             return _liveness._INITIAL_PIDNS
 
         monkeypatch.setattr(_liveness, "_local_pidns", initial_pidns)
+        monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     # A PID that is alive now: the boot rule decides without probing it, when the lock is on a
     # verified local FS and its token timestamp strictly precedes this host's boot time.
     live_pid_overrides: dict[str, object] = {
@@ -5587,6 +5589,7 @@ def test_earlier_boot_rule_decision_table(
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: "11111111-2222-4333-8444-555555555555")
     monkeypatch.setattr(_liveness, "_local_pidns", pidns)
+    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(_liveness, "_probe_local_pid", probe_must_not_run)
     monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _always_local_fs)
     monkeypatch.setattr(_liveness, "_get_current_boot_time_utc", lambda: 1_700_000_000.0)
@@ -5668,6 +5671,7 @@ def test_earlier_boot_rule_takes_only_rfc4122_boot_uuids(
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: local_boot_id)
     monkeypatch.setattr(_liveness, "_local_pidns", pidns)
+    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(
         _liveness, "_local_timens", lambda: _liveness._TIMENS_UNSUPPORTED if linux else None
     )
@@ -5714,6 +5718,7 @@ def test_this_boot_written_another_way_never_proves_a_live_owner_dead(
             return _liveness._INITIAL_PIDNS
 
         monkeypatch.setattr(_liveness, "_local_pidns", initial_pidns)
+        monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     # A known machine id and a specific host name, so that only the boot id decides.
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
@@ -5852,6 +5857,7 @@ def test_earlier_boot_rule_needs_a_specific_host_name(
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _LINUX_BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", initial_pidns)
+    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(_liveness, "_probe_local_pid", probe_must_not_run)
     owner: dict[str, object] = {
         "pid": 4242,
@@ -5886,6 +5892,7 @@ def test_container_still_reclaims_a_dead_owner_of_its_own_boot(
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _EARLIER_BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", pidns)
+    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(_liveness, "_local_timens", lambda: "time:[4026531834]")
     monkeypatch.setattr(_liveness, "_probe_local_pid", record_probe)
     owner: dict[str, object] = {
