@@ -461,7 +461,7 @@ def _parse_owner_record_with_detail(
         return unreadable
     rec = cast("dict[str, Any]", rec)
     version = rec.get("xflock")
-    if type(version) is not int or version < 1:
+    if type(version) is not int or not 1 <= version <= _MAX_RECORD_INT:
         return unreadable
     if version > _RECORD_VERSION:
         return None, f"{_UNSUPPORTED_FORMAT_DETAIL}: record version {version}"

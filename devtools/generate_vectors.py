@@ -464,6 +464,7 @@ def _build_owner_records_vectors() -> dict[str, Any]:
         ("rec-max-values", ["XF-JSN-03"], _record(pid=2**32 - 1, start=2**53 - 1, host="a" * 255)),
         ("rec-newer-version", ["XF-JSN-01"], '{"xflock":2,"token":"a newer form"}'),
         ("rec-newer-version-only", ["XF-JSN-01"], '{"xflock":9007199254740991}'),
+        ("rec-version-2-pow-53", ["XF-JSN-01"], '{"xflock":9007199254740992}'),
         ("rec-empty-file", ["XF-JSN-01"], ""),
         ("rec-truncated", ["XF-JSN-01"], _EXAMPLE_RECORDS[1][:120]),
         ("rec-not-an-object", ["XF-JSN-01"], f"[{_EXAMPLE_RECORDS[1].strip()}]"),

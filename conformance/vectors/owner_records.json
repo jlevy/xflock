@@ -98,6 +98,17 @@
       }
     },
     {
+      "id": "rec-version-2-pow-53",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":9007199254740992}",
+      "expected": {
+        "valid": false,
+        "newer_version": false
+      }
+    },
+    {
       "id": "rec-empty-file",
       "spec_ids": [
         "XF-JSN-01"
