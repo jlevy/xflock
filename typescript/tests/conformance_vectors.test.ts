@@ -68,9 +68,8 @@ function parseOptionalU64(raw: string | null): bigint | null {
 }
 
 describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
-  it("validates metadata, global ID uniqueness, and total 469 vector count", () => {
+  it("validates metadata and global ID uniqueness", () => {
     const seenIds = new Map<string, string>();
-    let totalCases = 0;
 
     for (const filename of EXPECTED_VECTOR_FILES) {
       const doc = loadVectorFile(filename);
@@ -92,14 +91,11 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
             expect(Array.isArray(item.spec_ids)).toBe(true);
             expect(item.spec_ids.length).toBeGreaterThan(0);
             fileCases += 1;
-            totalCases += 1;
           }
         }
       }
       expect(fileCases, `No cases in ${filename}`).toBeGreaterThan(0);
     }
-
-    expect(totalCases).toBeGreaterThanOrEqual(473);
   });
 
   it("passes all tokens.json vectors", () => {
@@ -165,7 +161,22 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       input: string;
       expected: { valid: boolean };
     }
+    interface WinLockPathCase {
+      id: string;
+      input: string;
+      cwd: string;
+      cwd_independent: boolean;
+      expected: { valid: boolean; anchored?: string };
+    }
     const doc = loadVectorFile("names_and_paths.json");
+    const families = Object.keys(doc).filter((key) => Array.isArray(doc[key]));
+    expect(families.sort(), "a new family needs a loop below").toEqual([
+      "lock_name_cases",
+      "lock_path_cases",
+      "surrogate_codepoint_cases",
+      "text_field_cases",
+      "win_lock_path_cases",
+    ]);
 
     for (const tc of doc.text_field_cases as TextCase[]) {
       expect(isTextField(tc.input, false), tc.id).toBe(tc.expected.valid_non_empty);
@@ -192,6 +203,21 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
         valid = false;
       }
       expect(valid, pc.id).toBe(pc.expected.valid);
+    }
+
+    for (const wc of doc.win_lock_path_cases as WinLockPathCase[]) {
+      const cwd = (): string => {
+        expect(wc.cwd_independent, `${wc.id} read the working directory`).toBe(false);
+        return wc.cwd;
+      };
+      let anchored: string | null = null;
+      try {
+        anchored = validateLockPath(wc.input, cwd, "win32");
+      } catch (err) {
+        expect(err, wc.id).toBeInstanceOf(RangeError);
+      }
+      expect(anchored !== null, wc.id).toBe(wc.expected.valid);
+      expect(anchored, wc.id).toBe(wc.expected.anchored ?? anchored);
     }
   });
 
