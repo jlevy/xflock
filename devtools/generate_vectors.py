@@ -18,7 +18,7 @@ import argparse
 import hashlib
 import json
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Literal, cast
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -199,10 +199,9 @@ def _build_tokens_vectors() -> dict[str, Any]:
     )
 
 
-# `(id, input, working directory, expected)`. `expected` is the anchored path, False for a path
-# that must be rejected, or True for a valid one that Python versions spell differently.
-# Written by hand: `_win_lock_path_cases` compares each one with the reference.
-_WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | bool], ...] = (
+# `(id, input, working directory, expected)`. `expected` is the anchored path, or None for a path
+# without a lock name. Written by hand: `_win_lock_path_cases` compares each one with the reference.
+_WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     # Rooted: only the drive or share comes from the working directory.
     ("rooted-in-unc-dir", r"\app.lock", r"\\server\share\dir", r"\\server\share\app.lock"),
     ("rooted-nested-in-share", r"\sub\app.lock", r"\\server\share", r"\\server\share\sub\app.lock"),
@@ -211,6 +210,7 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | bool], ...] = (
     # A separator is not a drive, although `:` follows it.
     ("rooted-colon-name", r"\:app.lock", r"C:\work", r"C:\:app.lock"),
     ("rooted-slash-colon-name", "/:app.lock", r"C:\work", r"C:\:app.lock"),
+    ("rooted-colon-dir", r"\:\app.lock", r"C:\work", r"C:\:\app.lock"),
     ("rooted-drive-like-name", r"\d:app.lock", r"C:\work", r"C:\d:app.lock"),
     ("rooted-in-verbatim-drive", r"\app.lock", r"\\?\C:\work", r"\\?\C:\app.lock"),
     (
@@ -238,7 +238,7 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | bool], ...] = (
     ("drive-relative", "C:app.lock", r"C:\work", r"C:\work\app.lock"),
     ("drive-relative-nested", r"C:sub\app.lock", r"C:\work", r"C:\work\sub\app.lock"),
     ("drive-relative-drive-like-name", "C:c:app.lock", r"C:\work", r"C:\work\c:app.lock"),
-    ("drive-relative-other-case", "c:app.lock", r"C:\work", True),
+    ("drive-relative-other-case", "c:app.lock", r"C:\work", r"C:\work\app.lock"),
     # Absolute: the working directory plays no part.
     ("absolute-drive", r"C:\app.lock", r"D:\work", r"C:\app.lock"),
     ("absolute-drive-slash", "C:/app.lock", r"D:\work", r"C:\app.lock"),
@@ -255,39 +255,53 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | bool], ...] = (
     ),
     ("absolute-device-drive", r"\\.\C:\app.lock", r"C:\work", r"\\.\C:\app.lock"),
     # A share, a drive or a root names no lock.
-    ("invalid-share", r"\\server\share", r"C:\work", False),
-    ("invalid-share-root", "\\\\server\\share\\", r"C:\work", False),
-    ("invalid-server", r"\\server", r"C:\work", False),
-    ("invalid-digit-drive", "1:", r"C:\work", False),
-    ("invalid-non-ascii-drive", "é:", r"C:\work", False),
-    ("invalid-verbatim-drive", r"\\?\C:", r"C:\work", False),
-    ("invalid-verbatim-drive-root", "\\\\?\\C:\\", r"C:\work", False),
-    ("invalid-verbatim-share", r"\\?\UNC\server\share", r"C:\work", False),
-    ("invalid-drive", "C:", r"C:\work", False),
-    ("invalid-drive-root", "C:\\", r"C:\work", False),
-    ("invalid-root", "\\", r"C:\work", False),
-    ("invalid-double-root", "\\\\", r"C:\work", False),
+    ("invalid-share", r"\\server\share", r"C:\work", None),
+    ("invalid-share-root", "\\\\server\\share\\", r"C:\work", None),
+    ("invalid-server", r"\\server", r"C:\work", None),
+    ("invalid-digit-drive", "1:", r"C:\work", None),
+    ("invalid-non-ascii-drive", "é:", r"C:\work", None),
+    ("invalid-verbatim-drive", r"\\?\C:", r"C:\work", None),
+    ("invalid-verbatim-drive-root", "\\\\?\\C:\\", r"C:\work", None),
+    ("invalid-verbatim-server", r"\\?\UNC\server", r"C:\work", None),
+    ("invalid-verbatim-name", r"\\?\app.lock", r"C:\work", None),
+    ("invalid-verbatim-share", r"\\?\UNC\server\share", r"C:\work", None),
+    ("invalid-drive", "C:", r"C:\work", None),
+    ("invalid-drive-root", "C:\\", r"C:\work", None),
+    ("invalid-root", "\\", r"C:\work", None),
+    ("invalid-double-root", "\\\\", r"C:\work", None),
     # Final components that are not lock names.
-    ("invalid-dot-tail", r"C:\dir\.", r"C:\work", False),
-    ("invalid-dotdot-tail", r"C:\dir\..", r"C:\work", False),
-    ("invalid-drive-relative-dot", "C:.", r"C:\work", False),
-    ("invalid-drive-relative-dotdot", "C:..", r"C:\work", False),
-    ("invalid-dos-tail", r"C:\dir\CON.lock", r"C:\work", False),
-    ("invalid-drive-relative-dos-tail", "C:nul.lock", r"C:\work", False),
+    ("invalid-dot-tail", r"C:\dir\.", r"C:\work", None),
+    ("invalid-dotdot-tail", r"C:\dir\..", r"C:\work", None),
+    ("invalid-drive-relative-dot", "C:.", r"C:\work", None),
+    ("invalid-drive-relative-dotdot", "C:..", r"C:\work", None),
+    ("invalid-dos-tail", r"C:\dir\CON.lock", r"C:\work", None),
+    ("invalid-drive-relative-dos-tail", "C:nul.lock", r"C:\work", None),
+)
+
+# `(id, input, working directory)` of paths that have a lock name, but on a drive that is not a letter.
+_WIN_UNUSABLE_DRIVE_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("invalid-drive-digit", r"1:\app.lock", r"C:\work"),
+    ("invalid-drive-digit-relative", "1:app.lock", r"C:\work"),
+    ("invalid-drive-non-ascii", r"é:\app.lock", r"C:\work"),
+    ("invalid-drive-colon", "::app.lock", r"C:\work"),
+    ("relative-in-digit-drive", "app.lock", r"1:\work"),
+    ("rooted-in-digit-drive", r"\app.lock", r"1:\work"),
 )
 
 
 def _win_lock_path_cases() -> list[dict[str, Any]]:
     cases: list[dict[str, Any]] = []
-    for name, raw, cwd, expected in _WIN_LOCK_PATH_SPECS:
-        actual: str | bool
+    specs = [
+        *((*spec, "no_lock_name") for spec in _WIN_LOCK_PATH_SPECS),
+        *((*spec, None, "unusable_drive") for spec in _WIN_UNUSABLE_DRIVE_SPECS),
+    ]
+    for name, raw, cwd, expected, reason in specs:
         try:
-            path = proto._anchor_lock_path(raw, cwd=lambda cwd=cwd: cwd, win=True)
-            actual = str(path) if path.is_absolute() else False
+            text = proto._anchor_lock_path(raw, cwd=lambda cwd=cwd: cwd, win=True)
+            actual = str(PureWindowsPath(text))
         except ValueError:
-            actual = False
-        spelled = actual if isinstance(expected, str) else actual is not False
-        if spelled != expected:
+            actual = None
+        if actual != expected:
             raise ValueError(
                 f"win-path-{name}: expected {expected!r}, the reference has {actual!r}"
             )
@@ -298,10 +312,10 @@ def _win_lock_path_cases() -> list[dict[str, Any]]:
                 "input": raw,
                 "cwd": cwd,
                 # Rust leaves anchoring to Windows itself, so it can check only these.
-                "cwd_independent": expected is False or name.startswith("absolute-"),
-                "expected": {"valid": True, "anchored": expected}
-                if isinstance(expected, str)
-                else {"valid": expected},
+                "cwd_independent": name.startswith(("absolute-", "invalid-")),
+                "expected": {"valid": False, "reason": reason}
+                if expected is None
+                else {"valid": True, "anchored": expected},
             }
         )
     return cases

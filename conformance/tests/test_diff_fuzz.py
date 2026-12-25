@@ -20,7 +20,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
-from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -131,12 +131,22 @@ def test_lock_path_generator_covers_every_form_of_both_path_rules() -> None:
     }
 
     assert any(re.fullmatch(r"[\\/]{2}[^\\/]+", raw) for raw, _, _ in win), "a server, no share"
+    for form in (
+        r"\\:",
+        r"[\\/]+\w+[\\/]C:",
+        r"1:\\",
+        "é:",
+        r"\\{3}server",
+        r"\\\\\?\\UNC\\server\\\w+$",
+    ):
+        assert any(re.match(form, raw) for raw, _, _ in win), form
+    assert any(cwd == r"1:\work" for _, cwd, _ in win)
 
     # The two forms with a known difference are left out.
     for raw, cwd, path in win:
         if str(PureWindowsPath(cwd) / raw).startswith("\\\\?\\"):
-            below_drive = raw.removeprefix(path.anchor).rstrip("\\/")
-            assert not {"", "."} & set(re.split(r"[\\/]", below_drive)[:-1]), raw
+            _, _, below_drive = proto._win_split_root(raw.replace("/", "\\").rstrip("\\"))
+            assert not {"", "."} & set(below_drive.split("\\")[:-1]), raw
         if re.match(r"[A-Z]:", path.drive) and not path.root:
             assert PureWindowsPath(cwd).drive == path.drive, raw
 
@@ -298,9 +308,8 @@ def test_language_that_normalizes_lock_paths_is_reported(
 ) -> None:
     anchor = proto._anchor_lock_path
 
-    def normalized(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePath:
-        path = anchor(raw, cwd=cwd, win=win)
-        return type(path)((ntpath if win else posixpath).normpath(path))
+    def normalized(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
+        return (ntpath if win else posixpath).normpath(anchor(raw, cwd=cwd, win=win))
 
     found = _diverging_cases(monkeypatch, "_anchor_lock_path", normalized)
     assert {(case["family"], case["input"]["win"]) for case in found} == {
@@ -308,7 +317,7 @@ def test_language_that_normalizes_lock_paths_is_reported(
         ("lock_path", False),
     }
 
-    def rooted_in_the_directory(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePath:
+    def rooted_in_the_directory(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
         return anchor(
             raw.lstrip("\\/") if win and raw[:1] in {"\\", "/"} else raw, cwd=cwd, win=win
         )
@@ -322,7 +331,7 @@ def test_language_that_takes_a_later_part_of_a_path_for_a_drive_is_reported(
 ) -> None:
     anchor = proto._anchor_lock_path
 
-    def drive_is_any_character(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePath:
+    def drive_is_any_character(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
         if win and re.match(r"[\\/]:", raw):
             raise ValueError("its drive is not a letter")
         return anchor(raw, cwd=cwd, win=win)
@@ -330,7 +339,7 @@ def test_language_that_takes_a_later_part_of_a_path_for_a_drive_is_reported(
     found = _diverging_cases(monkeypatch, "_anchor_lock_path", drive_is_any_character)
     assert found and all(case["input"]["raw"][1] == ":" for case in found)
 
-    def drive_in_a_later_part(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePath:
+    def drive_in_a_later_part(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
         parts = re.split(r"[\\/]C:", raw) if win and raw[:1] not in {"\\", "/"} else [raw]
         return anchor("C:" + parts[-1] if len(parts) > 1 else raw, cwd=cwd, win=win)
 

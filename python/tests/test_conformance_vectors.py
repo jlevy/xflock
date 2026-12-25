@@ -187,14 +187,18 @@ def test_vectors_names_and_paths() -> None:
             assert exp["valid"] is False, cid
         else:
             assert exp["valid"] is True, cid
-            assert path.is_absolute(), cid
-            assert str(path) == exp.get("anchored", str(path)), cid
+            assert str(PureWindowsPath(path)) == exp["anchored"], cid
 
 
-def test_windows_lock_path_is_not_split_a_second_time(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_validated_windows_path_does_not_depend_on_the_python_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
-    `_validate_lock_path` with the paths of Windows, on any host. Python 3.11 parses each part of a
-    path object again when it makes a path of it, and takes `d:` in a later part for the drive.
+    `_validate_lock_path` with the paths of Windows, on any host.
+
+    `pathlib` of Python 3.11 parses each part of a path object again when it makes a path of it,
+    and takes `d:` in a later part for the drive. It also drops an empty name of a server or share,
+    so such a path is refused there: it would lead to another directory.
     """
     fake_os = SimpleNamespace(name="nt", fspath=os.fspath, getcwd=lambda: "C:\\work", path=ntpath)
     monkeypatch.setattr(proto, "os", fake_os)
@@ -203,8 +207,15 @@ def test_windows_lock_path_is_not_split_a_second_time(monkeypatch: pytest.Monkey
         ("C:\\dir\\..\\d:app.lock", "C:\\dir\\..\\d:app.lock"),
         ("..\\c:app.lock", "C:\\work\\..\\c:app.lock"),
         ("\\:app.lock", "C:\\:app.lock"),
+        ("\\\\?\\Volume{0}\\dir\\app.lock", "\\\\?\\Volume{0}\\dir\\app.lock"),
     ):
         assert str(proto._validate_lock_path(raw)) == expected
+    for raw in ("\\\\\\server\\share\\app.lock", "\\\\server\\\\app.lock"):
+        if str(PureWindowsPath(raw)) == raw:
+            assert str(proto._validate_lock_path(raw)) == raw
+        else:
+            with pytest.raises(ValueError, match="its server or share has no name"):
+                proto._validate_lock_path(raw)
 
 
 def test_vectors_owner_records() -> None:

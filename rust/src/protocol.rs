@@ -2576,11 +2576,12 @@ mod tests {
         }
 
         for case in doc["win_lock_path_cases"].as_array().unwrap() {
-            let valid = split_win_lock_path(case["input"].as_str().unwrap())
+            let has_name = split_win_lock_path(case["input"].as_str().unwrap())
                 .is_some_and(|(_, name)| is_valid_lock_name(name));
+            let refused_for = case["expected"]["reason"].as_str();
             assert_eq!(
-                valid,
-                case["expected"]["valid"].as_bool().unwrap(),
+                has_name,
+                refused_for != Some("no_lock_name"),
                 "{}",
                 case["id"]
             );

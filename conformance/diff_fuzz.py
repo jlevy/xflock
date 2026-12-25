@@ -1444,6 +1444,10 @@ def _gen_rule6_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
 _LITERAL_PREFIX = "\\\\?\\"
 
 
+def _flavour(win: bool) -> type[PurePath]:
+    return PureWindowsPath if win else PurePosixPath
+
+
 def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     """
     Lock paths with the path rules (`win`) and the working directory that apply to them.
@@ -1487,8 +1491,14 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                     "\\",
                     "C:",
                     "C:\\",
+                    "1:\\",
+                    "é:",
+                    "\\:",
                     "\\\\server\\share\\",
+                    "\\\\\\server\\share\\",
+                    "\\\\?\\",
                     "\\\\?\\C:\\",
+                    "\\\\?\\UNC\\server\\",
                     "\\\\?\\UNC\\server\\share\\",
                     "\\\\.\\C:\\",
                 ]
@@ -1502,6 +1512,7 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             cwds = ["C:\\", "C:\\work", "C:\\work\\x"]
             if not raw.startswith("C:"):
                 cwds += [
+                    "1:\\work",
                     "\\\\server\\share",
                     "\\\\server\\share\\",
                     "\\\\server\\share\\dir",
@@ -1511,7 +1522,7 @@ def _gen_lock_path_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         else:
             cwds = ["/", "/work", "/work/x", "/we\\ird"]
         cwd = rng.choice(cwds)
-        literal = win and str(PureWindowsPath(cwd) / raw).startswith(_LITERAL_PREFIX)
+        literal = win and _LITERAL_PREFIX in {raw[:4], cwd[:4]}
         if literal and (prefix == ".\\" or {"", "."} & set(middle)):
             continue
         out.append({"win": win, "cwd": cwd, "raw": raw})
@@ -1735,10 +1746,10 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
 
     if family == "lock_path":
         try:
-            path = _proto._anchor_lock_path(inp["raw"], cwd=lambda: inp["cwd"], win=inp["win"])
+            text = _proto._anchor_lock_path(inp["raw"], cwd=lambda: inp["cwd"], win=inp["win"])
         except ValueError:
             return {"valid": False, "anchored": None}
-        return {"valid": True, "anchored": str(path)}
+        return {"valid": True, "anchored": str(_flavour(inp["win"])(text))}
 
     raise ValueError(f"unknown family: {family!r}")
 
@@ -1901,13 +1912,19 @@ def _langs_for_case(case: dict[str, Any], langs: list[str]) -> list[str]:
     """
     The languages that evaluate `case`: all of them, except that Rust lets the system it runs on
     anchor a path, so it takes only the lock paths that are absolute by the rules of this host.
-    Windows also resolves `..` in them, which the other languages leave in the path.
+    Windows also resolves `..` in them, which the other languages leave in the path, and decides on
+    a server or a share without a name.
     """
     if case["family"] == "lock_path":
         inp = case["input"]
-        path = PurePath(inp["raw"])
-        win = os.name == "nt"
-        if inp["win"] != win or not path.is_absolute() or (win and ".." in path.parts):
+        if inp["win"]:
+            path = inp["raw"].replace("/", "\\")
+            drive, root, rest = _proto._win_split_root(path)
+            nameless = "\\\\" in (drive + root)[1:]
+            comparable = drive and root and not nameless and ".." not in rest.split("\\")
+        else:
+            comparable = inp["raw"].startswith("/")
+        if inp["win"] != (os.name == "nt") or not comparable:
             return [lang for lang in langs if lang != "rust"]
     return langs
 
@@ -1918,8 +1935,7 @@ def _comparable_output(case: dict[str, Any], output: object) -> Any:
         # Python drops the `.` and empty components of a path; the other languages keep them.
         win = case["input"]["win"]
         if not (win and out["anchored"].startswith(_LITERAL_PREFIX)):
-            flavour = PureWindowsPath if win else PurePosixPath
-            out["anchored"] = str(flavour(out["anchored"]))
+            out["anchored"] = str(_flavour(win)(out["anchored"]))
     return out
 
 
