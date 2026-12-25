@@ -28,6 +28,10 @@ from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from conformance.run_conformance import SCENARIO_FILES, load_scenarios  # noqa: E402
 
 PYTHON_TEST_FILES = ("python/tests/test_xflock.py",)
 
@@ -235,9 +239,8 @@ def discover_python_tests(root: Path, errors: list[str]) -> dict[str, PythonTest
 
 def _load_references(root: Path) -> set[str]:
     """Every valid `covered_by` value: scenarios, whole vector files, and vector cases."""
-    refs: set[str] = set()
-    for path in sorted((root / "conformance" / "scenarios").glob("*.json")):
-        refs.update(f"scenario:{item['id']}" for item in _dicts(_load_json(path).get("scenarios")))
+    scenarios = load_scenarios(root / rel_file for rel_file in SCENARIO_FILES)
+    refs = {f"scenario:{scenario['id']}" for scenario in scenarios}
     for path in sorted((root / "conformance" / "vectors").glob("*.json")):
         refs.add(f"vector:{path.stem}")
         for val in _load_json(path).values():

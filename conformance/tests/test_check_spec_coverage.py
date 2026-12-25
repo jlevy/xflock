@@ -17,19 +17,22 @@ from devtools import check_spec_coverage  # noqa: E402
 def test_spec_coverage_counts_only_executable_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An ID that no vector, scenario, or fault cites is uncovered, whatever the ledger says."""
-    for constant, rel_path in (
-        ("VECTORS_DIR", "conformance/vectors"),
-        ("SCENARIOS_DIR", "conformance/scenarios"),
-        ("FAULT_CATALOG_PATH", "conformance/faults/catalog.json"),
-    ):
-        source, copy = REPO_ROOT / rel_path, tmp_path / rel_path
-        for path in sorted(source.glob("*.json")) if source.is_dir() else [source]:
-            target = copy / path.name if source.is_dir() else copy
-            target.parent.mkdir(parents=True, exist_ok=True)
-            text = path.read_text(encoding="utf-8").replace("XF-LIV-03", "XF-LIV-01")
-            target.write_text(text, encoding="utf-8")
-        monkeypatch.setattr(check_spec_coverage, constant, copy)
+    """
+    An ID that no vector, scenario, or fault cites is uncovered, whatever the ledger says, or a
+    scenario file that the runner does not read.
+    """
+    for source in sorted((REPO_ROOT / "conformance").glob("*/*.json")):
+        target = tmp_path / source.relative_to(REPO_ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        text = source.read_text(encoding="utf-8").replace("XF-LIV-03", "XF-LIV-01")
+        target.write_text(text, encoding="utf-8")
+    (tmp_path / "conformance/scenarios/not_run.json").write_text(
+        '{"scenarios": [{"id": "x", "spec_ids": ["XF-LIV-03"]}]}', encoding="utf-8"
+    )
+    monkeypatch.setattr(check_spec_coverage, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(check_spec_coverage, "VECTORS_DIR", tmp_path / "conformance/vectors")
+    catalog = tmp_path / "conformance/faults/catalog.json"
+    monkeypatch.setattr(check_spec_coverage, "FAULT_CATALOG_PATH", catalog)
 
     errors, _report = check_spec_coverage.check_spec_coverage()
     assert errors == [

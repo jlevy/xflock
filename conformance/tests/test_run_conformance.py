@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import copy
+import ast
 import errno
+import inspect
 import json
 import os
 import re
@@ -34,7 +35,9 @@ GATED = "basic-lifecycle-and-make-parents"
 UNGATED = "operator-release-token-validation"
 
 
-CORE_SCENARIOS = json.loads(run_conformance.DEFAULT_SCENARIOS_FILE.read_text(encoding="utf-8"))
+SCENARIOS = run_conformance.load_scenarios(
+    [REPO_ROOT / rel_file for rel_file in run_conformance.SCENARIO_FILES]
+)
 TWO_SCENARIOS = [f"--driver=python={DRIVER}", f"--scenario={GATED}", f"--scenario={UNGATED}"]
 
 
@@ -43,12 +46,12 @@ def gate_on(tmp_path: Path) -> Callable[[str], list[str]]:
     """Arguments that run two core scenarios, one of which needs the given capability."""
 
     def argv(capability: str) -> list[str]:
-        doc = copy.deepcopy(CORE_SCENARIOS)
-        for scenario in doc["scenarios"]:
-            if scenario["id"] == GATED:
-                scenario["requires_capabilities"] = [capability]
+        scenarios = [
+            {**s, "requires_capabilities": [capability]} if s["id"] == GATED else s
+            for s in SCENARIOS
+        ]
         scenarios_file = tmp_path / "scenarios.json"
-        scenarios_file.write_text(json.dumps(doc), encoding="utf-8")
+        scenarios_file.write_text(json.dumps({"scenarios": scenarios}), encoding="utf-8")
         return [*TWO_SCENARIOS, f"--scenarios-file={scenarios_file}"]
 
     return argv
@@ -99,8 +102,34 @@ def test_every_capability_that_a_scenario_needs_is_required_on_some_ci_leg() -> 
     legs = re.findall(r"^ +capabilities: *(\S+)$", ci, re.M)
     assert len(legs) == 3
     required = {name for leg in legs for name in leg.split(",")}
-    needed = {c for s in CORE_SCENARIOS["scenarios"] for c in s.get("requires_capabilities", ())}
+    needed = {c for s in SCENARIOS for c in s.get("requires_capabilities", ())}
     assert needed <= required <= run_conformance.CAPABILITIES
+
+
+def _ops_handled_by(function: Callable[..., object]) -> set[str]:
+    """The names that the function compares its variable `op` with."""
+    ops: set[str] = set()
+    for node in ast.walk(ast.parse(inspect.getsource(function))):
+        match node:
+            case ast.Compare(left=ast.Name(id="op"), comparators=[ast.Constant(value=str(op))]):
+                ops.add(op)
+            case _:
+                pass
+    return ops
+
+
+def test_the_runner_reads_every_scenario_file_and_knows_every_op() -> None:
+    """The gates count a scenario as coverage, so it has to run."""
+    files = {p.relative_to(REPO_ROOT).as_posix() for p in CONFORMANCE_DIR.glob("scenarios/*")}
+    assert files == set(run_conformance.SCENARIO_FILES)
+    ids = [s["id"] for s in SCENARIOS]
+    assert len(ids) == len(set(ids))
+
+    fs_ops = _ops_handled_by(run_conformance.apply_fs_op)
+    step_ops = _ops_handled_by(run_conformance.run_scenario)
+    assert run_conformance.FS_OPS == fs_ops
+    assert {op["op"] for s in SCENARIOS for op in s.get("setup", ())} <= fs_ops
+    assert {step["op"] for s in SCENARIOS for step in s["steps"]} <= fs_ops | step_ops
 
 
 TWO_UIDS = run_conformance.TWO_UIDS

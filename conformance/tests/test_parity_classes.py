@@ -16,7 +16,6 @@ Proves:
 from __future__ import annotations
 
 import copy
-import json
 import re
 import sys
 from pathlib import Path
@@ -397,9 +396,9 @@ def test_unexcused_missing_scenario_fails_while_declined_scenario_is_allowed() -
 def test_core_scenarios_has_exact_ids_and_valid_spec_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    scenarios_path = CONFORMANCE_DIR / "scenarios" / "core_scenarios.json"
-    doc = json.loads(scenarios_path.read_text(encoding="utf-8"))
-    scenarios = doc["scenarios"]
+    scenarios = run_conformance.load_scenarios(
+        REPO_ROOT / rel_file for rel_file in run_conformance.SCENARIO_FILES
+    )
     ids = [str(s["id"]) for s in scenarios]
     assert len(ids) == len(set(ids)), "duplicate scenario IDs found"
     assert set(ids) == EXPECTED_SCENARIO_IDS

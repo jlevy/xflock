@@ -182,7 +182,7 @@ DECLINED_SCENARIOS: dict[str, set[str]] = {
 
 
 def validate_declined_scenarios(known_scenario_ids: Iterable[str]) -> None:
-    """Verify every declined scenario ID is a real scenario ID in `core_scenarios.json`."""
+    """Verify every declined scenario ID is a real scenario ID."""
     known = set(known_scenario_ids)
     for surface, declined in DECLINED_SCENARIOS.items():
         unknown = sorted(declined - known)

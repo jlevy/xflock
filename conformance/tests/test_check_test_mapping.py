@@ -72,7 +72,7 @@ process.exit(1);
 }
 GOOD_JSON: dict[str, dict[str, Any]] = {
     "conformance/vectors/tokens.json": {"domain": "tokens", "token_cases": [{"id": "tok-ok"}]},
-    "conformance/scenarios/core.json": {"scenarios": [{"id": "lifecycle"}]},
+    "conformance/scenarios/core_scenarios.json": {"scenarios": [{"id": "lifecycle"}]},
     CATALOG: {
         "faults": [{"id": "lost-reply", "python_test": "test_fault", "spec_ids": ["XF-PUB-01"]}]
     },
@@ -111,6 +111,14 @@ def _write(root: Path, rel_file: str, text: str) -> None:
 
 def _write_file(rel_file: str, text: str) -> Callable[[Path], None]:
     return lambda root: _write(root, rel_file, text)
+
+
+def _all_of(*edits: Callable[[Path], None]) -> Callable[[Path], None]:
+    def edit(root: Path) -> None:
+        for one in edits:
+            one(root)
+
+    return edit
 
 
 def _append(rel_file: str, text: str) -> Callable[[Path], None]:
@@ -210,6 +218,14 @@ BAD_REPOS: list[tuple[str, Callable[[Path], None], str]] = [
     ),
     # Rule 3: references resolve.
     ("bad-scenario", _ledger(test_pure={"covered_by": ["scenario:gone"]}), "does not resolve"),
+    (
+        "scenario-in-a-file-that-is-not-run",
+        _all_of(
+            _write_file("conformance/scenarios/more.json", '{"scenarios": [{"id": "more"}]}'),
+            _ledger(test_pure={"covered_by": ["scenario:more"]}),
+        ),
+        "'scenario:more' does not resolve",
+    ),
     ("bad-vector-file", _ledger(test_pure={"covered_by": ["vector:gone"]}), "does not resolve"),
     ("bad-vector-case", _ledger(test_pure={"covered_by": ["vector:tokens:x"]}), "does not resolve"),
     ("bad-kind", _ledger(test_pure={"covered_by": ["fault:lost-reply"]}), "does not resolve"),

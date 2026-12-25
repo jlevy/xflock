@@ -18,9 +18,13 @@ from pathlib import Path
 from typing import Any, cast
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from conformance.run_conformance import SCENARIO_FILES, load_scenarios  # noqa: E402
+
 SPEC_PATH = REPO_ROOT / "docs" / "xflock-spec.md"
 VECTORS_DIR = REPO_ROOT / "conformance" / "vectors"
-SCENARIOS_DIR = REPO_ROOT / "conformance" / "scenarios"
 FAULT_CATALOG_PATH = REPO_ROOT / "conformance" / "faults" / "catalog.json"
 
 XF_ID_RE = re.compile(r"\bXF-[A-Z]+-[0-9]+\b")
@@ -122,43 +126,20 @@ def _scan_vectors(
 def _scan_scenarios(
     valid_ids: set[str], coverage: dict[str, _CoverageBucket], errors: list[str]
 ) -> int:
-    if not SCENARIOS_DIR.is_dir():
-        errors.append(f"Missing scenarios directory: {SCENARIOS_DIR}")
-        return 0
-    scenario_files = sorted(SCENARIOS_DIR.glob("*.json"))
-    if not scenario_files:
-        errors.append(f"No scenario JSON files found in {SCENARIOS_DIR}")
-        return 0
-    count = 0
-    for path in scenario_files:
-        raw_doc: object = json.loads(path.read_text(encoding="utf-8"))
-        items: list[dict[str, Any]] = []
-        doc = _as_dict(raw_doc)
-        if doc is not None:
-            nested = _as_list(doc.get("scenarios"))
-            if nested is not None:
-                items = [d for x in nested if (d := _as_dict(x)) is not None]
-            else:
-                items = [doc]
-        else:
-            raw_list = _as_list(raw_doc)
-            if raw_list is not None:
-                items = [d for x in raw_list if (d := _as_dict(x)) is not None]
-        for idx, item in enumerate(items):
-            sc_id = item.get("id", f"{path.stem}[{idx}]")
-            _record_spec_ids(
-                raw_spec_ids=item.get("spec_ids"),
-                label=f"scenario:{sc_id}",
-                tier="scenario",
-                require_non_empty=True,
-                valid_ids=valid_ids,
-                coverage=coverage,
-                errors=errors,
-            )
-            count += 1
-    if count == 0:
-        errors.append(f"No scenario definitions found in {SCENARIOS_DIR}")
-    return count
+    scenarios = load_scenarios(REPO_ROOT / rel_file for rel_file in SCENARIO_FILES)
+    if not scenarios:
+        errors.append(f"No scenarios in {', '.join(SCENARIO_FILES)}")
+    for scenario in scenarios:
+        _record_spec_ids(
+            raw_spec_ids=scenario.get("spec_ids"),
+            label=f"scenario:{scenario['id']}",
+            tier="scenario",
+            require_non_empty=True,
+            valid_ids=valid_ids,
+            coverage=coverage,
+            errors=errors,
+        )
+    return len(scenarios)
 
 
 def _scan_faults(

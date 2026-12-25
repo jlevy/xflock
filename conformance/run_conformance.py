@@ -1,7 +1,7 @@
 """
 Zero-dependency Tier 2 black-box conformance and cross-language parity runner.
 
-Executes every scenario in `conformance/scenarios/core_scenarios.json` on isolated
+Executes every scenario in the files that `SCENARIO_FILES` lists on isolated
 temporary workspaces (`mktemp -d` copies) per configured driver, captures normalized
 full directory trees and structured step outputs, verifies failure-path retry idempotency,
 and when 2+ drivers are supplied compares live `identity` output and classifies full
@@ -38,7 +38,8 @@ from typing import Any, cast
 
 CONFORMANCE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = CONFORMANCE_DIR.parent
-DEFAULT_SCENARIOS_FILE = CONFORMANCE_DIR / "scenarios" / "core_scenarios.json"
+# The scenario files, relative to the repository root. The gates in `devtools/` count only these.
+SCENARIO_FILES = ("conformance/scenarios/core_scenarios.json",)
 
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -464,6 +465,11 @@ def _bool_arg(value: bool) -> str:
     return "true" if value else "false"
 
 
+def load_scenarios(paths: Iterable[Path]) -> list[dict[str, Any]]:
+    docs = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+    return [scenario for doc in docs for scenario in doc["scenarios"]]
+
+
 def _known_capabilities(names: Iterable[str], where: str) -> set[str]:
     found = set(names)
     if unknown := sorted(found - CAPABILITIES):
@@ -722,7 +728,7 @@ class _ScenarioContext:
             self.foreign.popitem()[1].end()
 
 
-def _apply_fs_op(ctx: _ScenarioContext, op_spec: dict[str, Any]) -> None:
+def apply_fs_op(ctx: _ScenarioContext, op_spec: dict[str, Any]) -> None:
     op = str(op_spec["op"])
     if op == "mkdir":
         p = ctx.root / ctx.subst(str(op_spec["path"]))
@@ -900,7 +906,7 @@ def _apply_fs_op(ctx: _ScenarioContext, op_spec: dict[str, Any]) -> None:
     raise ValueError(f"unknown fs op: {op!r}")
 
 
-_FS_OPS = frozenset(
+FS_OPS = frozenset(
     {
         "mkdir",
         "write_file",
@@ -1138,12 +1144,12 @@ def run_scenario(
         )
         try:
             for setup_op in scenario.get("setup", ()):
-                _apply_fs_op(ctx, setup_op)
+                apply_fs_op(ctx, setup_op)
 
             for idx, step in enumerate(scenario.get("steps", ())):
                 op = str(step["op"])
-                if op in _FS_OPS:
-                    _apply_fs_op(ctx, step)
+                if op in FS_OPS:
+                    apply_fs_op(ctx, step)
                     continue
 
                 if op == "foreign_process_start":
@@ -1573,8 +1579,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--scenarios-file",
         type=Path,
-        default=DEFAULT_SCENARIOS_FILE,
-        help="Path to declarative scenarios JSON file.",
+        default=None,
+        help="Run the scenarios of this JSON file instead of the ones in the repository.",
     )
     parser.add_argument(
         "--scenario",
@@ -1598,8 +1604,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    raw_doc = json.loads(args.scenarios_file.read_text(encoding="utf-8"))
-    all_scenarios: list[dict[str, Any]] = list(raw_doc["scenarios"])
+    all_scenarios = load_scenarios(
+        [args.scenarios_file]
+        if args.scenarios_file
+        else [REPO_ROOT / rel_file for rel_file in SCENARIO_FILES]
+    )
     parity_classes.validate_declined_scenarios(str(s["id"]) for s in all_scenarios)
     for scenario in all_scenarios:
         _known_capabilities(scenario.get("requires_capabilities", ()), f"scenario {scenario['id']}")
