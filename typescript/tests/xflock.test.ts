@@ -5,7 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   type RuntimeOps,
@@ -884,6 +884,31 @@ describe("xflock native mapped tests", () => {
       expect(pruned2).toBe(true);
       expect(fs.existsSync(lt)).toBe(false);
     } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("prune_reads_a_bounded_number_of_names", () => {
+    // A huge `.locktmp/` of names that xflock ignores does not slow down every acquire.
+    const rt = createFaultRuntime();
+    const readSync = vi.spyOn(fs.Dir.prototype, "readSync");
+    const closeSync = vi.spyOn(fs.Dir.prototype, "closeSync");
+    try {
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      const lt = locktmpDir(lockPath);
+      fs.mkdirSync(lt);
+      const limit = 1024; // MAX_PRUNE_CANDIDATES_PER_ACQUIRE * MAX_PRUNE_SCAN_MULTIPLIER
+      for (let i = 0; i < 2 * limit; i += 1) {
+        fs.writeFileSync(path.join(lt, `.nfs${i.toString(16).padStart(8, "0")}`), "");
+      }
+      const nowS = rt.clock.nowMs() / 1000.0;
+      expect(pruneExpiredSidecarsSync(lockPath, 300, { nowS, ops: rt.ops })).toBe(false);
+      expect(readSync).toHaveBeenCalledTimes(limit);
+      expect(closeSync).toHaveBeenCalledTimes(1);
+      expect(fs.readdirSync(lt)).toHaveLength(2 * limit);
+    } finally {
+      readSync.mockRestore();
+      closeSync.mockRestore();
       rt.cleanup();
     }
   });

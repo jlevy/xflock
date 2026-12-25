@@ -990,6 +990,18 @@ function* pruneVerifiedRetireFileGen(
   }
 }
 
+/** Yield at most `limit` names, and read no more than that. */
+function* takeNames(names: Iterable<string>, limit: number | null): Iterable<string> {
+  let taken = 0;
+  for (const name of names) {
+    yield name;
+    taken += 1;
+    if (taken === limit) {
+      return;
+    }
+  }
+}
+
 function* pruneExpiredSidecarsGen(
   ops: RuntimeOps,
   lockPath: string,
@@ -1023,21 +1035,16 @@ function* pruneExpiredSidecarsGen(
   let prunedAny = false;
   let prunedCount = 0;
   let expiredAttempts = 0;
-  let scanned = 0;
   let resolvedNow: number | null = options?.nowS ?? null;
 
   try {
-    for (const name of ops.fs.scanDir(locktmp)) {
-      if (maxScanned !== null && scanned >= maxScanned) {
-        break;
-      }
+    for (const name of takeNames(ops.fs.scanDir(locktmp), maxScanned)) {
       if (maxEntries !== null && prunedCount >= maxEntries) {
         break;
       }
       if (maxExpiredAttempts !== null && expiredAttempts >= maxExpiredAttempts) {
         break;
       }
-      scanned += 1;
       if (excludeNames.has(name)) {
         continue;
       }

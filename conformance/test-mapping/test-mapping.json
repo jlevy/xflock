@@ -567,7 +567,11 @@
       }
     },
     "test_prune_reads_a_bounded_number_of_names": {
-      "native": {}
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::prune_reads_a_bounded_number_of_names"
+        ]
+      }
     },
     "test_serialize_in_process_release_resets_after_native_c_fork": {
       "native": {
