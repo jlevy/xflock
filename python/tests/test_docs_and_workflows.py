@@ -621,7 +621,7 @@ def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_
         )
 
     netfs_jobs = _parse_workflow_jobs(netfs_text)
-    assert {"nfs-loopback", "smb-loopback", "disk-formats", "multi-host"} <= set(netfs_jobs)
+    assert set(netfs_jobs) == {"nfs-loopback", "smb-loopback", "disk-formats", "multi-host"}
     for job_id, block in netfs_jobs.items():
         assert "timeout-minutes:" in block, f"{job_id!r} must declare timeout-minutes"
         assert "persist-credentials: false" in block, (

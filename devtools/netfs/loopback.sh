@@ -17,11 +17,6 @@
 #   SMB_DIR_LEASES=no devtools/netfs/loopback.sh smb # turn off SMB3 directory leases on the
 #                                                    # server (Samba 4.22 and later)
 #   SMB_MOUNT_OPTS=nohandlecache devtools/netfs/loopback.sh smb  # more client mount options
-#   devtools/netfs/loopback.sh smb compare  # the two-mount tests with the server's default,
-#                                           # without directory leases, and with nohandlecache
-#   devtools/netfs/loopback.sh smb usage    # time and errors of ordinary use, for this source
-#                                           # tree and for one with usage-variant.patch applied
-#                                           # (USAGE_SECONDS for each of 10 runs, default 40)
 #
 # NFS and SMB are mounted twice with separate client caches. Both mounts are on one
 # host; use multihost_lab.py for tests that need separate hosts.
@@ -52,6 +47,11 @@ nfs_layout=${NFS_LAYOUT:-two-clients}
 nfs_b=xflock-nfs-b   # The second NFS client: its network namespace, hostname, and link.
 nfs_link=169.254.203 # A link-local /30 between this host (.1) and the second client (.2).
 smb=$base/smb-server
+# Root writes below $base, and anybody can create it in /var/tmp. So it must be root's own.
+if [ -L "$base" ] || { [ -e "$base" ] && [ "$(stat -c %u "$base")" != 0 ]; }; then
+    echo "error: $base exists and does not belong to root; look at it and remove it" >&2
+    exit 1
+fi
 drivers_ready=0
 
 case "$impl" in
@@ -311,149 +311,6 @@ smb_test() {
     fi
 }
 
-tracefs=/sys/kernel/tracing
-
-# Record what the SMB client sees from here on: commands that fail, with the server's
-# status; answers that take a second or more; and lease breaks, also those that it cannot
-# match to anything it has open.
-smb_client_trace_start() {
-    sudo sh -c "
-        cd $tracefs &&
-        echo 8192 >buffer_size_kb &&
-        for e in smb3_cmd_err smb3_slow_rsp smb3_lease_break_enter smb3_lease_not_found; do
-            echo 1 >events/cifs/\$e/enable || true
-        done &&
-        echo >trace &&
-        echo 0 >/proc/fs/cifs/Stats" || echo "  (no SMB client tracing on this machine)"
-}
-
-# SMB2 commands: 5 create (open, stat, mkdir), 6 close, 14 list, 16 query, 17 set info
-# (rename, delete, set times), 18 lease break.
-smb_client_trace_report() {
-    local hz
-    hz=$(sudo awk '/units are jiffies/ { gsub(/\(/, ""); print $(NF - 2); exit }' /proc/fs/cifs/Stats 2>/dev/null) || true
-    sudo cat "$tracefs/trace" 2>/dev/null | awk -v hz="${hz:-0}" '
-        function field(name,    i) {
-            for (i = 1; i <= NF; i++) if (index($i, name "=") == 1) return substr($i, length(name) + 2)
-            return ""
-        }
-        / smb3_cmd_err: / {
-            cmd = field("cmd"); mid = field("mid") + 0
-            key = "cmd=" cmd " status=" field("status") " rc=" field("rc")
-            # The commands after a failed open in one compound request only repeat its status.
-            if (cmd == 5) chain[$1] = mid
-            else if ($1 in chain && mid == chain[$1] + 1) { chain[$1] = mid; key = key " after a failed open" }
-            else delete chain[$1]
-            failed[key]++
-        }
-        / smb3_slow_rsp: / {
-            took = hz ? sprintf("%.1f s", (field("when_rcv") - field("when_sent")) / hz) : "?"
-            pid = field("pid"); sub(/,/, "", pid)
-            printf "  slow answer: cmd=%s pid=%s %s\n", field("cmd"), pid, took
-        }
-        / smb3_lease_break_enter: / { breaks++ }
-        / smb3_lease_not_found: / { unmatched++ }
-        END {
-            if (!NR) exit
-            printf "  lease breaks: %d, of which the client could not match %d\n", breaks, unmatched
-            fflush()
-            for (key in failed) printf "  failed %6d  %s\n", failed[key], key | "sort"
-            close("sort")
-        }' || true
-    # The directories that the client still holds open with a lease, for each mount.
-    sudo sed -n '/^#/d; /./s/^/  cached: /p' /proc/fs/cifs/open_dirs 2>/dev/null | head -n 30 || true
-}
-
-# One test of `smb compare`. A failure does not end the comparison.
-smb_compare_run() {
-    local label=$1 began code=0 out result
-    shift
-    smb_client_trace_start
-    began=$(date +%s%N)
-    out=$("$@" 2>&1) || code=$?
-    printf '%s\n' "$out"
-    result=$(grep -E '^sigkill-stress:' <<<"$out" || grep -E '^overlap-oracle:' <<<"$out" || echo 'no result')
-    result=$(sed -E 's/ overlaps=0//; s/ recovery_ms=[0-9.]+//; s/(error=.{0,100}).*/\1/' <<<"$result")
-    printf '%-22s %3ss exit=%s  %s\n' "$label" "$((($(date +%s%N) - began) / 1000000000))" "$code" "$result" |
-        sudo tee -a "$base/compare.txt"
-    smb_client_trace_report
-}
-
-# Compare the two-mount tests under three settings: the defaults of this server and client,
-# no directory leases on the server, and no cached directory handles on the client.
-smb_compare() {
-    local arm round run
-    prepare_drivers
-    sudo rm -f "$base/compare.txt"
-    for arm in default leases-off nohandlecache; do
-        smb_down
-        sudo rm -f "$smb"/log.*
-        case $arm in
-        default) SMB_DIR_LEASES='' SMB_MOUNT_OPTS='' ;;
-        leases-off) SMB_DIR_LEASES=no SMB_MOUNT_OPTS='' ;;
-        nohandlecache) SMB_DIR_LEASES='' SMB_MOUNT_OPTS=nohandlecache ;;
-        esac
-        echo "=== $arm"
-        smb_up
-        run="compare-$arm-$$"
-        mkdir -p "$base/smba/$run"
-        smb_compare_run "$arm oracle" harness --expect-non-local --sigkill-seconds 0 \
-            "$base/smba/$run" "$base/smbb/$run"
-        for round in $(seq "${KILL_ROUNDS:-6}"); do
-            smb_compare_run "$arm kill-$round" harness --expect-non-local --holds 1 --sigkill-seconds 6 \
-                "$base/smba/$run" "$base/smbb/$run"
-        done
-        # At log level 1 the server says which file or directory a client kept a lease on.
-        echo "--- $arm: lease breaks that the server gave up waiting for"
-        sudo sh -c "cat $smb/log.* 2>/dev/null" | grep -E 'timed out|IO_TIMEOUT' | sort | uniq -c | sort -rn |
-            head -n 20 || true
-    done
-    echo "=== summary (kernel $(uname -r), $(sudo smbd --version), dir_cache_timeout=$(cat /sys/module/cifs/parameters/dir_cache_timeout 2>/dev/null)s)"
-    cat "$base/compare.txt"
-}
-
-# One workload of `smb usage` for one source tree, with a server and mounts of its own.
-smb_usage_run() {
-    local workload=$1 label=$2 src=$3 run="usage-$1-$2-$$" out code=0
-    smb_down
-    sudo rm -f "$smb"/log.*
-    smb_up >/dev/null
-    mkdir -p "$base/smba/$run"
-    smb_client_trace_start
-    out=$(uv run --project python --locked python devtools/netfs/usage_profile.py --workload "$workload" \
-        --label "$label" --src "$src" --seconds "${USAGE_SECONDS:-40}" "$base/smba/$run" "$base/smbb/$run" 2>&1) || code=$?
-    printf '%s\n' "$out"
-    { grep -E '^usage: label=' <<<"$out" || echo "usage: label=$label workload=$workload no result"; } |
-        sed "s/\$/ exit=$code/" | sudo tee -a "$base/usage.txt" >/dev/null
-    smb_client_trace_report
-    sudo sh -c "cat $smb/log.* 2>/dev/null" | grep -E 'timed out|IO_TIMEOUT' | sort | uniq -c | sed 's/^/  server: /' || true
-}
-
-# Measure ordinary use with the settings that the environment gives (the defaults of the server
-# and of the client if it gives none): each workload for this source tree, and for a copy of it
-# with usage-variant.patch applied.
-smb_usage() {
-    local workload variant
-    variant=$(mktemp -d)
-    cp -r python/src/xflock "$variant/"
-    git -C "$variant" apply -p3 "$PWD/devtools/netfs/usage-variant.patch"
-    sudo rm -f "$base/usage.txt"
-    for workload in a b c d e; do
-        echo "=== workload $workload"
-        smb_usage_run "$workload" head "$PWD/python/src"
-        smb_usage_run "$workload" variant "$variant"
-    done
-    rm -rf "$variant"
-    echo "=== summary (kernel $(uname -r), $(sudo smbd --version), smb3 directory leases = $(testparm -s \
-        --parameter-name='smb3 directory leases' "$smb/smb.conf" 2>/dev/null), mount options: ${SMB_MOUNT_OPTS:-none added})"
-    echo "times in ms: median/99th percentile/worst"
-    sed -E 's/^usage: //; s/ (processes|mounts|seconds|killed_holding|crashed|stop_s)=[^ ]+//g' "$base/usage.txt"
-    if grep -qvE ' overlaps=0 .* exit=0$' "$base/usage.txt"; then
-        echo "error: a run had overlapping holds, a crashed worker, or no result" >&2
-        return 1
-    fi
-}
-
 disk_formats="btrfs xfs vfat exfat"
 
 disks_up() {
@@ -544,11 +401,6 @@ diagnose() {
 
 case "$kind:$step" in
 nfs:up | nfs:test | nfs:down | smb:up | smb:test | smb:down | disks:up | disks:test | disks:down) "${kind}_$step" ;;
-smb:compare | smb:usage)
-    trap smb_down EXIT
-    uname -r
-    "smb_$step"
-    ;;
 nfs:all | smb:all | disks:all)
     finish() {
         local code=$?
