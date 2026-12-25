@@ -787,4 +787,4 @@ jobs:
             release-dist/rust/*
             release-dist/typescript/*
             release-dist/release-manifest.json
-          prerelease: ${{ contains(github.ref_name, '-') || contains(github.ref_name, 'a') || contains(github.ref_name, 'b') || contains(github.ref_name, 'rc') || contains(github.ref_name, 'dev') }}
+          prerelease: ${{ contains(github.ref_name, '-') }}

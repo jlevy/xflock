@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from packaging.version import Version as PyPiVersion
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT_PATH = REPO_ROOT / "devtools" / "verify_release_plan.py"
@@ -237,9 +238,8 @@ def test_live_repository_release_plan_and_changelog_conventions(
         ("1.2.3", "1.2.3"),
         ("0.1.0-alpha.1", "0.1.0a1"),
         ("0.1.0-beta.2", "0.1.0b2"),
+        ("0.1.0-rc.0", "0.1.0rc0"),
         ("0.1.0-rc.1", "0.1.0rc1"),
-        ("0.1.0-rc1", "0.1.0rc1"),
-        ("0.1.0-dev.3", "0.1.0.dev3"),
     ],
 )
 def test_valid_semver_and_pep440_conversion(semver: str, expected_pep440: str):
@@ -260,16 +260,63 @@ def test_valid_semver_and_pep440_conversion(semver: str, expected_pep440: str):
         "0.1.0-rc..1",
         "0.1.0 ",
         " 0.1.0",
+        "0.1.0\n",
+        "0.1.0-rc.\u0661",
+        # Valid SemVer that PEP 440 would fold together (all of these would be 0.1.0rc1) or
+        # sort differently (npm puts dev after beta, PyPI puts it before alpha).
+        "0.1.0-rc1",
+        "0.1.0-c.1",
+        "0.1.0-pre.1",
+        "0.1.0-preview.1",
+        "0.1.0-dev.1",
+        "0.1.0-rc",
+        "0.1.0-rc.01",
+        "0.1.0-rc.1.2",
+        "0.1.0-canary.1",
     ],
 )
-def test_validate_semver_rejects_malformed_versions(bad_version: str):
+def test_validate_semver_rejects_versions_outside_the_release_grammar(
+    bad_version: str, tmp_path: Path
+):
     with pytest.raises(vrp.ReleasePlanError):
         vrp.validate_semver(bad_version)
 
+    version_file = tmp_path / "VERSION"
+    version_file.write_text(f"{bad_version}\n", encoding="utf-8")
+    with pytest.raises(vrp.ReleasePlanError):
+        vrp.read_version_file(version_file)
 
-def test_semver_to_pep440_rejects_unmappable_prerelease():
-    with pytest.raises(vrp.ReleasePlanError, match="PEP 440"):
-        vrp.semver_to_pep440("0.1.0-canary.1")
+
+def _semver_precedence(version: str) -> tuple[Any, ...]:
+    """Precedence key of SemVer 2.0.0 section 11, as npm and crates.io apply it."""
+    base, _, prerelease = version.partition("-")
+    core = tuple(int(part) for part in base.split("."))
+    if not prerelease:
+        return (*core, 1)
+    # A numeric identifier sorts below a text one.
+    return (
+        *core,
+        0,
+        tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in prerelease.split(".")),
+    )
+
+
+def test_releases_sort_the_same_on_all_three_registries():
+    ascending = [
+        "0.1.0-alpha.1",
+        "0.1.0-alpha.2",
+        "0.1.0-alpha.10",
+        "0.1.0-beta.1",
+        "0.1.0-rc.0",
+        "0.1.0-rc.1",
+        "0.1.0",
+        "0.1.1-alpha.0",
+        "0.1.1",
+    ]
+    pep440 = [vrp.semver_to_pep440(v) for v in ascending]
+    assert sorted(reversed(ascending), key=_semver_precedence) == ascending
+    assert sorted(reversed(pep440), key=PyPiVersion) == pep440
+    assert len(set(pep440)) == len(ascending)
 
 
 def test_read_version_file_rejects_missing_empty_multiline_and_padded(tmp_path: Path):

@@ -54,28 +54,13 @@ VALID_CHANNELS = frozenset({"pypi", "npm", "crates.io"})
 EMPTY_CHANNELS: frozenset[str] = frozenset()
 VALID_ARTIFACT_TYPES = frozenset({"python_wheel", "python_sdist", "npm_tarball", "rust_crate"})
 
-# Strict SemVer 2.0.0 without `+build` metadata (release identifiers must be unambiguous
-# across Git tags, PyPI PEP 440, npm, and crates.io).
-_SEMVER_RE = re.compile(
-    r"^(?P<major>0|[1-9][0-9]*)\.(?P<minor>0|[1-9][0-9]*)\.(?P<patch>0|[1-9][0-9]*)"
-    r"(?:-(?P<prerelease>(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-    r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$"
+# The release grammar: SemVer limited to the prereleases that map one-to-one to PEP 440 and
+# sort in the same order on PyPI, npm, and crates.io.
+_VERSION_RE = re.compile(
+    r"(?P<base>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))"
+    r"(?:-(?P<label>alpha|beta|rc)\.(?P<number>0|[1-9][0-9]*))?"
 )
-
-_PEP440_PRERELEASE_RE = re.compile(
-    r"^(?P<label>alpha|a|beta|b|rc|c|pre|preview|dev)(?:\.?(?P<num>0|[1-9][0-9]*))?$"
-)
-_PEP440_LABEL_MAP = {
-    "alpha": "a",
-    "a": "a",
-    "beta": "b",
-    "b": "b",
-    "rc": "rc",
-    "c": "rc",
-    "pre": "rc",
-    "preview": "rc",
-    "dev": ".dev",
-}
+_PEP440_LABELS = {"alpha": "a", "beta": "b", "rc": "rc"}
 
 _TS_VERSION_CONST_RE = re.compile(
     r'^export\s+const\s+VERSION\s*=\s*"(?P<version>[^"]+)"\s*;',
@@ -196,34 +181,27 @@ def _git_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in _GIT_ENV_SCRUB}
 
 
-def validate_semver(version: str) -> str:
-    """Validate strict SemVer `X.Y.Z` or `X.Y.Z-prerelease` without `+build` metadata."""
-    if not _SEMVER_RE.fullmatch(version):
+def _match_version(version: str) -> re.Match[str]:
+    match = _VERSION_RE.fullmatch(version)
+    if match is None:
         raise ReleasePlanError(
-            f"Invalid SemVer version {version!r}: expected strict 'X.Y.Z' or 'X.Y.Z-prerelease' "
-            "(no leading 'v' and no '+build' metadata)"
+            f"Invalid release version {version!r}: expected 'X.Y.Z' or "
+            "'X.Y.Z-(alpha|beta|rc).N' (no leading 'v' and no '+build' metadata)"
         )
-    return version
+    return match
+
+
+def validate_semver(version: str) -> str:
+    """Validate a release version: `X.Y.Z` or `X.Y.Z-(alpha|beta|rc).N`."""
+    return _match_version(version).group()
 
 
 def semver_to_pep440(version: str) -> str:
-    """Convert strict SemVer to canonical PEP 440 for Python wheel/sdist metadata matching."""
-    match = _SEMVER_RE.fullmatch(validate_semver(version))
-    assert match is not None
-    base = f"{match.group('major')}.{match.group('minor')}.{match.group('patch')}"
-    prerelease = match.group("prerelease")
-    if prerelease is None:
-        return base
-
-    pre_match = _PEP440_PRERELEASE_RE.fullmatch(prerelease)
-    if pre_match is None:
-        raise ReleasePlanError(
-            f"SemVer prerelease {version!r} cannot be mapped unambiguously to PEP 440 "
-            "(expected alpha/a, beta/b, rc/c/pre/preview, or dev with optional integer)"
-        )
-    pep_label = _PEP440_LABEL_MAP[pre_match.group("label")]
-    num = pre_match.group("num") or "0"
-    return f"{base}{pep_label}{num}"
+    """Convert a release version to canonical PEP 440 for Python wheel and sdist metadata."""
+    match = _match_version(version)
+    if match["label"] is None:
+        return match["base"]
+    return f"{match['base']}{_PEP440_LABELS[match['label']]}{match['number']}"
 
 
 def read_version_file(version_path: Path) -> str:
