@@ -425,14 +425,6 @@ function isDirWritable(ops: RuntimeOps, targetPath: string): boolean {
   }
 }
 
-function isPathSymlink(ops: RuntimeOps, targetPath: string): boolean {
-  try {
-    return isSymlinkOrReparsePoint(ops.fs.lstat(targetPath));
-  } catch {
-    return false;
-  }
-}
-
 // ---- Generator Primitives ----
 
 /** Waits a moment if `err` is a Windows sharing error and time is left. Otherwise throws it. */
@@ -464,36 +456,43 @@ function* retryWinPermissionGen<T>(
   }
 }
 
-function* lstatDirOrRecheckSmbGen(ops: RuntimeOps, targetPath: string): StepGen<StatInfo> {
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    let st: StatInfo;
+/**
+ * `lstat` of a directory or link. Throws `ENOTDIR` for anything else.
+ *
+ * If Samba gives a new directory the inode number of a deleted file, `cifs.ko` can show the
+ * attributes of that file, or `ENOTDIR`, until they expire (`actimeo`, 1 s by default). So a Linux
+ * SMB mount must say so for `SMB_NOT_A_DIR_RECHECK_MS`. If the deadline comes first, the answer may
+ * still be wrong, and this throws `EIO` instead.
+ */
+function* lstatDirOrRecheckSmbGen(
+  ops: RuntimeOps,
+  targetPath: string,
+  deadlineMonoMs = Infinity,
+): StepGen<StatInfo> {
+  const giveUp = ops.clock.monotonicMs() + SMB_NOT_A_DIR_RECHECK_MS;
+  for (;;) {
     try {
-      st = ops.fs.lstat(targetPath);
-    } catch (err) {
-      if (isNotDirError(err) && attempt < 3 && isLinuxSmbFilesystem(ops, targetPath)) {
-        yield { sleepMs: WIN_RETRY_POLL_MS };
-        revalidateParentDir(ops, parentDirPath(targetPath));
-        continue;
+      const st = ops.fs.lstat(targetPath);
+      if (isSymlinkOrReparsePoint(st) || st.isDirectory) {
+        return st;
       }
-      throw err;
+    } catch (err) {
+      if (!isNotDirError(err)) {
+        throw err;
+      }
     }
-    if (isSymlinkOrReparsePoint(st) || st.isDirectory) {
-      return st;
+    const remaining = Math.min(giveUp, deadlineMonoMs) - ops.clock.monotonicMs();
+    if (!isLinuxSmbFilesystem(ops, targetPath) || (remaining <= 0 && giveUp <= deadlineMonoMs)) {
+      throw makeErrnoError("ENOTDIR", `not a directory: ${targetPath}`, targetPath);
     }
-    if (attempt < 3 && isLinuxSmbFilesystem(ops, targetPath)) {
-      yield { sleepMs: WIN_RETRY_POLL_MS };
-      revalidateParentDir(ops, parentDirPath(targetPath));
-      continue;
+    if (remaining <= 0) {
+      const detail =
+        `not a directory, but an SMB mount can say so wrongly for up to ` +
+        `${SMB_NOT_A_DIR_RECHECK_MS / 1000.0} s, and the timeout ended before that: ${targetPath}`;
+      throw makeErrnoError("EIO", detail, targetPath);
     }
-    return st;
-  }
-  throw new Error("unreachable");
-}
-
-function* requireRealDirGen(ops: RuntimeOps, targetPath: string, message: string): StepGen<void> {
-  const st = yield* lstatDirOrRecheckSmbGen(ops, targetPath);
-  if (isSymlinkOrReparsePoint(st) || !st.isDirectory) {
-    throw makeErrnoError("ENOTDIR", message, targetPath);
+    yield { sleepMs: Math.min(5 * WIN_RETRY_POLL_MS, remaining) };
+    revalidateParentDir(ops, parentDirPath(targetPath));
   }
 }
 
@@ -505,7 +504,11 @@ function* requireRealDirGen(ops: RuntimeOps, targetPath: string, message: string
  * Nothing in xflock removes it again. A directory that disappears while others use it would make
  * every step in it fail in ways that differ between file systems.
  */
-function* ensureLocktmpDirGen(ops: RuntimeOps, lockPath: string): StepGen<void> {
+function* ensureLocktmpDirGen(
+  ops: RuntimeOps,
+  lockPath: string,
+  deadlineMonoMs?: number,
+): StepGen<void> {
   const locktmp = locktmpDir(lockPath);
   try {
     yield* retryWinPermissionGen(ops, () => {
@@ -515,11 +518,17 @@ function* ensureLocktmpDirGen(ops: RuntimeOps, lockPath: string): StepGen<void> 
     if (!isExistsError(err)) {
       throw err;
     }
-    yield* requireRealDirGen(
-      ops,
-      locktmp,
-      `lock administration path is not a directory: ${locktmp}`,
-    );
+    try {
+      if (!isSymlinkOrReparsePoint(yield* lstatDirOrRecheckSmbGen(ops, locktmp, deadlineMonoMs))) {
+        return;
+      }
+    } catch (lstatErr) {
+      if (!isNotDirError(lstatErr)) {
+        throw lstatErr;
+      }
+    }
+    const message = `lock administration path is not a directory: ${locktmp}`;
+    throw makeErrnoError("ENOTDIR", message, locktmp);
   }
 }
 
@@ -1002,6 +1011,7 @@ function* prepareStageDirGen(
   lockPath: string,
   token: string,
   fsync: boolean,
+  deadlineMonoMs: number,
 ): StepGen<string> {
   const encoded = serializeOwnerRecord({ token, owner: buildOwnerIdentity(ops) });
   const ownerName = ownerFilename(token);
@@ -1012,7 +1022,7 @@ function* prepareStageDirGen(
   try {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        yield* ensureLocktmpDirGen(ops, lockPath);
+        yield* ensureLocktmpDirGen(ops, lockPath, deadlineMonoMs);
         yield* retryWinPermissionGen(ops, () => {
           ops.fs.mkdir(candidate, LOCK_DIR_MODE);
         });
@@ -1106,7 +1116,8 @@ type StatOrInspection =
 function* lstatLockDirGen(
   ops: RuntimeOps,
   lockPath: string,
-  raiseOnError = false,
+  raiseOnError: boolean,
+  deadlineMonoMs?: number,
 ): StepGen<StatOrInspection> {
   const other = (kind: LockInspection["kind"], detail = ""): StatOrInspection => ({
     st: null,
@@ -1117,7 +1128,7 @@ function* lstatLockDirGen(
     const giveUpAt = ops.clock.monotonicMs() + WIN_DELETE_PENDING_MS;
     for (;;) {
       try {
-        st = yield* lstatDirOrRecheckSmbGen(ops, lockPath);
+        st = yield* lstatDirOrRecheckSmbGen(ops, lockPath, deadlineMonoMs);
         break;
       } catch (err) {
         yield* waitOutWinPermissionGen(ops, err, giveUpAt);
@@ -1143,7 +1154,7 @@ function* lstatLockDirGen(
   if (isSymlinkOrReparsePoint(st)) {
     return other("not_a_dir", "lock path is a symlink or reparse point");
   }
-  return st.isDirectory ? { st, insp: null } : other("not_a_dir", "lock path is not a directory");
+  return { st, insp: null };
 }
 
 function* retryDeletePendingGen<T>(ops: RuntimeOps, op: () => T): StepGen<T> {
@@ -1169,17 +1180,22 @@ function isRecordInPlace(ops: RuntimeOps, lockPath: string, ownerName: string): 
 }
 
 /**
- * Inspects `<lock>`. `tokens` are those whose records the caller looks for. With `raiseOnError`, an
- * I/O error is thrown as such and not a kind.
+ * Inspects `<lock>`. `tokens` are those whose records the caller looks for, and `deadlineMonoMs`
+ * limits the recheck of a path that is not a directory (Linux SMB). With `raiseOnError`, an I/O
+ * error is thrown as such and not a kind.
  */
 export function* inspectLockPathGen(
   ops: RuntimeOps,
   lockPath: string,
-  options?: { readonly raiseOnError?: boolean; readonly tokens?: readonly string[] },
+  options?: {
+    readonly raiseOnError?: boolean;
+    readonly tokens?: readonly string[];
+    readonly deadlineMonoMs?: number;
+  },
 ): StepGen<LockInspection> {
   const raiseOnError = options?.raiseOnError ?? false;
   const wanted = (options?.tokens ?? []).map(ownerFilename);
-  const got = yield* lstatLockDirGen(ops, lockPath, raiseOnError);
+  const got = yield* lstatLockDirGen(ops, lockPath, raiseOnError, options?.deadlineMonoMs);
   if (got.st === null) {
     return got.insp;
   }
@@ -1190,7 +1206,7 @@ export function* inspectLockPathGen(
   /** What an error from inside `<lock>` means, which may be gone by now. */
   function* failedGen(err: unknown): StepGen<LockInspection> {
     rethrowIfNonFsError(err);
-    const now = yield* lstatLockDirGen(ops, lockPath, raiseOnError);
+    const now = yield* lstatLockDirGen(ops, lockPath, raiseOnError, options?.deadlineMonoMs);
     if (now.st === null) {
       return now.insp;
     }
@@ -1466,7 +1482,7 @@ function* verifyRetireReceiptGen(
       }
       return false;
     }
-    if (isSymlinkOrReparsePoint(stLt) || !stLt.isDirectory) {
+    if (isSymlinkOrReparsePoint(stLt)) {
       return false;
     }
     let res;
@@ -1808,7 +1824,13 @@ function* stageForAcquireGen(
 ): StepGen<{ readonly token: string; readonly stageDir: string } | null> {
   const stageToken = newLockToken();
   try {
-    const stageDir = yield* prepareStageDirGen(ops, state.path, stageToken, state.fsync);
+    const stageDir = yield* prepareStageDirGen(
+      ops,
+      state.path,
+      stageToken,
+      state.fsync,
+      state.deadlineMonoMs,
+    );
     state.stageError = null;
     return { token: stageToken, stageDir };
   } catch (err) {
@@ -1968,7 +1990,8 @@ function* rollbackFailedAcquireGen(ops: RuntimeOps, state: AcquireState): StepGe
 }
 
 function* inspectAsWaiterGen(ops: RuntimeOps, state: AcquireState): StepGen<LockInspection> {
-  return yield* inspectLockPathGen(ops, state.path, { tokens: state.unsettledTokens });
+  const { unsettledTokens: tokens, deadlineMonoMs } = state;
+  return yield* inspectLockPathGen(ops, state.path, { tokens, deadlineMonoMs });
 }
 
 function* isOwnCommittedInspectionGen(
@@ -2000,43 +2023,6 @@ function* isOwnCommittedInspectionGen(
   state.token = tok;
   state.renameAttempted = true;
   return true;
-}
-
-/**
- * Inspects `<lock>` again while a Linux SMB mount says it is not a directory.
- *
- * Waits up to `SMB_NOT_A_DIR_RECHECK_MS`, but never past the caller's deadline. If the deadline
- * comes first, the answer may still be wrong, so it is returned as an I/O error, and acquire times
- * out.
- */
-function* recheckSmbNotADirGen(
-  ops: RuntimeOps,
-  state: AcquireState,
-  initialInsp: LockInspection,
-): StepGen<LockInspection> {
-  let insp = initialInsp;
-  const giveUp = Math.min(state.deadlineMonoMs, ops.clock.monotonicMs() + SMB_NOT_A_DIR_RECHECK_MS);
-  while (
-    insp.kind === "not_a_dir" &&
-    !isPathSymlink(ops, state.path) &&
-    isLinuxSmbFilesystem(ops, state.path)
-  ) {
-    const remaining = giveUp - ops.clock.monotonicMs();
-    if (remaining <= 0) {
-      if (giveUp < state.deadlineMonoMs) {
-        return insp;
-      }
-      return makeLockInspection("io_error", {
-        detail:
-          `${insp.detail}, but an SMB mount can say so wrongly for up to ` +
-          `${SMB_NOT_A_DIR_RECHECK_MS / 1000.0} s, and the timeout ended before that`,
-      });
-    }
-    yield { sleepMs: Math.min(5 * WIN_RETRY_POLL_MS, remaining) };
-    revalidateParentDir(ops, parentDirPath(state.path));
-    insp = yield* inspectAsWaiterGen(ops, state);
-  }
-  return insp;
 }
 
 type CommitOutcome = "committed" | "contended" | "restage";
@@ -2121,7 +2107,7 @@ function* handleContentionGen(
 ): StepGen<{ readonly action: ContentionAction; readonly insp: LockInspection }> {
   state.restageRetries = 0;
 
-  const insp = yield* recheckSmbNotADirGen(ops, state, yield* inspectAsWaiterGen(ops, state));
+  const insp = yield* inspectAsWaiterGen(ops, state);
   if (yield* isOwnCommittedInspectionGen(ops, state, insp)) {
     return { action: "committed", insp };
   }

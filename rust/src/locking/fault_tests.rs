@@ -548,7 +548,7 @@ fn err_eio() -> io::Error {
     }
     #[cfg(not(unix))]
     {
-        io::Error::other(crate::fs::SyntheticEio)
+        io::Error::other(crate::fs::ExplainedEio(String::from("EIO")))
     }
 }
 fn err_estale() -> io::Error {
@@ -857,8 +857,9 @@ fn show_stage_from_client_cache(fs: &FaultFs, lock: &Path, smb: bool) {
 fn windows_delete_pending_is_retried_boundedly(lock: &Path, call: Call) {
     let live = FakeLiveness::new();
     let token = plant_lock(lock, &live.build_owner_identity());
-    let inspect =
-        |fs: &FaultFs, clock: &FakeClock, raise| inspect_lock_path(lock, raise, &[], fs, clock);
+    let inspect = |fs: &FaultFs, clock: &FakeClock, raise| {
+        inspect_lock_path(lock, raise, &[], f64::INFINITY, fs, clock)
+    };
 
     // A short denial hides neither the holder nor, after the deletion, that the lock is gone.
     let (fs, clock) = (FaultFs::windows(), FakeClock::new());
@@ -950,7 +951,7 @@ fn release_leaves_a_successor_that_came_meanwhile(
         assert!(!released);
     }
     assert!(!retire_lock(lock, &old, None, &fs, &clock).unwrap());
-    let seen = inspect_lock_path(lock, true, &[], &fs, &clock).unwrap();
+    let seen = inspect_lock_path(lock, true, &[], f64::INFINITY, &fs, &clock).unwrap();
     assert_eq!(seen.token(), Some(successor.as_str()));
     std::fs::remove_dir_all(lock).unwrap();
     assert_dir_empty(lock.parent().unwrap());
@@ -975,13 +976,13 @@ fn lasting_stale_listing_removes_only_an_empty_lock(
     let reads = fail_calls(&fs, Call::Read, lock, |_| true, err);
 
     std::fs::create_dir(lock).unwrap();
-    let seen = inspect_lock_path(lock, raise, &[], &fs, &clock).unwrap();
+    let seen = inspect_lock_path(lock, raise, &[], f64::INFINITY, &fs, &clock).unwrap();
     assert_eq!(seen.kind, InspectionKind::Absent);
     assert!(!lock.exists());
 
     let successor = plant_lock(lock, &live.build_owner_identity());
     reads.store(0, Ordering::Release);
-    match inspect_lock_path(lock, raise, &[], &fs, &clock) {
+    match inspect_lock_path(lock, raise, &[], f64::INFINITY, &fs, &clock) {
         Ok(seen) => assert_eq!(seen.kind, InspectionKind::IoError, "{}", seen.detail),
         Err(error) => assert!(raise && is_missing_error(&error), "{error}"),
     }
@@ -1210,7 +1211,7 @@ fn applied_publish_is_never_stranded_silently(
         let result = acquire_xflock_with_ops(lock, &opts_fast(0), &fs, &live, &clock);
         *fs.hooks.lock().unwrap() = FaultHooks::default();
         let case = format!("{}, then {:?} from call {nth} on", reported(), wrong(0));
-        let seen = inspect_lock_path(lock, true, &[], &RealFs, &clock).unwrap();
+        let seen = inspect_lock_path(lock, true, &[], f64::INFINITY, &RealFs, &clock).unwrap();
         match result {
             Ok(held) => {
                 assert_eq!(seen.token(), Some(held.token()), "{case}");
@@ -1339,7 +1340,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }
                 None
             }));
-            let insp = inspect_lock_path(&lock, false, &[], &fs, &clock).unwrap();
+            let insp = inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
             assert_eq!(insp.kind, InspectionKind::Absent);
             let _ = tok;
 
@@ -1391,14 +1392,14 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }
                 None
             }));
-            let insp = inspect_lock_path(&lock, false, &[], &fs, &clock).unwrap();
+            let insp = inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
             assert_eq!(insp.kind, InspectionKind::Empty);
             // Token mismatch -> unexpected.
             let other_tok = "20261219T143012Z-000001-mismatch0001";
             let raw = protocol::serialize_owner_record(other_tok, &live.build_owner_identity());
             std::fs::write(lock_c.join(protocol::owner_filename(&tok)), raw).unwrap();
             fs.hooks.lock().unwrap().read_regular = None;
-            let insp2 = inspect_lock_path(&lock, false, &[], &fs, &clock).unwrap();
+            let insp2 = inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
             assert_eq!(insp2.kind, InspectionKind::Unexpected);
             // Two entries -> unexpected, and nothing is removed.
             let second = lock.join("owner-20261219T143012Z-000001-second000001.json");
@@ -1542,8 +1543,15 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let clock = FakeClock::new();
             let tok = plant_lock(&lock, &live.build_owner_identity());
             // `StatInfo` has no inode number, so a changing one has no effect.
-            let insp =
-                inspect_lock_path(&lock, true, std::slice::from_ref(&tok), &fs, &clock).unwrap();
+            let insp = inspect_lock_path(
+                &lock,
+                true,
+                std::slice::from_ref(&tok),
+                f64::INFINITY,
+                &fs,
+                &clock,
+            )
+            .unwrap();
             assert_eq!(insp.kind, InspectionKind::Valid);
             assert_eq!(insp.token(), Some(tok.as_str()));
             // Transient ENOTDIR on SMB commit rename retries cleanly once lock clears.
@@ -1584,7 +1592,8 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }
                 None
             }));
-            let st = crate::fs::lstat_dir_or_recheck_smb(&fs, &clock, &lock).unwrap();
+            let st =
+                crate::fs::lstat_dir_or_recheck_smb(&fs, &clock, &lock, f64::INFINITY).unwrap();
             assert!(st.is_dir);
         }),
         ("smb-cached-non-dir-acquire", |lock| {
@@ -1612,6 +1621,39 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     ..
                 }
             ));
+        }),
+        ("smb-cached-non-dir-locktmp", |lock| {
+            let fs = FaultFs::linux_smb();
+            let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+            let locktmp = protocol::locktmp_dir(&lock);
+            std::fs::create_dir(&locktmp).unwrap();
+            let no_dir_for = |times: usize| {
+                fail_calls(
+                    &fs,
+                    Call::Lstat,
+                    &locktmp,
+                    move |nth| nth < times,
+                    err_enotdir,
+                );
+            };
+            let acquire = |timeout_ms| {
+                acquire_xflock_with_ops(&lock, &opts_fast(timeout_ms), &fs, &live, &clock)
+            };
+            no_dir_for(20);
+            let held = acquire(5_000).unwrap();
+            assert!(clock.total_slept() > 0.4, "{:?}", clock.sleeps());
+            no_dir_for(20);
+            assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+            assert!(clock.total_slept() > 0.8, "{:?}", clock.sleeps());
+
+            no_dir_for(usize::MAX);
+            for timeout_ms in [0, 500] {
+                let err = acquire(timeout_ms).unwrap_err();
+                assert!(matches!(err, LockError::Timeout { .. }), "{err:?}");
+                assert!(err.to_string().contains("SMB mount can say so wrongly"));
+            }
+            let err = acquire(5_000).unwrap_err();
+            assert!(matches!(err, LockError::NotADirectory { .. }), "{err:?}");
         }),
         ("smb-acquire-waits-out-refused-publish", |lock| {
             let fs = FaultFs::linux_smb();
@@ -1885,12 +1927,13 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }));
                 fs.hooks.lock().unwrap().read_regular =
                     Some(Box::new(|_, _, _| Some(Err(err_estale()))));
-                let insp = inspect_lock_path(&lock, true, &[], &fs, &clock).unwrap();
+                let insp = inspect_lock_path(&lock, true, &[], f64::INFINITY, &fs, &clock).unwrap();
                 assert_eq!(insp.kind, InspectionKind::Absent);
                 // Live non-empty dir with ESTALE on owner -> raises ESTALE when raise_on_error=true!
                 let _tok = plant_lock(&lock, &live.build_owner_identity());
                 fs.hooks.lock().unwrap().listdir = None;
-                let err = inspect_lock_path(&lock, true, &[], &fs, &clock).unwrap_err();
+                let err =
+                    inspect_lock_path(&lock, true, &[], f64::INFINITY, &fs, &clock).unwrap_err();
                 assert!(is_estale_error(&err));
             },
         ),
@@ -2131,7 +2174,8 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 fs.hooks.lock().unwrap().read_regular = Some(Box::new(|_, _, _| {
                     Some(Err(io::Error::from_raw_os_error(libc::EMLINK)))
                 }));
-                let insp = inspect_lock_path(&lock, false, &[], &fs, &clock).unwrap();
+                let insp =
+                    inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
                 assert_eq!(insp.kind, InspectionKind::Unexpected);
             }
         }),
@@ -2630,7 +2674,8 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     prune,
                     |nth, fs, clock, held| {
                         let held = held.unwrap_or_else(|error| panic!("call {nth}: {error:?}"));
-                        let seen = inspect_lock_path(&lock, true, &[], fs, clock).unwrap();
+                        let seen =
+                            inspect_lock_path(&lock, true, &[], f64::INFINITY, fs, clock).unwrap();
                         assert_eq!(seen.token(), Some(held.token()), "call {nth}");
                         assert!(clock.total_slept() < 0.1, "{:?}", clock.sleeps());
                         assert!(
@@ -3817,7 +3862,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }
                 None
             }));
-            let insp_ok = inspect_lock_path(&lock, false, &[], &fs, &clock).unwrap();
+            let insp_ok = inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
             assert_eq!(insp_ok.kind, InspectionKind::Valid);
             assert_eq!(insp_ok.token(), Some(tok.as_str()));
             // 2. Non-permission transient OSError during owner read when lock concurrently
@@ -3827,7 +3872,8 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let _ = std::fs::remove_dir_all(&lock_vanish);
                 Some(Err(io::Error::other("transient race")))
             }));
-            let insp_gone = inspect_lock_path(&lock, false, &[], &fs, &clock).unwrap();
+            let insp_gone =
+                inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
             assert_eq!(insp_gone.kind, InspectionKind::Absent);
             fs.hooks.lock().unwrap().read_regular = None;
             // 3. A record of 4096 bytes is read. One byte more fails closed as Unexpected.
@@ -3840,7 +3886,8 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             ] {
                 raw.resize(len, b' ');
                 std::fs::write(&owner_path, &raw).unwrap();
-                let insp = inspect_lock_path(&lock, false, &[], &fs, &clock).unwrap();
+                let insp =
+                    inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
                 assert_eq!(insp.kind, kind, "{len} bytes");
             }
         }),
@@ -3938,8 +3985,15 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     }
                     None
                 }));
-                let insp = inspect_lock_path(&lock, true, std::slice::from_ref(&tok), &fs, &clock)
-                    .unwrap();
+                let insp = inspect_lock_path(
+                    &lock,
+                    true,
+                    std::slice::from_ref(&tok),
+                    f64::INFINITY,
+                    &fs,
+                    &clock,
+                )
+                .unwrap();
                 assert_eq!(insp.kind, InspectionKind::Valid);
                 assert_eq!(insp.token(), Some(tok.as_str()));
             },
@@ -3954,17 +4008,17 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let _tok = plant_lock(&lock, &live.build_owner_identity());
             fs.hooks.lock().unwrap().read_regular =
                 Some(Box::new(|_, _, _| Some(Ok(ReadRegularResult::Invalid))));
-            let insp = inspect_lock_path(&lock, false, &[], &fs, &clock).unwrap();
+            let insp = inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
             assert_eq!(insp.kind, InspectionKind::Unexpected);
 
             fs.hooks.lock().unwrap().read_regular =
                 Some(Box::new(|_, _, _| Some(Ok(ReadRegularResult::Oversized))));
-            let insp2 = inspect_lock_path(&lock, false, &[], &fs, &clock).unwrap();
+            let insp2 = inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
             assert_eq!(insp2.kind, InspectionKind::Unexpected);
 
             fs.hooks.lock().unwrap().read_regular =
                 Some(Box::new(|_, _, _| Some(Err(err_eacces()))));
-            let insp3 = inspect_lock_path(&lock, false, &[], &fs, &clock).unwrap();
+            let insp3 = inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
             assert_eq!(insp3.kind, InspectionKind::IoError);
         }),
         // ==================== FAILED RELEASE AND EINTR ====================
@@ -4609,7 +4663,7 @@ fn malformed_owner_records_are_kept_and_reported() {
             "{shown}: {err:?}"
         );
         assert!(err.to_string().contains(detail), "{shown}: {err}");
-        let insp = inspect_lock_path(&lock, false, &[], &fs, &clock).unwrap();
+        let insp = inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
         assert_eq!(insp.kind, InspectionKind::Unexpected, "{shown}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "{shown}");
 

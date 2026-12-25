@@ -5,6 +5,7 @@ import { expect } from "vitest";
 
 import { type StatInfo, getErrnoCode, makeErrnoError } from "../src/fs.js";
 import {
+  type XfLock,
   acquireXflockSyncWithOps,
   inspectLockPathGen,
   releaseXflockSyncWithOps,
@@ -483,6 +484,42 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
       } catch (err) {
         expect(getErrnoCode(err)).toBe("ENOTDIR");
       }
+    } finally {
+      rt.cleanup();
+    }
+  },
+
+  "smb-cached-non-dir-locktmp": () => {
+    let wrongAnswers = 20;
+    const rt = createFaultRuntime({
+      linuxSmb: true,
+      fsOverrides: (baseFs) => ({
+        lstat(p: string): StatInfo {
+          const st = baseFs.lstat(p);
+          const isWrong = p.endsWith(".locktmp") && wrongAnswers-- > 0;
+          return isWrong ? patchStat(st, { isDirectory: false, isFile: true }) : st;
+        },
+      }),
+    });
+    try {
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      fs.mkdirSync(path.join(rt.rootDir, ".x.lock.locktmp"));
+      const slept = (): number => rt.clock.sleeps.reduce((sum, ms) => sum + ms, 0);
+      const acquire = (timeoutMs: number): XfLock =>
+        acquireXflockSyncWithOps(lockPath, { timeoutMs, fsync: false }, rt.ops);
+      const held = acquire(5000);
+      expect(slept()).toBeGreaterThan(400);
+      wrongAnswers = 20;
+      expect(held.releaseSync()).toBe(true);
+      expect(slept()).toBeGreaterThan(800);
+
+      wrongAnswers = Infinity;
+      for (const timeoutMs of [0, 500]) {
+        const err = thrownBy(() => acquire(timeoutMs));
+        expect(err).toBeInstanceOf(LockTimeoutError);
+        expect((err as Error).message).toContain("SMB mount can say so wrongly");
+      }
+      expect(getErrnoCode(thrownBy(() => acquire(5000)))).toBe("ENOTDIR");
     } finally {
       rt.cleanup();
     }

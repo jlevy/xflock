@@ -13,6 +13,7 @@ import errno
 import functools
 import itertools
 import logging
+import math
 import os
 import platform
 import stat
@@ -55,14 +56,12 @@ __all__ = (
     "_is_linux_fuse_mount",
     "_is_linux_smb_filesystem",
     "_is_linux_smb_transient_error",
-    "_is_symlink",
     "_is_symlink_or_reparse_point",
     "_is_verified_local_filesystem",
     "_lstat_dir_or_recheck_smb",
     "_macos_libc",
     "_read_regular_file",
     "_rename_file_exclusive_on_win32",
-    "_require_real_dir",
     "_retry_eintr",
     "_retry_win_permission",
     "_revalidate_parent_dir",
@@ -93,6 +92,7 @@ _NOFOLLOW_OR_NONREG_ERRNOS: frozenset[int] = _NOFOLLOW_ERRNOS | frozenset(
 
 _WIN_RETRY_S = 1.0
 _WIN_RETRY_POLL_S = 0.01
+_SMB_NOT_A_DIR_RECHECK_S = 2.0
 _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 # Strict allow-lists of verified local, non-shared filesystems for earlier-boot reclaim (Rule 6.2).
@@ -706,29 +706,19 @@ _PATH_ABSENT_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno
 _PATH_ABSENT_WIN_ERRORS = frozenset({21, 123, 1921})
 
 
-def _path_mode(path: Path, *, follow_symlinks: bool = True) -> int | None:
-    """Return `st_mode` of `path`, or `None` if there is no such path. Raises any other error."""
+def _is_dir(path: Path) -> bool:
+    """Whether `path` is a directory. Raises an error that does not answer the question."""
     try:
-        if follow_symlinks:
-            return _retry_eintr(os.stat, path).st_mode
-        return _retry_eintr(os.lstat, path).st_mode
+        return stat.S_ISDIR(_retry_eintr(os.stat, path).st_mode)
     except OSError as exc:
         if (
             exc.errno in _PATH_ABSENT_ERRNOS
             or getattr(exc, "winerror", None) in _PATH_ABSENT_WIN_ERRORS
         ):
-            return None
+            return False
         raise
     except ValueError:  # An embedded null character.
-        return None
-
-
-def _is_dir(path: Path) -> bool:
-    return stat.S_ISDIR(_path_mode(path) or 0)
-
-
-def _is_symlink(path: Path) -> bool:
-    return stat.S_ISLNK(_path_mode(path, follow_symlinks=False) or 0)
+        return False
 
 
 def _scan_dir_names(path: Path, limit: int | None) -> list[str]:
@@ -796,40 +786,37 @@ def _drop_stale_dir_cache(parent: Path, *children: Path) -> None:
     _revalidate_parent_dir(parent)
 
 
-def _lstat_dir_or_recheck_smb(path: Path) -> os.stat_result:
+def _lstat_dir_or_recheck_smb(path: Path, *, deadline: float = math.inf) -> os.stat_result:
     """
-    `os.lstat(path)` with bounded revalidation on Linux CIFS/SMB mounts.
+    `os.lstat(path)` of a directory or link. Raises `NotADirectoryError` for anything else.
 
-    When a Samba backing filesystem (like ext4) immediately reuses an unlinked regular
-    file's inode number for a new directory, Linux `cifs.ko` can briefly report `S_IFREG`
-    or `ENOTDIR` before autodisabling `serverino`. Rechecking up to 3 times (~30 ms)
-    clears that transient collision while failing immediately on symlinks, Windows reparse
-    points, and non-SMB paths.
+    If Samba gives a new directory the inode number of a deleted file, `cifs.ko` can show the
+    attributes of that file, or `ENOTDIR`, until they expire (`actimeo`, 1 s by default). So a
+    Linux SMB mount must say so for `_SMB_NOT_A_DIR_RECHECK_S`. If `deadline` comes first, the
+    answer may still be wrong, and this raises `EIO` instead.
     """
-    for attempt in range(4):
+    give_up = time.monotonic() + _SMB_NOT_A_DIR_RECHECK_S
+    while True:
         try:
             st = _retry_eintr(os.lstat, path)
-        except NotADirectoryError:
-            if attempt < 3 and _is_linux_smb_filesystem(path):
-                time.sleep(_WIN_RETRY_POLL_S)
-                _revalidate_parent_dir(path.parent)
-                continue
-            raise
-        if _is_symlink_or_reparse_point(st) or stat.S_ISDIR(st.st_mode):
-            return st
-        if attempt < 3 and _is_linux_smb_filesystem(path):
-            time.sleep(_WIN_RETRY_POLL_S)
-            _revalidate_parent_dir(path.parent)
-            continue
-        return st
-    raise AssertionError("unreachable")  # pragma: no cover
-
-
-def _require_real_dir(path: Path, message: str) -> None:
-    """Verify `path` is a real directory (not a symlink/reparse point or regular file)."""
-    st = _lstat_dir_or_recheck_smb(path)
-    if _is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
-        raise NotADirectoryError(message)
+            if _is_symlink_or_reparse_point(st) or stat.S_ISDIR(st.st_mode):
+                return st
+            error = NotADirectoryError(errno.ENOTDIR, "not a directory", str(path))
+        except NotADirectoryError as exc:
+            error = exc
+        if not _is_linux_smb_filesystem(path):
+            raise error
+        remaining = min(give_up, deadline) - time.monotonic()
+        if remaining <= 0:
+            if give_up <= deadline:
+                raise error
+            detail = (
+                f"not a directory, but an SMB mount can say so wrongly for up to "
+                f"{_SMB_NOT_A_DIR_RECHECK_S:g} s, and the timeout ended before that"
+            )
+            raise OSError(errno.EIO, detail, str(path)) from error
+        time.sleep(min(5 * _WIN_RETRY_POLL_S, remaining))
+        _revalidate_parent_dir(path.parent)
 
 
 def _touch_dir_nofollow(path: Path) -> bool:

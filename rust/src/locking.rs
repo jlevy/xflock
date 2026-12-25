@@ -22,8 +22,8 @@ use crate::fs::{
     drop_stale_dir_cache, is_ebusy_error, is_enotdir_error, is_estale_error,
     is_linux_smb_transient_error, is_missing_error, is_nofollow_errno, is_nofollow_or_nonreg_errno,
     is_not_empty_error, is_path_absent_error, is_permission_error, is_space_exhausted_errno,
-    lstat_dir_or_recheck_smb, require_real_dir, retry_win_permission, revalidate_parent_dir,
-    touch_dir_nofollow, touch_owner_file_best_effort,
+    lstat_dir_or_recheck_smb, retry_win_permission, revalidate_parent_dir, touch_dir_nofollow,
+    touch_owner_file_best_effort,
 };
 use crate::liveness::{ForkSafe, LivenessOps, RealLiveness, ReentrantLock, ReentrantLockGuard};
 use crate::protocol::{
@@ -40,7 +40,6 @@ const LOCK_DIR_MODE: u32 = 0o775;
 const OWNER_FILE_MODE: u32 = 0o664;
 /// How often a waiter refreshes its stage, and how often one process prunes the entries of a lock.
 const SIDECAR_INTERVAL_S: f64 = SIDECAR_RETENTION_S / 4.0;
-const SMB_NOT_A_DIR_RECHECK_S: f64 = 2.0;
 const LOSS_RECHECKS: usize = 2;
 const SMB_LEAKED_HANDLE_WAIT_S: f64 = 60.0;
 const WIN_DELETE_PENDING_S: f64 = 0.05;
@@ -359,21 +358,23 @@ fn refuse_fuse_mount(fs: &dyn FsOps, dir: &Path, lock_path: &Path) -> Result<(),
 /// every step in it fail in ways that differ between file systems.
 fn ensure_locktmp_dir(
     lock_path: &Path,
+    deadline: f64,
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
 ) -> Result<PathBuf, LockError> {
     let locktmp = protocol::locktmp_dir(lock_path);
     match retry_win_permission(fs, clock, None, || fs.mkdir(&locktmp, LOCK_DIR_MODE)) {
         Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-            let message = format!(
-                "lock administration path is not a directory: {}",
-                locktmp.display()
-            );
-            match require_real_dir(fs, clock, &locktmp, &message) {
-                Err(err) if err.kind() == ErrorKind::NotADirectory => {
+            match lstat_dir_or_recheck_smb(fs, clock, &locktmp, deadline) {
+                Ok(st) if !st.is_symlink_or_reparse => Ok(locktmp),
+                Err(err) if !is_enotdir_error(&err) => Err(LockError::io(err)),
+                _ => {
+                    let message = format!(
+                        "lock administration path is not a directory: {}",
+                        locktmp.display()
+                    );
                     Err(LockError::not_a_directory(locktmp, message))
                 }
-                result => result.map(|()| locktmp).map_err(LockError::io),
             }
         }
         result => result.map(|()| locktmp).map_err(LockError::io),
@@ -847,6 +848,7 @@ fn prepare_stage_dir(
     lock_path: &Path,
     token: &str,
     fsync: bool,
+    deadline: f64,
     fs: &dyn FsOps,
     liveness: &dyn LivenessOps,
     clock: &dyn ClockOps,
@@ -859,7 +861,7 @@ fn prepare_stage_dir(
     let parent = lock_path.parent().unwrap_or_else(|| Path::new(""));
 
     for attempt in 0..2 {
-        let made = ensure_locktmp_dir(lock_path, fs, clock).and_then(|_| {
+        let made = ensure_locktmp_dir(lock_path, deadline, fs, clock).and_then(|_| {
             retry_win_permission(fs, clock, None, || fs.mkdir(&stage_dir, LOCK_DIR_MODE))
                 .map_err(LockError::io)
         });
@@ -931,11 +933,12 @@ fn prepare_stage_dir(
 fn lstat_lock_dir(
     lock_path: &Path,
     raise_on_error: bool,
+    deadline: f64,
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
 ) -> io::Result<Result<StatInfo, LockInspection>> {
     let st = match retry_delete_pending(fs, clock, || {
-        lstat_dir_or_recheck_smb(fs, clock, lock_path)
+        lstat_dir_or_recheck_smb(fs, clock, lock_path, deadline)
     }) {
         Ok(st) => st,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Err(LockInspection::absent())),
@@ -955,10 +958,8 @@ fn lstat_lock_dir(
         Err(LockInspection::not_a_dir(
             "lock path is a symlink or reparse point",
         ))
-    } else if st.is_dir {
-        Ok(st)
     } else {
-        Err(LockInspection::not_a_dir("lock path is not a directory"))
+        Ok(st)
     })
 }
 
@@ -981,16 +982,18 @@ fn is_record_in_place(lock_path: &Path, owner_name: &str, fs: &dyn FsOps) -> boo
             .is_ok_and(|st| st.is_file && !st.is_symlink_or_reparse)
 }
 
-/// Inspects `<lock>`. `tokens` are those whose records the caller looks for. With `raise_on_error`,
-/// an I/O error is returned as such and not as a kind.
+/// Inspects `<lock>`. `tokens` are those whose records the caller looks for, and `deadline` limits
+/// the recheck of a path that is not a directory (Linux SMB). With `raise_on_error`, an I/O error
+/// is returned as such and not as a kind.
 pub(crate) fn inspect_lock_path(
     lock_path: &Path,
     raise_on_error: bool,
     tokens: &[String],
+    deadline: f64,
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
 ) -> io::Result<LockInspection> {
-    let mtime = match lstat_lock_dir(lock_path, raise_on_error, fs, clock)? {
+    let mtime = match lstat_lock_dir(lock_path, raise_on_error, deadline, fs, clock)? {
         Ok(st) => st.mtime_s,
         Err(insp) => return Ok(insp),
     };
@@ -1006,11 +1009,12 @@ pub(crate) fn inspect_lock_path(
         })
     };
     // What an error from inside `<lock>` means, which may be gone by now.
-    let failed = |err: io::Error| match lstat_lock_dir(lock_path, raise_on_error, fs, clock)? {
-        Err(insp) => Ok(insp),
-        Ok(_) if raise_on_error => Err(err),
-        Ok(_) => Ok(LockInspection::io_error(mtime, err.to_string())),
-    };
+    let failed =
+        |err: io::Error| match lstat_lock_dir(lock_path, raise_on_error, deadline, fs, clock)? {
+            Err(insp) => Ok(insp),
+            Ok(_) if raise_on_error => Err(err),
+            Ok(_) => Ok(LockInspection::io_error(mtime, err.to_string())),
+        };
 
     if fs.is_linux_smb_filesystem(lock_path) {
         // If one process lists `<lock>`, or opens a record in it, while others publish or release,
@@ -1098,13 +1102,9 @@ pub(crate) fn inspect_lock_path(
 }
 
 /// [`inspect_lock_path`] for a waiter: every error is an inspection.
-fn look(
-    lock_path: &Path,
-    tokens: &[String],
-    fs: &dyn FsOps,
-    clock: &dyn ClockOps,
-) -> LockInspection {
-    inspect_lock_path(lock_path, false, tokens, fs, clock)
+fn look(state: &AcquireState, fs: &dyn FsOps, clock: &dyn ClockOps) -> LockInspection {
+    let tokens = &state.unsettled_tokens;
+    inspect_lock_path(&state.path, false, tokens, state.deadline, fs, clock)
         .unwrap_or_else(|err| LockInspection::io_error(0.0, err.to_string()))
 }
 
@@ -1354,7 +1354,7 @@ fn verify_retire_receipt(
 ) -> bool {
     let parent = locktmp.parent().unwrap_or_else(|| Path::new(""));
     for attempt in 0..3 {
-        let st_lt = match lstat_dir_or_recheck_smb(fs, clock, locktmp) {
+        let st_lt = match lstat_dir_or_recheck_smb(fs, clock, locktmp, f64::INFINITY) {
             Ok(s) => s,
             Err(err) => {
                 if is_linux_smb_transient_error(fs, &err, locktmp) && attempt < 2 {
@@ -1365,7 +1365,7 @@ fn verify_retire_receipt(
                 return false;
             }
         };
-        if st_lt.is_symlink_or_reparse || !st_lt.is_dir {
+        if st_lt.is_symlink_or_reparse {
             return false;
         }
         let raw = match fs.read_regular_file(&locktmp.join(retire_name), MAX_OWNER_BYTES) {
@@ -1505,7 +1505,7 @@ pub(crate) fn retire_lock(
             if look_first || !is_record_in_place(path, &owner_name, fs) {
                 look_first = false;
                 let insp = match retry_win_permission(fs, clock, Some(effective_deadline), || {
-                    inspect_lock_path(path, true, &[token.to_owned()], fs, clock)
+                    inspect_lock_path(path, true, &[token.to_owned()], f64::INFINITY, fs, clock)
                 }) {
                     Ok(i) => i,
                     Err(err) => {
@@ -1543,7 +1543,7 @@ pub(crate) fn retire_lock(
                     fs.unlink(&owner_path)
                 })
             } else {
-                match ensure_locktmp_dir(path, fs, clock) {
+                match ensure_locktmp_dir(path, f64::INFINITY, fs, clock) {
                     Ok(_) => {
                         rename_tried = true;
                         fs.rename_file_for_retire(&owner_path, &locktmp.join(&retire_name))
@@ -1741,7 +1741,15 @@ fn stage_for_acquire(
     clock: &dyn ClockOps,
 ) -> Result<Option<(String, PathBuf)>, LockError> {
     let stage_token = new_lock_token(fs, clock).map_err(LockError::io)?;
-    match prepare_stage_dir(&state.path, &stage_token, state.fsync, fs, liveness, clock) {
+    match prepare_stage_dir(
+        &state.path,
+        &stage_token,
+        state.fsync,
+        state.deadline,
+        fs,
+        liveness,
+        clock,
+    ) {
         Ok(StageOutcome::Ready(dir)) => {
             state.stage_error = None;
             Ok(Some((stage_token, dir)))
@@ -1851,11 +1859,11 @@ fn find_unsettled_token(
         return None;
     }
     let parent = state.path.parent().unwrap_or_else(|| Path::new(""));
-    let mut insp = look(&state.path, &state.unsettled_tokens, fs, clock);
+    let mut insp = look(state, fs, clock);
     for attempt in 0..=LOSS_RECHECKS {
         if attempt > 0 {
             drop_stale_dir_cache(fs, parent, &[&state.path]);
-            insp = look(&state.path, &state.unsettled_tokens, fs, clock);
+            insp = look(state, fs, clock);
         }
         if let Some(tok) = insp.token() {
             if state.unsettled_tokens.iter().any(|u| u == tok) {
@@ -1987,53 +1995,6 @@ fn is_own_committed_inspection(
     true
 }
 
-fn path_is_symlink(fs: &dyn FsOps, path: &Path) -> bool {
-    fs.lstat(path).is_ok_and(|st| st.is_symlink_or_reparse)
-}
-
-/// Inspects `<lock>` again while a Linux SMB mount says it is not a directory.
-///
-/// Waits up to [`SMB_NOT_A_DIR_RECHECK_S`], but never past the caller's deadline. If the deadline
-/// comes first, the answer may still be wrong, so it is returned as an I/O error, and acquire times
-/// out.
-fn recheck_smb_not_a_dir(
-    state: &AcquireState,
-    mut insp: LockInspection,
-    fs: &dyn FsOps,
-    clock: &dyn ClockOps,
-) -> LockInspection {
-    let is_doubtful = |insp: &LockInspection| {
-        insp.kind == InspectionKind::NotADir && !path_is_symlink(fs, &state.path)
-    };
-    if !is_doubtful(&insp) || !fs.is_linux_smb_filesystem(&state.path) {
-        return insp;
-    }
-    let give_up = state
-        .deadline
-        .min(clock.monotonic_s() + SMB_NOT_A_DIR_RECHECK_S);
-    loop {
-        let remaining = give_up - clock.monotonic_s();
-        if remaining <= 0.0 {
-            break;
-        }
-        fs::sleep_positive_secs(clock, (5.0 * fs::WIN_RETRY_POLL_S).min(remaining));
-        revalidate_parent_dir(fs, state.path.parent().unwrap_or_else(|| Path::new("")));
-        insp = look(&state.path, &state.unsettled_tokens, fs, clock);
-        if !is_doubtful(&insp) {
-            return insp;
-        }
-    }
-    if give_up < state.deadline {
-        return insp;
-    }
-    let detail = format!(
-        "{}, but an SMB mount can say so wrongly for up to {SMB_NOT_A_DIR_RECHECK_S} s, and the \
-         timeout ended before that",
-        insp.detail
-    );
-    LockInspection::io_error(0.0, detail)
-}
-
 enum CommitOutcome {
     Committed,
     Contended,
@@ -2123,8 +2084,7 @@ fn handle_contention(
         .to_path_buf();
     state.restage_retries = 0;
 
-    let seen = look(&state.path, &state.unsettled_tokens, fs, clock);
-    let insp = recheck_smb_not_a_dir(state, seen, fs, clock);
+    let insp = look(state, fs, clock);
 
     if is_own_committed_inspection(state, &insp, fs, clock) {
         return Ok(ContentionAction::Committed);
@@ -2286,7 +2246,7 @@ pub(crate) fn acquire_xflock_with_ops(
                 CommitOutcome::Restage => {
                     let remaining = state.deadline - clock.monotonic_s();
                     if remaining <= 0.0 {
-                        let insp = look(&state.path, &state.unsettled_tokens, fs, clock);
+                        let insp = look(state, fs, clock);
                         if is_own_committed_inspection(state, &insp, fs, clock) {
                             return Ok(finish_acquisition(state, fs, liveness, clock));
                         }

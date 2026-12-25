@@ -18,6 +18,7 @@ use crate::protocol::{LINUX_FUSE_FS_MAGIC, LINUX_SMB_FS_MAGICS, PlatformOs};
 
 pub(crate) const WIN_RETRY_S: f64 = 1.0;
 pub(crate) const WIN_RETRY_POLL_S: f64 = 0.01;
+const SMB_NOT_A_DIR_RECHECK_S: f64 = 2.0;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const WIN_ERROR_INVALID_FUNCTION: i32 = 1;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -325,19 +326,17 @@ pub(crate) fn is_nofollow_or_nonreg_errno(err: &io::Error) -> bool {
     }
 }
 
-#[cfg(all(test, not(unix)))]
+/// `EIO` with an explanation, which an OS error cannot carry.
 #[derive(Debug)]
-pub(crate) struct SyntheticEio;
+pub(crate) struct ExplainedEio(pub(crate) String);
 
-#[cfg(all(test, not(unix)))]
-impl std::fmt::Display for SyntheticEio {
+impl std::fmt::Display for ExplainedEio {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("EIO")
+        f.write_str(&self.0)
     }
 }
 
-#[cfg(all(test, not(unix)))]
-impl std::error::Error for SyntheticEio {}
+impl std::error::Error for ExplainedEio {}
 
 #[cfg(all(test, not(unix)))]
 #[derive(Debug)]
@@ -437,18 +436,11 @@ pub(crate) fn is_path_absent_error(err: &io::Error) -> bool {
 
 pub(crate) fn is_eio_error(err: &io::Error) -> bool {
     #[cfg(unix)]
-    {
-        err.raw_os_error() == Some(libc::EIO)
+    if err.raw_os_error() == Some(libc::EIO) {
+        return true;
     }
-    #[cfg(all(test, not(unix)))]
-    {
-        has_synthetic_error::<SyntheticEio>(err)
-    }
-    #[cfg(not(any(unix, test)))]
-    {
-        let _ = err;
-        false
-    }
+    err.get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<ExplainedEio>)
 }
 
 pub(crate) fn is_permission_error(err: &io::Error) -> bool {
@@ -776,50 +768,42 @@ pub(crate) fn drop_stale_dir_cache(fs: &dyn FsOps, parent: &Path, children: &[&P
     revalidate_parent_dir(fs, parent);
 }
 
+/// `lstat` of a directory or link. Fails with [`ErrorKind::NotADirectory`] for anything else.
+///
+/// If Samba gives a new directory the inode number of a deleted file, `cifs.ko` can show the
+/// attributes of that file, or `ENOTDIR`, until they expire (`actimeo`, 1 s by default). So a Linux
+/// SMB mount must say so for [`SMB_NOT_A_DIR_RECHECK_S`]. If `deadline` comes first, the answer may
+/// still be wrong, and this fails with `EIO` instead.
 pub(crate) fn lstat_dir_or_recheck_smb(
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
     path: &Path,
+    deadline: f64,
 ) -> io::Result<StatInfo> {
-    let parent = path.parent().unwrap_or_else(|| Path::new(""));
-    for attempt in 0..4 {
+    let give_up = clock.monotonic_s() + SMB_NOT_A_DIR_RECHECK_S;
+    loop {
         match fs.lstat(path) {
-            Err(err) if is_enotdir_error(&err) => {
-                if attempt < 3 && fs.is_linux_smb_filesystem(path) {
-                    clock.sleep(Duration::from_secs_f64(WIN_RETRY_POLL_S));
-                    revalidate_parent_dir(fs, parent);
-                    continue;
-                }
-                return Err(err);
-            }
-            Err(err) => return Err(err),
-            Ok(st) => {
-                if st.is_symlink_or_reparse || st.is_dir {
-                    return Ok(st);
-                }
-                if attempt < 3 && fs.is_linux_smb_filesystem(path) {
-                    clock.sleep(Duration::from_secs_f64(WIN_RETRY_POLL_S));
-                    revalidate_parent_dir(fs, parent);
-                    continue;
-                }
-                return Ok(st);
-            }
+            Ok(st) if st.is_symlink_or_reparse || st.is_dir => return Ok(st),
+            Err(err) if !is_enotdir_error(&err) => return Err(err),
+            _ => {}
         }
+        let remaining = give_up.min(deadline) - clock.monotonic_s();
+        if !fs.is_linux_smb_filesystem(path) || (remaining <= 0.0 && give_up <= deadline) {
+            return Err(io::Error::new(
+                ErrorKind::NotADirectory,
+                format!("not a directory: {}", path.display()),
+            ));
+        }
+        if remaining <= 0.0 {
+            return Err(io::Error::other(ExplainedEio(format!(
+                "not a directory, but an SMB mount can say so wrongly for up to \
+                 {SMB_NOT_A_DIR_RECHECK_S} s, and the timeout ended before that: {}",
+                path.display()
+            ))));
+        }
+        sleep_positive_secs(clock, (5.0 * WIN_RETRY_POLL_S).min(remaining));
+        revalidate_parent_dir(fs, path.parent().unwrap_or_else(|| Path::new("")));
     }
-    unreachable!("4-attempt loop always returns on attempt 3")
-}
-
-pub(crate) fn require_real_dir(
-    fs: &dyn FsOps,
-    clock: &dyn ClockOps,
-    path: &Path,
-    message: &str,
-) -> io::Result<()> {
-    let st = lstat_dir_or_recheck_smb(fs, clock, path)?;
-    if st.is_symlink_or_reparse || !st.is_dir {
-        return Err(io::Error::new(ErrorKind::NotADirectory, message.to_owned()));
-    }
-    Ok(())
 }
 
 /// Sets the timestamp of the directory `path`, and returns whether that worked.

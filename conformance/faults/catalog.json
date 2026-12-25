@@ -652,6 +652,15 @@
       "python_test": "test_linux_smb_acquire_waits_out_a_cached_non_directory"
     },
     {
+      "id": "smb-cached-non-dir-locktmp",
+      "category": "linux_smb",
+      "spec_ids": ["XF-PUB-03", "XF-PUB-07"],
+      "syscall_boundary": "lstat(.<name>.locktmp) on Linux SMB",
+      "injected_fault": "Linux SMB says for a moment (longer than 30 ms) that .<name>.locktmp is a regular file.",
+      "expected_outcome": "Acquire and release wait until the answer changes. If the deadline comes first, acquire times out. NotADirectoryError only after the whole recheck.",
+      "python_test": "test_linux_smb_locktmp_that_looks_like_a_file_is_rechecked"
+    },
+    {
       "id": "smb-acquire-waits-out-refused-publish",
       "category": "linux_smb",
       "spec_ids": ["XF-PUB-02"],

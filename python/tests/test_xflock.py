@@ -1226,9 +1226,9 @@ def test_pruned_stage_dir_refreshes_and_recovers(
 
     vanished_once = False
 
-    def vanish_once(path: Path, tok: str, *, fsync: bool = False) -> Path:
+    def vanish_once(path: Path, tok: str, **kwargs: Any) -> Path:
         nonlocal vanished_once
-        stage = real_prepare(path, tok, fsync=fsync)
+        stage: Path = real_prepare(path, tok, **kwargs)
         if not vanished_once:
             vanished_once = True
             ml._remove_flat_dir(stage)
@@ -1248,8 +1248,8 @@ def test_pruned_stage_dir_refreshes_and_recovers(
     refreshed_event = threading.Event()
     real_touch = _fs._touch_dir_nofollow
 
-    def track_and_backdate(path: Path, tok: str, *, fsync: bool = False) -> Path:
-        stage = real_prepare(path, tok, fsync=fsync)
+    def track_and_backdate(path: Path, tok: str, **kwargs: Any) -> Path:
+        stage: Path = real_prepare(path, tok, **kwargs)
         old = time.time() - 10_000
         os.utime(stage, (old, old))
         stage_dirs.append(stage)
@@ -1861,8 +1861,8 @@ def test_post_commit_base_exception_lazy_fs_probe_and_fresh_commit_mtime(
     # Stale pre-wait stage_dir mtime is refreshed on commit.
     real_prepare = ml._prepare_stage_dir
 
-    def backdated_prepare(path: Path, tok: str, *, fsync: bool = False) -> Path:
-        stage = real_prepare(path, tok, fsync=fsync)
+    def backdated_prepare(path: Path, tok: str, **kwargs: Any) -> Path:
+        stage: Path = real_prepare(path, tok, **kwargs)
         old = time.time() - 120.0
         os.utime(stage, (old, old))
         return stage
@@ -2020,8 +2020,8 @@ def test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir(
     leases: list[XfLock] = []
     errors: list[BaseException] = []
 
-    def pause_first_stage(path: Path, tok: str, *, fsync: bool = False) -> Path:
-        stage = real_prepare(path, tok, fsync=fsync)
+    def pause_first_stage(path: Path, tok: str, **kwargs: Any) -> Path:
+        stage: Path = real_prepare(path, tok, **kwargs)
         captured_stages.append((stage, tok))
         if len(captured_stages) == 1:
             old = time.time() - (_protocol._SIDECAR_RETENTION_S + 120.0)
@@ -2087,8 +2087,8 @@ def test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir(
     monkeypatch.setattr(ml, "_prepare_stage_dir", real_prepare)
     captured_zero: list[Path] = []
 
-    def detach_zero_stage(path: Path, tok: str, *, fsync: bool = False) -> Path:
-        stage = real_prepare(path, tok, fsync=fsync)
+    def detach_zero_stage(path: Path, tok: str, **kwargs: Any) -> Path:
+        stage: Path = real_prepare(path, tok, **kwargs)
         captured_zero.append(stage)
         old = time.time() - (_protocol._SIDECAR_RETENTION_S + 120.0)
         os.utime(stage, (old, old))
@@ -2877,8 +2877,8 @@ def test_locktmp_deleted_by_hand_is_made_again(
     real_ensure = ml._ensure_locktmp_dir
     left = [1]
 
-    def deleted_after_ensure(path: Path) -> Path:
-        locktmp: Path = real_ensure(path)
+    def deleted_after_ensure(path: Path, **kwargs: Any) -> Path:
+        locktmp: Path = real_ensure(path, **kwargs)
         if left[0] > 0:
             left[0] -= 1
             locktmp.rmdir()
@@ -8307,7 +8307,7 @@ def test_smb_synthetic_inode_change_and_enotdir_resilience(
         assert enotdir_hits == [1]
 
     # A real regular file at the lock path on SMB still raises NotADirectoryError after a recheck.
-    monkeypatch.setattr(ml, "_SMB_NOT_A_DIR_RECHECK_S", 0.2)
+    monkeypatch.setattr(_fs, "_SMB_NOT_A_DIR_RECHECK_S", 0.2)
     monkeypatch.setattr("os.rename", real_rename)
     reg_file = tmp_path / "real_file.lock"
     reg_file.write_text("not a dir", encoding="utf-8")
@@ -8553,13 +8553,49 @@ def test_linux_smb_acquire_waits_out_a_cached_non_directory(
     stale_until[0] = 0.0
     assert acquire_xflock(lock_path, timeout=5.0).release() is True
 
-    monkeypatch.setattr(ml, "_SMB_NOT_A_DIR_RECHECK_S", 0.2)
+    monkeypatch.setattr(_fs, "_SMB_NOT_A_DIR_RECHECK_S", 0.2)
     with pytest.raises(NotADirectoryError):
         acquire_xflock(reg_file, timeout=5.0)
     link = tmp_path / "link"
     link.symlink_to(tmp_path / "elsewhere")
     with pytest.raises(NotADirectoryError):
         acquire_xflock(link, timeout=0.0)
+
+
+def test_linux_smb_locktmp_that_looks_like_a_file_is_rechecked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same wrong answer about `.<name>.locktmp`, for acquire and for release."""
+    lock_path = tmp_path / "x.lock"
+    locktmp = _protocol._locktmp_dir(lock_path)
+    reg_file = tmp_path / "regular"
+    reg_file.write_text("x", encoding="utf-8")
+    real_lstat = os.lstat
+    wrong_until = 0.0
+
+    def lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        is_wrong = Path(path) == locktmp and time.monotonic() < wrong_until
+        return real_lstat(reg_file if is_wrong else path, *args, **kwargs)
+
+    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+    monkeypatch.setattr(os, "lstat", lstat)
+    locktmp.mkdir()
+    wrong_until = time.monotonic() + 0.3
+    held = acquire_xflock(lock_path, timeout=5.0)
+    assert time.monotonic() >= wrong_until
+    wrong_until = time.monotonic() + 0.3
+    assert held.release() is True
+    assert time.monotonic() >= wrong_until
+
+    wrong_until = float("inf")
+    for timeout in (0.0, 0.2):
+        began = time.monotonic()
+        with pytest.raises(LockTimeoutError, match="SMB mount can say so wrongly"):
+            acquire_xflock(lock_path, timeout=timeout)
+        assert time.monotonic() - began < timeout + 1.0, "the recheck ignored the timeout"
+    monkeypatch.setattr(_fs, "_SMB_NOT_A_DIR_RECHECK_S", 0.2)
+    with pytest.raises(NotADirectoryError, match="lock administration path"):
+        acquire_xflock(lock_path, timeout=5.0)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
@@ -9676,39 +9712,28 @@ def test_path_predicates_repeat_on_eintr_and_raise_what_they_cannot_decide(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only an errno that answers the question gives `False`, in every Python version."""
-    link = tmp_path / "link"
-    link.symlink_to(tmp_path)
-    for predicate, call, yes in (
-        (_fs._is_dir, "stat", tmp_path),
-        (_fs._is_symlink, "lstat", link),
-    ):
-        assert predicate(yes) is True
-        assert predicate(tmp_path / "missing") is False
-        real_call: Callable[..., Any] = getattr(os, call)
-        for reported in (errno.EINTR, errno.EACCES):
-            seen: list[object] = []
+    assert _fs._is_dir(tmp_path) is True
+    assert _fs._is_dir(tmp_path / "missing") is False
+    real_stat = os.stat
+    for reported in (errno.EINTR, errno.EACCES):
+        seen: list[object] = []
 
-            def once(
-                path: Any,
-                *args: Any,
-                _real: Callable[..., Any] = real_call,
-                _seen: list[object] = seen,
-                _reported: int = reported,
-                **kwargs: Any,
-            ) -> Any:
-                _seen.append(path)
-                if len(_seen) == 1:
-                    raise OSError(_reported, os.strerror(_reported), str(path))
-                return _real(path, *args, **kwargs)
+        def once(
+            path: Any, _seen: list[object] = seen, _reported: int = reported, **kwargs: Any
+        ) -> os.stat_result:
+            _seen.append(path)
+            if len(_seen) == 1:
+                raise OSError(_reported, os.strerror(_reported), str(path))
+            return real_stat(path, **kwargs)
 
-            with monkeypatch.context() as patched:
-                patched.setattr(os, call, once)
-                if reported == errno.EINTR:
-                    assert predicate(yes) is True
-                    assert seen == [yes, yes]
-                else:
-                    with pytest.raises(PermissionError):
-                        predicate(yes)
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "stat", once)
+            if reported == errno.EINTR:
+                assert _fs._is_dir(tmp_path) is True
+                assert seen == [tmp_path, tmp_path]
+            else:
+                with pytest.raises(PermissionError):
+                    _fs._is_dir(tmp_path)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX errno")

@@ -62,6 +62,7 @@ import contextlib
 import errno
 import functools
 import logging
+import math
 import os
 import secrets
 import stat
@@ -110,9 +111,6 @@ _MAX_LAST_PRUNE_ENTRIES = 4096
 _LOCK_DIR_MODE = 0o775
 # How often a waiter refreshes its stage, and how often one process prunes the entries of a lock.
 _SIDECAR_INTERVAL_S = _protocol._SIDECAR_RETENTION_S / 4.0
-# Linux SMB mounts cache attributes for 1 s by default (`actimeo=1`), so a false
-# "not a directory" can last that long.
-_SMB_NOT_A_DIR_RECHECK_S = 2.0
 
 # How often release looks again, each time with a refreshed view, before it reports a loss.
 _LOSS_RECHECKS = 2
@@ -300,7 +298,7 @@ def _is_missing_error(exc: OSError) -> bool:
     return isinstance(exc, FileNotFoundError) or exc.errno == errno.ESTALE
 
 
-def _ensure_locktmp_dir(lock_path: Path) -> Path:
+def _ensure_locktmp_dir(lock_path: Path, *, deadline: float = math.inf) -> Path:
     """
     Create `<parent>/.<name>.locktmp` if it is missing (refusing symlinks/non-dirs).
 
@@ -311,7 +309,14 @@ def _ensure_locktmp_dir(lock_path: Path) -> Path:
     try:
         _fs._retry_win_permission(functools.partial(os.mkdir, locktmp, _LOCK_DIR_MODE))
     except FileExistsError:
-        _fs._require_real_dir(locktmp, f"lock administration path is not a directory: {locktmp}")
+        try:
+            st = _fs._lstat_dir_or_recheck_smb(locktmp, deadline=deadline)
+        except NotADirectoryError:
+            st = None
+        if st is None or _fs._is_symlink_or_reparse_point(st):
+            raise NotADirectoryError(
+                f"lock administration path is not a directory: {locktmp}"
+            ) from None
     return locktmp
 
 
@@ -729,7 +734,9 @@ class _StageVanishedError(Exception):
         self.error: OSError = error
 
 
-def _prepare_stage_dir(lock_path: Path, token: str, *, fsync: bool = True) -> Path:
+def _prepare_stage_dir(
+    lock_path: Path, token: str, *, fsync: bool = True, deadline: float = math.inf
+) -> Path:
     encoded = _protocol._serialize_owner_record(token, _liveness._build_owner_identity())
     owner_name = _protocol._owner_filename(token)
     candidate = _protocol._locktmp_dir(lock_path) / f"stage-{token}"
@@ -738,7 +745,7 @@ def _prepare_stage_dir(lock_path: Path, token: str, *, fsync: bool = True) -> Pa
     try:
         for attempt in range(2):
             try:
-                _ensure_locktmp_dir(lock_path)
+                _ensure_locktmp_dir(lock_path, deadline=deadline)
                 _fs._retry_win_permission(functools.partial(os.mkdir, candidate, _LOCK_DIR_MODE))
                 break
             except FileExistsError as exc:
@@ -800,14 +807,16 @@ def _retry_delete_pending(op: Callable[[], _T]) -> _T:
 
 
 def _lstat_lock_dir(
-    lock_path: Path, *, raise_on_error: bool = False
+    lock_path: Path, *, raise_on_error: bool, deadline: float
 ) -> os.stat_result | _protocol._LockInspection:
     """
     `lstat` of `lock_path` if it is a real directory, otherwise the inspection that says what it
     is (`"absent"`, `"not_a_dir"`, or `"io_error"`). Lists nothing.
     """
     try:
-        st = _retry_delete_pending(functools.partial(_fs._lstat_dir_or_recheck_smb, lock_path))
+        st = _retry_delete_pending(
+            functools.partial(_fs._lstat_dir_or_recheck_smb, lock_path, deadline=deadline)
+        )
     except FileNotFoundError:
         return _protocol._LockInspection("absent")
     except NotADirectoryError:
@@ -824,8 +833,6 @@ def _lstat_lock_dir(
         return _protocol._LockInspection(
             "not_a_dir", detail="lock path is a symlink or reparse point"
         )
-    if not stat.S_ISDIR(st.st_mode):
-        return _protocol._LockInspection("not_a_dir", detail="lock path is not a directory")
     return st
 
 
@@ -849,10 +856,12 @@ def _inspect_lock_path(
     *,
     raise_on_error: bool = False,
     tokens: Collection[str] = (),
+    deadline: float = math.inf,
 ) -> _protocol._LockInspection:
     """
     Inspect `lock_path` into `"absent"`, `"not_a_dir"`, `"empty"`, `"valid"`, `"unlisted"`,
-    `"unexpected"`, or `"io_error"`. `tokens` are those whose records the caller looks for.
+    `"unexpected"`, or `"io_error"`. `tokens` are those whose records the caller looks for, and
+    `deadline` limits the recheck of a path that is not a directory (Linux SMB).
 
     Unified path-based implementation across POSIX, macOS, and Windows: refuses symlinks
     and reparse points via `os.lstat`, reads `owner-<token>.json` through `_read_regular_file`
@@ -861,7 +870,7 @@ def _inspect_lock_path(
     Operational `OSError`s (`EMFILE`, `EIO`, `EACCES`, `ETIMEDOUT`, etc.) produce `"io_error"`
     so callers report `holder_state="unknown"` rather than advising deletion of a healthy lock.
     """
-    got = _lstat_lock_dir(lock_path, raise_on_error=raise_on_error)
+    got = _lstat_lock_dir(lock_path, raise_on_error=raise_on_error, deadline=deadline)
     if isinstance(got, _protocol._LockInspection):
         return got
     mtime = got.st_mtime
@@ -871,7 +880,7 @@ def _inspect_lock_path(
 
     def _failed(exc: OSError) -> _protocol._LockInspection:
         """What an error from inside `<lock>` means, which may be gone by now."""
-        now = _lstat_lock_dir(lock_path, raise_on_error=raise_on_error)
+        now = _lstat_lock_dir(lock_path, raise_on_error=raise_on_error, deadline=deadline)
         if isinstance(now, _protocol._LockInspection):
             return now
         if raise_on_error:
@@ -1114,7 +1123,7 @@ def _verify_retire_receipt(locktmp: Path, retire_name: str, *, token: str) -> bo
                 time.sleep(_fs._WIN_RETRY_POLL_S)
                 continue
             return False
-        if _fs._is_symlink_or_reparse_point(st_lt) or not stat.S_ISDIR(st_lt.st_mode):
+        if _fs._is_symlink_or_reparse_point(st_lt):
             return False
         try:
             read_status, raw = _fs._read_regular_file(
@@ -1423,7 +1432,9 @@ def _stage_for_acquire(state: _AcquireState) -> tuple[str, Path] | None:
     path = state.path
     stage_token = _protocol._new_lock_token()
     try:
-        stage_dir = _prepare_stage_dir(path, stage_token, fsync=state.fsync)
+        stage_dir = _prepare_stage_dir(
+            path, stage_token, fsync=state.fsync, deadline=state.deadline
+        )
     except _StageVanishedError as vanished:
         if not _fs._is_dir(path.parent):
             raise vanished.error from None
@@ -1568,7 +1579,7 @@ def _rollback_token(path: Path, token: str, exc: BaseException, *, give_up_at: f
 
 
 def _inspect_as_waiter(state: _AcquireState) -> _protocol._LockInspection:
-    return _inspect_lock_path(state.path, tokens=state.unsettled_tokens)
+    return _inspect_lock_path(state.path, tokens=state.unsettled_tokens, deadline=state.deadline)
 
 
 def _is_own_committed_inspection(state: _AcquireState, insp: _protocol._LockInspection) -> bool:
@@ -1587,39 +1598,6 @@ def _is_own_committed_inspection(state: _AcquireState, insp: _protocol._LockInsp
     state.token = insp.token
     state.rename_attempted = True
     return True
-
-
-def _recheck_smb_not_a_dir(
-    state: _AcquireState, insp: _protocol._LockInspection
-) -> _protocol._LockInspection:
-    """
-    Inspect `<lock>` again while a Linux SMB mount says it is not a directory.
-
-    Waits up to `_SMB_NOT_A_DIR_RECHECK_S`, but never past the caller's deadline. If the
-    deadline comes first, the answer may still be wrong, so it is returned as `io_error`:
-    `acquire` then times out instead of raising `NotADirectoryError`. Returns at once for other
-    results, other filesystems, and symlinks.
-    """
-    if (
-        insp.kind != "not_a_dir"
-        or _fs._is_symlink(state.path)
-        or not _fs._is_linux_smb_filesystem(state.path)
-    ):
-        return insp
-    give_up = min(state.deadline, time.monotonic() + _SMB_NOT_A_DIR_RECHECK_S)
-    while (remaining := give_up - time.monotonic()) > 0:
-        time.sleep(min(5 * _fs._WIN_RETRY_POLL_S, remaining))
-        _fs._revalidate_parent_dir(state.path.parent)
-        insp = _inspect_as_waiter(state)
-        if insp.kind != "not_a_dir" or _fs._is_symlink(state.path):
-            return insp
-    if give_up == state.deadline:
-        return _protocol._LockInspection(
-            kind="io_error",
-            detail=f"{insp.detail}, but an SMB mount can say so wrongly for up to "
-            f"{_SMB_NOT_A_DIR_RECHECK_S:g} s, and the timeout ended before that",
-        )
-    return insp
 
 
 def _try_commit_stage(state: _AcquireState) -> Literal["committed", "contended", "restage"]:
@@ -1670,7 +1648,7 @@ def _handle_contention(
 ) -> tuple[Literal["committed", "retry_now", "sleep"], _protocol._LockInspection]:
     """Handle one contention cycle after `os.rename()` did not commit."""
     state.restage_retries = 0
-    insp = _recheck_smb_not_a_dir(state, _inspect_as_waiter(state))
+    insp = _inspect_as_waiter(state)
 
     if _is_own_committed_inspection(state, insp):
         # Lost-reply `EEXIST`/`ENOTEMPTY`: our staged rename already committed at `state.path`.
