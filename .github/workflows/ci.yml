@@ -364,6 +364,7 @@ jobs:
         include:
           - os: ubuntu-latest
             toolchain: "1.100.0"
+            coverage: true
           - os: ubuntu-latest
             toolchain: "1.85.0"
           - os: macos-latest
@@ -381,6 +382,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ matrix.toolchain }}
+          components: ${{ matrix.coverage && 'llvm-tools-preview' || '' }}
 
       - name: Cache Cargo registry and build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -400,6 +402,22 @@ jobs:
           XFLOCK_CONFORMANCE_DIR: ${{ github.workspace }}/conformance
           XFLOCK_REQUIRE_NAMESPACE_TESTS: ${{ runner.os == 'Linux' && '1' || '' }}
         run: cargo test --manifest-path rust/Cargo.toml --locked
+
+      - name: Install pinned cargo-llvm-cov
+        if: matrix.coverage
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19 (released 2026-12-10)
+        with:
+          tool: cargo-llvm-cov@0.9.4 # released 2026-12-06
+          checksum: true
+          fallback: none
+
+      - name: Check Rust line coverage
+        if: matrix.coverage
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+          XFLOCK_CONFORMANCE_DIR: ${{ github.workspace }}/conformance
+          XFLOCK_REQUIRE_NAMESPACE_TESTS: "1"
+        run: cargo llvm-cov --manifest-path rust/Cargo.toml --locked --summary-only --fail-under-lines 90
 
   rust-package:
     name: Build and smoke-test Rust crate

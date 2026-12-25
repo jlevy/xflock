@@ -176,8 +176,8 @@ Run a single ecosystem directly when iterating:
   `make python-lint-check`, `make python-test`, `make python-check`,
   `make python-upgrade`, `make python-build`, `make python-verify-package`
 - **Rust:** `make rust-lint`, `make rust-lint-check`, `make rust-cross-lint`,
-  `make rust-test`, `make rust-coverage` (line coverage with a 90% floor, which it does
-  not reach yet, so neither `make rust-check` nor CI runs it), `make rust-check`,
+  `make rust-test`, `make rust-coverage` (line coverage with a 90% floor; CI runs it,
+  and `make rust-check` does not, because it needs one more tool), `make rust-check`,
   `make rust-build`, `make rust-verify-package`
 - **TypeScript:** `make ts-install`, `make ts-install-locked`, `make ts-lint`,
   `make ts-lint-check`, `make ts-test`, `make ts-check`, `make ts-build`,
