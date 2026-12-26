@@ -40,6 +40,7 @@ REPO_ROOT = CONFORMANCE_DIR.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from conformance import parity_classes  # noqa: E402
 from conformance.run_conformance import (  # noqa: E402
     DriverSpec,
     _make_token,  # pyright: ignore[reportPrivateUsage]
@@ -227,6 +228,44 @@ def _is_case_insensitive_dir(path: Path) -> bool:
         probe.unlink(missing_ok=True)
 
 
+def state_of_live_holder(holder: DriverSpec, contender: DriverSpec) -> str:
+    """
+    The state that `contender` reports for a live `holder`: `running` needs a start time that the
+    holder recorded and the contender can read.
+    """
+    both = all(parity_classes.reads_process_times(driver.name) for driver in (holder, contender))
+    return "running" if both else "unknown"
+
+
+def expect_dead_holder(label: str, contender: DriverSpec, lock: Path, token: str) -> None:
+    """
+    Expect that `contender` reports the dead holder of `lock` and reclaims it on request, or, if
+    it cannot judge holders, that it never takes the lock before an operator releases it.
+    """
+    judges = parity_classes.reads_process_times(contender.name)
+    acquire = ["acquire", "--lock", str(lock), "--reclaim-dead"]
+    rc, res = run_driver_json(contender, [*acquire, "false", "--timeout", "0"])
+    if (
+        rc == 0
+        or res.get("error_kind") != "timeout"
+        or res.get("holder_state") != ("dead" if judges else "unknown")
+        or res.get("holder_token") != token
+    ):
+        raise AssertionError(f"[{label}] dead holder with reclaim_dead=false mismatch: {res}")
+
+    reclaim = [*acquire, "true", "--release-after", "true", "--timeout"]
+    if not judges:
+        rc, res = run_driver_json(contender, [*reclaim, "0.5"])
+        if rc == 0 or res.get("holder_state") != "unknown" or res.get("holder_token") != token:
+            raise AssertionError(f"[{label}] a holder of unknown state was reclaimed: {res}")
+        rc, res = run_driver_json(contender, ["release", "--lock", str(lock), "--token", token])
+        if rc != 0 or res.get("released") is not True:
+            raise AssertionError(f"[{label}] operator release of a dead holder failed: {res}")
+    rc, res = run_driver_json(contender, [*reclaim, "2.0"])
+    if rc != 0 or not res.get("ok") or res.get("released") is not True:
+        raise AssertionError(f"[{label}] acquire after a dead holder failed: {res}")
+
+
 def run_pair_matrix(
     holder: DriverSpec,
     contender: DriverSpec,
@@ -236,6 +275,7 @@ def run_pair_matrix(
 ) -> dict[str, Any]:
     """Run all 6 interop checks for one ordered `(holder, contender)` pair."""
     label = f"{holder.name}->{contender.name}"
+    live_state = state_of_live_holder(holder, contender)
     results: dict[str, Any] = {}
 
     # 1. Contention + clean handoff
@@ -249,7 +289,7 @@ def run_pair_matrix(
             if (
                 rc == 0
                 or res.get("error_kind") != "timeout"
-                or res.get("holder_state") != "running"
+                or res.get("holder_state") != live_state
                 or res.get("holder_token") != tok
             ):
                 raise AssertionError(f"[{label}] handoff contention mismatch: rc={rc} res={res}")
@@ -290,44 +330,7 @@ def run_pair_matrix(
         finally:
             _close_proc_pipes(proc)
 
-        rc_no, res_no = run_driver_json(
-            contender,
-            [
-                "acquire",
-                "--lock",
-                str(lock),
-                "--timeout",
-                "0",
-                "--reclaim-dead",
-                "false",
-            ],
-        )
-        if (
-            rc_no == 0
-            or res_no.get("error_kind") != "timeout"
-            or res_no.get("holder_state") != "dead"
-            or res_no.get("holder_token") != tok
-        ):
-            raise AssertionError(
-                f"[{label}] dead holder with reclaim_dead=false mismatch: {res_no}"
-            )
-
-        rc_yes, res_yes = run_driver_json(
-            contender,
-            [
-                "acquire",
-                "--lock",
-                str(lock),
-                "--timeout",
-                "2.0",
-                "--reclaim-dead",
-                "true",
-                "--release-after",
-                "true",
-            ],
-        )
-        if rc_yes != 0 or not res_yes.get("ok") or res_yes.get("released") is not True:
-            raise AssertionError(f"[{label}] dead-owner reclaim failed: {res_yes}")
+        expect_dead_holder(label, contender, lock, tok)
         if list(root.iterdir()):
             raise AssertionError(f"[{label}] crash reclaim left clutter: {list(root.iterdir())}")
         results["sigkill_crash_and_reclaim"] = "pass"
@@ -384,7 +387,7 @@ def run_pair_matrix(
             )
             if (
                 rc_chk == 0
-                or res_chk.get("holder_state") != "running"
+                or res_chk.get("holder_state") != live_state
                 or res_chk.get("holder_token") != tok2
             ):
                 raise AssertionError(f"[{label}] ABA successor corrupted: {res_chk}")
@@ -424,32 +427,7 @@ def run_pair_matrix(
         (lock / f"owner-{v11_tok}.json").write_text(
             json.dumps(v11_rec, sort_keys=True), encoding="utf-8"
         )
-        rc_v11_no, res_v11_no = run_driver_json(
-            contender,
-            ["acquire", "--lock", str(lock), "--timeout", "0", "--reclaim-dead", "false"],
-        )
-        if (
-            rc_v11_no == 0
-            or res_v11_no.get("holder_state") != "dead"
-            or res_v11_no.get("holder_token") != v11_tok
-        ):
-            raise AssertionError(f"[{label}] v1.1 inspection mismatch: {res_v11_no}")
-        rc_v11_yes, res_v11_yes = run_driver_json(
-            contender,
-            [
-                "acquire",
-                "--lock",
-                str(lock),
-                "--timeout",
-                "1.0",
-                "--reclaim-dead",
-                "true",
-                "--release-after",
-                "true",
-            ],
-        )
-        if rc_v11_yes != 0 or res_v11_yes.get("released") is not True:
-            raise AssertionError(f"[{label}] v1.1 reclaim failed: {res_v11_yes}")
+        expect_dead_holder(label, contender, lock, v11_tok)
         if list(root.iterdir()):
             raise AssertionError(f"[{label}] v1.1 left clutter: {list(root.iterdir())}")
         results["v1_1_forward_compat"] = "pass"
@@ -471,29 +449,14 @@ def run_pair_matrix(
                 )
                 if (
                     rc_c == 0
-                    or res_c.get("holder_state") != "running"
+                    or res_c.get("holder_state") != live_state
                     or res_c.get("holder_token") != tok
                 ):
                     raise AssertionError(f"[{label}] mixed-case contention mismatch: {res_c}")
                 _kill_hold(proc, int(ev["pid"]))
             finally:
                 _close_proc_pipes(proc)
-            rc_r, res_r = run_driver_json(
-                contender,
-                [
-                    "acquire",
-                    "--lock",
-                    str(upper),
-                    "--timeout",
-                    "1.0",
-                    "--reclaim-dead",
-                    "true",
-                    "--release-after",
-                    "true",
-                ],
-            )
-            if rc_r != 0 or res_r.get("released") is not True:
-                raise AssertionError(f"[{label}] mixed-case reclaim failed: {res_r}")
+            expect_dead_holder(label, contender, upper, tok)
             if list(root.iterdir()):
                 raise AssertionError(f"[{label}] mixed-case left clutter: {list(root.iterdir())}")
             results["mixed_case_aliasing"] = "pass"
@@ -686,7 +649,6 @@ def main(argv: list[str] | None = None) -> int:
                     raise RuntimeError(f"driver {drv.name!r} identity failed: {ident}")
                 identities[drv.name] = dict(ident["owner"])
 
-        dead_pid = _spawn_guaranteed_dead_pid()
         pair_results: dict[str, Any] = {}
         for holder, contender in driver_pairs(drivers):
             key = f"{holder.name}->{contender.name}"
@@ -694,7 +656,8 @@ def main(argv: list[str] | None = None) -> int:
                 holder,
                 contender,
                 holder_owner=identities[holder.name],
-                dead_pid=dead_pid,
+                # New for each pair: a record without a start time looks alive if its PID is reused.
+                dead_pid=_spawn_guaranteed_dead_pid(),
             )
             print(f"interop[{key}]: PASS {pair_results[key]}", flush=True)
 

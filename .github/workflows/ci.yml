@@ -516,31 +516,31 @@ jobs:
         working-directory: typescript
         run: pnpm install --frozen-lockfile
 
-      - name: Verify Tier 1 vector freshness, spec coverage, and test mapping
+      - name: Verify Tier 1 vector freshness, spec coverage, test mapping, and release plan
         shell: bash
         run: |
           uv run --project python --locked python devtools/generate_vectors.py --check
           uv run --project python --locked python devtools/check_spec_coverage.py
           uv run --project python --locked python devtools/check_test_mapping.py
+          uv run --project python --locked python devtools/verify_release_plan.py
 
       - name: Run conformance meta-tests
         run: uv run --project python --locked pytest -rs conformance/tests
 
-      - name: Run 3-way packaged Tier 2 parity and interop (Linux and macOS)
-        if: runner.os != 'Windows'
+      - name: Run 3-way Layer 0 differential fuzzer
         shell: bash
         run: |
-          uv run --project python --locked python conformance/run_conformance.py --build-python-wheel --build-rust-crate --build-ts-package \
-            --require-capabilities "${{ matrix.capabilities }}"
-          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-rust-crate --build-ts-package
-          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-rust-crate --build-ts-package --self-test-broken-lock
+          uv run --project python --locked python conformance/diff_fuzz.py --count 1400
+          uv run --project python --locked python conformance/diff_fuzz.py --count 140 --self-test-detect-divergence
 
-      - name: Run 2-way Python+Rust Tier 2 parity/interop and TypeScript smoke test (Windows)
-        if: runner.os == 'Windows'
+      # Not on pull requests, where new cases could fail a change that did not cause it.
+      - name: Run the differential fuzzer with a new seed
+        if: github.event_name == 'push'
+        run: uv run --project python --locked python conformance/diff_fuzz.py --count 1400 --seed "${{ github.run_id }}"
+
+      - name: Run 3-way packaged Tier 2 parity and interop
         shell: bash
         run: |
-          uv run --project python --locked python conformance/run_conformance.py --build-python-wheel --build-rust-crate \
+          uv run --project python --locked python conformance/run_packaged_suite.py \
+            --build-python-wheel --build-rust-crate --build-ts-package \
             --require-capabilities "${{ matrix.capabilities }}"
-          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-rust-crate
-          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-rust-crate --self-test-broken-lock
-          uv run --project python --locked python devtools/verify_ts_package.py

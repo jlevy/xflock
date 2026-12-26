@@ -76,6 +76,13 @@ If it fails, the `lock_path()` and `token()` of the error are the arguments for
 Dropping a handle that still holds its lock is a best-effort release that reports nothing.
 Use `release()` or `with_xflock` when the result matters.
 
+## Lock Paths on Windows
+
+A path on a drive that is not a letter from A to Z, such as `1:\name`, is refused with
+`LockError::InvalidInput`. See
+[Lock Paths on Windows](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md#lock-paths-on-windows)
+for how the implementations differ.
+
 ## Architecture and References
 
 `xflock` uses a four-layer acyclic module layout mirroring the Python reference

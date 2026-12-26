@@ -2,37 +2,82 @@
 
 `xflock` is a multi-language repository housing independent, wire-compatible
 implementations of one normative on-disk locking protocol in **Python**, **Rust**, and
-**TypeScript**.
+**TypeScript**, verified together by a shared language-neutral conformance suite.
 
 ## Repository Layout
 
 ```text
 xflock/
+├── VERSION                  # Single version authority shared across all 3 packages
+├── CHANGELOG.md             # Release notes extracted for GitHub Releases
+├── conformance/             # Language-neutral Tiers 1-3 conformance and interop suite
+│   ├── vectors/             # Declarative Layer 0 JSON vectors (generated from Python)
+│   ├── vector-goldens.json  # Expected answers worked out by hand from the specification
+│   ├── scenarios/           # Black-box protocol scenario definitions
+│   ├── faults/catalog.json  # Normative commit-boundary fault catalog
+│   ├── test-mapping/        # Which scenarios or port tests cover each Python test
+│   ├── fs-policy-matrix.md  # Layer 1 and Layer 2 OS syscall policy matrix
+│   ├── run_conformance.py   # Tier 2 packaged-artifact scenario and parity runner
+│   ├── run_packaged_suite.py # Build packaged drivers once for parity, interop, and broken-lock
+│   ├── parity_classes.py    # Mechanical cross-language deviation classifier
+│   ├── interop.py           # Live pairwise and 3-way cross-language interop oracle
+│   ├── diff_fuzz.py         # Seeded 3-way Layer 0 differential fuzzer
+│   └── tests/               # Tests of the harness itself
 ├── python/                  # Python package (simple-modern-uv: uv, ruff, basedpyright, pytest)
 │   ├── pyproject.toml
 │   ├── uv.toml              # Single source of truth for uv required-version and 14-day cool-off
 │   ├── uv.lock
 │   ├── README.md            # Self-contained PyPI package README
 │   ├── LICENSE
-│   ├── src/xflock/
+│   ├── src/xflock/          # 4-layer DAG: _protocol.py -> _fs.py -> _liveness.py -> locking.py
 │   └── tests/
-├── rust/                    # Planned Rust crate (xf-t1q8; modeled on fdu / tbd Rust guidelines)
-│   └── README.md
-├── typescript/              # Planned TypeScript package (xf-qtim; tbd TypeScript guidelines)
-│   └── README.md
-├── docs/                    # Shared normative specification, QA runbooks, and project guides
+├── rust/                    # Rust crate (Edition 2024, MSRV 1.85, libc / windows-sys only)
+│   ├── Cargo.toml
+│   ├── Cargo.lock
+│   ├── rust-toolchain.toml
+│   ├── rustfmt.toml
+│   ├── deny.toml
+│   ├── clippy.toml
+│   ├── README.md            # Self-contained crates.io README
+│   ├── LICENSE
+│   ├── src/                 # 4-layer DAG: protocol.rs -> fs.rs -> liveness.rs -> locking.rs
+│   ├── tests/
+│   └── examples/            # Packaged-crate conformance driver
+├── typescript/              # TypeScript package (Node >=20, pnpm, zero runtime dependencies)
+│   ├── package.json
+│   ├── pnpm-workspace.yaml  # 14-day minimumReleaseAge, ignoreScripts, blockExoticSubdeps
+│   ├── pnpm-lock.yaml
+│   ├── tsconfig.json
+│   ├── eslint.config.mjs
+│   ├── tsdown.config.mjs
+│   ├── vitest.config.ts
+│   ├── README.md            # Self-contained npm package README
+│   ├── LICENSE
+│   ├── src/                 # 4-layer DAG: protocol.ts -> fs.ts -> liveness.ts -> locking.ts
+│   ├── tests/
+│   └── scripts/
+├── docs/                    # Normative spec, design reference, implementation notes, QA guides
 │   ├── xflock-reference.md
 │   ├── xflock-spec.md
 │   ├── xflock-notes.md
 │   ├── network-fs-qa.md
 │   ├── development.md
-│   └── publishing.md
-├── devtools/                # Shared linting, package verification, and live network-FS QA harness
+│   ├── publishing.md
+│   └── project/specs/active/
+├── devtools/                # Shared lint, coverage/mapping checks, package/release/netfs verifiers
 │   ├── lint.py
+│   ├── set_version.py
+│   ├── generate_vectors.py
+│   ├── check_spec_coverage.py
+│   ├── check_test_mapping.py
+│   ├── check_rust_cross_lint.py
 │   ├── verify_package.py
+│   ├── verify_rust_package.py
+│   ├── verify_ts_package.py
+│   ├── verify_release_plan.py
 │   ├── verify_network_fs.py
 │   └── netfs/
-├── .github/workflows/       # CI, pre-release network-FS verification, and OIDC publishing
+├── .github/workflows/       # ci.yml, verify-network-fs.yml, release.yml
 ├── Makefile                 # Unified local quality entry point across all languages
 ├── SUPPLY-CHAIN-SECURITY.md
 ├── AGENTS.md
@@ -43,121 +88,184 @@ xflock/
 
 Unlike a single-engine binding repository (where Python wraps a Rust core via PyO3),
 `xflock` ships **independent native implementations** with zero third-party runtime
-dependencies in each language:
+dependencies in Python and TypeScript and OS-binding-only dependencies (`libc`,
+`windows-sys`) in Rust:
 
 - **No manifest collisions:** `python/pyproject.toml`, `rust/Cargo.toml`, and
   `typescript/package.json` each own their ecosystem lockfile, cool-off policy, and
   packaged distribution metadata cleanly without escaping `..`.
 - **One normative wire contract:** [xflock-spec.md](xflock-spec.md) is the single
-  language-neutral specification. Any Python, Rust, or TypeScript process conforming to
-  it safely shares lock paths on Linux, macOS, Windows, NFS, and SMB.
+  language-neutral specification. Python and Rust verify full `xflock/v1.0` conformance
+  across Linux, macOS, Windows, NFS, and SMB; pure-Node TypeScript verifies full
+  `xflock/v1.0` conformance and 3-way interop on Linux, macOS, NFS, and SMB and
+  documents its limits on Windows (see
+  [conformance/fs-policy-matrix.md](../conformance/fs-policy-matrix.md) and
+  [typescript/README.md](../typescript/README.md#platform-and-implementation-notes)).
 - **One unified local gate:** Root `Makefile` exposes `make check`, `make lint`,
-  `make lint-check`, `make test`, `make build`, and `make verify-package`, delegating to
-  language-scoped targets (`python-*`, and later `rust-*`, `ts-*`, and `interop-*`).
+  `make lint-check`, `make test`, `make conformance`, `make diff-fuzz`, `make build`,
+  and `make verify-package`, delegating to `python-*`, `rust-*`, and `ts-*` targets.
 
-## Roadmap
+## Tooling Prerequisites
 
-Work is tracked in `tbd` under epic `xf-gwxu`:
+- **Python (`python/`):** [uv](https://docs.astral.sh/uv/) (`>=0.13.10,<0.14`, matching
+  `python/uv.toml`) and Python 3.11 or newer.
+- **Rust (`rust/`):** Rust toolchain matching `rust/rust-toolchain.toml` (MSRV `1.85`,
+  Edition 2024) and `cargo-deny` for verify-only lint checks.
+- **TypeScript (`typescript/`):** Node.js 20 or newer and `pnpm`.
 
-1. **Python reference package (`python/`):** Zero-dependency `xflock/v1.0`
-   implementation, full test suite, and live kernel NFS/SMB verification harness.
-2. **`xf-2h2e`:** Language-neutral conformance suite (`conformance/`) with `XF-*`
-   requirement coverage, declarative vectors, black-box scenarios, fault catalog, and
-   residual test mapping.
-3. **`xf-t1q8`:** Wire-compatible Rust crate in `rust/` following
-   [xflock-spec.md](xflock-spec.md), the Rust implementation notes in
-   [xflock-notes.md](xflock-notes.md#implementing-xflockv10-in-rust), and `tbd` Rust
-   guidelines.
-4. **`xf-qtim`:** Wire-compatible TypeScript/Node.js package in `typescript/` following
-   `tbd` TypeScript guidelines.
-5. **`xf-obj2`:** Three-way cross-language conformance and interoperability test suite
-   verifying Python, Rust, and TypeScript processes contending on the same lock paths.
-6. **`xf-5z8h`:** Synchronized multi-channel release workflow across PyPI, crates.io, and
-   npm.
+## Unified Developer Workflows
 
-## Setting Up `uv` (Python)
-
-The Python package in `python/` uses [uv](https://docs.astral.sh/uv/) following
-[simple-modern-uv](https://github.com/jlevy/simple-modern-uv) practices.
-Install `uv` (`>=0.13.10,<0.14`, matching `python/uv.toml`) before running local targets.
-
-## Basic Developer Workflows
-
-The root `Makefile` provides one quality entry point in both fix and verify-only modes.
-(GitHub Actions call `uv` directly rather than going through `make`.)
+The root `Makefile` provides one quality entry point in both fix and verify-only modes
+across Python, Rust, TypeScript, and the shared conformance suite.
+(GitHub Actions call each toolchain directly rather than going through `make`.)
 
 ```shell
 # Select only the checked-in python/uv.toml so ambient user configuration cannot alter
 # dependency resolution or make python/uv.lock nonportable. The Makefile sets this itself.
 export UV_CONFIG_FILE="$PWD/python/uv.toml"
 
-# Install all dependencies and create python/.venv:
+# Install Python and TypeScript environments:
 make install
 
-# Locked install matching CI: fails if python/uv.lock is stale and never rewrites it.
+# Locked install matching CI (fails if lockfiles are stale and never rewrites them):
 make install-locked
 
-# Run install, lint (fix mode), and tests:
+# Run install, fix-mode lint, and all unit/integration tests:
 make
 
-# Auto-fix formatting and lint issues:
+# Auto-fix formatting and lint issues across Python, Rust, and TypeScript:
 make lint
 
-# Verify-only lint matching CI (does not modify files or python/uv.lock):
+# Verify-only lint matching CI (does not modify files or lockfiles):
 make lint-check
 
-# Run tests against the locked lockfile:
+# Run Python, Rust, and TypeScript test suites against locked lockfiles:
 make test
 
-# Full verify-only handoff gate, matching CI (uv lock --check, lint-check, and tests):
+# Full verify-only handoff gate matching CI: lockfile checks, lint-check, tests,
+# vector provenance check, spec XF-* coverage, test mapping, release-plan verification,
+# 3-way Layer 0 diff-fuzz, and conformance meta-tests:
 make check
 
-# Build the Python wheel and sdist offline from the locked build group:
+# Run full Tier 2 packaged-artifact 3-way scenario parity, live interop, and broken-lock probe:
+make conformance
+
+# Run seeded 3-way Layer 0 differential fuzzer across Python, Rust, and TypeScript:
+make diff-fuzz
+
+# Build Python wheel/sdist, Rust release crate, and TypeScript ESM bundle:
 make build
 
-# Build and verify sdist hygiene, sdist pytest, wheel metadata, and isolated venv smoke test:
+# Build and verify all three packaged artifacts in isolated offline environments:
 make verify-package
 
-# Upgrade dependencies within the 14-day cool-off window:
+# Upgrade Python dependencies within the 14-day cool-off window:
 make upgrade
 
-# Remove build and cache artifacts:
+# Remove build and cache artifacts across all languages:
 make clean
 ```
 
-Language-scoped targets (`make python-check`, `make python-test`, `make python-build`,
-etc.) run the Python subset explicitly; future Rust and TypeScript ports will register
-`rust-*` and `ts-*` targets behind the same root targets.
+### Language-Scoped Targets
 
-To run `pytest` directly on one test file:
+Run a single ecosystem directly when iterating:
+
+- **Python:** `make python-install`, `make python-install-locked`, `make python-lint`,
+  `make python-lint-check`, `make python-test`, `make python-check`,
+  `make python-upgrade`, `make python-build`, `make python-verify-package`
+- **Rust:** `make rust-lint`, `make rust-lint-check`, `make rust-cross-lint`,
+  `make rust-test`, `make rust-check`, `make rust-build`, `make rust-verify-package`
+- **TypeScript:** `make ts-install`, `make ts-install-locked`, `make ts-lint`,
+  `make ts-lint-check`, `make ts-test`, `make ts-check`, `make ts-build`,
+  `make ts-verify-package`
+- **Conformance and release checks:** `make generate-vectors-check`,
+  `make check-spec-coverage`, `make check-test-mapping`, `make verify-release-plan`,
+  `make conformance`, `make diff-fuzz`
+
+To run one targeted test directly:
 
 ```shell
 UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked pytest python/tests/test_xflock.py -k basic
+XFLOCK_CONFORMANCE_DIR="$PWD/conformance" cargo test --manifest-path rust/Cargo.toml --locked
+pnpm --dir typescript run test
 ```
+
+## Cross-Language Maintenance Modes
+
+Use one of two maintenance modes depending on whether a change alters `xflock/v1.0`
+observable behavior:
+
+### Mode A: Single-Language Stabilization
+
+For internal refactors, performance work, bug fixes restricted to one language's
+deviant behavior, or toolchain updates that leave `xflock/v1.0` wire semantics
+unchanged:
+
+1. Implement the change and add targeted native unit or regression tests in that
+   language.
+2. Run the language's scoped gate (`make python-check`, `make rust-check`, or
+   `make ts-check`).
+3. Verify zero parity drift across all three implementations:
+
+   ```shell
+   make check
+   make conformance
+   make diff-fuzz
+   ```
+
+4. Confirm that `make verify-package` passes.
+
+### Mode B: Cross-Language Spec or Behavioral Update
+
+For any change to `xflock/v1.0` behavior, edge-case handling, or fault recovery across
+implementations:
+
+1. Update [docs/xflock-spec.md](xflock-spec.md) (and assign or update `XF-*` IDs if
+   normative).
+2. Implement the behavior in Python (`python/src/xflock/`), regenerate Tier 1 JSON
+   vectors via `devtools/generate_vectors.py`, audit vector diffs against
+   `docs/xflock-spec.md`, and update `conformance/scenarios/` or
+   `conformance/faults/catalog.json` as needed.
+3. Run **empirical pre-port verification** by executing the updated conformance suite
+   against the existing Rust and TypeScript implementations *before* modifying port code
+   so already-compliant code absorbs only the new tests and real gaps surface cleanly.
+4. Apply the required fixes in `rust/` and `typescript/`, updating
+   [conformance/fs-policy-matrix.md](../conformance/fs-policy-matrix.md) and
+   [docs/xflock-notes.md](xflock-notes.md) if any OS boundary changes.
+5. Give each new Python lock test either a fault in `conformance/faults/catalog.json` that
+   names it, or a row in `conformance/test-mapping/test-mapping.json` that says what covers
+   it in Rust and TypeScript. `make check-test-mapping` fails until it has one of the two.
+   It derives everything else from the sources, so there is nothing to refresh.
+6. Run the full verification gate (`make check`, `make conformance`, `make diff-fuzz`,
+   and `make verify-package`) and the network-filesystem checks in
+   [network-fs-qa.md](network-fs-qa.md).
 
 ## Supply-Chain Hardening
 
 See [SUPPLY-CHAIN-SECURITY.md](../SUPPLY-CHAIN-SECURITY.md) for the repository-wide
-14-day dependency cool-off and lockfile policy.
+14-day dependency cool-off and lockfile policy across all ecosystems:
 
-For Python specifically:
-
-- `python/uv.toml` is the single source of truth for `required-version` and
-  `exclude-newer = "14 days"`.
-- Both `Makefile` (`unexport UV_EXCLUDE_NEWER`) and CI set `UV_CONFIG_FILE` to
-  `python/uv.toml` and never override `UV_EXCLUDE_NEWER` in the environment.
-- Package builds use `uv sync --project python --locked --only-group build` followed by
-  `uv build --clear --no-build-isolation --offline` so build backends cannot drift from
-  `python/uv.lock`.
+- **Python:** `python/uv.toml` is the single source of truth for `required-version` and
+  `exclude-newer = "14 days"`. Both `Makefile` (`unexport UV_EXCLUDE_NEWER`) and CI set
+  `UV_CONFIG_FILE` to `python/uv.toml`. Builds sync `--only-group build` and run
+  `uv build --clear --no-build-isolation --offline`.
+- **Rust:** `rust/Cargo.lock` and `rust/rust-toolchain.toml` are committed, builds and
+  tests use `--locked`, and `rust/deny.toml` (`cargo deny check`) enforces license,
+  advisory, and dependency-graph rules.
+- **TypeScript:** `typescript/pnpm-workspace.yaml` enforces `minimumReleaseAge: 20160`
+  (14 days), `ignoreScripts: true`, and `blockExoticSubdeps: true`, with
+  `pnpm-lock.yaml` checked via `--frozen-lockfile`.
 
 ## Testing on Network Filesystems
 
-See [network-fs-qa.md](network-fs-qa.md) for loopback NFS/SMB, disk-format, and
-multi-host QEMU VM verification commands.
+See [network-fs-qa.md](network-fs-qa.md) for loopback NFS/SMB, disk-format,
+power-cut durability, and multi-host QEMU VM verification commands across Python, Rust,
+TypeScript, and mixed workloads.
 
 ## Publishing Releases
 
-See [publishing.md](publishing.md) for the tag-driven OIDC release process.
+See [publishing.md](publishing.md) for the unified single-version multi-channel release
+process across PyPI, crates.io, and npm.
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

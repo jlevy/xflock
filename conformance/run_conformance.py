@@ -60,6 +60,8 @@ _OWNER_FILE_RE = re.compile(rf"^owner-({_TOKEN_PAT})\.json$")
 _STAGE_DIR_RE = re.compile(rf"^stage-({_TOKEN_PAT})$")
 _CLEAN_DIR_RE = re.compile(rf"^clean-({_TOKEN_PAT})$")
 _RETIRE_FILE_RE = re.compile(rf"^retire-({_TOKEN_PAT})\.json$")
+# The grammar of `XF-LIV-01`.
+_BOOT_SECONDS_RE = re.compile(r"boot:(0|[1-9][0-9]{0,14})")
 _VAR_RE = re.compile(r"\{\{([A-Za-z0-9_]+)\}\}")
 _BASE36_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
@@ -659,6 +661,13 @@ def _probe_host_capabilities(driver_caps: dict[str, Any], is_verified_local_fs: 
     return caps
 
 
+def _norm_boot_id(boot_id: Any) -> Any:
+    """Hide the seconds of `boot:<seconds>`, which every process computes from its own clock."""
+    if isinstance(boot_id, str) and _BOOT_SECONDS_RE.fullmatch(boot_id):
+        return "boot:<SECONDS>"
+    return boot_id
+
+
 class _Normalizer:
     """Deterministic per-scenario normalizer for tokens and PIDs."""
 
@@ -722,6 +731,8 @@ class _Normalizer:
                         owner_out[ok] = "<CREATE_TIME>"
                     elif ok == "start_ticks" and isinstance(ov, int) and not isinstance(ov, bool):
                         owner_out[ok] = "<START_TICKS>"
+                    elif ok == "boot_id":
+                        owner_out[ok] = _norm_boot_id(ov)
                     else:
                         owner_out[ok] = ov
                 out[k] = owner_out
@@ -1269,15 +1280,45 @@ def _assert_owner_schema(lock_path: Path, token: str) -> None:
             raise AssertionError("Linux writer emitted create_time without start_ticks (XF-JSN-04)")
 
 
+def _step_without_process_times(step: dict[str, Any], *, refused: bool) -> dict[str, Any]:
+    """
+    Return `step` with what a port must do for which the state of every holder is `unknown`.
+
+    If `refused`, the step has to reclaim a lock. The port must leave that lock alone, also when it
+    is asked again.
+    """
+    if refused:
+        expect = {"ok": False, "error_kind": "timeout", "holder_state": "unknown"}
+        return {**step, "expect": expect, "retry_on_failure": True}
+    expect = dict(step.get("expect", {}))
+    if expect.get("holder_state") in {"running", "dead"}:
+        expect["holder_state"] = "unknown"
+    return {**step, "expect": expect}
+
+
 def run_scenario(
     driver: DriverSpec,
     scenario: dict[str, Any],
     *,
     local_owner: dict[str, Any],
     dead_pid: int,
+    judges_holders: bool = True,
+    declined_step: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Run a single scenario in an isolated temp directory and return normalized step records."""
+    """
+    Run a single scenario in an isolated temp directory and return normalized step records.
+
+    Stop after `declined_step`, if there is one, in which the driver must not reclaim the lock.
+    """
     scenario_id = str(scenario["id"])
+    steps = list(scenario["steps"])
+    if not judges_holders or declined_step is not None:
+        steps = [
+            _step_without_process_times(step, refused=idx == declined_step)
+            for idx, step in enumerate(steps)
+        ]
+    if declined_step is not None:
+        del steps[declined_step + 1 :]
     records: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(
         prefix=f"xflock-conf-{driver.name}-{scenario_id[:20]}-"
@@ -1299,7 +1340,7 @@ def run_scenario(
             for setup_op in scenario.get("setup", ()):
                 apply_fs_op(ctx, setup_op)
 
-            for idx, step in enumerate(scenario.get("steps", ())):
+            for idx, step in enumerate(steps):
                 op = str(step["op"])
                 if op in FS_OPS:
                     apply_fs_op(ctx, step)
@@ -1636,11 +1677,20 @@ def _stable_identity_fields(identity: dict[str, Any]) -> dict[str, Any]:
     return {
         "host": owner.get("host"),
         "machine_id": owner.get("machine_id"),
-        "boot_id": owner.get("boot_id"),
+        "boot_id": _norm_boot_id(owner.get("boot_id")),
         "pidns": owner.get("pidns"),
         "timens": owner.get("timens"),
         "is_verified_local_fs": bool(identity.get("is_verified_local_fs")),
     }
+
+
+def _boot_seconds_agree(identity_a: dict[str, Any], identity_b: dict[str, Any]) -> bool:
+    """Whether two `boot:<seconds>` values, if both are, name the same boot (`XF-LIV-01`)."""
+    a, b = (
+        _BOOT_SECONDS_RE.fullmatch(str(identity["owner"].get("boot_id")))
+        for identity in (identity_a, identity_b)
+    )
+    return a is None or b is None or abs(int(a[1]) - int(b[1])) <= 5
 
 
 def run_driver_suite(
@@ -1671,34 +1721,57 @@ def run_driver_suite(
             f"driver {driver.name!r}: this host lacks required capabilities {sorted(missing)}; "
             f"it has {sorted(caps)}"
         )
-    declined_set = parity_classes.DECLINED_SCENARIOS.get(surface, set())
+    judges_holders = parity_classes.reads_process_times(surface)
+    if not judges_holders and identity["owner"]["create_time"]:
+        raise RuntimeError(
+            f"driver {driver.name!r} records when its process started, so {surface}@{sys.platform} "
+            "no longer belongs in `parity_classes`"
+        )
+    declined_steps = parity_classes.declined_scenarios_of(surface)
 
     records: list[dict[str, Any]] = [
         {"id": "meta", "kind": "meta", "payload": meta},
         {"id": "identity", "kind": "identity", "payload": _stable_identity_fields(identity)},
     ]
     executed: list[str] = []
-    declined: list[str] = []
+    declined: dict[str, int | None] = {}
     skipped_cap: dict[str, list[str]] = {}
+    failures: list[str] = []
 
     for scenario in scenarios:
         sid = str(scenario["id"])
-        if sid in declined_set:
-            declined.append(sid)
-            continue
         req_caps = set(str(c) for c in scenario.get("requires_capabilities", ()))
-        if not req_caps <= caps:
+        declined_step = declined_steps.get(sid)
+        if sid in declined_steps:
+            declined[sid] = declined_step if req_caps <= caps else None
+            if declined[sid] is None:
+                continue
+        elif not req_caps <= caps:
             skipped_cap[sid] = sorted(req_caps - caps)
             continue
-        step_records = run_scenario(
-            driver,
-            scenario,
-            local_owner=dict(identity["owner"]),
-            dead_pid=dead_pid,
-        )
+        try:
+            step_records = run_scenario(
+                driver,
+                scenario,
+                local_owner=dict(identity["owner"]),
+                dead_pid=dead_pid,
+                judges_holders=judges_holders,
+                declined_step=declined_step,
+            )
+        except AssertionError as exc:
+            hint = f" ({surface} declines step {declined_step} on {sys.platform})"
+            failures.append(f"{exc}{hint if sid in declined_steps else ''}")
+            continue
+        if sid in declined_steps:
+            # The other languages reclaim the lock in the last step, so it has no parity.
+            step_records.pop()
+        else:
+            executed.append(sid)
         records.extend(step_records)
-        executed.append(sid)
 
+    # Report every failure at once: some platforms can be tried only in CI.
+    if failures:
+        raise AssertionError("\n".join(failures))
     if not executed:
         raise RuntimeError(f"driver {driver.name!r} executed 0 scenarios (empty gate forbidden)")
 
@@ -1772,7 +1845,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.scenarios_file
         else [REPO_ROOT / rel_file for rel_file in SCENARIO_FILES]
     )
-    parity_classes.validate_declined_scenarios(str(s["id"]) for s in all_scenarios)
+    parity_classes.validate_declined_scenarios(all_scenarios)
     for scenario in all_scenarios:
         _known_capabilities(scenario.get("requires_capabilities", ()), f"scenario {scenario['id']}")
 
@@ -1829,6 +1902,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"local_fs={leg['identity']['is_verified_local_fs']}",
                 flush=True,
             )
+            for sid, step in leg["declined_scenarios"].items():
+                extent = "not run" if step is None else f"run up to step {step}, which it refuses"
+                print(f"  declined {sid}: {extent}", flush=True)
             for sid, missing_caps in leg["skipped_by_capability"].items():
                 reason = f"this host lacks {', '.join(missing_caps)}"
                 if TWO_UIDS in missing_caps and not may_use_sudo:
@@ -1845,26 +1921,27 @@ def main(argv: list[str] | None = None) -> int:
                 leg_a, leg_b = legs[i], legs[j]
                 id_a = _stable_identity_fields(leg_a["identity"])
                 id_b = _stable_identity_fields(leg_b["identity"])
-                if not parity_classes.json_equal_strict(id_a, id_b):
+                if not parity_classes.json_equal_strict(id_a, id_b) or not _boot_seconds_agree(
+                    leg_a["identity"], leg_b["identity"]
+                ):
                     raise parity_classes.ParityError(
                         f"live identity mismatch between {leg_a['meta']['surface']!r} and "
-                        f"{leg_b['meta']['surface']!r}: {id_a!r} != {id_b!r}"
+                        f"{leg_b['meta']['surface']!r}: {leg_a['identity']!r} != {leg_b['identity']!r}"
                     )
-                # Activate diagnostic-message-text only if any step message actually differs.
+                # Activate the other classes only if they match some hunk.
                 probe_report = parity_classes.classify_parity_diff(
                     leg_a,
                     leg_b,
                     active_classes=("meta-provenance-header",),
                 )
-                has_msg_diffs = any(
-                    parity_classes.DEVIATION_CLASSES["diagnostic-message-text"].matcher(h)
-                    for h in probe_report.unclassified_hunks
-                )
-                active = parity_classes.default_active_classes(
-                    str(leg_a["meta"]["surface"]),
-                    str(leg_b["meta"]["surface"]),
-                    include_diagnostic_text=has_msg_diffs,
-                )
+                active = [
+                    "meta-provenance-header",
+                    *(
+                        name
+                        for name, cls in parity_classes.DEVIATION_CLASSES.items()
+                        if any(map(cls.matcher, probe_report.unclassified_hunks))
+                    ),
+                ]
                 report = parity_classes.classify_parity_diff(leg_a, leg_b, active_classes=active)
                 parity_classes.assert_parity(report)
                 parity_summaries.append(

@@ -183,6 +183,17 @@ def test_zero_orphan_enforcement_fails_hard_on_unused_active_class() -> None:
 # ---- 2. Polluted-fixture negative probes for EVERY DeviationClass ----
 
 
+def _owner_tree(create_time: object, **owner: object) -> dict[str, Any]:
+    content = {
+        "token": "<TOKEN_1>",
+        "owner": {"pid": "<PID_1>", "create_time": create_time, **owner},
+    }
+    return {
+        "a.lock": {"type": "dir"},
+        "a.lock/owner-<TOKEN_1>.json": {"type": "owner_file", "content": content},
+    }
+
+
 def _clean_fixture_for_class(class_name: str) -> tuple[ParityHunk, dict[str, Any], dict[str, Any]]:
     if class_name == "meta-provenance-header":
         leg_a = _make_leg("python", pid=101)
@@ -215,6 +226,29 @@ def _clean_fixture_for_class(class_name: str) -> tuple[ParityHunk, dict[str, Any
             left_payload=dict(rec_a["payload"]),
             right_payload=dict(rec_b["payload"]),
             changed_fields=frozenset({"message"}),
+        )
+        return hunk, leg_a, leg_b
+
+    if class_name == "no-process-times":
+        rec_a = _step_record("s1#0", message="Python message", tree=_owner_tree("<CREATE_TIME>"))
+        rec_b = _step_record(
+            "s1#0",
+            message="TypeScript message",
+            holder_state="unknown",
+            tree=_owner_tree(None),
+        )
+        leg_a = _make_leg("python", pid=101, extra_records=[rec_a])
+        leg_b = _make_leg("typescript", pid=202, extra_records=[rec_b])
+        hunk = ParityHunk(
+            record_id="s1#0",
+            kind="step",
+            scenario_id="s1",
+            step_op="acquire",
+            left_surface="python",
+            right_surface="typescript",
+            left_payload=dict(rec_a["payload"]),
+            right_payload=dict(rec_b["payload"]),
+            changed_fields=frozenset({"message", "holder_state", "tree"}),
         )
         return hunk, leg_a, leg_b
 
@@ -280,15 +314,37 @@ def _pollutions_for_class(class_name: str, clean_hunk: ParityHunk) -> list[tuple
         mutate("empty_message", right_updates={"message": ""})
         return polluted
 
+    if class_name == "no-process-times":
+        mutate("judging_the_holder", right_updates={"holder_state": "dead"})
+        mutate("unknown_for_an_invalid_record", left_updates={"holder_state": "invalid"})
+        mutate("altered_ok", right_updates={"ok": True})
+        mutate("altered_holder_token", right_updates={"holder_token": "<TOKEN_2>"})
+        mutate("empty_message", right_updates={"message": ""})
+        mutate("other_owner_field", right_updates={"tree": _owner_tree(None, pid="<PID_2>")})
+        mutate("invalid_create_time", left_updates={"tree": _owner_tree(True)})
+        mutate("extra_entry", right_updates={"tree": {**_owner_tree(None), "b": {"type": "dir"}}})
+        mutate("surface_that_can_read_it", right_surface="rust")
+        mutate(
+            "null_on_the_other_side",
+            left_updates={"tree": _owner_tree(None)},
+            right_updates={"tree": _owner_tree("<CREATE_TIME>")},
+        )
+        return polluted
+
     raise AssertionError(f"no pollutions registered for deviation class {class_name!r}")
 
 
-def test_every_registered_deviation_class_has_polluted_fixture_negative_probes() -> None:
+def test_every_registered_deviation_class_has_polluted_fixture_negative_probes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Every class in DEVIATION_CLASSES must accept its clean fixture and reject every pollution."""
     assert set(DEVIATION_CLASSES.keys()) == {
         "meta-provenance-header",
         "diagnostic-message-text",
+        "no-process-times",
     }
+    here = frozenset({f"typescript@{sys.platform}"})
+    monkeypatch.setattr(parity_classes, "_WITHOUT_PROCESS_TIMES", here)
 
     for class_name, dev_class in DEVIATION_CLASSES.items():
         clean_hunk, leg_a, leg_b = _clean_fixture_for_class(class_name)
@@ -373,21 +429,23 @@ def test_unexcused_missing_scenario_fails_while_declined_scenario_is_allowed() -
         leg_py,
         leg_ts,
         active_classes=("meta-provenance-header",),
-        declined_scenarios={"python": set(), "typescript": set()},
+        declined_scenarios={"python": {}, "typescript": {}},
     )
     assert unexcused.ok is False
     assert len(unexcused.unclassified_hunks) == 1
 
-    declined = classify_parity_diff(
-        leg_py,
-        leg_ts,
-        active_classes=("meta-provenance-header",),
-        declined_scenarios={
-            "python": set(),
-            "typescript": {"dirs-mode-0775-never-world-writable"},
-        },
-    )
-    assert declined.ok is True
+    for key, allowed in (
+        ("typescript", True),
+        (f"typescript@{sys.platform}", True),
+        ("typescript@another-platform", False),
+    ):
+        declined = classify_parity_diff(
+            leg_py,
+            leg_ts,
+            active_classes=("meta-provenance-header",),
+            declined_scenarios={key: {"dirs-mode-0775-never-world-writable": 0}},
+        )
+        assert declined.ok is allowed, key
 
 
 # ---- 4. Core scenarios & DECLINED_SCENARIOS integrity ----
@@ -413,12 +471,16 @@ def test_core_scenarios_has_exact_ids_and_valid_spec_ids(
         unknown = set(sids) - valid_spec_ids
         assert not unknown, f"{sc['id']} references unknown spec_ids: {unknown}"
 
-    assert set(DECLINED_SCENARIOS.keys()) == {"python", "rust", "typescript"}
-    validate_declined_scenarios(ids)
+    assert set(DECLINED_SCENARIOS) == {"python", "rust", "typescript", "typescript@win32"}
+    validate_declined_scenarios(scenarios)
 
-    monkeypatch.setitem(DECLINED_SCENARIOS, "rust", {"nonexistent-scenario-id"})
+    monkeypatch.setitem(DECLINED_SCENARIOS, "rust", {"nonexistent-scenario-id": 0})
     with pytest.raises(ValueError, match="unknown scenario ID"):
-        parity_classes.validate_declined_scenarios(ids)
+        validate_declined_scenarios(scenarios)
+    for index in (2, 4, 99):
+        monkeypatch.setitem(DECLINED_SCENARIOS, "rust", {"mixed-case-volume-alias-interop": index})
+        with pytest.raises(ValueError, match=f"step {index} of mixed.* does not reclaim a lock"):
+            validate_declined_scenarios(scenarios)
 
 
 def test_parity_and_scenario_expectations_reject_bool_int_and_missing_vs_null(

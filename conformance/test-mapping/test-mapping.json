@@ -906,6 +906,49 @@
           "rust/src/locking/fault_tests.rs::foreign_entries_leftover_marks_handle_released"
         ]
       }
+    },
+    "test_foreign_sibling_in_lock_dir_contend_and_release": {
+      "covered_by": [
+        "scenario:release-retires-owner-with-foreign-siblings",
+        "scenario:release-handles-appledouble-sibling"
+      ]
+    },
+    "test_foreign_sibling_with_dead_holder_and_locktmp_sidecar": {
+      "covered_by": [
+        "scenario:release-retires-owner-with-foreign-siblings",
+        "scenario:pruner-preserves-foreign-and-live-locks"
+      ]
+    },
+    "test_non_utf8_posix_parent_directory_and_basename_rejection": {
+      "native": {
+        "typescript": {
+          "excluded": "A TypeScript lock path is a string, which cannot hold bytes that are not UTF-8. xflock.test.ts checks that a relative path is refused in a working directory of that kind."
+        },
+        "rust": [
+          "rust/tests/integration.rs::test_parent_directory_name_that_is_not_utf8"
+        ]
+      }
+    },
+    "test_windows_native_ntfs_junction_and_verbatim_long_path": {
+      "native": {
+        "typescript": [
+          "typescript/tests/paths.test.ts::refuses a junction as the lock and as its .locktmp directory",
+          "typescript/tests/paths.test.ts::locks a path of more than 260 characters with and without a prefix"
+        ],
+        "rust": [
+          "rust/tests/integration.rs::test_windows_native_ntfs_junction_and_long_path"
+        ]
+      }
+    },
+    "test_windows_long_path_without_a_prefix": {
+      "native": {
+        "typescript": [
+          "typescript/tests/paths.test.ts::locks a path of more than 260 characters with and without a prefix"
+        ],
+        "rust": [
+          "rust/tests/integration.rs::test_windows_long_path_without_a_prefix"
+        ]
+      }
     }
   }
 }

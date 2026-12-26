@@ -11,15 +11,59 @@ For what the lock guarantees, see the [lock reference](xflock-reference.md) and
 
 | Command | What it covers | Needs |
 | --- | --- | --- |
-| `devtools/verify_network_fs.py DIR` | One host, any mounted directory | Python and the mounted drive |
-| `devtools/netfs/loopback.sh nfs` or `smb` | Real kernel NFS or SMB, one host, separate client caches | Linux with sudo and NFS or CIFS support |
-| `devtools/netfs/loopback.sh disks` | btrfs, xfs, vfat, exfat, tmpfs, and overlayfs on this machine | Linux with sudo |
-| `devtools/netfs/stale_cache_fuzz.py A B` | One process at a time on two mounts of one directory, to find stale-cache stalls; part of `loopback.sh nfs` | Two mounts with separate caches |
-| `devtools/netfs/multihost_lab.py run all` | Separate machines: remote holders, crashes, reboots, clones, server restarts, partitions | Linux with root and QEMU |
-| `devtools/netfs/lock_witness.py` | Your own machines sharing a real network drive | Two or more hosts and the drive |
+| `devtools/verify_network_fs.py DIR` | One host, any mounted directory (`--impl python\|rust\|ts\|mixed`) | Python and the mounted drive (plus explicit driver paths for `rust`, `ts`, or `mixed`) |
+| `devtools/netfs/loopback.sh nfs` or `smb` | Real kernel NFS or SMB, one host, separate client caches (`XFLOCK_IMPL=python\|rust\|ts\|mixed` for overlap, `SIGKILL`, and invariants; stale-cache and SMB client-bug probes run Python) | Linux with sudo and NFS or CIFS support |
+| `devtools/netfs/loopback.sh disks` | btrfs, xfs, vfat, exfat, tmpfs, and overlayfs on this machine (`XFLOCK_IMPL=python\|rust\|ts\|mixed`) | Linux with sudo |
+| `devtools/netfs/stale_cache_fuzz.py A B` | Python-specific stale-cache fuzzer (one process at a time on two mounts with crash-point hooks); part of `loopback.sh nfs` | Two mounts with separate caches |
+| `devtools/netfs/multihost_lab.py run all` | Separate machines (Python implementation and independent TCP witness): remote holders, crashes, reboots, clones, server restarts, partitions | Linux with root and QEMU |
+| `devtools/netfs/lock_witness.py` | Your own machines sharing a real network drive (`--impl python\|rust\|ts\|mixed`) | Two or more hosts and the drive |
 
 A single host cannot show how one machine treats another machine’s lock, so run a
 multi-host test before a release and for any change to liveness or reclaim rules.
+In CI (`.github/workflows/verify-network-fs.yml`), loopback NFS, SMB, and disk-format
+jobs run simultaneous 3-language `XFLOCK_IMPL=mixed` coverage (Python, Rust, and
+TypeScript), while `stale_cache_fuzz.py`, `smb_client_bugs.py`, and the separate-host
+QEMU VM lab (`multihost_lab.py`) exercise the Python implementation and independent
+witness (cross-language QEMU VM matrices are deferred outside the current release
+contract).
+
+## Select Language Implementation (`--impl` and `XFLOCK_IMPL`)
+
+Both `devtools/verify_network_fs.py` and `devtools/netfs/loopback.sh` can exercise the
+Python, Rust, TypeScript, or simultaneous mixed-language implementations against live
+mounts via the Tier 2 conformance drivers:
+
+- **Direct harness (`devtools/verify_network_fs.py`):** Pass
+  `--impl python|rust|ts|mixed` together with repeatable `--driver-cmd <cmd>` or
+  `--driver-cmd <impl>=<cmd>` arguments (or export explicit executable paths in
+  `XFLOCK_DRIVER_PYTHON`, `XFLOCK_DRIVER_RUST`, and `XFLOCK_DRIVER_TS`; there is no
+  `PATH` fallback). Native `--impl python` runs in-process when no `--driver-cmd` is
+  supplied.
+
+  ```bash
+  # Exercise the Rust driver on a mounted drive:
+  uv run --project python --locked python devtools/verify_network_fs.py \
+    --impl rust --driver-cmd "rust=$PWD/rust/target/release/examples/xflock-conformance-driver" \
+    --expect-non-local --processes 6 --holds 40 --sigkill-seconds 10 "$DRIVE"
+
+  # Simultaneous mixed-language contention (Python, Rust, and TypeScript):
+  uv run --project python --locked python devtools/verify_network_fs.py \
+    --impl mixed \
+    --driver-cmd "python=$PWD/python/.venv/bin/python $PWD/python/tests/conformance_driver.py" \
+    --driver-cmd "rust=$PWD/rust/target/release/examples/xflock-conformance-driver" \
+    --driver-cmd "ts=$(which node) $PWD/typescript/tests/conformance_driver.mjs" \
+    --expect-non-local --processes 6 --holds 40 --sigkill-seconds 10 "$DRIVE"
+  ```
+
+- **Loopback suites (`devtools/netfs/loopback.sh`):** Set
+  `XFLOCK_IMPL=python|rust|ts|mixed` (default: `python`) to run the NFS, SMB, or disk
+  suites against a specific language or a mixed-language pool:
+
+  ```bash
+  XFLOCK_IMPL=rust devtools/netfs/loopback.sh nfs
+  XFLOCK_IMPL=ts devtools/netfs/loopback.sh smb
+  XFLOCK_IMPL=mixed devtools/netfs/loopback.sh disks
+  ```
 
 ## Test a Mounted Drive From One Host
 
@@ -68,6 +112,11 @@ To keep the mounts for manual work, run the steps separately: `up`, `test`, `dow
 
 The lab boots an NFS server and two clients, `c1` and `c2`. Each has its own kernel,
 clock, process table, and boot ID.
+`multihost_lab.py` currently deploys the Python `xflock` package and the independent
+TCP witness (`lock_witness.py`, including its negative broken-lock control); live
+3-language mixed-implementation kernel evidence comes from the loopback NFS, SMB, and
+disk-format suites (`XFLOCK_IMPL=mixed`), and cross-language VM images remain deferred
+until a separate-host multi-runtime target is needed.
 
 ```bash
 sudo apt-get install -y --no-install-recommends qemu-system-x86 debootstrap e2fsprogs
@@ -76,7 +125,7 @@ sudo python3 devtools/netfs/multihost_lab.py run all
 ```
 
 `build` is needed once and takes a few minutes.
-It installs the current Ubuntu 24.04 hardware-enablement kernel.
+It installs Ubuntu 24.04 in the VMs, with its current hardware-enablement kernel.
 NFS client behavior changes between kernels, so test another with
 `build --kernel linux-image-virtual` and a separate `--lab-dir`. KVM is used when
 `/dev/kvm` is available.
@@ -165,6 +214,97 @@ Mount the drive on two or more Linux hosts, with this repository checked out on 
    From another host, `try` must time out until the holder’s own host reclaims the lock
    or an operator runs `release` with the token that `hold` printed.
 
+## Optional Linux Power-Cut Durability Probe (`dm-flakey`)
+
+On delayed-allocation local filesystems such as `ext4` and `xfs`, an abrupt power loss
+can drop unflushed file data while preserving the directory entry, leaving a 0-byte
+`owner-<token>.json` that fails closed as `"invalid"` and blocks automatic earlier-boot
+recovery. This optional manual root QA recipe uses Linux Device Mapper `dm-flakey`
+(`drop_writes`) over a scratch loopback image—never a real disk—to verify that
+`fsync=True` leaves only absent locks or complete, reboot-recoverable
+`owner-<token>.json` files after simulated power loss.
+
+Requires Linux with root (`dmsetup`, `losetup`, `mkfs.ext4` or `mkfs.xfs`, and the
+`dm_flakey` kernel module):
+
+```bash
+set -euo pipefail
+export UV_CONFIG_FILE="$PWD/python/uv.toml"
+FS_TYPE=ext4 # or xfs
+WORK=/var/tmp/xflock-dm-flakey
+IMG="$WORK/disk.img"
+MNT="$WORK/mnt"
+DM_NAME=xflock-flakey
+
+sudo modprobe dm_flakey
+sudo mkdir -p "$MNT"
+sudo truncate -s 256M "$IMG"
+LOOP=$(sudo losetup --find --show "$IMG")
+SECTORS=$(sudo blockdev --getsz "$LOOP")
+
+# 1. Start dm-flakey in healthy pass-through mode (up 3600 s, down 0 s) and format:
+echo "0 $SECTORS flakey $LOOP 0 3600 0" | sudo dmsetup create "$DM_NAME"
+sudo "mkfs.$FS_TYPE" -q "/dev/mapper/$DM_NAME"
+sudo mount "/dev/mapper/$DM_NAME" "$MNT"
+sudo chmod 1777 "$MNT"
+
+# 2. Acquire 40 locks with fsync=True (leaving them held to simulate live locks at power cut):
+uv run --project python --locked python - "$MNT" <<'PY'
+import sys
+from pathlib import Path
+from xflock import acquire_xflock
+
+root = Path(sys.argv[1])
+for i in range(40):
+    acquire_xflock(root / f"durability-{i}.lock", fsync=True)
+PY
+
+# 3. Cut power immediately: switch dm-flakey to drop_writes so dirty page-cache writes vanish:
+echo "0 $SECTORS flakey $LOOP 0 0 3600 1 drop_writes" | sudo dmsetup load "$DM_NAME"
+sudo dmsetup suspend --nolockfs "$DM_NAME"
+sudo dmsetup resume "$DM_NAME"
+
+# 4. Unmount (ignoring drop_writes I/O errors), restore healthy table, and remount:
+sudo umount -f "$MNT" || sudo umount -l "$MNT"
+echo "0 $SECTORS flakey $LOOP 0 3600 0" | sudo dmsetup load "$DM_NAME"
+sudo dmsetup suspend "$DM_NAME"
+sudo dmsetup resume "$DM_NAME"
+sudo mount "/dev/mapper/$DM_NAME" "$MNT"
+
+# 5. Inspect every surviving lock: each must have a valid, non-empty owner-<token>.json:
+uv run --project python --locked python - "$MNT" <<'PY'
+import json, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+locks = sorted(root.glob("durability-*.lock"))
+bad = []
+for lock_dir in locks:
+    owners = list(lock_dir.glob("owner-*.json"))
+    if len(owners) != 1:
+        bad.append((lock_dir.name, f"owner count={len(owners)}"))
+        continue
+    raw = owners[0].read_bytes()
+    if not raw:
+        bad.append((lock_dir.name, "0-byte owner file"))
+        continue
+    rec = json.loads(raw.decode("utf-8"))
+    if rec.get("format") != "xflock/v1.0":
+        bad.append((lock_dir.name, f"unexpected format={rec.get('format')!r}"))
+print(f"checked={len(locks)} bad={len(bad)}")
+assert not bad, f"Corrupt post-power-cut locks: {bad}"
+PY
+
+# 6. Clean up:
+sudo umount "$MNT"
+sudo dmsetup remove "$DM_NAME"
+sudo losetup -d "$LOOP"
+sudo rm -rf "$WORK"
+```
+
+Expected: `bad=0` with `fsync=True`. Repeating step 2 with `fsync=False` serves as a
+negative control on `ext4`/`xfs`, typically producing 0-byte `owner-*.json` records.
+
 ## Report Results
 
 Include the commit, `uname -a`, the `findmnt` line, the exact commands, and the hold,
@@ -180,14 +320,19 @@ All must pass, and the SMB run must not print `NOT TESTED`:
 
 ```bash
 make check
+make conformance
+make diff-fuzz
 devtools/netfs/loopback.sh nfs
 devtools/netfs/loopback.sh smb
 devtools/netfs/loopback.sh disks
+XFLOCK_IMPL=mixed devtools/netfs/loopback.sh nfs
+XFLOCK_IMPL=mixed devtools/netfs/loopback.sh smb
+XFLOCK_IMPL=mixed devtools/netfs/loopback.sh disks
 sudo python3 devtools/netfs/multihost_lab.py build
 sudo python3 devtools/netfs/multihost_lab.py run all
 ```
 
-`publish.yml` runs the same checks and does not publish if one fails.
+`release.yml` runs the same checks and does not publish if one fails.
 Also test a real shared drive between your own hosts if one is available.
 That step is manual, because CI has no such drive.
 

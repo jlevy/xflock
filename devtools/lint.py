@@ -10,6 +10,7 @@ PYPROJECT = "python/pyproject.toml"
 SRC_PATHS = ["python/src", "python/tests", "devtools", "conformance"]
 DOC_PATHS = [
     "README.md",
+    "CHANGELOG.md",
     "AGENTS.md",
     "SUPPLY-CHAIN-SECURITY.md",
     "docs",

@@ -20,7 +20,7 @@ TS_DIR := typescript
 DIST_DIR := dist
 
 .PHONY: default install install-locked lint lint-check test check upgrade build verify-package clean \
-	conformance generate-vectors-check check-spec-coverage check-test-mapping \
+	conformance diff-fuzz verify-release-plan generate-vectors-check check-spec-coverage check-test-mapping \
 	python-install python-install-locked python-lint python-lint-check python-test python-check \
 	python-upgrade python-build python-verify-package \
 	rust-lint rust-lint-check rust-cross-lint rust-test rust-check rust-build rust-verify-package \
@@ -41,8 +41,15 @@ lint-check: python-lint-check rust-lint-check ts-lint-check
 test: python-test rust-test ts-test
 
 # Verify-only handoff gate, matching CI (does not modify files or lockfiles).
-check: python-check rust-check ts-check generate-vectors-check check-spec-coverage check-test-mapping
+check: python-check rust-check ts-check generate-vectors-check check-spec-coverage check-test-mapping verify-release-plan diff-fuzz
 	uv run --project $(PYTHON_DIR) --locked pytest conformance/tests
+
+diff-fuzz:
+	uv run --project $(PYTHON_DIR) --locked python conformance/diff_fuzz.py --count 1400
+	uv run --project $(PYTHON_DIR) --locked python conformance/diff_fuzz.py --count 140 --self-test-detect-divergence
+
+verify-release-plan:
+	uv run --project $(PYTHON_DIR) --locked python devtools/verify_release_plan.py
 
 generate-vectors-check:
 	uv run --project $(PYTHON_DIR) --locked python devtools/generate_vectors.py --check
@@ -55,9 +62,7 @@ check-test-mapping:
 
 conformance:
 	uv run --project $(PYTHON_DIR) --locked pytest conformance/tests
-	uv run --project $(PYTHON_DIR) --locked python conformance/run_conformance.py --build-python-wheel --build-rust-crate --build-ts-package
-	uv run --project $(PYTHON_DIR) --locked python conformance/interop.py --build-python-wheel --build-rust-crate --build-ts-package
-	uv run --project $(PYTHON_DIR) --locked python conformance/interop.py --build-python-wheel --build-rust-crate --build-ts-package --self-test-broken-lock
+	uv run --project $(PYTHON_DIR) --locked python conformance/run_packaged_suite.py --build-python-wheel --build-rust-crate --build-ts-package
 
 upgrade: python-upgrade
 

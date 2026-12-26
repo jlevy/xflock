@@ -21,7 +21,7 @@ from devtools import check_test_mapping  # noqa: E402
 
 LEDGER = "conformance/test-mapping/test-mapping.json"
 CATALOG = "conformance/faults/catalog.json"
-PY_TESTS = "python/tests/test_xflock.py"
+PY_TESTS, PY_MORE_TESTS = check_test_mapping.PYTHON_TEST_FILES
 RUST_TESTS = "rust/tests/lock.rs"
 RUST_FAULTS = "rust/src/locking/fault_tests.rs"
 TS_TESTS = "typescript/tests/lock.test.ts"
@@ -55,6 +55,7 @@ def test_pure(token, valid): assert cast(bool, _protocol._is_valid_token(token))
 def test_layer1(): _hold_twice("a.lock")
 def test_python_only(tmp_path): ...
 """,
+    PY_MORE_TESTS: "def test_more(tmp_path): ...\n",
     RUST_TESTS: "#[test]\n#[cfg(unix)]\n#[should_panic]\nfn holds_twice() {}\n",
     RUST_FAULTS: """
 type FaultHandler = fn(&str);
@@ -89,6 +90,7 @@ GOOD_JSON: dict[str, dict[str, Any]] = {
                 },
             },
             "test_python_only": {"excluded": "Python only."},
+            "test_more": {"covered_by": ["scenario:lifecycle"]},
         },
     },
 }
@@ -460,7 +462,7 @@ def test_mapping_gate_passes_a_complete_repository(repo: Path) -> None:
     errors, summary = check_test_mapping.check_mapping(repo)
     assert errors == []
     assert summary == (
-        "5 Python tests (1 catalog faults, 4 mapping rows); active languages: typescript, rust"
+        "6 Python tests (1 catalog faults, 5 mapping rows); active languages: typescript, rust"
     )
 
 
