@@ -3,9 +3,9 @@ type: is
 id: is-01maphksh60g1cmqskwecqgvga
 title: "Fix the Low findings of Review D in a sixth PR on top of #13, and reply to each"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 13
+version: 14
 delegate: claude-code@vm
 labels: []
 dependencies:
@@ -16,9 +16,14 @@ child_order_hints:
   - is-01maq7y876y5er80csraa2pr0d
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-25T12:08:05.414Z
-updated_at: 2026-12-25T18:38:51.044Z
+updated_at: 2026-12-26T04:43:00.819Z
 started_at: 2026-12-25T12:10:17.399Z
+closed_at: 2026-12-26T04:43:00.819Z
+close_reason: "Merged on PR #15 (ea5fe10) as part of Stack #10 into main at 0e3fe92."
+resolution: null
+duplicate_of: null
 ---
 For each finding: a bead, a fix on the lowest PR that owns the code, a rebase of the PRs above it, and a marked disposition reply (`tbd shortcut address-pr-review`). See the start-here bead for how the stack is pushed.
 
