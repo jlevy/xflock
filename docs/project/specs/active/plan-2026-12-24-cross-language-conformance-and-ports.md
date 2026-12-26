@@ -16,7 +16,7 @@ status: active
 ## Overview
 
 This specification defines the architecture, language-neutral testing strategy, quality
-gates, and multi-channel release choreography required to port `xflock/v1.0` from Python
+gates, and multi-channel release choreography required to port `xflock f01` from Python
 into exact, wire-compatible **Rust** (`rust/`) and **TypeScript** (`typescript/`)
 implementations without duplicating test logic or allowing behavioral drift.
 
@@ -60,7 +60,7 @@ and TypeScript artifacts on every commit.
 
 ## Non-Goals
 
-- **Redesigning the locking protocol:** The steps of `xflock/v1.0` are already hardened and
+- **Redesigning the locking protocol:** The steps of `xflock f01` are already hardened and
   verified against live NFS and SMB kernels; this plan ports and verifies them faithfully.
 - **PyO3 or single-engine language bindings for Python:** Python stays a zero-dependency
   pure-stdlib package (`python/`, universal `py3-none-any` wheel); Rust (`rust/`) is an
@@ -145,7 +145,7 @@ four predictable failure modes:
    `rust/`, and `typescript/` causes edge cases fixed in one language to go untested in
    the others.
 3. **Host-runtime syscall and parser traps:** Higher-level standard libraries silently
-   violate `xflock/v1.0` invariants:
+   violate `xflock f01` invariants:
    - Rust’s `std::fs::rename` and Node.js/libuv’s `uv_fs_rename` on Windows both pass
      `MOVEFILE_REPLACE_EXISTING`, which can overwrite a directory symlink, NTFS
      junction, or existing retire receipt.
@@ -298,7 +298,7 @@ details such as the 64-entry prune cap or fork-child notes remain in
 | `XF-LAY-*` | Section 1: On-disk layout, permissions, foreign sidecars | `XF-LAY-01` (empty `<lock>/` is unlocked/in-transition), `XF-LAY-02` (`.locktmp/` stays and is never removed), `XF-LAY-03` (never modify/delete foreign sidecars) |
 | `XF-TOK-*` | Section 1: Token grammar, entropy, UTC extraction | `XF-TOK-01` (strict token regex and 48-byte max), `XF-TOK-02` (impossible UTC calendar fails closed to `unknown`) |
 | `XF-NAM-*` | Section 1: Path anchoring, name validation, FUSE refusal | `XF-NAM-02` (small ASCII alphabet for lock names, 128 characters, no Windows device names), `XF-NAM-04` (path split and anchoring), `XF-NAM-05` (no acquire on a Linux FUSE mount) |
-| `XF-JSN-*` | Section 2: Owner record, versions, `machine_id` HMAC | `XF-JSN-01` (one flat JSON object of at most 4096 bytes; every version reads the records of earlier ones), `XF-JSN-03` (a record with a missing or malformed member is unreadable and its lock is held), `XF-JSN-04` (`start` in the unit of its system), `XF-JSN-05` (`machine_id` HMAC-SHA256 derivation and vectors) |
+| `XF-JSN-*` | Section 2: Owner record, format tags, `machine_id` HMAC | `XF-JSN-01` (one flat JSON object of at most 4096 bytes with self-descriptive format tag `"f01"`; every format reads the records of earlier ones), `XF-JSN-03` (a record with a missing or malformed member is unreadable and its lock is held), `XF-JSN-04` (`start` in the unit of its system), `XF-JSN-05` (`machine_id` HMAC-SHA256 derivation and vectors) |
 | `XF-PUB-*` | Section 3.1: Publish (acquire) and reconciliation | `XF-PUB-01` (born non-empty stage rename via non-replacing rename), `XF-PUB-02` (the stage, not the errno, tells whether a refused commit ran; otherwise wait until the deadline), `XF-PUB-03` (refuse symlinks, NTFS junctions, reparse points, and FIFOs without blocking) |
 | `XF-INS-*` | Section 3.2: Inspection | `XF-INS-01` (bounded non-blocking regular-file read), `XF-INS-02` (foreign sibling tolerance), `XF-INS-05` (no look into a held lock on Linux SMB) |
 | `XF-RET-*` | Section 3.3: Release and dead-owner reclaim | `XF-RET-01` (token-named retire receipt ABA safety), `XF-RET-02` (token-safe `unlink` in place only on a full disk, `ENOSPC`/`EDQUOT`, and never on Linux SMB refused rename `EIO`) |
@@ -317,7 +317,7 @@ Python reference test has exactly one disposition:
 
 - **Catalog fault** (**preferred** for fault injection): the test is the `python_test` of
   one entry in `conformance/faults/catalog.json`. Nothing about it is repeated elsewhere.
-- **Row in `conformance/test-mapping/test-mapping.json`**: hand-written JSON that stores
+- **Row in `conformance/test-mapping/test-mapping.json`:** hand-written JSON that stores
   only judgements a tool cannot derive:
   - `covered_by`: Tier 2 scenarios (`scenario:<id>`) and Tier 1 vectors
     (`vector:<file stem>` or `vector:<file stem>:<case id>`).
@@ -405,13 +405,13 @@ as 4,096 bytes as literals instead of reading them from the reference:
 - `conformance/vectors/names_and_paths.json`: one lock name for each part of the name rule,
   raw trailing `.`/`..`, and the path split and anchoring on Windows with
   parent directories that look like drives.
-- `conformance/vectors/owner_records.json`: one example record per version, members
+- `conformance/vectors/owner_records.json`: one example record per format, members
   that are missing, of the wrong type, or just outside their bounds, a `token` that does
-  not match the file name, a record of a newer version, and files that are not a JSON
+  not match the file name, a record of a newer format, and files that are not a JSON
   object.
 - `conformance/vectors/hmac_machine_id.json`: normative test vectors
-  (`0123456789abcdef0123456789abcdef` → `37c7ebc6409b69a8a2a7a1d716905d57`;
-  `B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B` → `187a414fec730e88463cc477533e4a54`),
+  (`0123456789abcdef0123456789abcdef` → `d37febb2c74b26b885fd490fa98c892c`;
+  `B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B` → `06358b6c00942a1718357409d607daa1`),
   surrounding ASCII whitespace stripping, all-zero rejection, and case preservation.
 - `conformance/vectors/proc_and_mountinfo.json`: `/proc/<pid>/stat` parsing (`comm` with
   spaces, nested parentheses, `\r`), `/proc/self/status` `NStgid` strict LF-only
@@ -661,7 +661,7 @@ parity erosion across initial ports and future updates:
 5. **Two-mode monorepo maintenance workflow:**
    - **Mode A (Single-language stabilization or internal refactor, unchanged spec):**
      Modifies one language’s internals, performance, or toolchain without changing
-     `xflock/v1.0` behavior. Still gated by full Tier 1–3 differential parity
+     `xflock f01` behavior. Still gated by full Tier 1–3 differential parity
      (`make conformance`) and `devtools/check_test_mapping.py`.
    - **Mode B (Spec or behavioral update across all languages):** Updates
      `docs/xflock-spec.md` (when normative), updates Python and regenerates shared
@@ -723,7 +723,7 @@ xflock/
 │   ├── verify_network_fs.py              # Extended with --impl python|rust|ts|mixed
 │   └── netfs/                            # Extended with --impl python|rust|ts|mixed
 ├── docs/
-│   ├── xflock-spec.md                    # Normative xflock/v1.0 spec with XF-* IDs
+│   ├── xflock-spec.md                    # Normative xflock f01 spec with XF-* IDs
 │   ├── xflock-reference.md               # Background, rationale, boundaries, recovery
 │   ├── xflock-notes.md                   # CPython, Rust, and TypeScript notes
 │   ├── development.md                    # Repository layout, roadmap, and dev workflows
@@ -798,7 +798,7 @@ packaged Python wheel before writing any Rust or TypeScript code.
   `python/src/xflock/_liveness.py`.
 - [x] Create `devtools/generate_vectors.py` (with verify-only `--check` mode) and
   generate `conformance/vectors/*.json` (Tier 1: `tokens`, `names_and_paths`,
-  `owner_records` with one example record per version and malformed records,
+  `owner_records` with one example record per format and malformed records,
   `hmac_machine_id`, `proc_and_mountinfo`, `liveness_rule6`) directly from the pinned
   Python reference implementation with recorded provenance (audited against
   `docs/xflock-spec.md`), wire `python/tests/test_conformance_vectors.py`, and exclude
@@ -1046,7 +1046,7 @@ one-time registry Trusted Publisher setup (`xf-gk07`) is complete:
 ## References
 
 - [docs/xflock-reference.md](../../../xflock-reference.md): Current design rationale,
-  `xflock/v1.0` normative wire contract, CPython reference notes, and Rust syscall
+  `xflock f01` normative wire contract, CPython reference notes, and Rust syscall
   appendix (split into `xflock-reference.md`, `xflock-spec.md`, and `xflock-notes.md`
   in PR #5)
 - [docs/development.md](../../../development.md): Multi-language repository layout,

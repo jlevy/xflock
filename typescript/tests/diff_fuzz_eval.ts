@@ -8,6 +8,7 @@ import {
   OWNER_FILE_RE,
   type OwnerIdentity,
   type PlatformOs,
+  RECORD_FORMAT,
   RETIRE_ENTRY_RE,
   STAGE_ENTRY_RE,
   UNSUPPORTED_FORMAT_DETAIL,
@@ -147,7 +148,7 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
       return {
         valid: true,
         unsupported_format: false,
-        record: { xflock: 1, token: info.token, ...info.owner },
+        record: { xflock: RECORD_FORMAT, token: info.token, ...info.owner },
       };
     }
 

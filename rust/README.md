@@ -1,7 +1,7 @@
 # `xflock` (Rust)
 
 Cross-platform, `flock`-free advisory directory mutex implementing the
-[`xflock/v1.0`](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md) wire
+[`xflock f01`](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md) wire
 specification. Safe across local disks (also in VMs and containers), SMB, FAT/exFAT, and
 default-option NFSv3/v4, and
 wire-interoperable with the Python and TypeScript implementations.
@@ -54,8 +54,8 @@ fn example() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The last component of a lock path is its name: up to 128 ASCII letters, digits, `_`, `-`,
-and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device name
-such as `NUL`.
+and `.`, not starting with `-`, not ending with `.` or `.locktmp`, and not a Windows device
+name such as `NUL`.
 
 ## Public API
 
@@ -95,8 +95,13 @@ Use `release()` or `with_xflock` when the result matters.
 
 - **One hidden directory stays:** `.<name>.locktmp/` stays, empty, next to an unlocked lock.
   Use a fixed set of lock names, not a new one for each job.
-- **FUSE mounts are not supported:** That includes `sshfs`, `gcsfuse`, and host folders
-  shared through virtiofs. On Linux, an acquire there fails with `ENOTSUP`.
+- **FUSE mounts are not supported in `v0.1`:** That includes `gcsfuse`, `s3fs`, `sshfs`,
+  `virtiofs` host-folder shares (Docker Desktop, OrbStack, Podman Desktop, Lima, Colima,
+  QEMU), and rootless container `fuse-overlayfs`. On Linux, acquire refuses any
+  `FUSE_SUPER_MAGIC` (`0x65735546`) mount with `LockError::Io` (`ErrorKind::Unsupported`);
+  macOS FUSE mounts remain unsupported without automatic runtime refusal.
+  Local block-device disks inside a VM or container are supported; `virtiofs` validation
+  is planned after `v0.1`.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
   the holder. An operator finds the token and releases the lock with `release_xflock`, see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).

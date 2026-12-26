@@ -13,11 +13,15 @@ Simple, portable file locking has been a messy systems problem for decades:
 2. **OS advisory locks (`flock` / `fcntl` / `LockFileEx`) fail silently on shared
    mounts:** They degrade to host-local locks, wedge on crashed clients, or break across
    mounts.
-3. **FUSE mounts are unsupported, whatever is behind them** (`gcsfuse`, `s3fs`,
-   `rclone mount`, `sshfs`, and host folders shared through virtiofs or gRPC FUSE): They
-   are almost always unreliable for locks, because they lack atomic directory semantics
-   or POSIX cache guarantees under concurrent workloads.
-   On Linux, `xflock` refuses to acquire a lock on one.
+3. **FUSE mounts are unsupported in `v0.1`:** Object-store and SFTP FUSE mounts
+   (`gcsfuse`, `s3fs`, `rclone mount`, `sshfs`) lack atomic directory semantics or POSIX
+   cache guarantees. On Linux, acquire refuses every `FUSE_SUPER_MAGIC` (`0x65735546`)
+   mount with `ENOTSUP` (`Unsupported` in Rust)—which also refuses `virtiofs` host-folder
+   shares (Docker Desktop, OrbStack, Podman Desktop, Lima, Colima, QEMU) and rootless
+   container `fuse-overlayfs`. Local block-device disks inside a VM or container (ext4,
+   XFS, APFS, NTFS) are supported as local disks; `virtiofs` validation is planned after
+   `v0.1`. On macOS, FUSE mounts such as `sshfs` remain unsupported without automatic
+   runtime refusal.
 4. **`xflock` uses standard atomic directory operations instead:** Acquirers stage
    `.<name>.locktmp/stage-<token>/owner-<token>.json`, flush it by default
    (`fsync=True`), publish it to `<lock>` in one atomic rename, and retire only
@@ -27,24 +31,24 @@ Simple, portable file locking has been a messy systems problem for decades:
 
 For first-principles design rationale, kernel evidence, and an 8-alternative
 comparison, see the [lock reference](docs/xflock-reference.md); for the
-language-neutral `xflock/v1.0` wire specification, see
+language-neutral `xflock f01` wire specification, see
 [docs/xflock-spec.md](docs/xflock-spec.md).
 
 ## Multi-Language Repository
 
 | Language | Directory | Status | LOC | Runtime Dependencies |
 | --- | --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock/v1.0`) | ~5.0k (~14.5k tests) | 0 (stdlib only) |
-| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock/v1.0`) | ~8.4k (~8.6k tests) | OS bindings only (`libc`, `windows-sys`) |
-| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock/v1.0` on Linux and macOS; limited on Windows) | ~6.0k (~12.9k tests) | 0 (Node.js built-ins only) |
-| Conformance Suite | [conformance/](conformance/) | Active (Tiers 1–3) | ~4.8k harness (~9.6k JSON) | 0 (stdlib only) |
+| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock f01`) | ~4.3k (~14.2k tests) | 0 (stdlib only) |
+| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock f01`) | ~7.2k (~9.0k tests) | OS bindings only (`libc`, `windows-sys`) |
+| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock f01` on Linux and macOS; limited on Windows) | ~5.2k (~12.9k tests) | 0 (Node.js built-ins only) |
+| Conformance Suite | [conformance/](conformance/) | Active (Tiers 1–3) | ~4.9k harness (~2.4k tests, ~10.7k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification
 ([docs/xflock-spec.md](docs/xflock-spec.md)) and pass the shared
 [conformance/](conformance/) vector, parity, differential-fuzzing, and live
 cross-language interoperability suite on Linux, macOS, and Windows:
 
-- **Python and Rust** conform fully to `xflock/v1.0` on all three systems.
+- **Python and Rust** conform fully to `xflock f01` on all three systems.
 - **TypeScript** is pure Node.js and conforms fully on Linux and macOS.
   On Windows it is limited: it never reclaims the lock of a dead holder, two concurrent
   releases of one lock can both report success, a file or link that another program creates
@@ -104,12 +108,12 @@ lock.
 
 | Feature | `xflock` | `filelock.FileLock` | `filelock.SoftFileLock` | `filelock.StrictSoftFileLock` | SQLite WAL |
 | --- | --- | --- | --- | --- | --- |
-| Safe on local Linux, macOS, Windows | ✅ (Python and Rust full v1; TypeScript Linux/macOS full v1, Windows limited) | ✅ | ✅ | ✅ | ✅ |
+| Safe on local Linux, macOS, Windows | ✅ (Python and Rust full f01; TypeScript Linux/macOS full f01, Windows limited) | ✅ | ✅ | ✅ | ✅ |
 | Safe on default-option NFS (v3/v4) | ✅ | ❌ | ❌ | ⚠️ (`noac` only) | ❌ |
 | Safe on SMB and FAT/exFAT | ⚠️ (no break on Linux SMB) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
 | Auto-recovers after local `SIGKILL` / crash | ✅ (not on Linux SMB) | ✅ (kernel) | ⚠️ (local only) | ❌ (manual) | ✅ |
-| ABA-safe reclaim, and nothing visible left when unlocked | ⚠️ (one empty hidden directory) | ❌ (stays) | ⚠️ (local only) | ⚠️ (`.filelock/`) | ❌ (DB files) |
+| ABA-safe reclaim, and nothing visible left when unlocked | ⚠️ (empty `.<name>.locktmp/`) | ❌ (stays) | ⚠️ (local only) | ⚠️ (`.filelock/`) | ❌ (DB files) |
 | Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ✅ |
 | Runtime dependencies | 0 | 0 | 0 | 0 | 0 (stdlib) |
 
@@ -124,7 +128,7 @@ lock.
 - [docs/xflock-reference.md](docs/xflock-reference.md): First-principles design
   rationale, lock selection, operational boundaries, and operator recovery
 - [docs/xflock-spec.md](docs/xflock-spec.md): Normative, language-neutral RFC 2119
-  `xflock/v1.0` wire and interoperability specification
+  `xflock f01` wire and interoperability specification
 - [docs/xflock-notes.md](docs/xflock-notes.md): Living non-normative implementation
   notes (CPython, Rust, TypeScript), verification boundary, and public API notes
 - [conformance/fs-policy-matrix.md](conformance/fs-policy-matrix.md): Layer 1 and Layer 2

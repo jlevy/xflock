@@ -1,7 +1,7 @@
 {
   "name": "xflock",
   "version": "0.1.0",
-  "description": "Cross-platform, flock-free atomic directory mutex implementing the xflock/v1.0 specification",
+  "description": "Cross-platform, flock-free atomic directory mutex implementing the xflock f01 specification",
   "type": "module",
   "license": "MIT",
   "sideEffects": false,

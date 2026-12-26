@@ -45,7 +45,8 @@ def test_a_bug_in_the_python_reference_cannot_become_an_expected_answer(
     ("name", "value", "case"),
     [
         ("_MAX_RECORD_INT", 2**53, "rec-start-2-pow-53"),
-        ("_RECORD_VERSION", 2, "rec-newer-version"),
+        ("_RECORD_FORMAT_NUM", 2, "rec-newer-version"),
+        ("_RECORD_FORMAT_RE", re.compile(r"f([0-9]{1,4})"), "rec-format-f001"),
         ("_LINUX_MACHINE_ID_RE", re.compile(rb"^[0-9a-fA-F]{32}$"), "linux-mid-invalid-uppercase"),
         ("_MACOS_MNT_LOCAL", 0x4000, "macos-fs-apfs-local"),
         ("_START_TOLERANCE_MS", 1001, "s2b-darwin-1001ms-earlier-dead"),

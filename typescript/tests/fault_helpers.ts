@@ -111,7 +111,7 @@ export interface FaultRuntime {
 }
 
 export const TEST_MACHINE_ID_BYTES = Buffer.from("0123456789abcdef0123456789abcdef", "ascii");
-export const TEST_MACHINE_ID_HASH = "37c7ebc6409b69a8a2a7a1d716905d57";
+export const TEST_MACHINE_ID_HASH = "d37febb2c74b26b885fd490fa98c892c";
 export const TEST_BOOT_UUID = "550e8400-e29b-41d4-a716-446655440000";
 export const TEST_OTHER_BOOT_UUID = "661f9511-f3ac-52e5-b827-557766551111";
 export const TEST_TIMENS = "time:[4026531834]";

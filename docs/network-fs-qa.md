@@ -303,8 +303,8 @@ for lock_dir in locks:
         bad.append((lock_dir.name, "0-byte owner file"))
         continue
     rec = json.loads(raw.decode("utf-8"))
-    if rec.get("xflock") != 1:
-        bad.append((lock_dir.name, f"unexpected version={rec.get('xflock')!r}"))
+    if rec.get("xflock") != "f01":
+        bad.append((lock_dir.name, f"unexpected format={rec.get('xflock')!r}"))
 print(f"checked={len(locks)} bad={len(bad)}")
 assert not bad, f"Corrupt post-power-cut locks: {bad}"
 PY

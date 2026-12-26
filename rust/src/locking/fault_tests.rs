@@ -99,7 +99,7 @@ impl FakeLiveness {
             pid: AtomicUsize::new(12345),
             fork_gen: AtomicUsize::new(1),
             host: Mutex::new(String::from("worker-01.test")),
-            machine_id: Mutex::new(Some(String::from("37c7ebc6409b69a8a2a7a1d716905d57"))),
+            machine_id: Mutex::new(Some(String::from("d37febb2c74b26b885fd490fa98c892c"))),
             boot_id: Mutex::new(Some(String::from("550e8400-e29b-41d4-a716-446655440000"))),
             pidns: Mutex::new(Some(String::from(protocol::INITIAL_PIDNS))),
             timens: Mutex::new(None),
@@ -5028,7 +5028,7 @@ fn native_live_host_and_machine_id_reflect_snapshot_rotation() {
 
     // Simulate VM snapshot restore rotating hostname and machine_id without clearing cache!
     *live.host.lock().unwrap() = String::from("clone-02.test");
-    *live.machine_id.lock().unwrap() = Some(String::from("187a414fec730e88463cc477533e4a54"));
+    *live.machine_id.lock().unwrap() = Some(String::from("06358b6c00942a1718357409d607daa1"));
 
     let lease2 = acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
     let rec2 = protocol::parse_owner_record(
@@ -5039,7 +5039,7 @@ fn native_live_host_and_machine_id_reflect_snapshot_rotation() {
     assert_eq!(rec2.owner.host.as_deref(), Some("clone-02.test"));
     assert_eq!(
         rec2.owner.machine_id.as_deref(),
-        Some("187a414fec730e88463cc477533e4a54")
+        Some("06358b6c00942a1718357409d607daa1")
     );
     assert!(retire_lock(&lock, lease2.token(), None, &fs, &clock).unwrap());
     std::mem::forget(lease2);
@@ -5134,7 +5134,7 @@ fn plant_record(lock_path: &Path, raw: &str) -> PathBuf {
 /// The record of a dead owner on this machine, with one member replaced.
 fn dead_record(member: &str, value: &str) -> String {
     let fields = [
-        ("xflock", "1"),
+        ("xflock", "\"f01\""),
         ("token", &format!("\"{RECORD_TOKEN}\"") as &str),
         ("host", "\"fault-host.local\""),
         ("pid", "99999"),
@@ -5156,8 +5156,19 @@ fn dead_record(member: &str, value: &str) -> String {
 #[test]
 fn malformed_owner_records_are_kept_and_reported() {
     let bad_values = [
-        ("xflock", "0"),
-        ("xflock", "\"1\""),
+        ("xflock", "1"),
+        ("xflock", "2"),
+        ("xflock", "\"f00\""),
+        ("xflock", "\"f1\""),
+        ("xflock", "\"f001\""),
+        ("xflock", "\"f010\""),
+        ("xflock", "\"F01\""),
+        ("xflock", "\"v1\""),
+        ("xflock", "\"xflock/f01\""),
+        ("xflock", "\"f10000\""),
+        ("xflock", "\"f-1\""),
+        ("xflock", "\"\""),
+        ("xflock", "null"),
         ("token", "\"abc_DEF-123\""),
         ("host", "\"\""),
         ("host", "123"),
@@ -5169,7 +5180,18 @@ fn malformed_owner_records_are_kept_and_reported() {
         ("boot_id", "\"boot:1700000000\""),
     ];
     let mut cases = vec![
-        (dead_record("xflock", "2"), "unsupported lock format"),
+        (
+            dead_record("xflock", "\"f02\""),
+            "unsupported lock format: f02",
+        ),
+        (
+            dead_record("xflock", "\"f100\""),
+            "unsupported lock format: f100",
+        ),
+        (
+            dead_record("xflock", "\"f9999\""),
+            "unsupported lock format: f9999",
+        ),
         (
             dead_record("pid", "99999")[..40].to_owned(),
             "unreadable owner-",
@@ -5245,7 +5267,7 @@ fn written_record_has_exactly_the_schema_members() {
             .iter()
         )
     );
-    assert_eq!(record["xflock"], 1);
+    assert_eq!(record["xflock"], "f01");
     assert_eq!(record["token"], held.token());
     assert_eq!(record["pid"], std::process::id());
     assert!(held.release().unwrap());
@@ -5283,17 +5305,30 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let too_long = "x".repeat(129);
-    let names: [std::ffi::OsString; 10] = [
+    let names: [std::ffi::OsString; 23] = [
         &too_long,
         "my index.lock",
         "host:port.lock",
         "\u{e9}.lock",
         "index.lock\n",
+        ".",
+        "..",
+        "...",
+        ".foo.",
+        ".locktmp",
+        ".LOCKTMP",
         ".a.lock.locktmp",
+        ".foo.locktmp",
+        ".foo.LOCKTMP",
+        "foo.locktmp",
+        "foo.LockTmp",
         "-x.lock",
+        "-app.lock",
         "trailing.",
         "NUL",
+        "NUL.lock",
         "con.lock",
+        "COM1.lock",
     ]
     .map(Into::into);
     #[cfg(unix)]
@@ -5317,10 +5352,49 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
     }
     assert_eq!(fs.events(), Vec::<String>::new());
 
-    for name in [&"x".repeat(128), "_My-app_2..lock", "COM0.lock"] {
+    for name in [
+        &"x".repeat(128),
+        "_My-app_2..lock",
+        "COM0.lock",
+        "locktmp",
+        ".xflock",
+        ".app.lock",
+        ".cache.lock",
+        ".NUL",
+        ".con.lock",
+        "..a",
+        ".a-b_c",
+    ] {
         let held = acquire_xflock(dir.path().join(name), &opts_fast(0)).unwrap();
         assert!(held.release().unwrap(), "{name}");
     }
+
+    let dot_lock = dir.path().join(".app.lock");
+    let dot_sidecar = dir.path().join("..app.lock.locktmp");
+    assert_eq!(protocol::locktmp_dir(&dot_lock), dot_sidecar);
+    let held = acquire_xflock(&dot_lock, &opts_fast(0)).unwrap();
+    assert!(
+        dot_lock
+            .join(protocol::owner_filename(held.token()))
+            .is_file()
+    );
+    assert!(dot_sidecar.is_dir());
+    let err = acquire_xflock(&dot_lock, &opts_fast(0)).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            LockError::Timeout {
+                holder_state: LockHolderState::Running,
+                holder_token: Some(tok),
+                ..
+            } if tok == held.token()
+        ),
+        "{err:?}"
+    );
+    assert!(held.release().unwrap());
+    assert!(!dot_lock.exists());
+    assert!(dot_sidecar.is_dir());
+    assert!(std::fs::read_dir(&dot_sidecar).unwrap().next().is_none());
     assert_dir_empty(dir.path());
 }
 

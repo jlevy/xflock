@@ -1,11 +1,13 @@
 // Port of Python: python/src/xflock/__init__.py
 
 //! Cross-platform, `flock`-free atomic directory mutex implementing the
-//! [`xflock/v1.0`](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md)
+//! [`xflock f01`](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md)
 //! wire and interoperability specification.
 //!
 //! Independent `xflock` implementations in Python, Rust, and TypeScript interoperate safely
-//! on shared local, virtualized, NFS, and SMB lock directories.
+//! on local disks (including inside VMs and containers), SMB, FAT/exFAT, and default-option
+//! NFSv3/v4 lock directories. FUSE mounts (including `virtiofs` host-folder shares and
+//! rootless container `fuse-overlayfs`) are unsupported in `v0.1` and refused on Linux.
 //!
 //! # Quick Start
 //!

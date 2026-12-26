@@ -168,7 +168,7 @@ describe("which owners are in scope (XF-LIV-01)", () => {
   });
 
   it("machine_id_is_a_keyed_hash_of_the_platform_id", () => {
-    expect(hashMachineId(TEST_MACHINE_ID_BYTES)).toBe("37c7ebc6409b69a8a2a7a1d716905d57");
+    expect(hashMachineId(TEST_MACHINE_ID_BYTES)).toBe("d37febb2c74b26b885fd490fa98c892c");
     for (const [platform, raw] of [
       ["linux", TEST_MACHINE_ID_BYTES.toString()],
       ["darwin", TEST_MAC_UUID],

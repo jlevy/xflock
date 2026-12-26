@@ -927,7 +927,7 @@
     },
     {
       "id": "lock-name-rule",
-      "description": "The longest lock name works end-to-end. One more character, or a Windows device name, fails with invalid_input and creates nothing.",
+      "description": "The longest lock name and dotfile lock names work end-to-end. One more character, a .locktmp suffix, trailing dots, or a Windows device name fails with invalid_input and creates nothing.",
       "spec_ids": ["XF-NAM-02"],
       "steps": [
         {
@@ -942,7 +942,72 @@
         },
         {
           "op": "acquire",
+          "lock": ".app.lock",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": ".xflock",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": ".NUL",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": [
+            "..app.lock.locktmp",
+            "..xflock.locktmp",
+            "..NUL.locktmp"
+          ]
+        },
+        {
+          "op": "acquire",
           "lock": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "timeout": 0.0,
+          "expect": {
+            "ok": false,
+            "error_kind": "invalid_input"
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": ".foo.LOCKTMP",
+          "timeout": 0.0,
+          "expect": {
+            "ok": false,
+            "error_kind": "invalid_input"
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": "foo.LockTmp",
+          "timeout": 0.0,
+          "expect": {
+            "ok": false,
+            "error_kind": "invalid_input"
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": "...",
           "timeout": 0.0,
           "expect": {
             "ok": false,
@@ -1036,7 +1101,7 @@
     },
     {
       "id": "other-record-versions-fail-closed",
-      "description": "A record of a newer version, or without a version, is never reclaimed or pruned, and the message names a newer version. A version 1 record of the same dead holder is reclaimed.",
+      "description": "A record of a newer format, or without a format, is never reclaimed or pruned, and the message names a newer version. A format f01 record of the same dead holder is reclaimed.",
       "spec_ids": ["XF-JSN-01", "XF-JSN-03"],
       "setup": [
         {
@@ -1050,7 +1115,7 @@
           "token": "20260101T000000Z-000000-v2dead00001",
           "owner_preset": "local_dead",
           "record_overrides": {
-            "xflock": 2,
+            "xflock": "f02",
             "pid": "in another form"
           }
         },
@@ -1064,7 +1129,7 @@
           "token": "20260101T000000Z-000000-v2stage0001",
           "owner_preset": "local_dead",
           "record_overrides": {
-            "xflock": 2
+            "xflock": "f02"
           },
           "age_seconds": 7200
         },
@@ -1086,7 +1151,7 @@
             "ok": false,
             "error_kind": "timeout",
             "holder_state": "invalid",
-            "message_contains": ["record version 2", "a newer version of xflock"]
+            "message_contains": ["f02", "a newer version of xflock"]
           }
         },
         {
@@ -1366,17 +1431,17 @@
         {
           "op": "write_file",
           "path": "cut.lock/owner-20260101T000000Z-000000-unreadcut01.json",
-          "text": "{\"xflock\":1,\"token\":\"20260101T000000Z-000000-unreadcut01\",\"host\":null,\"pid\":42,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens"
+          "text": "{\"xflock\":\"f01\",\"token\":\"20260101T000000Z-000000-unreadcut01\",\"host\":null,\"pid\":42,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens"
         },
         {
           "op": "write_file",
           "path": "large.lock/owner-20260101T000000Z-000000-unreadlrg01.json",
-          "text": "{\"xflock\":1,\"token\":\"20260101T000000Z-000000-unreadlrg01\",\"host\":null,\"pid\":42,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                "
+          "text": "{\"xflock\":\"f01\",\"token\":\"20260101T000000Z-000000-unreadlrg01\",\"host\":null,\"pid\":42,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                "
         },
         {
           "op": "write_file",
           "path": "member.lock/owner-20260101T000000Z-000000-unreadmem01.json",
-          "text": "{\"xflock\":1,\"token\":\"20260101T000000Z-000000-unreadmem01\",\"host\":null,\"pid\":\"42\",\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}"
+          "text": "{\"xflock\":\"f01\",\"token\":\"20260101T000000Z-000000-unreadmem01\",\"host\":null,\"pid\":\"42\",\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}"
         }
       ],
       "steps": [
@@ -1580,7 +1645,7 @@
           "dir": "version_hostile.lock",
           "owner_preset": "local_dead",
           "record_overrides": {
-            "xflock": "2\n\u001b[2J"
+            "xflock": "f02\n\u001b[2J"
           }
         }
       ],
@@ -2491,7 +2556,7 @@
           "dir": "v2.lock",
           "owner_preset": "local_dead",
           "record_overrides": {
-            "xflock": 2
+            "xflock": "f02"
           }
         }
       ],

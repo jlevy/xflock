@@ -58,6 +58,82 @@ fn test_public_api_lifecycle_and_drop_panic_safety() {
 }
 
 #[test]
+fn test_dotfile_lock_end_to_end_and_sidecar() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = LockOptions::new()
+        .timeout(Duration::from_secs(1))
+        .fsync(false);
+    let now = LockOptions::new().timeout(Duration::ZERO).fsync(false);
+
+    let dot_lock = dir.path().join(".app.lock");
+    let dot_sidecar = dir.path().join("..app.lock.locktmp");
+    let held = acquire_xflock(&dot_lock, &opts).unwrap();
+    assert!(
+        dot_lock
+            .join(format!("owner-{}.json", held.token()))
+            .is_file()
+    );
+    assert!(dot_sidecar.is_dir());
+    match acquire_xflock(&dot_lock, &now) {
+        Err(LockError::Timeout {
+            holder_state,
+            holder_token,
+            ..
+        }) => {
+            assert_eq!(holder_state, LockHolderState::Running);
+            assert_eq!(holder_token.as_deref(), Some(held.token()));
+        }
+        other => panic!("expected Timeout(Running), got {other:?}"),
+    }
+    assert!(held.release().unwrap());
+    assert!(!dot_lock.exists());
+    assert!(dot_sidecar.is_dir());
+    assert!(fs::read_dir(&dot_sidecar).unwrap().next().is_none());
+
+    for valid in [
+        ".xflock",
+        ".cache.lock",
+        ".NUL",
+        ".con.lock",
+        "..a",
+        ".a-b_c",
+    ] {
+        let p = dir.path().join(valid);
+        let res: Result<(), WithLockError<()>> = with_xflock(&p, &opts, |lk| {
+            assert!(lk.lock_path().is_dir());
+            Ok(())
+        });
+        res.unwrap();
+        assert!(!p.exists());
+        assert!(dir.path().join(format!(".{valid}.locktmp")).is_dir());
+    }
+
+    for invalid in [
+        ".",
+        "..",
+        "...",
+        ".foo.",
+        ".locktmp",
+        ".LOCKTMP",
+        ".foo.locktmp",
+        ".foo.LOCKTMP",
+        "foo.locktmp",
+        "foo.LockTmp",
+        "-app.lock",
+        "NUL.lock",
+        "COM1.lock",
+    ] {
+        assert!(
+            matches!(
+                acquire_xflock(dir.path().join(invalid), &now),
+                Err(LockError::InvalidInput { .. })
+            ),
+            "expected InvalidInput for {invalid:?}"
+        );
+    }
+}
+
+#[test]
 fn test_public_error_taxonomy() {
     let dir = tempfile::tempdir().unwrap();
     let opts = LockOptions::new().timeout(Duration::ZERO).fsync(false);

@@ -1396,7 +1396,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       fs.mkdirSync(v2Lock);
       fs.writeFileSync(
         path.join(v2Lock, ownerFilename(v2Tok)),
-        JSON.stringify({ xflock: 2, token: v2Tok }),
+        JSON.stringify({ xflock: "f02", token: v2Tok }),
       );
       try {
         acquireXflockSyncWithOps(v2Lock, { timeoutMs: 0, fsync: false }, rt.ops);
@@ -1405,6 +1405,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         expect(err).toBeInstanceOf(LockTimeoutError);
         const te = err as LockTimeoutError;
         expect(te.holderState).toBe("invalid");
+        expect(te.message).toContain("unsupported lock format: f02");
         expect(te.message).toContain("newer version of xflock");
       }
 

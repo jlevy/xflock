@@ -1,5 +1,5 @@
 """
-Layer 0 (`xflock/v1.0` wire protocol): public types/constants, token grammar, and record validation.
+Layer 0 (`xflock f01` wire protocol): public types/constants, token grammar, and record validation.
 
 Zero internal `xflock` imports and zero `ctypes` imports.
 """
@@ -102,8 +102,10 @@ LOCK_OWNER_FILE_PREFIX: str = "owner-"
 _SIDECAR_RETENTION_S = 3600.0
 """How old an entry of `.<name>.locktmp/` must be before the holder of the lock prunes it."""
 
-_RECORD_VERSION = 1
-_LOCK_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?<!\.)")
+_RECORD_FORMAT = "f01"
+_RECORD_FORMAT_NUM = 1
+_RECORD_FORMAT_RE = re.compile(r"f(0[1-9]|[1-9][0-9]{1,3})")
+_LOCK_NAME_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,127}(?<!\.)")
 _WINDOWS_DEVICE_RE = re.compile(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)")
 # One pattern per text field of a record. A value that is unknown is `null`.
 _HOST_RE = re.compile(r"[A-Za-z0-9._-]{1,255}")
@@ -163,7 +165,7 @@ _INITIAL_PIDNS = f"pid:[{0xEFFFFFFC}]"
 _TIMENS_UNSUPPORTED = ""
 
 # Keyed machine_id derivation (HMAC-SHA256 truncated to 32 lowercase hex digits).
-_MACHINE_ID_HMAC_MESSAGE = b"xflock/v1.0 machine_id"
+_MACHINE_ID_HMAC_MESSAGE = b"xflock machine_id"
 _MACHINE_ID_HEX_CHARS = 32
 _LINUX_MACHINE_ID_RE = re.compile(rb"^[0-9a-f]{32}$")
 
@@ -341,7 +343,11 @@ def _is_valid_token(raw: object) -> bool:
 
 def _is_valid_lock_name(raw: str) -> bool:
     """A small alphabet that means the same name on every system and server (`XF-NAM-02`)."""
-    return _LOCK_NAME_RE.fullmatch(raw) is not None and _WINDOWS_DEVICE_RE.match(raw) is None
+    return (
+        _LOCK_NAME_RE.fullmatch(raw) is not None
+        and _WINDOWS_DEVICE_RE.match(raw) is None
+        and not raw.lower().endswith(_LOCKTMP_SUFFIX)
+    )
 
 
 def _win_split_root(path: str) -> tuple[str, str, str]:
@@ -364,8 +370,8 @@ def _win_split_root(path: str) -> tuple[str, str, str]:
 def _invalid_lock_name(raw: str) -> ValueError:
     return ValueError(
         f"invalid lock path name: {raw!r} (the final component must be 1 to 128 ASCII letters, "
-        f"digits, '_', '-' or '.', not start with '-' or '.', not end with '.', and not be a "
-        f"Windows device name such as NUL)"
+        f"digits, '_', '-' or '.', not start with '-', not end with '.' or '.locktmp', and not "
+        f"be a Windows device name such as NUL)"
     )
 
 
@@ -439,6 +445,14 @@ def _validate_timing(timeout: float, poll_interval: float) -> None:
         )
 
 
+def _parse_record_format(raw: object) -> int | None:
+    """Parse a canonical `xflock` format identifier (`^f(0[1-9]|[1-9][0-9]{1,3})$`)."""
+    if not isinstance(raw, str):
+        return None
+    m = _RECORD_FORMAT_RE.fullmatch(raw)
+    return None if m is None else int(m.group(1))
+
+
 def _parse_owner_record_with_detail(
     raw: bytes,
     *,
@@ -458,11 +472,12 @@ def _parse_owner_record_with_detail(
     rec: dict[str, Any] = json.loads(raw)
     if any(type(value) is int and value > _MAX_RECORD_INT for value in rec.values()):
         return unreadable
-    version = rec.get("xflock")
-    if type(version) is not int or version < 1:
+    raw_format = rec.get("xflock")
+    ver = _parse_record_format(raw_format)
+    if ver is None:
         return unreadable
-    if version > _RECORD_VERSION:
-        return None, f"{_UNSUPPORTED_FORMAT_DETAIL}: record version {version}"
+    if ver > _RECORD_FORMAT_NUM:
+        return None, f"{_UNSUPPORTED_FORMAT_DETAIL}: {raw_format}"
     token, pid, start = rec.get("token"), rec.get("pid"), rec.get("start", False)
     if (
         not _is_valid_token(token)
@@ -485,7 +500,7 @@ def _parse_owner_record(raw: bytes, *, filename_token: str | None = None) -> dic
 
 def _serialize_owner_record(token: str, owner: Mapping[str, object]) -> bytes:
     """Write an owner record. Text that does not fit its member is written as `null`."""
-    rec: dict[str, object] = {"xflock": _RECORD_VERSION, "token": token, **owner}
+    rec: dict[str, object] = {"xflock": _RECORD_FORMAT, "token": token, **owner}
     for key, pattern in _RECORD_TEXT_FIELDS.items():
         value = rec[key]
         rec[key] = value if isinstance(value, str) and pattern.fullmatch(value) else None
@@ -515,7 +530,7 @@ class _LockInspection:
 
 
 def _hash_machine_id(platform_id: bytes) -> str:
-    """First 32 lowercase hex digits of HMAC-SHA256(platform_id, b'xflock/v1.0 machine_id')."""
+    """First 32 lowercase hex digits of HMAC-SHA256(platform_id, b'xflock machine_id')."""
     digest = hmac.digest(platform_id, _MACHINE_ID_HMAC_MESSAGE, hashlib.sha256)
     return digest.hex()[:_MACHINE_ID_HEX_CHARS]
 

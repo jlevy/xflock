@@ -85,15 +85,22 @@ See [docs/development.md](docs/development.md) and
 
 Iterate until every real corner case is handled, and do not overengineer.
 Complexity that is inherent to the problem is acceptable. Complexity that comes from a
-decision in the specification is not: until v0.1.0 is released, fix the specification, and
-refuse the input, option, or mode instead of supporting it. After that, refusing what a
-release accepted is a breaking change, and the owner decides it.
+decision in the specification is not: follow `tbd guidelines backward-compatibility-rules`
+and the `decisions` policy grant (`tbd policy show`; `decisions: tentative` in this repo).
+Until v0.1.0 is released, fix the specification and refuse the unneeded input, option, or
+mode, recording any user-facing scope cut or spec tightening as a decision for owner
+sign-off rather than dropping it silently. After v0.1.0, refusing an input, option, or
+mode that a release accepted is a breaking SemVer change requiring an explicit owner
+decision and a breaking version bump.
 Support only file systems that are commonly used and reliable under heavy concurrent use;
 say explicitly that all others are not supported.
 When a failure is not obvious, read the source code of what failed first (server, kernel,
 runtime, library), before guessing or running more tests.
-Fix in quick, small rounds. After each batch, have the strongest model available, not the
-author, review the whole for what can be simplified, removed, or done differently.
+Fix in quick, small rounds. After each batch, check `tbd policy show` for the `subagents`
+grant: when granted, delegate a review of the whole change to a strong-tier reviewer
+separate from the author, following `tbd guidelines agent-model-tiers`; when `subagents`
+is not granted, have a human reviewer do it. The review checks correctness and what can be
+simplified, removed, or done differently without breaking real uses.
 Follow
 [Stability Without Overengineering](docs/development.md#stability-without-overengineering),
 which says when to stop and review, and which cases deserve code.

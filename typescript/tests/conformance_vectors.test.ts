@@ -67,7 +67,7 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       const doc = loadVectorFile(filename);
       expect(doc.schema_version).toBe(1);
       expect(doc.generator).toBe("devtools/generate_vectors.py");
-      expect(doc.source_commit).toBe("xflock/v1.0");
+      expect(doc.source_commit).toBe("xflock f01");
       let fileCases = 0;
       for (const value of Object.values(doc)) {
         if (Array.isArray(value)) {
@@ -195,7 +195,7 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
     interface OwnerRecordCase {
       id: string;
       raw: string;
-      expected: { valid: boolean; newer_version?: boolean };
+      expected: { valid: boolean; unsupported_format?: boolean };
     }
     const doc = loadVectorFile("owner_records.json");
     const filenameToken = doc.filename_token as string;
@@ -206,7 +206,11 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       const { valid, ...fields } = rc.expected;
       if (!valid) {
         expect(info, rc.id).toBeNull();
-        expect(detail.startsWith(UNSUPPORTED_FORMAT_DETAIL), rc.id).toBe(fields.newer_version);
+        expect(detail.startsWith(UNSUPPORTED_FORMAT_DETAIL), rc.id).toBe(fields.unsupported_format);
+        if (fields.unsupported_format) {
+          const rawFormat = (JSON.parse(rc.raw) as { xflock: string }).xflock;
+          expect(detail, rc.id).toBe(`${UNSUPPORTED_FORMAT_DETAIL}: ${rawFormat}`);
+        }
         continue;
       }
       expect(info, `${rc.id}: ${detail}`).not.toBeNull();
