@@ -910,7 +910,7 @@ def apply_fs_op(ctx: _ScenarioContext, op_spec: dict[str, Any]) -> None:
                 }
             elif preset == "remote":
                 rec = {
-                    "xflock": 1,
+                    "xflock": "f01",
                     "host": "elsewhere.example",
                     "pid": 4242,
                     "machine_id": None,
@@ -1187,8 +1187,8 @@ def _assert_owner_schema(lock_path: Path, token: str) -> None:
     expected = "xflock token host pid machine_id boot_id pidns timens start"
     if set(rec) != set(expected.split()):
         raise AssertionError(f"unexpected members: {rec!r}")
-    if rec["xflock"] != 1:
-        raise AssertionError(f"unexpected version: {rec['xflock']!r}")
+    if rec["xflock"] != "f01":
+        raise AssertionError(f"unexpected format: {rec['xflock']!r}")
     if rec["token"] != token or not _TOKEN_RE.fullmatch(token):
         raise AssertionError(f"invalid or mismatched token: {rec['token']!r}")
     if not isinstance(rec["host"], str) or not rec["host"]:

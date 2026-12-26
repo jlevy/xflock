@@ -36,7 +36,7 @@ should not get lost in the protocol details:
    lower-bandwidth cross-process locking (CLIs, developer tools, coding-agent apps)
    across local disks (also in VMs and containers), SMB, FAT/exFAT, and default-option
    NFSv3/v4, paired with the primary-source justification and language-neutral
-   `xflock v1` specification so humans and coding agents can validate or adapt it
+   `xflock f01` specification so humans and coding agents can validate or adapt it
    without rediscovering the same pitfalls.
 
 It intentionally chooses a **fail-closed** point in the design space (blocking rather
@@ -46,7 +46,7 @@ fail-closed until an operator explicitly releases its token via
 `release_xflock(path, token=...)`.
 
 Relative to the closest prior art (`filelock.SoftFileLock` 4.7.0, `flufl.lock` 10.0,
-`proper-lockfile` 4.1, Mercurial 7.2, and Git `lockfile.c`), `xflock v1` provides
+`proper-lockfile` 4.1, Mercurial 7.2, and Git `lockfile.c`), `xflock f01` provides
 three concrete advantages:
 
 1. **ABA-safe reclaim on shared mounts:** Retirement and dead-owner reclaim cannot fall
@@ -68,11 +68,11 @@ The `xflock` documentation is organized into three companion documents:
 - **[`xflock-reference.md`](xflock-reference.md)** *(this document)*: First-principles
   design rationale, lock selection, shared-mount evidence, prior-art comparison,
   operational boundaries, durability, and operator recovery.
-- **[`xflock-spec.md`](xflock-spec.md)**: Normative, language-neutral RFC 2119 wire and
-  interoperability specification (`xflock v1`) covering on-disk layout, naming and
+- **[`xflock-spec.md`](xflock-spec.md):** Normative, language-neutral RFC 2119 wire and
+  interoperability specification (`xflock f01`) covering on-disk layout, naming and
   token grammar, JSON owner schema, atomic state transitions, bounded sidecar pruning,
   and conservative process liveness.
-- **[`xflock-notes.md`](xflock-notes.md)**: Living, non-normative implementation notes
+- **[`xflock-notes.md`](xflock-notes.md):** Living, non-normative implementation notes
   covering the CPython reference implementation (`xflock.locking`), verification
   boundary, public Python API surface, Rust port notes, and TypeScript port notes.
 
@@ -321,19 +321,19 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml`—see
 
 **When to use each:**
 
-- **`xflock`**: The default for everyday lower-bandwidth cross-process file
+- **`xflock`:** The default for everyday lower-bandwidth cross-process file
   locking (CLIs, developer tools, coding-agent apps) whose paths may span local
   POSIX/Windows disks (also in VMs and containers), SMB, FAT/exFAT, and default-option
   NFSv3/v4—giving you ABA-safe shared-mount reclaim, a record complete at birth, tighter
   same-machine scoping, `LockLostError`, and zero dependencies.
-- **SQLite WAL (or a server transactional database)**: First choice for hot local
+- **SQLite WAL (or a server transactional database):** First choice for hot local
   concurrency (thousands of operations per second) and structured state, or for
   multi-host failover requiring monotonic fencing tokens.
-- **`tox-dev/filelock` v4.x**: Choose `FileLock` when you need sub-millisecond
+- **`tox-dev/filelock` v4.x:** Choose `FileLock` when you need sub-millisecond
   host-local regular-file kernel locks (~0.03 ms), `asyncio` integration, reentrancy, or
   untrusted multi-user sticky-`/tmp` co-tenancy; choose `SoftReadWriteLock` when you
   need shared reader-writer locks with monotonic fencing on NFS/EFS.
-- **Native object-store CAS (`If-None-Match` / `ifGenerationMatch`)**: Required on
+- **Native object-store CAS (`If-None-Match` / `ifGenerationMatch`):** Required on
   object storage and object-store FUSE mounts (`gcsfuse`, `s3fs`, `rclone mount`).
 
 * * *
@@ -343,7 +343,7 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml`—see
 Directory `rename(2)` and `rmdir(2)` are server-atomic across Linux, macOS, Windows NTFS
 (`MoveFileExW` without replace), SMB, and NFSv3/v4, require no `link(2)`, and exclude
 threads in one process.
-Two missing OS primitives determine the `xflock v1` design:
+Two missing OS primitives determine the `xflock f01` design:
 
 ### 1. Born Non-Empty via Staged Directory Rename
 
@@ -371,7 +371,7 @@ Blocking that race under directory-rename release requires deterministic tombsto
 directories, hazard-pointer guard files, guard-owner liveness checks, and 300-second
 post-release clutter.
 
-`xflock v1` eliminates ABA **by construction** by **never renaming `<lock>` on
+`xflock f01` eliminates ABA **by construction** by **never renaming `<lock>` on
 release or dead-owner reclaim**. Every retirement moves **only** the token-named owner
 file out of `<lock>`, removes `<lock>` if empty, and deletes the receipt:
 
@@ -421,7 +421,7 @@ reasons:
 A full XFS or btrfs file system can refuse that rename with `ENOSPC`, because the new
 directory entry may need a block.
 It does not refuse an `unlink`, so xflock then unlinks `<lock>/owner-<token>.json` in
-place. That is equally ABA-safe and works with all `xflock v1` peers.
+place. That is equally ABA-safe and works with all `xflock f01` peers.
 It gives up only those two properties, so that a holder can still release its lock on a
 full disk. ext4 allowed the rename on a full disk in the same test.
 
@@ -462,7 +462,7 @@ runs).
 
 ## Semantics, Boundaries, and Intentional Omissions
 
-### Fail-Closed Local Scope and Intentional Omissions in `v1`
+### Fail-Closed Local Scope and Intentional Omissions in `f01`
 
 - **Local-scope dead-owner recovery:** With `reclaim_dead=True` (default), automatic
   reclaim applies only to holders proven dead on **this machine** (`host` and
@@ -476,8 +476,8 @@ runs).
   remote host crash, or any crash of a holder on a Linux SMB mount remain held until an
   operator releases them by token—the same fail-closed end state as an NLM dead-client
   wedge, but visibly inspectable and cleared in one call.
-- **Intentional omissions in `v1` (no synthetic instance IDs, no timed leases):**
-  `v1` omits synthetic environment-variable instance IDs, explicit override IDs, and
+- **Intentional omissions in `f01` (no synthetic instance IDs, no timed leases):**
+  `f01` omits synthetic environment-variable instance IDs, explicit override IDs, and
   age-based expiry. Any override ID duplicated across replicas, shared during rolling
   updates, or inherited by a child entering a new PID namespace (sandbox, nested
   container, `unshare`) silently authorizes live-lock theft.
@@ -485,7 +485,7 @@ runs).
   `concurrencyPolicy: Forbid` and `podReplacementPolicy: Failed`—allow overlap in
   upstream controller edge cases (manual runs, missed status sync, force-deleted pods),
   so deployment exclusivity cannot be safely assumed inside a filesystem library.
-  An explicit-only extension remains possible in a later version of the record if a
+  An explicit-only extension remains possible in a later record format if a
   genuinely fenced runtime needs it.
 - **Unique machine IDs and cloned images:** Cloned Linux and macOS VMs, container
   images, CI runners, and microVM sandboxes routinely share a baked `/etc/machine-id`

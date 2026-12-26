@@ -1,6 +1,6 @@
 // Port of Python: python/src/xflock/__init__.py
 /**
- * Public API surface of the `xflock` TypeScript package (`xflock v1`).
+ * Public API surface of the `xflock` TypeScript package (`xflock f01`).
  */
 
 export {

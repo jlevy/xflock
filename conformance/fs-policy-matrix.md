@@ -4,7 +4,7 @@ Source-to-target policy matrix mapping every OS and filesystem operation in the 
 reference implementation (`python/src/xflock/_fs.py`, `python/src/xflock/_liveness.py`,
 and direct `os.*` primitives in `locking.py`) to the shipped Rust
 (`rust/src/{fs,liveness}.rs`) and TypeScript (`typescript/src/{fs,liveness}.ts`)
-implementations of [`xflock v1`](../docs/xflock-spec.md).
+implementations of [`xflock f01`](../docs/xflock-spec.md).
 
 The TypeScript package is pure Node.js (`>= 20`) without dependencies.
 It uses `node:fs` on every system, and system utilities for what `node:fs` cannot tell on

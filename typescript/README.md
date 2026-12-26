@@ -1,7 +1,7 @@
 # `xflock` (TypeScript)
 
 Zero-dependency, `flock`-free advisory directory mutex for Node.js, wire-compatible
-with the Python and Rust `xflock v1` implementations on **Linux and macOS** across
+with the Python and Rust `xflock f01` implementations on **Linux and macOS** across
 local disks (also in VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4
 (see [Platform and Implementation Notes](#platform-and-implementation-notes) for its
 limits on Windows).
@@ -129,7 +129,7 @@ Top-level `xflock` exports:
 ## Platform and Implementation Notes
 
 - **Pure Node.js with zero native addons:** Runs out of the box without binary downloads or
-  install scripts. Conforms fully to `xflock v1` on **Linux and macOS**, and passes the
+  install scripts. Conforms fully to `xflock f01` on **Linux and macOS**, and passes the
   same vectors, scenarios, and fault tests as the Python and Rust packages there.
 - **What blocks the thread:** The synchronous API blocks the thread until it returns.
   The asynchronous API yields to the event loop between polls, also when `pollIntervalMs`
@@ -189,7 +189,7 @@ For design rationale, operational boundaries, normative wire rules, and port not
 the [xflock repository](https://github.com/jlevy/xflock),
 [lock reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md),
 [wire specification](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md), and
-[implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md#implementing-xflock-v1-in-typescript).
+[implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md#implementing-xflock-f01-in-typescript).
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

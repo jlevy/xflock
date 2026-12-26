@@ -1,6 +1,6 @@
 // Port of Python: python/src/xflock/_protocol.py
 /**
- * Layer 0 (`xflock v1` wire protocol): public types/constants, owner record
+ * Layer 0 (`xflock f01` wire protocol): public types/constants, owner record
  * parser, token grammar, path validation, HMAC-SHA256
  * machine-ID derivation, Linux `/proc` & `mountinfo` parsers, local-FS allow-lists,
  * and two-stage lazy pure Rule 6 liveness evaluator.
@@ -16,7 +16,9 @@ export const LOCK_OWNER_FILE_PREFIX = "owner-";
 export const SIDECAR_RETENTION_S = 3600.0;
 export const MAX_OWNER_BYTES = 4096;
 
-const RECORD_VERSION = 1;
+export const RECORD_FORMAT = "f01";
+const RECORD_FORMAT_NUM = 1;
+const RECORD_FORMAT_RE = /^f(0[1-9]|[1-9][0-9]{1,3})$/;
 const LOCKTMP_SUFFIX = ".locktmp";
 export const UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format";
 export const CROSS_USER_HINT =
@@ -33,7 +35,7 @@ const EARLIER_BOOT_MARGIN_S = 60.0;
 export const INITIAL_PIDNS = "pid:[4026531836]";
 export const TIMENS_UNSUPPORTED = "";
 
-export const MACHINE_ID_HMAC_MESSAGE = Buffer.from("xflock/v1.0 machine_id", "ascii");
+export const MACHINE_ID_HMAC_MESSAGE = Buffer.from("xflock machine_id", "ascii");
 export const MACHINE_ID_HEX_CHARS = 32;
 
 const MAX_TIMEOUT_MS = 86_400_000 * 365 * 100; // 100 years in ms
@@ -541,6 +543,11 @@ export function validateTiming(timeoutMs: number, pollIntervalMs: number): void 
 
 // ---- Owner Record: the Standard JSON Parser, Then One Check per Field ----
 
+function parseRecordFormat(raw: string): number | null {
+  const match = RECORD_FORMAT_RE.exec(raw);
+  return match === null ? null : Number(match[1]);
+}
+
 /**
  * Read an owner record. Anything that is not a record of this version or an older one is
  * unreadable, so the lock counts as held.
@@ -564,15 +571,21 @@ export function parseOwnerRecordWithDetail(
   ) {
     return unreadable;
   }
-  const version = rec.get("xflock");
-  if (isIntegerFrom(1, version) && version > RECORD_VERSION) {
-    return { info: null, detail: `${UNSUPPORTED_FORMAT_DETAIL}: record version ${version}` };
+  const rawFormat = rec.get("xflock");
+  if (typeof rawFormat !== "string") {
+    return unreadable;
+  }
+  const ver = parseRecordFormat(rawFormat);
+  if (ver === null) {
+    return unreadable;
+  }
+  if (ver > RECORD_FORMAT_NUM) {
+    return { info: null, detail: `${UNSUPPORTED_FORMAT_DETAIL}: ${rawFormat}` };
   }
   const token = rec.get("token");
   const pid = rec.get("pid");
   const start = rec.get("start");
   if (
-    !isIntegerFrom(1, version) ||
     !isValidToken(token) ||
     token !== (options?.filenameToken ?? token) ||
     !isIntegerFrom(1, pid) ||
@@ -619,7 +632,7 @@ export function serializeOwnerRecord({ token, owner }: OwnerRecord): Uint8Array 
     return value !== null && RECORD_TEXT_FIELDS[key].test(value) ? value : null;
   };
   const rec = {
-    xflock: RECORD_VERSION,
+    xflock: RECORD_FORMAT,
     token,
     host: field("host"),
     pid: owner.pid,

@@ -615,9 +615,9 @@ describe("Event-loop non-starvation & worker_threads contention", () => {
       // Run 8 rounds where 4 workers + main thread synchronize at a ready barrier before racing.
       // Pure Node on Windows delegates `fs.renameSync` to libuv `MoveFileExW` with
       // `FILE_SHARE_DELETE`, which allows multiple concurrent V8 isolates / processes on NTFS
-      // to report `true` for the same token (documented non-full-v1 Windows boundary in
+      // to report `true` for the same token (documented non-full-f01 Windows boundary in
       // `typescript/README.md` and `conformance/fs-policy-matrix.md`, tracked in `xf-zdkt`).
-      // Enforce strict single-winner across `worker_threads` on Linux and macOS (full v1),
+      // Enforce strict single-winner across `worker_threads` on Linux and macOS (full f01),
       // while always enforcing same-event-loop handle/release serialization on every OS.
       if (process.platform !== "win32") {
         const workerCount = 4;

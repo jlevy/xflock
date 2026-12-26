@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-//! Layer 0 (`xflock v1` wire protocol): public types, constants, owner record
+//! Layer 0 (`xflock f01` wire protocol): public types, constants, owner record
 //! reader and writer, token grammar, path/name validation, keyed HMAC-SHA256 `machine_id`, `/proc`
 //! and `mountinfo` parsers, and the two-stage lazy pure Rule 6 liveness evaluator.
 //!
@@ -42,7 +42,7 @@ pub(crate) const EARLIER_BOOT_MARGIN_S: f64 = 60.0;
 pub(crate) const INITIAL_PIDNS: &str = "pid:[4026531836]";
 pub(crate) const TIMENS_UNSUPPORTED: &str = "";
 
-pub(crate) const MACHINE_ID_HMAC_MESSAGE: &[u8] = b"xflock/v1.0 machine_id";
+pub(crate) const MACHINE_ID_HMAC_MESSAGE: &[u8] = b"xflock machine_id";
 pub(crate) const MACHINE_ID_HEX_CHARS: usize = 32;
 
 // Strict allow-lists of verified local, non-shared filesystems for earlier-boot reclaim (Rule 6.2).
@@ -824,7 +824,7 @@ pub(crate) fn encode_base36_96(rand_bytes: [u8; 12]) -> String {
     String::from_utf8(digits).expect("BASE36_CHARS is valid ASCII UTF-8")
 }
 
-/// Format a normative `xflock v1` token from UTC Unix seconds, microseconds, and 96 random bits.
+/// Format a normative `xflock f01` token from UTC Unix seconds, microseconds, and 96 random bits.
 pub(crate) fn format_token(unix_secs: i64, micros: u32, rand_bytes: [u8; 12]) -> String {
     // Clamp before civil_from_days so out-of-range synthetic clocks always emit a valid UTC date
     // in 1970-01-01T00:00:00Z..=9999-12-31T23:59:59Z (never e.g. 19700229 or 99990229).
@@ -1018,8 +1018,26 @@ pub(crate) fn escape_diagnostic_str(raw: &str, max_chars: usize) -> String {
 
 // ---- Owner Record: a Flat JSON Object, Then One Check per Field ----
 
-const RECORD_VERSION: u64 = 1;
+const RECORD_FORMAT: &str = "f01";
+const RECORD_FORMAT_NUM: u16 = 1;
 const MAX_RECORD_INT: u64 = (1 << 53) - 1;
+
+/// Parse a canonical `xflock` format identifier (`^f(0[1-9]|[1-9][0-9]{1,3})$`) into `1..=9999`.
+fn parse_record_format(raw: &str) -> Option<u16> {
+    let digits = raw.strip_prefix('f')?.as_bytes();
+    let valid = match digits {
+        [b'0', b'1'..=b'9'] => true,
+        [b'1'..=b'9', rest @ ..] if (1..=3).contains(&rest.len()) => {
+            rest.iter().all(u8::is_ascii_digit)
+        }
+        _ => false,
+    };
+    valid.then(|| {
+        digits
+            .iter()
+            .fold(0u16, |n, &b| n * 10 + u16::from(b - b'0'))
+    })
+}
 
 /// A value of a record: a string of printable ASCII, an integer below 2^53, or null.
 #[derive(Clone, Debug, PartialEq)]
@@ -1162,14 +1180,20 @@ pub(crate) fn parse_owner_record_with_detail(
     filename: &str,
     filename_token: Option<&str>,
 ) -> Result<OwnerRecord, String> {
-    let rec = parse_flat_object(raw).unwrap_or_default();
+    let Some(rec) = parse_flat_object(raw) else {
+        return Err(format!("unreadable {filename}"));
+    };
     match rec.get("xflock") {
-        Some(&FlatValue::Int(version)) if version > RECORD_VERSION => Err(format!(
-            "{UNSUPPORTED_FORMAT_DETAIL}: record version {version}"
-        )),
-        _ => record_from(&rec)
-            .filter(|record| filename_token.is_none_or(|expected| record.token == expected))
-            .ok_or_else(|| format!("unreadable {filename}")),
+        Some(FlatValue::Str(raw_format)) => match parse_record_format(raw_format) {
+            Some(ver) if ver > RECORD_FORMAT_NUM => {
+                Err(format!("{UNSUPPORTED_FORMAT_DETAIL}: {raw_format}"))
+            }
+            Some(_) => record_from(&rec)
+                .filter(|record| filename_token.is_none_or(|expected| record.token == expected))
+                .ok_or_else(|| format!("unreadable {filename}")),
+            None => Err(format!("unreadable {filename}")),
+        },
+        _ => Err(format!("unreadable {filename}")),
     }
 }
 
@@ -1187,7 +1211,7 @@ fn record_from(rec: &BTreeMap<String, FlatValue>) -> Option<OwnerRecord> {
         return None;
     };
     let pid = u32::try_from(int("pid")?).ok()?;
-    if int("xflock")? == 0 || !is_valid_token(token) || pid == 0 {
+    if !is_valid_token(token) || pid == 0 {
         return None;
     }
     Some(OwnerRecord {
@@ -1222,7 +1246,7 @@ pub(crate) fn serialize_owner_record(token: &str, owner: &OwnerIdentity) -> Vec<
         .filter(|&start| start <= MAX_RECORD_INT)
         .map_or_else(|| String::from("null"), |start| start.to_string());
     format!(
-        "{{\"xflock\":{RECORD_VERSION},\"token\":\"{token}\",\"host\":{},\"pid\":{},\
+        "{{\"xflock\":\"{RECORD_FORMAT}\",\"token\":\"{token}\",\"host\":{},\"pid\":{},\
          \"machine_id\":{},\"boot_id\":{},\"pidns\":{},\"timens\":{},\"start\":{start}}}\n",
         text("host", &owner.host),
         owner.pid,
@@ -1415,7 +1439,7 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     sha256(&outer)
 }
 
-/// First 32 lowercase hex digits of `HMAC-SHA256(platform_id, b"xflock/v1.0 machine_id")`.
+/// First 32 lowercase hex digits of `HMAC-SHA256(platform_id, b"xflock machine_id")`.
 pub(crate) fn hash_machine_id(platform_id: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = hmac_sha256(platform_id, MACHINE_ID_HMAC_MESSAGE);
@@ -2043,11 +2067,21 @@ mod tests {
             let res = parse_owner_record_with_detail(&raw, "owner record", filename_token);
             if !exp["valid"].as_bool().unwrap() {
                 let err = res.expect_err(cid);
+                let unsupported = exp["unsupported_format"].as_bool().unwrap();
                 assert_eq!(
                     err.starts_with(UNSUPPORTED_FORMAT_DETAIL),
-                    exp["newer_version"].as_bool().unwrap(),
+                    unsupported,
                     "{cid}: {err}"
                 );
+                if unsupported {
+                    let parsed: Value = serde_json::from_slice(&raw).unwrap();
+                    let raw_format = parsed["xflock"].as_str().unwrap();
+                    assert_eq!(
+                        err,
+                        format!("{UNSUPPORTED_FORMAT_DETAIL}: {raw_format}"),
+                        "{cid}"
+                    );
+                }
                 continue;
             }
             let rec = res.unwrap_or_else(|e| panic!("{cid}: {e}"));
@@ -2661,7 +2695,7 @@ mod tests {
                         "valid": true,
                         "unsupported_format": false,
                         "record": {
-                            "xflock": RECORD_VERSION,
+                            "xflock": RECORD_FORMAT,
                             "token": rec.token,
                             "host": rec.owner.host,
                             "pid": rec.owner.pid,
@@ -2876,9 +2910,9 @@ mod tests {
                 // Built-in deterministic Layer 0 smoke batch (zero silent skip).
                 let tok = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n";
                 let valid_rec = format!(
-                    "{{\"start\":null, \"timens\":null,\"pidns\":\"pid:[4026531836]\",\"boot_id\":null,\"machine_id\":null,\"pid\":42,\"host\":null,\"token\":\"{tok}\",\"xflock\":1}}"
+                    "{{\"start\":null, \"timens\":null,\"pidns\":\"pid:[4026531836]\",\"boot_id\":null,\"machine_id\":null,\"pid\":42,\"host\":null,\"token\":\"{tok}\",\"xflock\":\"f01\"}}"
                 );
-                let v2_rec = String::from("{\"xflock\":2}");
+                let v2_rec = String::from("{\"xflock\":\"f02\"}");
                 let smoke_cases: Vec<(Value, Value)> = vec![
                     // 1-3: token
                     (
@@ -2917,7 +2951,7 @@ mod tests {
                             "valid":true,
                             "unsupported_format":false,
                             "record":{
-                                "xflock":1,
+                                "xflock":"f01",
                                 "token":tok,
                                 "host":Value::Null,
                                 "pid":42,
@@ -2936,15 +2970,15 @@ mod tests {
                     // 10-12: hmac
                     (
                         serde_json::json!({"id":"s10","family":"hmac","input":{"op":"hash","raw_hex":encode_hex(b"0123456789abcdef0123456789abcdef")}}),
-                        serde_json::json!({"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57"}),
+                        serde_json::json!({"machine_id":"d37febb2c74b26b885fd490fa98c892c"}),
                     ),
                     (
                         serde_json::json!({"id":"s11","family":"hmac","input":{"op":"linux","raw_hex":encode_hex(b"  0123456789abcdef0123456789abcdef\n")}}),
-                        serde_json::json!({"normalized_hex":encode_hex(b"0123456789abcdef0123456789abcdef"),"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57"}),
+                        serde_json::json!({"normalized_hex":encode_hex(b"0123456789abcdef0123456789abcdef"),"machine_id":"d37febb2c74b26b885fd490fa98c892c"}),
                     ),
                     (
                         serde_json::json!({"id":"s12","family":"hmac","input":{"op":"windows","raw":"  B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B\0\0"}}),
-                        serde_json::json!({"normalized_hex":encode_hex(b"B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B"),"machine_id":"187a414fec730e88463cc477533e4a54"}),
+                        serde_json::json!({"normalized_hex":encode_hex(b"B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B"),"machine_id":"06358b6c00942a1718357409d607daa1"}),
                     ),
                     // 13-16: proc_mount
                     (
@@ -2973,8 +3007,8 @@ mod tests {
                             "id":"s18","family":"rule6",
                             "input":{
                                 "op":"scope",
-                                "owner":{"host":"worker-01","pid":42,"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":INITIAL_PIDNS,"timens":Value::Null,"start":500},
-                                "local":{"platform":"linux","host":"worker-01","machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","pidns":INITIAL_PIDNS,"boot_id":"550e8400-e29b-41d4-a716-446655440000","timens":""},
+                                "owner":{"host":"worker-01","pid":42,"machine_id":"d37febb2c74b26b885fd490fa98c892c","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":INITIAL_PIDNS,"timens":Value::Null,"start":500},
+                                "local":{"platform":"linux","host":"worker-01","machine_id":"d37febb2c74b26b885fd490fa98c892c","pidns":INITIAL_PIDNS,"boot_id":"550e8400-e29b-41d4-a716-446655440000","timens":""},
                                 "token_utc":1_700_000_000.0
                             }
                         }),
@@ -3002,7 +3036,7 @@ mod tests {
                             }
                         }),
                         serde_json::json!({"written":format!(
-                            "{{\"xflock\":1,\"token\":\"{tok}\",\"host\":\"worker-01\",\"pid\":42,\"machine_id\":null,\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":null,\"timens\":null,\"start\":987654}}\n"
+                            "{{\"xflock\":\"f01\",\"token\":\"{tok}\",\"host\":\"worker-01\",\"pid\":42,\"machine_id\":null,\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":null,\"timens\":null,\"start\":987654}}\n"
                         )}),
                     ),
                     (

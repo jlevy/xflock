@@ -1,7 +1,7 @@
 # `xflock` (Rust)
 
 Cross-platform, `flock`-free advisory directory mutex implementing the
-[`xflock v1`](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md) wire
+[`xflock f01`](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md) wire
 specification. Safe across local disks (also in VMs and containers), SMB, FAT/exFAT, and
 default-option NFSv3/v4, and
 wire-interoperable with the Python and TypeScript implementations.

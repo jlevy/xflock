@@ -49,7 +49,7 @@ def test_vector_files_metadata_and_global_id_uniqueness() -> None:
         doc = _load_vector_file(filename)
         assert doc["schema_version"] == 1
         assert doc["generator"] == "devtools/generate_vectors.py"
-        assert doc["source_commit"] == "xflock v1"
+        assert doc["source_commit"] == "xflock f01"
         file_cases = 0
         for value in doc.values():
             if isinstance(value, list):
@@ -204,7 +204,12 @@ def test_vectors_owner_records() -> None:
         )
         if not exp.pop("valid"):
             assert info is None, cid
-            assert detail.startswith(proto._UNSUPPORTED_FORMAT_DETAIL) is exp["newer_version"], cid
+            assert (
+                detail.startswith(proto._UNSUPPORTED_FORMAT_DETAIL) is exp["unsupported_format"]
+            ), cid
+            if exp["unsupported_format"]:
+                raw_format = json.loads(case["raw"])["xflock"]
+                assert detail == f"{proto._UNSUPPORTED_FORMAT_DETAIL}: {raw_format}", cid
             continue
         assert info is not None, f"{cid}: {detail!r}"
         assert {name: info[name] for name in exp} == exp, cid

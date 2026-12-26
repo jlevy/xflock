@@ -370,7 +370,7 @@ export function createDefaultFsOps(): FsOps {
       fs.unlinkSync(targetPath);
     },
     rename(src: string, dst: string): void {
-      // Windows non-full-v1 boundary (see `conformance/fs-policy-matrix.md` and `typescript/README.md`):
+      // Windows non-full-f01 boundary (see `conformance/fs-policy-matrix.md` and `typescript/README.md`):
       // On Windows, `fs.renameSync` invokes libuv `uv_fs_rename` -> `MoveFileExW` which opens
       // `src` with `FILE_SHARE_DELETE`, so concurrent cross-process `releaseXflock` races for
       // the same token on NTFS cannot guarantee single-winner exclusivity. Pure Node also lacks

@@ -36,7 +36,7 @@ an explicit opt-out), unlike typical atomic-write helpers that default to `fsync
 
 ### Single Path-Based Implementation and Handle Design
 
-Because every mutation in `xflock v1` targets an explicit `owner-<token>.json`
+Because every mutation in `xflock f01` targets an explicit `owner-<token>.json`
 filename, `xflock.locking` uses one path-based implementation rather than parallel
 pinned-directory-fd and path-based layers:
 
@@ -232,7 +232,7 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   9p; live and dead remote holders; client power loss; server restart; network
   partition; and cold-booted clones on NFSv4.2 and 9p. Clones restored from one memory
   snapshot still need unique machine IDs; see
-  [Fail-Closed Local Scope and Intentional Omissions in `v1`](xflock-reference.md#fail-closed-local-scope-and-intentional-omissions-in-v1).
+  [Fail-Closed Local Scope and Intentional Omissions in `f01`](xflock-reference.md#fail-closed-local-scope-and-intentional-omissions-in-f01).
 - **Manual btrfs and xfs pass (2026-12-23, kernel 6.18; not CI):** On loop mounts of
   each, the lock pytest suite passed (260 passed, 6 skipped) and `verify_network_fs.py`
   found `0` overlaps (btrfs 316 holds, 31 kills; xfs 343 holds, 31 kills).
@@ -324,7 +324,7 @@ class ForeignEntriesLeftoverError(OSError):
 
 * * *
 
-## Implementing `xflock v1` in Rust
+## Implementing `xflock f01` in Rust
 
 The Rust crate ([`rust/`](../rust/), Edition 2024, MSRV `1.85`) implements
 [`xflock-spec.md`](xflock-spec.md) directly so Rust, Python, and TypeScript processes
@@ -356,7 +356,7 @@ The only runtime dependencies are `libc` on Unix and a narrow feature set of
 ### Critical Rust Standard-Library and Windows Syscall Traps
 
 Audited against Rust’s `library/std/src/sys/fs/{windows,unix}.rs`, four OS defaults
-diverge silently from `xflock v1` requirements and are bypassed in `rust/src/fs.rs`:
+diverge silently from `xflock f01` requirements and are bypassed in `rust/src/fs.rs`:
 
 1. **Non-replacing directory renames on Windows (`MoveFileExW(..., 0)`):** Rust’s
    `std::fs::rename` calls `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)` and, on
@@ -436,7 +436,7 @@ See [`rust/README.md`](../rust/README.md) for the Rust public API and usage exam
 
 * * *
 
-## Implementing `xflock v1` in TypeScript
+## Implementing `xflock f01` in TypeScript
 
 The TypeScript package ([`typescript/`](../typescript/), ESM with `.d.mts`
 declarations, `engines.node >= 20`, zero runtime dependencies) implements
@@ -505,7 +505,7 @@ Full per-operation parity and boundaries are tracked in
   holder at most once per second. libuv routes `fs.fsyncSync` through `fcntl(F_FULLFSYNC)`
   (~10–40 ms per call) and `fs.lutimesSync` passes explicit client timestamps rather
   than `UTIME_NOW`.
-- **Windows (limited, non-full-v1):** Each acquire reads `MachineGuid` once with
+- **Windows (limited, non-full-f01):** Each acquire reads `MachineGuid` once with
   `%SystemRoot%\System32\reg.exe` (`/reg:64`).
   Pure Node cannot call the Win32 handle APIs, so:
   - Every holder is `"unknown"`, and a dead one is never reclaimed.

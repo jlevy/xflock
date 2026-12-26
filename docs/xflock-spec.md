@@ -1,7 +1,7 @@
-# xflock v1 Wire and Interoperability Specification
+# xflock f01 Wire and Interoperability Specification
 
 This document is the language-neutral wire and interoperability specification for
-`xflock v1`. Independent implementations in Python, Rust, TypeScript, Go, or other
+`xflock f01`. Independent implementations in Python, Rust, TypeScript, Go, or other
 languages that conform to this specification interoperate safely on shared lock paths.
 For design rationale, operational boundaries, and operator recovery, see
 [`xflock-reference.md`](xflock-reference.md); for non-normative CPython, Rust, and
@@ -45,7 +45,7 @@ For a lock at `<parent>/<name>`:
 - **Recommended `.gitignore` entries:** Name lock paths `*.lock` and ignore both:
 
 ```gitignore
-# xflock v1 lock directories and sidecar directories
+# xflock f01 lock directories and sidecar directories
 *.lock/
 .*.locktmp/
 ```
@@ -125,7 +125,7 @@ bytes long, and it is one flat JSON object in a smaller grammar:
   2^53 - 1.
 
 ```json
-{"xflock":1,"token":"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n","host":"worker-01.example","pid":12345,"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":"pid:[4026531836]","timens":"time:[4026531834]","start":987654}
+{"xflock":"f01","token":"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n","host":"worker-01.example","pid":12345,"machine_id":"d37febb2c74b26b885fd490fa98c892c","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":"pid:[4026531836]","timens":"time:[4026531834]","start":987654}
 ```
 
 A writer writes every member below, each once. The order of the members and the white
@@ -140,7 +140,7 @@ oversized file is unreadable in the same way. So every reader judges every file 
 
 | Member | Form | Meaning |
 | --- | --- | --- |
-| `xflock` | integer `>= 1` | The version of the record. This specification defines version 1. |
+| `xflock` | canonical format tag `^f(?:0[1-9]\|[1-9][0-9]{1,3})$` (`"f01"`–`"f09"`, `"f10"`–`"f9999"`) | Self-descriptive format tag of the record. This specification defines `"f01"`. |
 | `token` | the token grammar of Section 1 | Equals `<token>` in the name of the file. |
 | `host` | `[A-Za-z0-9._-]{1,255}` or `null` | Node name (`uname().nodename` on POSIX; `GetComputerNameExW(ComputerNamePhysicalDnsHostname)` on Windows). |
 | `pid` | integer in `[1, 2^32 - 1]` | Process identifier. |
@@ -155,20 +155,23 @@ unit is the unit of that system and the record does not name it.
 
 ### Versions
 
-Every version of xflock reads the records of every earlier version. No version needs to
+Every format of xflock reads the records of every earlier format. No format needs to
 read the record of a later one [`XF-JSN-01`]:
 
-- The version is one integer. Any change to the members of the record or to their
-  meaning raises it by one.
-- A reader looks at `xflock` before any other member. If it is greater than the newest
-  version that the reader knows, the record is unreadable, whatever its other members
-  are, and the timeout message says that a newer version of xflock holds the lock and
-  that this program needs an upgrade.
-- A reader of version *n* reads every record of versions 1 to *n*. The conformance
-  vectors hold one example record of each version, and an example is never changed or
+- Format tags are self-descriptive strings matching `^f(?:0[1-9]|[1-9][0-9]{1,3})$`
+  (`f01`–`f09`, `f10`–`f9999`) and increase monotonically (`f01`, `f02`, …, `f99`,
+  `f100`, …, `f9999`). Any change to the members of the record or to their meaning
+  advances to the next format tag.
+- A reader looks at `xflock` before any other member. If it matches the canonical format
+  grammar and its number is greater than the newest format the reader knows (for example,
+  `f02` read by an `f01` reader), the record is unreadable whatever its other members
+  are, and the timeout message says `"unsupported lock format: f02"`—a newer version of
+  xflock holds the lock and this program needs an upgrade.
+- A reader of format `f(n)` reads every record from `f01` through `f(n)`. The conformance
+  vectors hold one example record of each format, and an example is never changed or
   removed.
 
-The following is the same in every version, so two programs of different versions never
+The following is the same in every format, so two programs using different formats never
 hold one lock at the same time; only cleanup after a crash needs a reader that knows the
 record:
 
@@ -177,15 +180,17 @@ record:
 - the names `owner-<token>.json`, `.<name>.locktmp/`, `stage-<token>/`,
   `retire-<id>.json`, and `clean-<id>/`, and the token grammar;
 - the record has the grammar above and at most 4096 bytes, and its `xflock` member is
-  its version, so every reader finds the version of a record of any later version.
+  its canonical format tag, so every reader finds the format of a record of any later
+  format.
 
 ### Derived Values
 
 - **`machine_id` derivation (normative) [`XF-JSN-05`]:** Strip surrounding ASCII
   whitespace from the raw platform identifier bytes and encode the first 32 lowercase
-  hex digits of `HMAC-SHA256(key=identifier_bytes, msg=UTF8("xflock/v1.0 machine_id"))`.
-  The opaque HMAC domain string `"xflock/v1.0 machine_id"` is frozen for wire stability
-  even though the protocol is named `xflock v1` (`"xflock": 1`).
+  hex digits of `HMAC-SHA256(key=identifier_bytes, msg=UTF8("xflock machine_id"))`.
+  The domain string `"xflock machine_id"` is deliberately versionless so future format
+  readers (`f02`, `f03`, …) compute the same `machine_id` digest when comparing against
+  `f01` locks on the same host.
   - **Linux:** `/etc/machine-id`, falling through to `/var/lib/dbus/machine-id` if
     `/etc/machine-id` is missing, unreadable, malformed, uninitialized, or all zeros (32
     lowercase hex digits, not all zeros).
@@ -195,8 +200,8 @@ record:
     registry view, read as `REG_SZ`, stripping any trailing NULs and surrounding ASCII
     whitespace, preserving case verbatim, encoded as UTF-8).
   - **Test vectors:** `0123456789abcdef0123456789abcdef` →
-    `37c7ebc6409b69a8a2a7a1d716905d57`; `B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B` →
-    `187a414fec730e88463cc477533e4a54`.
+    `d37febb2c74b26b885fd490fa98c892c`; `B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B` →
+    `06358b6c00942a1718357409d607daa1`.
 - **Linux `/proc` own-PID-namespace rule [`XF-JSN-09`]:** `/proc` matches the caller’s
   PID namespace only when `NStgid:` in `/proc/self/status` (split strictly on LF `\n`,
   never `\r` or Unicode line separators, so embedded line breaks in task names cannot

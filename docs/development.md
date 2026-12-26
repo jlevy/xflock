@@ -95,9 +95,9 @@ dependencies in Python and TypeScript and OS-binding-only dependencies (`libc`,
   `typescript/package.json` each own their ecosystem lockfile, cool-off policy, and
   packaged distribution metadata cleanly without escaping `..`.
 - **One normative wire contract:** [xflock-spec.md](xflock-spec.md) is the single
-  language-neutral specification. Python and Rust verify full `xflock v1` conformance
+  language-neutral specification. Python and Rust verify full `xflock f01` conformance
   across Linux, macOS, Windows, NFS, and SMB; pure-Node TypeScript verifies full
-  `xflock v1` conformance and 3-way interop on Linux, macOS, NFS, and SMB and
+  `xflock f01` conformance and 3-way interop on Linux, macOS, NFS, and SMB and
   documents its limits on Windows (see
   [conformance/fs-policy-matrix.md](../conformance/fs-policy-matrix.md) and
   [typescript/README.md](../typescript/README.md#platform-and-implementation-notes)).
@@ -248,28 +248,29 @@ makes the whole group impossible.
 Handle case by case only what remains: real bugs and real limits of that platform.
 Slow test runs confirm such a model. They do not replace it.
 
-**Compatibility goes one way:** Every released version reads what all earlier versions wrote.
-An older `v(n)` peer does not have to understand what a newer `v(n+1)` peer writes: it
-treats a `v(n+1)` record as an unreadable, unsupported lock (`holder_state="invalid"`, with
-no `holder_token`) and reports that it needs an upgrade.
-Live mutual exclusion still holds while a `v(n+1)` holder releases normally, but mixed
-versions degrade crash handling and diagnosis:
+**Compatibility goes one way:** Every released format reads what all earlier formats wrote.
+An older `f(n)` peer (for example, `f01`) does not have to understand what a newer `f(n+1)`
+peer (for example, `f02`) writes: it treats an `f(n+1)` record as an unreadable,
+unsupported lock (`holder_state="invalid"`, with no `holder_token`) and reports that it
+needs an upgrade.
+Live mutual exclusion still holds while an `f(n+1)` holder releases normally, but mixed
+formats degrade crash handling and diagnosis:
 
-- **Same-host mixed versions** (local disks, NFS, or non-Linux SMB): a `v(n)` peer cannot
-  inspect or auto-reclaim a crashed same-host `v(n+1)` holder.
+- **Same-host mixed formats** (local disks, NFS, or non-Linux SMB): an `f(n)` peer cannot
+  inspect or auto-reclaim a crashed same-host `f(n+1)` holder.
 - **Multi-host NFS and non-Linux SMB** (where cross-host auto-reclaim is already disabled
   by `XF-LIV-01`, and Linux SMB skips inspection altogether under `XF-INS-05`): on timeout
-  against a held or crashed `v(n+1)` lock, a `v(n)` peer cannot inspect the owner record
+  against a held or crashed `f(n+1)` lock, an `f(n)` peer cannot inspect the owner record
   and fails with `holder_state="invalid"` and no `holder_token` instead of naming the
   holder for operator recovery.
 
-Because of that, bumping the record version across shared hosts or processes requires a
-**two-phase rolling upgrade**:
+Because of that, bumping the record format (for example, `f01` to `f02`) across shared
+hosts or processes requires a **two-phase rolling upgrade**:
 
 1. **Phase 1 (deploy readers):** Deploy the new release across all hosts on the share
-   while keeping writers emitting `v(n)`, so every host can read `v(n+1)` before any host
+   while keeping writers emitting `f(n)`, so every host can read `f(n+1)` before any host
    writes it.
-2. **Phase 2 (enable writers):** Enable `v(n+1)` writes only after no `v(n)` peers remain
+2. **Phase 2 (enable writers):** Enable `f(n+1)` writes only after no `f(n)` peers remain
    on the share.
 
 Do not add rules or code for more than that.
@@ -318,13 +319,13 @@ nothing worth simplifying.
 
 ## Cross-Language Maintenance Modes
 
-Use one of two maintenance modes depending on whether a change alters `xflock v1`
+Use one of two maintenance modes depending on whether a change alters `xflock f01`
 observable behavior:
 
 ### Mode A: Single-Language Stabilization
 
 For internal refactors, performance work, bug fixes restricted to one language's
-deviant behavior, or toolchain updates that leave `xflock v1` wire semantics
+deviant behavior, or toolchain updates that leave `xflock f01` wire semantics
 unchanged:
 
 1. Implement the change and add targeted native unit or regression tests in that
@@ -343,7 +344,7 @@ unchanged:
 
 ### Mode B: Cross-Language Spec or Behavioral Update
 
-For any change to `xflock v1` behavior, edge-case handling, or fault recovery across
+For any change to `xflock f01` behavior, edge-case handling, or fault recovery across
 implementations:
 
 1. Update [docs/xflock-spec.md](xflock-spec.md) (and assign or update `XF-*` IDs if

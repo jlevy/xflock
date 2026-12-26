@@ -26,7 +26,7 @@ function withRuntime(body: (rt: FaultRuntime) => void): void {
 describe("owner records that no reader understands", () => {
   it("non_generated_token_is_unexpected_and_fails_closed", () => {
     const record = (token: string): string =>
-      JSON.stringify({ xflock: 1, token, host: null, pid: 99999, start: null });
+      JSON.stringify({ xflock: "f01", token, host: null, pid: 99999, start: null });
     const acquireFails = (rt: FaultRuntime, lockPath: string, fileName: string): string => {
       fs.mkdirSync(lockPath);
       fs.writeFileSync(path.join(lockPath, fileName), record("abc_DEF-123"));

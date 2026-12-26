@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "generator": "devtools/generate_vectors.py",
-  "source_commit": "xflock v1",
+  "source_commit": "xflock f01",
   "domain": "hmac_machine_id",
   "description": "Normative HMAC-SHA256 machine_id derivation and Linux/macOS/Windows platform identifier normalization.",
-  "hmac_message": "xflock/v1.0 machine_id",
+  "hmac_message": "xflock machine_id",
   "hex_chars": 32,
   "hmac_cases": [
     {
@@ -14,7 +14,7 @@
       ],
       "input_utf8": "0123456789abcdef0123456789abcdef",
       "expected": {
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57"
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c"
       }
     },
     {
@@ -24,7 +24,7 @@
       ],
       "input_utf8": "B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B",
       "expected": {
-        "machine_id": "187a414fec730e88463cc477533e4a54"
+        "machine_id": "06358b6c00942a1718357409d607daa1"
       }
     },
     {
@@ -34,7 +34,7 @@
       ],
       "input_utf8": "b5c3a1e2-7f4d-4e21-9a6b-3c8d2e1f0a9b",
       "expected": {
-        "machine_id": "25e84771af514e33aca68eb83beafd28"
+        "machine_id": "b669d62bea27550a7338e4ff2762059a"
       }
     },
     {
@@ -44,7 +44,7 @@
       ],
       "input_utf8": "a1B2c3D4-E5f6-4708-89aB-cDeF01234567",
       "expected": {
-        "machine_id": "e6abccce064ac7b9c63e8ec700ad76b3"
+        "machine_id": "ce4b1ffd588344e8657ec1ccb28a5835"
       }
     },
     {
@@ -54,7 +54,7 @@
       ],
       "input_hex": "00010203deadbeef",
       "expected": {
-        "machine_id": "6cdcec35257e822223177f118af4dcb6"
+        "machine_id": "feecd20a40d8583ce8710318629f7ac2"
       }
     }
   ],
@@ -67,7 +67,7 @@
       "raw_utf8": "0123456789abcdef0123456789abcdef\n",
       "expected": {
         "normalized_utf8": "0123456789abcdef0123456789abcdef",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57"
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c"
       }
     },
     {
@@ -78,7 +78,7 @@
       "raw_utf8": "  \t0123456789abcdef0123456789abcdef\r\n",
       "expected": {
         "normalized_utf8": "0123456789abcdef0123456789abcdef",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57"
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c"
       }
     },
     {
@@ -190,7 +190,7 @@
       "uuid_hex": "b5c3a1e27f4d4e219a6b3c8d2e1f0a9b",
       "expected": {
         "formatted_utf8": "B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B",
-        "machine_id": "187a414fec730e88463cc477533e4a54"
+        "machine_id": "06358b6c00942a1718357409d607daa1"
       }
     },
     {
@@ -201,7 +201,7 @@
       "uuid_hex": "00000000000000000000000000000001",
       "expected": {
         "formatted_utf8": "00000000-0000-0000-0000-000000000001",
-        "machine_id": "a1309615e84a38b84046d8b3fa5fcf8b"
+        "machine_id": "20d01fb66cf0a6d3ec9c6580e28724e7"
       }
     },
     {
@@ -212,7 +212,7 @@
       "uuid_hex": "ffffffffffffffffffffffffffffffff",
       "expected": {
         "formatted_utf8": "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
-        "machine_id": "ca4d1be53b755da1e2a6162a4ae79c2f"
+        "machine_id": "61b56579e8aae7332c9762474bb0f541"
       }
     },
     {
@@ -269,7 +269,7 @@
       "raw_utf8": "b5c3A1e2-7F4d-4E21-9a6B-3C8d2e1F0A9b",
       "expected": {
         "normalized_utf8": "b5c3A1e2-7F4d-4E21-9a6B-3C8d2e1F0A9b",
-        "machine_id": "61279386f2fca403b02ff50f5eb3b1d4"
+        "machine_id": "0b7cd2f8273b8117ee3a6aeb52e3fd52"
       }
     },
     {
@@ -280,7 +280,7 @@
       "raw_utf8": " \t B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B \r\n\u000b\f\u0000\u0000",
       "expected": {
         "normalized_utf8": "B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B",
-        "machine_id": "187a414fec730e88463cc477533e4a54"
+        "machine_id": "06358b6c00942a1718357409d607daa1"
       }
     },
     {
@@ -291,7 +291,7 @@
       "raw_utf8": "\u00a0GUID-123\u00a0",
       "expected": {
         "normalized_utf8": "\u00a0GUID-123\u00a0",
-        "machine_id": "71f362e541ec5b906d4beb6775c81648"
+        "machine_id": "06182131673ee5c21ec992a874d1da35"
       }
     },
     {

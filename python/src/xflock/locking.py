@@ -1,5 +1,5 @@
 """
-Zero-dependency, cross-platform advisory directory mutex (`xflock v1`).
+Zero-dependency, cross-platform advisory directory mutex (`xflock f01`).
 
 Designed for everyday lower-bandwidth cross-process file locking in CLIs, developer tools,
 and coding-agent apps, where local disks (including inside VMs and containers) and
@@ -53,7 +53,7 @@ Contract in brief (full specification in the reference below):
   refuses `FUSE_SUPER_MAGIC` (`0x65735546`) mounts with `ENOTSUP`; macOS FUSE mounts remain
   unsupported without automatic runtime refusal.
 
-Design rationale, the `xflock v1` specification, semantics and limits, and the
+Design rationale, the `xflock f01` specification, semantics and limits, and the
 verification boundary:
     https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md
 """

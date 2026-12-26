@@ -545,7 +545,7 @@ def test_only_tokens_that_a_tree_shows_are_numbered(
 def test_the_owner_schema_check_holds_a_record_to_4096_bytes(tmp_path: Path) -> None:
     token = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n"
     record = (
-        f'{{"xflock":1,"token":"{token}","host":"worker-01","pid":1,"machine_id":null,'
+        f'{{"xflock":"f01","token":"{token}","host":"worker-01","pid":1,"machine_id":null,'
         f'"boot_id":null,"pidns":null,"timens":null,"start":null}}'
     )
     owner_file = tmp_path / f"owner-{token}.json"

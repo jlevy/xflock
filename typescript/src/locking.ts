@@ -1,6 +1,6 @@
 // Port of Python: python/src/xflock/locking.py
 /**
- * Layer 3 (`xflock v1` core protocol): staging, inspection, unified token-named
+ * Layer 3 (`xflock f01` core protocol): staging, inspection, unified token-named
  * retirement, dead-owner reclaim, bounded detach-first sidecar pruning, `XfLock`
  * handle, and sync + async public APIs sharing one generator-based step machine.
  *

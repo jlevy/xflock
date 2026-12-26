@@ -2,7 +2,7 @@
 """
 Seeded 3-way Layer 0 differential fuzzer across Python, Rust, and TypeScript.
 
-Deterministically generates mutated inputs across all `xflock v1` Layer 0 protocol families
+Deterministically generates mutated inputs across all `xflock f01` Layer 0 protocol families
 (`ALL_FAMILIES`), evaluates the identical JSONL batch through each selected implementation, and
 asserts canonical output agreement case-by-case.
 
@@ -58,8 +58,8 @@ _ALT_TOKEN = "20261219T143012Z-000001-0"
 _UUID_A = "550e8400-e29b-41d4-a716-446655440000"
 _UUID_A_UPPER = "550E8400-E29B-41D4-A716-446655440000"
 _UUID_B = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
-_MACHINE_A = "37c7ebc6409b69a8a2a7a1d716905d57"
-_MACHINE_B = "187a414fec730e88463cc477533e4a54"
+_MACHINE_A = "d37febb2c74b26b885fd490fa98c892c"
+_MACHINE_B = "06358b6c00942a1718357409d607daa1"
 _INIT_PIDNS = "pid:[4026531836]"
 _OTHER_PIDNS = "pid:[4026532200]"
 _TIMENS_A = "time:[4026531834]"
@@ -335,9 +335,29 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     Records as a writer writes them with one member changed, and most of them then changed as
     text: every reader judges every file alike (`XF-JSN-01`), so the text need not be JSON.
     """
-    values: list[Any] = [
-        None,
+    format_values: list[Any] = [
+        "f01",
+        "f02",
+        "f09",
+        "f10",
+        "f100",
+        "f9999",
+        "f00",
+        "f1",
+        "f001",
+        "f010",
+        "F01",
+        "f10000",
+        "f-1",
+        "v1",
+        "xflock/f01",
         "",
+        None,
+        1,
+        2,
+    ]
+    values: list[Any] = [
+        *format_values,
         "worker-01.example",
         "Worker_01",
         "worker 01",
@@ -355,8 +375,6 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         _SAMPLE_TOKEN,
         "abc",
         0,
-        1,
-        2,
         12345,
         0x7FFF_FFFF,
         0xFFFF_FFFF,
@@ -373,10 +391,26 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         '{"a":' * 600 + "1" + "}" * 600,
     ]
     out: list[dict[str, Any]] = []
+    if n >= len(format_values):
+        for fmt in format_values:
+            token = _rand_valid_token(rng)
+            curated_rec: dict[str, Any] = {
+                "xflock": fmt,
+                "token": token,
+                "host": "worker-01.example",
+                "pid": 42,
+                "machine_id": _MACHINE_A,
+                "boot_id": _UUID_A,
+                "pidns": _INIT_PIDNS,
+                "timens": _TIMENS_A,
+                "start": 100,
+            }
+            raw = (json.dumps(curated_rec, separators=(",", ":")) + "\n").encode("latin-1")
+            out.append({"raw_hex": raw.hex(), "filename_token": token})
     while len(out) < n:
         token = _rand_valid_token(rng)
         rec: dict[str, Any] = {
-            "xflock": 1,
+            "xflock": "f01",
             "token": token,
             "host": rng.choice([None, "worker-01.example"]),
             "pid": rng.randint(1, 0xFFFF_FFFF),
@@ -391,7 +425,7 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         if change == 0:
             del rec[key]
         elif change == 1:
-            rec[key] = rng.choice(values)
+            rec[key] = rng.choice(format_values if key == "xflock" else values)
         ws = rng.choice(["", "", " ", " \t\r\n"])
         members = [f"{json.dumps(k)}{ws}:{ws}{json.dumps(v)}" for k, v in rec.items()]
         end = rng.choice(["\n", "", " \r\n"])
@@ -401,7 +435,21 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
             members[at] = members[at].split(":", 1)[0] + ":" + rng.choice(texts)
         elif damage == 6:
             name = rng.choice(['"note"', '"xflock"', '"pid"', r'"\u0070id"', '""', "note"])
-            value = rng.choice([*texts, "1", "2", "null", '"x"'])
+            value = rng.choice(
+                [
+                    *texts,
+                    '"f01"',
+                    '"f02"',
+                    '"f100"',
+                    '"f00"',
+                    '"f001"',
+                    '"f10000"',
+                    "1",
+                    "2",
+                    "null",
+                    '"x"',
+                ]
+            )
             members.insert(rng.randint(0, len(members)), f"{name}:{value}")
         elif damage == 7:
             ws = rng.choice(["\x00", "\x0b", "\x0c", "\xa0"])

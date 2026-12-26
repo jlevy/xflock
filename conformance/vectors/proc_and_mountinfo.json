@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generator": "devtools/generate_vectors.py",
-  "source_commit": "xflock v1",
+  "source_commit": "xflock f01",
   "domain": "proc_and_mountinfo",
   "description": "Linux /proc status/stat/fdinfo/mountinfo strict LF-only parsers and local-only filesystem classification.",
   "nstgid_cases": [

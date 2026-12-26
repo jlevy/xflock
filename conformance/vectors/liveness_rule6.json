@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generator": "devtools/generate_vectors.py",
-  "source_commit": "xflock v1",
+  "source_commit": "xflock f01",
   "domain": "liveness_rule6",
   "description": "Two-stage lazy pure Rule 6 liveness truth table: the local boot ID, Stage 1 scope/routing, Stage 2a earlier-boot 60s margin, and Stage 2b PID-reuse verdicts.",
   "local_boot_id_cases": [
@@ -61,7 +61,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -70,7 +70,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -86,7 +86,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -95,7 +95,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -111,7 +111,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026532200]",
         "timens": "time:[4026531834]",
@@ -120,7 +120,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026532200]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -137,7 +137,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": null,
@@ -146,7 +146,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": ""
@@ -163,7 +163,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -172,7 +172,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": ""
@@ -190,7 +190,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": null,
@@ -199,7 +199,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": null
@@ -216,7 +216,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026532201]",
@@ -225,7 +225,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -242,7 +242,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": null,
         "timens": "time:[4026531834]",
@@ -251,7 +251,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": null,
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -268,7 +268,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026532200]",
         "timens": "time:[4026531834]",
@@ -277,7 +277,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -294,7 +294,7 @@
       "owner": {
         "host": null,
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -303,7 +303,7 @@
       "local": {
         "platform": "linux",
         "host": null,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -320,7 +320,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": null,
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -329,7 +329,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": null,
         "timens": "time:[4026531834]"
@@ -346,7 +346,7 @@
       "owner": {
         "host": "worker-02",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -355,7 +355,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -372,7 +372,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -381,7 +381,7 @@
       "local": {
         "platform": "linux",
         "host": "",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -398,7 +398,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "187a414fec730e88463cc477533e4a54",
+        "machine_id": "06358b6c00942a1718357409d607daa1",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -407,7 +407,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -424,7 +424,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 2147483648,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -433,7 +433,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -449,7 +449,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -458,7 +458,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -475,7 +475,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026532200]",
         "timens": "time:[4026531834]",
@@ -484,7 +484,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026532200]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -500,7 +500,7 @@
       "owner": {
         "host": "localhost",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -509,7 +509,7 @@
       "local": {
         "platform": "linux",
         "host": "localhost",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -525,7 +525,7 @@
       "owner": {
         "host": "LOCALHOST",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -534,7 +534,7 @@
       "local": {
         "platform": "linux",
         "host": "LOCALHOST",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -550,7 +550,7 @@
       "owner": {
         "host": "localhost.localdomain",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -559,7 +559,7 @@
       "local": {
         "platform": "linux",
         "host": "localhost.localdomain",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -575,7 +575,7 @@
       "owner": {
         "host": "localhost6",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -584,7 +584,7 @@
       "local": {
         "platform": "linux",
         "host": "localhost6",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -600,7 +600,7 @@
       "owner": {
         "host": "localhost6.localdomain6",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -609,7 +609,7 @@
       "local": {
         "platform": "linux",
         "host": "localhost6.localdomain6",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -653,7 +653,7 @@
       "owner": {
         "host": "worker-01",
         "pid": 1234,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -662,7 +662,7 @@
       "local": {
         "platform": "linux",
         "host": "worker-01",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": "time:[4026531834]"
@@ -679,7 +679,7 @@
       "owner": {
         "host": "mac-01",
         "pid": 1234,
-        "machine_id": "187a414fec730e88463cc477533e4a54",
+        "machine_id": "06358b6c00942a1718357409d607daa1",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": null,
         "timens": null,
@@ -688,7 +688,7 @@
       "local": {
         "platform": "darwin",
         "host": "mac-01",
-        "machine_id": "187a414fec730e88463cc477533e4a54",
+        "machine_id": "06358b6c00942a1718357409d607daa1",
         "pidns": null,
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": null
@@ -704,7 +704,7 @@
       "owner": {
         "host": "mac-01",
         "pid": 1234,
-        "machine_id": "187a414fec730e88463cc477533e4a54",
+        "machine_id": "06358b6c00942a1718357409d607daa1",
         "boot_id": "661f9511-f3ac-52e5-b827-557766551111",
         "pidns": null,
         "timens": null,
@@ -713,7 +713,7 @@
       "local": {
         "platform": "darwin",
         "host": "mac-01",
-        "machine_id": "187a414fec730e88463cc477533e4a54",
+        "machine_id": "06358b6c00942a1718357409d607daa1",
         "pidns": null,
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": null
@@ -730,7 +730,7 @@
       "owner": {
         "host": "mac-01",
         "pid": 1234,
-        "machine_id": "187a414fec730e88463cc477533e4a54",
+        "machine_id": "06358b6c00942a1718357409d607daa1",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": null,
@@ -739,7 +739,7 @@
       "local": {
         "platform": "darwin",
         "host": "mac-01",
-        "machine_id": "187a414fec730e88463cc477533e4a54",
+        "machine_id": "06358b6c00942a1718357409d607daa1",
         "pidns": null,
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "timens": null
@@ -756,7 +756,7 @@
       "owner": {
         "host": "win-01",
         "pid": 3000000000,
-        "machine_id": "187a414fec730e88463cc477533e4a54",
+        "machine_id": "06358b6c00942a1718357409d607daa1",
         "boot_id": null,
         "pidns": null,
         "timens": null,
@@ -765,7 +765,7 @@
       "local": {
         "platform": "win32",
         "host": "win-01",
-        "machine_id": "187a414fec730e88463cc477533e4a54",
+        "machine_id": "06358b6c00942a1718357409d607daa1",
         "pidns": null,
         "boot_id": null,
         "timens": null

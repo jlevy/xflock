@@ -1,23 +1,23 @@
 {
   "schema_version": 1,
   "generator": "devtools/generate_vectors.py",
-  "source_commit": "xflock v1",
+  "source_commit": "xflock f01",
   "domain": "owner_records",
   "description": "Owner records: the example record of each version, and records that no reader accepts. Every case is read as the file owner-<filename_token>.json, which has one byte for each character of raw.",
   "filename_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
   "cases": [
     {
-      "id": "rec-example-v1",
+      "id": "rec-example-f01",
       "spec_ids": [
         "XF-JSN-01",
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
       "expected": {
         "valid": true,
         "host": "worker-01.example",
         "pid": 12345,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -29,7 +29,7 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":null,\"pid\":12345,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":null,\"pid\":12345,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}",
       "expected": {
         "valid": true,
         "host": null,
@@ -46,14 +46,14 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\n \"start\": 987654,\n \"timens\": \"time:[4026531834]\",\n \"pidns\": \"pid:[4026531836]\",\n \"boot_id\": \"550e8400-e29b-41d4-a716-446655440000\",\n \"machine_id\": \"37c7ebc6409b69a8a2a7a1d716905d57\",\n \"pid\": 12345,\n \"host\": \"worker-01.example\",\n \"token\": \"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\n \"xflock\": 1\n}",
+      "raw": "{\n \"start\": 987654,\n \"timens\": \"time:[4026531834]\",\n \"pidns\": \"pid:[4026531836]\",\n \"boot_id\": \"550e8400-e29b-41d4-a716-446655440000\",\n \"machine_id\": \"d37febb2c74b26b885fd490fa98c892c\",\n \"pid\": 12345,\n \"host\": \"worker-01.example\",\n \"token\": \"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\n \"xflock\": \"f01\"\n}",
       "expected": {
         "valid": true,
         "start": 987654,
         "timens": "time:[4026531834]",
         "pidns": "pid:[4026531836]",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "pid": 12345,
         "host": "worker-01.example"
       }
@@ -63,12 +63,12 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"pid\":4294967295,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":9007199254740991}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"pid\":4294967295,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":9007199254740991}",
       "expected": {
         "valid": true,
         "host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "pid": 4294967295,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -80,32 +80,54 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":2,\"token\":\"a newer form\"}",
+      "raw": "{\"xflock\":\"f02\",\"token\":\"a newer form\"}",
       "expected": {
         "valid": false,
-        "newer_version": true
+        "unsupported_format": true
       }
     },
     {
-      "id": "rec-newer-version-only",
+      "id": "rec-newer-format-f09",
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":9007199254740991}",
+      "raw": "{\"xflock\":\"f09\"}",
       "expected": {
         "valid": false,
-        "newer_version": true
+        "unsupported_format": true
       }
     },
     {
-      "id": "rec-version-2-pow-53",
+      "id": "rec-newer-format-f10",
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":9007199254740992}",
+      "raw": "{\"xflock\":\"f10\"}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": true
+      }
+    },
+    {
+      "id": "rec-newer-format-f100",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":\"f100\",\"token\":\"a newer form\"}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": true
+      }
+    },
+    {
+      "id": "rec-newer-format-f9999",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":\"f9999\"}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": true
       }
     },
     {
@@ -116,7 +138,7 @@
       "raw": "",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -124,10 +146,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"3",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -135,10 +157,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "[{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}]",
+      "raw": "[{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}]",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -146,43 +168,153 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
-      "id": "rec-version-zero",
+      "id": "rec-format-int-1",
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":0,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
-      "id": "rec-version-text",
+      "id": "rec-format-int-2",
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":\"1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":2,\"token\":\"a newer form\"}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
-      "id": "rec-version-null",
+      "id": "rec-format-f00",
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":null,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f00\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
+      }
+    },
+    {
+      "id": "rec-format-f1",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":\"f1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
+      }
+    },
+    {
+      "id": "rec-format-f001",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":\"f001\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
+      }
+    },
+    {
+      "id": "rec-format-f010",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":\"f010\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
+      }
+    },
+    {
+      "id": "rec-format-uppercase",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":\"F01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
+      }
+    },
+    {
+      "id": "rec-format-v1",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":\"v1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
+      }
+    },
+    {
+      "id": "rec-format-prefixed",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":\"xflock/f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
+      }
+    },
+    {
+      "id": "rec-format-f10000",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":\"f10000\"}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
+      }
+    },
+    {
+      "id": "rec-format-negative",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":\"f-1\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
+      }
+    },
+    {
+      "id": "rec-format-empty",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":\"\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
+      }
+    },
+    {
+      "id": "rec-format-null",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":null,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
       }
     },
     {
@@ -190,10 +322,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-000000-0\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-000000-0\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -201,10 +333,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"abc\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"abc\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -212,10 +344,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -223,10 +355,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -234,10 +366,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker 01\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker 01\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -245,10 +377,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -256,10 +388,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":1,\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":1,\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -267,10 +399,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37C7EBC6409B69A8A2A7A1D716905D57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"D37FEBB2C74B26B885FD490FA98C892C\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -278,10 +410,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d5\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -289,10 +421,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550E8400-E29B-41D4-A716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550E8400-E29B-41D4-A716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -300,10 +432,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"boot:1766150796\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"boot:1766150796\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -311,10 +443,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:4026531836\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:4026531836\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -322,10 +454,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"pid:[4026531836]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"pid:[4026531836]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -333,10 +465,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -344,10 +476,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":null,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":null,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -355,10 +487,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":0,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":0,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -366,10 +498,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":4294967296,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":4294967296,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -377,10 +509,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":\"12345\",\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":\"12345\",\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -388,10 +520,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\"}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\"}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -399,10 +531,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":-1}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":-1}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -410,10 +542,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":9007199254740992}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":9007199254740992}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -421,10 +553,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654.5}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654.5}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -432,10 +564,10 @@
       "spec_ids": [
         "XF-JSN-03"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":\"987654\"}",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":\"987654\"}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -443,12 +575,12 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              ",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ",
       "expected": {
         "valid": true,
         "host": "worker-01.example",
         "pid": 12345,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -460,10 +592,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               ",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           ",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -471,10 +603,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "\u00ef\u00bb\u00bf{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
+      "raw": "\u00ef\u00bb\u00bf{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -482,10 +614,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "\u00ff\u00fe{\u0000\"\u0000x\u0000f\u0000l\u0000o\u0000c\u0000k\u0000\"\u0000:\u00001\u0000,\u0000\"\u0000t\u0000o\u0000k\u0000e\u0000n\u0000\"\u0000:\u0000\"\u00002\u00000\u00002\u00006\u00001\u00002\u00001\u00009\u0000T\u00001\u00004\u00003\u00000\u00001\u00002\u0000Z\u0000-\u00004\u00008\u00001\u00009\u00002\u00000\u0000-\u0000k\u00008\u0000f\u00002\u0000x\u00009\u0000q\u00001\u0000m\u00000\u0000v\u00007\u0000c\u00003\u0000b\u00005\u0000p\u00004\u0000n\u0000\"\u0000,\u0000\"\u0000h\u0000o\u0000s\u0000t\u0000\"\u0000:\u0000\"\u0000w\u0000o\u0000r\u0000k\u0000e\u0000r\u0000-\u00000\u00001\u0000.\u0000e\u0000x\u0000a\u0000m\u0000p\u0000l\u0000e\u0000\"\u0000,\u0000\"\u0000p\u0000i\u0000d\u0000\"\u0000:\u00001\u00002\u00003\u00004\u00005\u0000,\u0000\"\u0000m\u0000a\u0000c\u0000h\u0000i\u0000n\u0000e\u0000_\u0000i\u0000d\u0000\"\u0000:\u0000\"\u00003\u00007\u0000c\u00007\u0000e\u0000b\u0000c\u00006\u00004\u00000\u00009\u0000b\u00006\u00009\u0000a\u00008\u0000a\u00002\u0000a\u00007\u0000a\u00001\u0000d\u00007\u00001\u00006\u00009\u00000\u00005\u0000d\u00005\u00007\u0000\"\u0000,\u0000\"\u0000b\u0000o\u0000o\u0000t\u0000_\u0000i\u0000d\u0000\"\u0000:\u0000\"\u00005\u00005\u00000\u0000e\u00008\u00004\u00000\u00000\u0000-\u0000e\u00002\u00009\u0000b\u0000-\u00004\u00001\u0000d\u00004\u0000-\u0000a\u00007\u00001\u00006\u0000-\u00004\u00004\u00006\u00006\u00005\u00005\u00004\u00004\u00000\u00000\u00000\u00000\u0000\"\u0000,\u0000\"\u0000p\u0000i\u0000d\u0000n\u0000s\u0000\"\u0000:\u0000\"\u0000p\u0000i\u0000d\u0000:\u0000[\u00004\u00000\u00002\u00006\u00005\u00003\u00001\u00008\u00003\u00006\u0000]\u0000\"\u0000,\u0000\"\u0000t\u0000i\u0000m\u0000e\u0000n\u0000s\u0000\"\u0000:\u0000\"\u0000t\u0000i\u0000m\u0000e\u0000:\u0000[\u00004\u00000\u00002\u00006\u00005\u00003\u00001\u00008\u00003\u00004\u0000]\u0000\"\u0000,\u0000\"\u0000s\u0000t\u0000a\u0000r\u0000t\u0000\"\u0000:\u00009\u00008\u00007\u00006\u00005\u00004\u0000}\u0000\n\u0000",
+      "raw": "\u00ff\u00fe{\u0000\"\u0000x\u0000f\u0000l\u0000o\u0000c\u0000k\u0000\"\u0000:\u0000\"\u0000f\u00000\u00001\u0000\"\u0000,\u0000\"\u0000t\u0000o\u0000k\u0000e\u0000n\u0000\"\u0000:\u0000\"\u00002\u00000\u00002\u00006\u00001\u00002\u00001\u00009\u0000T\u00001\u00004\u00003\u00000\u00001\u00002\u0000Z\u0000-\u00004\u00008\u00001\u00009\u00002\u00000\u0000-\u0000k\u00008\u0000f\u00002\u0000x\u00009\u0000q\u00001\u0000m\u00000\u0000v\u00007\u0000c\u00003\u0000b\u00005\u0000p\u00004\u0000n\u0000\"\u0000,\u0000\"\u0000h\u0000o\u0000s\u0000t\u0000\"\u0000:\u0000\"\u0000w\u0000o\u0000r\u0000k\u0000e\u0000r\u0000-\u00000\u00001\u0000.\u0000e\u0000x\u0000a\u0000m\u0000p\u0000l\u0000e\u0000\"\u0000,\u0000\"\u0000p\u0000i\u0000d\u0000\"\u0000:\u00001\u00002\u00003\u00004\u00005\u0000,\u0000\"\u0000m\u0000a\u0000c\u0000h\u0000i\u0000n\u0000e\u0000_\u0000i\u0000d\u0000\"\u0000:\u0000\"\u0000d\u00003\u00007\u0000f\u0000e\u0000b\u0000b\u00002\u0000c\u00007\u00004\u0000b\u00002\u00006\u0000b\u00008\u00008\u00005\u0000f\u0000d\u00004\u00009\u00000\u0000f\u0000a\u00009\u00008\u0000c\u00008\u00009\u00002\u0000c\u0000\"\u0000,\u0000\"\u0000b\u0000o\u0000o\u0000t\u0000_\u0000i\u0000d\u0000\"\u0000:\u0000\"\u00005\u00005\u00000\u0000e\u00008\u00004\u00000\u00000\u0000-\u0000e\u00002\u00009\u0000b\u0000-\u00004\u00001\u0000d\u00004\u0000-\u0000a\u00007\u00001\u00006\u0000-\u00004\u00004\u00006\u00006\u00005\u00005\u00004\u00004\u00000\u00000\u00000\u00000\u0000\"\u0000,\u0000\"\u0000p\u0000i\u0000d\u0000n\u0000s\u0000\"\u0000:\u0000\"\u0000p\u0000i\u0000d\u0000:\u0000[\u00004\u00000\u00002\u00006\u00005\u00003\u00001\u00008\u00003\u00006\u0000]\u0000\"\u0000,\u0000\"\u0000t\u0000i\u0000m\u0000e\u0000n\u0000s\u0000\"\u0000:\u0000\"\u0000t\u0000i\u0000m\u0000e\u0000:\u0000[\u00004\u00000\u00002\u00006\u00005\u00003\u00001\u00008\u00003\u00004\u0000]\u0000\"\u0000,\u0000\"\u0000s\u0000t\u0000a\u0000r\u0000t\u0000\"\u0000:\u00009\u00008\u00007\u00006\u00005\u00004\u0000}\u0000\n\u0000",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -493,10 +625,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":\"\u00c3\u00a9\"}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":\"\u00c3\u00a9\"}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -504,10 +636,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":\"\u00ff\"}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":\"\u00ff\"}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -515,10 +647,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":\"\t\"}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":\"\t\"}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -526,10 +658,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker\\u002d01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker\\u002d01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -537,10 +669,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"\\u0070id\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"\\u0070id\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -548,10 +680,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":012345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":012345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -559,10 +691,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654.0}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654.0}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -570,10 +702,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":1.2345e4,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":1.2345e4,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -581,10 +713,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":-1}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":-1}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -592,10 +724,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":9007199254740992}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":9007199254740992}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -603,10 +735,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -614,10 +746,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":NaN}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":NaN}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -625,10 +757,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":-Infinity}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":-Infinity}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -636,10 +768,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":true}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":true}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -647,10 +779,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":{\"a\":[1,\"b\",null]}}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":{\"a\":[1,\"b\",null]}}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -658,10 +790,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"note\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -672,7 +804,7 @@
       "raw": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -680,10 +812,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,}\n",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -691,10 +823,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\nx",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\nx",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
       }
     },
     {
@@ -702,10 +834,21 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":2,\"fenced\":true}",
+      "raw": "{\"xflock\":\"f02\",\"fenced\":true}",
       "expected": {
         "valid": false,
-        "newer_version": false
+        "unsupported_format": false
+      }
+    },
+    {
+      "id": "rec-newer-version-number-2-pow-53",
+      "spec_ids": [
+        "XF-JSN-01"
+      ],
+      "raw": "{\"xflock\":\"f02\",\"n\":9007199254740992}",
+      "expected": {
+        "valid": false,
+        "unsupported_format": false
       }
     },
     {
@@ -713,12 +856,12 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":2,\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
+      "raw": "{\"xflock\":\"f02\",\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
       "expected": {
         "valid": true,
         "host": "worker-01.example",
         "pid": 12345,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",
@@ -730,10 +873,10 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"xflock\":2}\n",
+      "raw": "{\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654,\"xflock\":\"f02\"}\n",
       "expected": {
         "valid": false,
-        "newer_version": true
+        "unsupported_format": true
       }
     },
     {
@@ -741,12 +884,12 @@
       "spec_ids": [
         "XF-JSN-01"
       ],
-      "raw": "{\"xflock\":9007199254740992,\"xflock\":1,\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"37c7ebc6409b69a8a2a7a1d716905d57\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
+      "raw": "{\"xflock\":9007199254740992,\"xflock\":\"f01\",\"token\":\"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n\",\"host\":\"worker-01.example\",\"pid\":12345,\"machine_id\":\"d37febb2c74b26b885fd490fa98c892c\",\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":\"pid:[4026531836]\",\"timens\":\"time:[4026531834]\",\"start\":987654}\n",
       "expected": {
         "valid": true,
         "host": "worker-01.example",
         "pid": 12345,
-        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
+        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
         "boot_id": "550e8400-e29b-41d4-a716-446655440000",
         "pidns": "pid:[4026531836]",
         "timens": "time:[4026531834]",

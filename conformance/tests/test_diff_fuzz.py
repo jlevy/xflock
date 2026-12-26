@@ -379,6 +379,18 @@ def test_the_default_run_reports_a_bound_that_is_off_by_one(
             case["input"]["expected_start"] - case["input"]["actual_start"] for case in found
         }
 
+    # Format tag grammar and current format number divergences are caught in the default run.
+    found = _diverging_cases(monkeypatch, "_RECORD_FORMAT_NUM", 2, count)
+    assert "owner_json" in {case["family"] for case in found}
+    for bad_re in (
+        r"f(0[0-9]|[1-9][0-9]{1,3})",  # accepts f00
+        r"f([0-9]{1,4})",  # accepts f1, f001, f010
+        r"[fF](0[1-9]|[1-9][0-9]{1,3})",  # accepts F01
+        r"f(0[1-9]|[1-9][0-9]{1,4})",  # accepts f10000
+    ):
+        found = _diverging_cases(monkeypatch, "_RECORD_FORMAT_RE", re.compile(bad_re), count)
+        assert "owner_json" in {case["family"] for case in found}, bad_re
+
 
 def test_a_path_that_windows_takes_literally_is_compared_exactly() -> None:
     def differ(left: str, right: str) -> bool:

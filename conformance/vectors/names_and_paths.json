@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generator": "devtools/generate_vectors.py",
-  "source_commit": "xflock v1",
+  "source_commit": "xflock f01",
   "domain": "names_and_paths",
   "description": "Lock name rules that are the same on every system, and raw path validation.",
   "lock_name_cases": [

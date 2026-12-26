@@ -112,7 +112,7 @@ def _operator_release(lock_path: Path) -> bool:
 def _dead_owner_record(token: str | None = None, **overrides: object) -> dict[str, object]:
     """A valid owner record of a process that does not exist on this host."""
     return {
-        "xflock": 1,
+        "xflock": "f01",
         "token": token if token is not None else _protocol._new_lock_token(),
         "host": platform.node(),
         "pid": 2147483647,
@@ -367,7 +367,7 @@ def test_context_manager_releases_lock_and_leaves_parent_clean(tmp_path: Path) -
         assert owner_file.is_file()
         assert _entries(lock_path.parent) == [lock_path]
         rec = json.loads(owner_file.read_text(encoding="utf-8"))
-        assert rec["xflock"] == 1
+        assert rec["xflock"] == "f01"
         assert rec["pid"] == os.getpid()
         assert rec["boot_id"] == _liveness._local_boot_id()
         assert isinstance(rec["start"], int)
@@ -1989,7 +1989,7 @@ def test_pruner_preserves_unrelated_dirs_and_independent_live_locks(
     (report_dir / "payload.txt").write_text("precious payload", encoding="utf-8")
     os.utime(report_dir, (old_mtime, old_mtime))
 
-    # 2. Aged locktmp/stage-<id>/ with valid v1 owner file + extra payload.txt -> survives.
+    # 2. Aged locktmp/stage-<id>/ with valid f01 owner file + extra payload.txt -> survives.
     gen_with_extra_tok = _protocol._new_lock_token()
     hex_with_extra = locktmp / f"stage-{gen_with_extra_tok}"
     extra_rec = _dead_owner_record(gen_with_extra_tok)
@@ -4984,10 +4984,10 @@ def test_machine_id_is_a_keyed_hash_of_the_platform_id(
     """`owner.machine_id` is the pinned HMAC derivation, never the raw machine id."""
     # The derivation the reference specifies, pinned for other implementations.
     assert _liveness._hash_machine_id(b"0123456789abcdef0123456789abcdef") == (
-        "37c7ebc6409b69a8a2a7a1d716905d57"
+        "d37febb2c74b26b885fd490fa98c892c"
     )
     assert _liveness._hash_machine_id(b"B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B") == (
-        "187a414fec730e88463cc477533e4a54"
+        "06358b6c00942a1718357409d607daa1"
     )
 
     # Linux: an uninitialized /etc/machine-id falls back to the D-Bus copy; none is null.
@@ -5249,7 +5249,7 @@ def test_early_release_inside_the_with_block_ends_it_cleanly(
 
 def test_public_function_signatures_and_trimmed_exports() -> None:
     """
-    Public signatures reflect the `xflock v1` protocol: token-bound `release_xflock(lock_path, token)`,
+    Public signatures reflect the `xflock f01` protocol: token-bound `release_xflock(lock_path, token)`,
     default `fsync=True` on `acquire_xflock`/`xflock`, no `instance_id`, and protocol
     constants live on `xflock.locking` rather than top-level `xflock`.
     """
@@ -5284,7 +5284,7 @@ def test_public_function_signatures_and_trimmed_exports() -> None:
 
 
 #
-# ---- Astra regression probes & xflock v1 adversarial guards ----
+# ---- Astra regression probes & xflock f01 adversarial guards ----
 
 
 _ASTRA_FORK_COLLISION_SCRIPT = """
@@ -9579,7 +9579,7 @@ def test_invalid_lock_message_never_advises_removal(tmp_path: Path) -> None:
     lock_path = tmp_path / "x.lock"
     held = acquire_xflock(lock_path)
     record = next(lock_path.iterdir())
-    record.write_text(record.read_text().replace('"xflock":1', '"xflock":2'))
+    record.write_text(record.read_text().replace('"xflock":"f01"', '"xflock":"f02"'))
     with pytest.raises(LockTimeoutError, match="newer version.*do not remove it"):
         acquire_xflock(lock_path, timeout=0)
     assert held.lock_path.is_dir()
