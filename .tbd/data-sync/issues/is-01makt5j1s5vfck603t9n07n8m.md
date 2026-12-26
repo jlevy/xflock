@@ -5,7 +5,7 @@ title: Port xflock/v1.0 wire-compatible implementation to TypeScript in typescri
 kind: feature
 status: closed
 priority: 2
-version: 7
+version: 8
 spec_path: docs/project/specs/active/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: antigravity-1138dfab@spud10.local
 labels: []
@@ -19,10 +19,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-24T10:39:52.888Z
-updated_at: 2026-12-26T04:52:11.520Z
+updated_at: 2026-12-26T04:52:13.647Z
 started_at: 2026-12-24T19:09:44.844Z
 closed_at: 2026-12-26T04:52:11.520Z
 close_reason: "Merged into main on 2026-12-26 with PRs #8 to #17; CI green at 0e3fe92."
 resolution: null
 duplicate_of: null
+review: null
 ---

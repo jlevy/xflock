@@ -5,7 +5,7 @@ title: Add cross-language interoperability and conformance test suite (Python, R
 kind: feature
 status: closed
 priority: 2
-version: 6
+version: 7
 spec_path: docs/project/specs/active/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: antigravity-1138dfab@spud10.local
 labels: []
@@ -18,10 +18,11 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-24T10:39:53.174Z
-updated_at: 2026-12-26T04:52:11.522Z
+updated_at: 2026-12-26T04:52:13.667Z
 started_at: 2026-12-24T21:33:58.495Z
 closed_at: 2026-12-26T04:52:11.522Z
 close_reason: "Merged into main on 2026-12-26 with PRs #8 to #17; CI green at 0e3fe92."
 resolution: null
 duplicate_of: null
+review: null
 ---

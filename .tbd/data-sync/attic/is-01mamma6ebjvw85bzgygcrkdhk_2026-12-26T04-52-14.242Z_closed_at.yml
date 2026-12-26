@@ -1,0 +1,11 @@
+entity_id: is-01mamma6ebjvw85bzgygcrkdhk
+timestamp: 2026-12-26T04:52:14.242Z
+field: closed_at
+lost_value: '"2026-12-26T04:43:00.458Z"'
+winner_source: local
+loser_source: remote
+context:
+  local_version: 4
+  remote_version: 4
+  local_updated_at: 2026-12-26T04:52:11.517Z
+  remote_updated_at: 2026-12-26T04:43:00.458Z

@@ -5,7 +5,7 @@ title: "Layer 4a: Scaffold typescript/ package and implement Layer 0 protocol.ts
 kind: task
 status: closed
 priority: 1
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: antigravity-1138dfab@spud10.local
 labels: []
@@ -16,11 +16,12 @@ parent_id: is-01makt5j1s5vfck603t9n07n8m
 hold: null
 hold_until: null
 created_at: 2026-12-24T18:16:47.509Z
-updated_at: 2026-12-26T04:52:11.515Z
+updated_at: 2026-12-26T04:52:13.803Z
 started_at: 2026-12-24T19:09:45.557Z
 closed_at: 2026-12-26T04:52:11.515Z
 close_reason: "Merged into main on 2026-12-26 with PRs #8 to #17; CI green at 0e3fe92."
 resolution: null
 duplicate_of: null
+review: null
 ---
 Scaffold typescript/ (package.json, pnpm-workspace.yaml with minimumReleaseAge: 20160 & ignoreScripts: true, pnpm-lock.yaml, strict tsconfig, ESLint + check-eslint-contract.mjs, Prettier, tsdown, publint, Vitest, verify_ts_package.py) and implement typescript/src/protocol.ts passing 100% conformance/vectors/*.json. Proceeds under tentative decision xf-zdkt.

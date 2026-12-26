@@ -1,0 +1,13 @@
+entity_id: is-01manz0n4apq653n2jgtm8cp14
+timestamp: 2026-12-26T04:52:14.250Z
+field: notes
+lost_value: '"PR #14 merged into main at 2af6e1b; all three package READMEs (python/,
+  rust/, typescript/) now instruct install-from-source until the first release. Keep
+  open to restore registry install commands when tagging v0.1.0."'
+winner_source: local
+loser_source: remote
+context:
+  local_version: 4
+  remote_version: 4
+  local_updated_at: 2026-12-26T04:52:12.013Z
+  remote_updated_at: 2026-12-26T04:43:01.144Z

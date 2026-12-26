@@ -1,0 +1,11 @@
+entity_id: is-01mam4g3fkxkgdde3rfna720bn
+timestamp: 2026-12-26T04:52:14.219Z
+field: closed_at
+lost_value: '"2026-12-26T04:43:00.413Z"'
+winner_source: local
+loser_source: remote
+context:
+  local_version: 7
+  remote_version: 7
+  local_updated_at: 2026-12-26T04:52:11.497Z
+  remote_updated_at: 2026-12-26T04:43:00.413Z

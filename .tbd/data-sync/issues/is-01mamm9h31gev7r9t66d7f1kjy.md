@@ -5,7 +5,7 @@ title: "Layer 3a: Scaffold rust/ crate and implement Layer 0 protocol.rs passing
 kind: task
 status: closed
 priority: 1
-version: 4
+version: 5
 spec_path: docs/project/specs/active/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: antigravity-1138dfab@spud10.local
 labels: []
@@ -16,11 +16,12 @@ parent_id: is-01makt5hrwn885bay64h7mheqp
 hold: null
 hold_until: null
 created_at: 2026-12-24T18:16:25.952Z
-updated_at: 2026-12-26T04:52:11.512Z
+updated_at: 2026-12-26T04:52:13.765Z
 started_at: 2026-12-24T19:09:43.825Z
 closed_at: 2026-12-26T04:52:11.512Z
 close_reason: "Merged into main on 2026-12-26 with PRs #8 to #17; CI green at 0e3fe92."
 resolution: null
 duplicate_of: null
+review: null
 ---
 Scaffold rust/ (Cargo.toml edition 2024, MSRV 1.85, Cargo.lock, rust-toolchain.toml, rustfmt.toml, deny.toml, clippy.toml, [lints] floor, check_rust_cross_lint.py, verify_rust_package.py) and implement rust/src/protocol.rs (#![forbid(unsafe_code)]) passing 100% conformance/vectors/*.json + proptest.

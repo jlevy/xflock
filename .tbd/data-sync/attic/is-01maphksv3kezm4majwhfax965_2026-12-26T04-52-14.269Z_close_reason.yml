@@ -1,0 +1,12 @@
+entity_id: is-01maphksv3kezm4majwhfax965
+timestamp: 2026-12-26T04:52:14.269Z
+field: close_reason
+lost_value: '"Merged Stack #10 (#8, #9, #11, #12, #13, #15, #16, #17) atomically into
+  main at 0e3fe92 (all reviews approved and CI green)."'
+winner_source: local
+loser_source: remote
+context:
+  local_version: 6
+  remote_version: 6
+  local_updated_at: 2026-12-26T04:52:11.492Z
+  remote_updated_at: 2026-12-26T04:43:00.404Z
