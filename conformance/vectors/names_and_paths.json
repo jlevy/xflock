@@ -3,506 +3,7 @@
   "generator": "devtools/generate_vectors.py",
   "source_commit": "xflock/v1.0",
   "domain": "names_and_paths",
-  "description": "Bounded text grammar (255 code points, fixed forbidden codepoint set), cross-platform lock name rules, and raw path validation.",
-  "text_field_cases": [
-    {
-      "id": "text-empty",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": true
-      }
-    },
-    {
-      "id": "text-typical-ascii",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "worker-01.example",
-      "expected": {
-        "valid_non_empty": true,
-        "valid_allow_empty": true
-      }
-    },
-    {
-      "id": "text-single-space",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": " ",
-      "expected": {
-        "valid_non_empty": true,
-        "valid_allow_empty": true
-      }
-    },
-    {
-      "id": "text-255-ascii-max",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "expected": {
-        "valid_non_empty": true,
-        "valid_allow_empty": true
-      }
-    },
-    {
-      "id": "text-256-ascii-too-long",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-255-2byte-utf8",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
-      "expected": {
-        "valid_non_empty": true,
-        "valid_allow_empty": true
-      }
-    },
-    {
-      "id": "text-256-2byte-utf8-too-long",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-255-nonbmp-emoji-valid",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12",
-      "expected": {
-        "valid_non_empty": true,
-        "valid_allow_empty": true
-      }
-    },
-    {
-      "id": "text-256-nonbmp-emoji-too-long",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-c0-nul",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u0000b",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-c0-soh",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u0001b",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-c0-tab",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\tb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-c0-lf",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\nb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-c0-cr",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\rb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-c0-esc",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u001bb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-c0-us",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u001fb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-allow-tilde-007e",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a~b",
-      "expected": {
-        "valid_non_empty": true,
-        "valid_allow_empty": true
-      }
-    },
-    {
-      "id": "text-forbid-del-007f",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u007fb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-c1-0080",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u0080b",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-c1-nel-0085",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u0085b",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-c1-009f",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u009fb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-allow-nbsp-00a0",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u00a0b",
-      "expected": {
-        "valid_non_empty": true,
-        "valid_allow_empty": true
-      }
-    },
-    {
-      "id": "text-forbid-alm-061c",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u061cb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-lrm-200e",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u200eb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-rlm-200f",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u200fb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-ls-2028",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u2028b",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-ps-2029",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u2029b",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-lre-202a",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u202ab",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-rle-202b",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u202bb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-pdf-202c",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u202cb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-lro-202d",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u202db",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-rlo-202e",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u202eb",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-lri-2066",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u2066b",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-rli-2067",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u2067b",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-fsi-2068",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u2068b",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-forbid-pdi-2069",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u2069b",
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "text-allow-zwj-200d",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u200db",
-      "expected": {
-        "valid_non_empty": true,
-        "valid_allow_empty": true
-      }
-    },
-    {
-      "id": "text-allow-2027",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u2027b",
-      "expected": {
-        "valid_non_empty": true,
-        "valid_allow_empty": true
-      }
-    },
-    {
-      "id": "text-allow-nnbsp-202f",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u202fb",
-      "expected": {
-        "valid_non_empty": true,
-        "valid_allow_empty": true
-      }
-    },
-    {
-      "id": "text-allow-2065",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u2065b",
-      "expected": {
-        "valid_non_empty": true,
-        "valid_allow_empty": true
-      }
-    },
-    {
-      "id": "text-allow-206a",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "input": "a\u206ab",
-      "expected": {
-        "valid_non_empty": true,
-        "valid_allow_empty": true
-      }
-    }
-  ],
-  "surrogate_codepoint_cases": [
-    {
-      "id": "surrogate-high-start-d800",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "codepoint": 55296,
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "surrogate-high-end-dbff",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "codepoint": 56319,
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "surrogate-low-start-dc00",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "codepoint": 56320,
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    },
-    {
-      "id": "surrogate-low-end-dfff",
-      "spec_ids": [
-        "XF-NAM-01"
-      ],
-      "codepoint": 57343,
-      "expected": {
-        "valid_non_empty": false,
-        "valid_allow_empty": false
-      }
-    }
-  ],
+  "description": "Lock name rules that are the same on every system, and raw path validation.",
   "lock_name_cases": [
     {
       "id": "name-valid-typical",
@@ -707,26 +208,6 @@
   ],
   "lock_path_cases": [
     {
-      "id": "path-valid-abs",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "/tmp/app.lock",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
-      "id": "path-valid-abs-trailing-slash",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "/tmp/nested/app.lock/",
-      "expected": {
-        "valid": true
-      }
-    },
-    {
       "id": "path-valid-relative-simple",
       "spec_ids": [
         "XF-NAM-04"
@@ -742,6 +223,16 @@
         "XF-NAM-04"
       ],
       "input": "nested/app.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "path-valid-trailing-slash",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "nested/app.lock/",
       "expected": {
         "valid": true
       }
@@ -852,91 +343,13 @@
       "spec_ids": [
         "XF-NAM-04"
       ],
-      "input": "/srv/host, port/.\u00e9 /app.lock",
+      "input": "srv/host, port/.\u00e9 /app.lock",
       "expected": {
         "valid": true
       }
     }
   ],
   "win_lock_path_cases": [
-    {
-      "id": "win-path-rooted-in-unc-dir",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "\\app.lock",
-      "cwd": "\\\\server\\share\\dir",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "\\\\server\\share\\app.lock"
-      }
-    },
-    {
-      "id": "win-path-rooted-nested-in-share",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "\\sub\\app.lock",
-      "cwd": "\\\\server\\share",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "\\\\server\\share\\sub\\app.lock"
-      }
-    },
-    {
-      "id": "win-path-rooted-in-drive",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "\\app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\app.lock"
-      }
-    },
-    {
-      "id": "win-path-rooted-slash-in-drive",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "/app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\app.lock"
-      }
-    },
-    {
-      "id": "win-path-rooted-in-verbatim-drive",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "\\app.lock",
-      "cwd": "\\\\?\\C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "\\\\?\\C:\\app.lock"
-      }
-    },
-    {
-      "id": "win-path-rooted-in-verbatim-unc-dir",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "\\app.lock",
-      "cwd": "\\\\?\\UNC\\server\\share\\dir",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "\\\\?\\UNC\\server\\share\\app.lock"
-      }
-    },
     {
       "id": "win-path-relative-in-drive-dir",
       "spec_ids": [
@@ -1065,45 +478,6 @@
       "expected": {
         "valid": true,
         "anchored": "C:\\work\\x\\..\\app.lock"
-      }
-    },
-    {
-      "id": "win-path-drive-relative",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "C:app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\work\\app.lock"
-      }
-    },
-    {
-      "id": "win-path-drive-relative-nested",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "C:sub\\app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\work\\sub\\app.lock"
-      }
-    },
-    {
-      "id": "win-path-drive-relative-other-case",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "c:app.lock",
-      "cwd": "C:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": true,
-        "anchored": "C:\\work\\app.lock"
       }
     },
     {
@@ -1510,6 +884,71 @@
       }
     },
     {
+      "id": "win-path-invalid-drive-relative",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-drive-relative-nested",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:sub\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-rooted",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-rooted-slash",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "/app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
+      "id": "win-path-invalid-rooted-in-unc-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\app.lock",
+      "cwd": "\\\\server\\share\\dir",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false,
+        "reason": "unsupported"
+      }
+    },
+    {
       "id": "win-path-invalid-drive-digit",
       "spec_ids": [
         "XF-NAM-04"
@@ -1606,19 +1045,6 @@
         "XF-NAM-04"
       ],
       "input": "app.lock",
-      "cwd": "1:\\work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": false,
-        "reason": "unsupported"
-      }
-    },
-    {
-      "id": "win-path-rooted-in-digit-drive",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "\\app.lock",
       "cwd": "1:\\work",
       "cwd_independent": false,
       "expected": {
@@ -1809,19 +1235,6 @@
       }
     },
     {
-      "id": "win-path-relative-in-bare-drive",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "app.lock",
-      "cwd": "C:",
-      "cwd_independent": false,
-      "expected": {
-        "valid": false,
-        "reason": "unsupported"
-      }
-    },
-    {
       "id": "win-path-relative-in-drive-relative-dir",
       "spec_ids": [
         "XF-NAM-04"
@@ -1854,19 +1267,6 @@
       ],
       "input": "app.lock",
       "cwd": "work",
-      "cwd_independent": false,
-      "expected": {
-        "valid": false,
-        "reason": "unsupported"
-      }
-    },
-    {
-      "id": "win-path-rooted-in-drive-relative-dir",
-      "spec_ids": [
-        "XF-NAM-04"
-      ],
-      "input": "\\app.lock",
-      "cwd": "C:work",
       "cwd_independent": false,
       "expected": {
         "valid": false,

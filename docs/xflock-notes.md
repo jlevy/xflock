@@ -65,11 +65,11 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   as `EMFILE` or `EIO`) from invalid on-disk content, surfacing `LockTimeoutError` with
   `holder_state="unknown"` and the observed errno rather than `"invalid"`.
 - **Empty-directory retry pacing:** When an empty `<lock>/` cannot be removed by
-  `os.rmdir()` (such as an empty mount point or a Windows/SMB open handle), waiters
+  `os.rmdir()` (such as an empty mount point or an open handle on Windows), waiters
   sleep for the jittered poll interval instead of spinning at 100% CPU, retrying
   immediately only after `os.rmdir()` succeeds.
 - **Prune throttling:** Post-acquisition sidecar pruning runs at most once per
-  `retention_s / 4` per lock path per process, is skipped for `timeout=0`, and processes
+  15 minutes per lock path per process, is skipped for `timeout=0`, and processes
   at most 64 expired candidates per pass so crash leftovers do not slow steady-state
   acquisitions.
 - **Per-fork cached owner identity:** Truly process-constant identity fields (`boot_id`,
@@ -78,8 +78,8 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   cached `platform.node()`) and `machine_id` are read live on each acquire/reclaim probe
   so processes running across a VM snapshot restore or hostname change immediately pick
   up rotated identities.
-  Linux liveness compares `start_ticks` before reading `/proc/stat` `btime`, avoiding
-  repeated `/proc` scans on every contention poll.
+  On Linux, a probe of a holder needs no boot time, because `start` is in clock ticks
+  since boot.
 - **Windows liveness (`SYNCHRONIZE`):** `OpenProcess` requests
   `PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE` first (falling back to
   `PROCESS_QUERY_LIMITED_INFORMATION` on `ERROR_ACCESS_DENIED`), checking
@@ -119,32 +119,39 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   They and `ForeignEntriesLeftoverError` implement `__reduce__` so attributes survive
   `multiprocessing` and `concurrent.futures`.
 - **Network-mount dentry and Linux CIFS/SMB 3.0 resilience:**
-  - On default-caching Linux NFSv3/v4.2 (`acdirmin` is 30 s), `_ensure_locktmp_dir()`,
-    `_prepare_stage_dir()`, `_retire_lock()`, and `_reconcile_lost_rename()` revalidate
-    the parent directory (`os.listdir`) on transient `ENOENT`/`ESTALE`, purge stuck
-    stale `.locktmp/` positive dentries via `os.rmdir` on `ESTALE`, and fall back to
-    token-safe direct `unlink` if `.locktmp/` remains `ESTALE` during release.
+  - On default-caching Linux NFSv3/v4.2 (`acdirmin` is 30 s), `_prepare_stage_dir()`,
+    `_retire_lock()`, and `_try_commit_stage()` revalidate the parent directory
+    (`os.listdir`) on transient `ENOENT`/`ESTALE`.
     This is skipped on a verified local filesystem. No path on Windows counts as one, so
     a contradiction between two answers costs a listing of the parent on a local drive
     too. An acquire and release without contention lists nothing.
-  - On Linux 7.0, NFSv4 directory delegations let a client keep a stale entry for
-    `.locktmp/` or `<lock>` after another mount of the same export on the same host
-    replaced it, for as long as the delegation lasts.
-    Using a stale `.locktmp/` fails with `ENOENT` although `mkdir` returns `EEXIST`; a
-    stale `<lock>` reads as absent, empty, or `ESTALE` although the publish `rename`
+  - On Linux 7.0, NFSv4 directory delegations let a client keep a stale entry for `<lock>`
+    after another mount of the same export on the same host replaced it, for as long as the
+    delegation lasts.
+    The stale `<lock>` reads as absent, empty, or `ESTALE` although the publish `rename`
     finds it taken. Listing the parent does not clear this.
     Setting the timestamp of the entry and of its parent does, so the library does that
     after such a contradiction.
+  - An error from the publish `rename` does not decide anything by its number.
+    While the stage is in place, the lock is not acquired, and the next attempt follows after
+    a sleep. On a Linux SMB mount, the rename can fail for a moment with `EACCES`, `ENOENT`,
+    `EIO`, or `ENOTDIR` although nothing is wrong.
   - On Linux `cifs.ko` mounts (`SMB_SUPER_MAGIC`, `CIFS_SUPER_MAGIC`,
-    `SMB2_SUPER_MAGIC`), transient `EIO` (`STATUS_SHARING_VIOLATION`) and `ENOTDIR`
-    contended rename collisions are retried (a symlink fails at once, and a real regular
-    file after about 2 s; if the timeout ends first, `acquire` raises `LockTimeoutError`,
-    because the answer may be wrong); release retries a refused
-    retire rename for up to 60 s, or until the acquire deadline when it reclaims a dead
-    holder’s lock, and does not unlink the record in place; mid-inspection
-    synthetic `st_ino` shifts (`noserverino` or `cifs_autodisable_serverino`) never trigger
-    spurious `LockLostError`; and ephemeral Linux CIFS `.__smb*` silly-rename
-    placeholders are ignored during inspection and release cleanup.
+    `SMB2_SUPER_MAGIC`), `lstat` can say for a moment that `<lock>` or `.<name>.locktmp` is
+    not a directory.
+    A symlink there fails at once, and a real regular file after about 2 s. If the timeout
+    ends first, `acquire` raises `LockTimeoutError`, because the answer may be wrong.
+  - A release on these mounts retries a refused retire rename for up to 60 s, and does not
+    unlink the record in place.
+  - The client can make up inode numbers (`noserverino`), and it switches to that by itself
+    once it distrusts those of the server.
+    No rule compares inode numbers, on any file system.
+  - Samba renames a directory through a handle, not by name.
+    If the process that serves a client is held up after it opened the stage, a holder can
+    prune that stage and release in the meantime, and Samba 4.19 and 4.23 then move the
+    removed, empty directory to `<lock>` and answer OK.
+    After each publish, the library therefore sets the timestamp of its record in `<lock>`,
+    which costs one more request, and stages again if the record is not there.
   - The Linux SMB client can leak a server handle when a process is killed while it opens
     a file: `smb2_handle_cancelled_mid()` looks up the tree ID in the reply header, which
     an asynchronous reply does not carry, so it never sends the close.
@@ -153,18 +160,19 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     blocks the lock for good, while a rename succeeds once the server gives up on the
     handle (35 s on Samba).
     An open record can also refuse that rename (`EIO`).
-    On these mounts, each process therefore remembers a valid record after reading it, and a
-    waiter with a timeout of 2 s or more does not read the record of a holder that it first
-    saw less than 2 s ago, unless its deadline has passed.
-    Recovering a lock whose holder just died can take 2 s longer as a result.
-    With `timeout=0`, recovery tries the rename only once, so a refusal ends the attempt.
-  - The Linux SMB client can also keep a phantom `.locktmp/` that is gone on the server, if
-    it looked the directory up while another client deleted it.
-    `mkdir` then returns `EEXIST`, and using the directory fails with `ENOENT`, with no time
-    limit.
-    After repeated failures the library renames a new `.locktmp-<token>/` onto it,
-    which clears the phantom.
-    A process killed between those two calls leaves that empty directory behind.
+  - On these mounts, a process that lists `<lock>` or opens a record in it can block all
+    processes that publish or release there, in uninterruptible sleep until a reboot.
+    In a test on Linux 7.0 with two mounts, 5 of 2225 listings of a contended `<lock>` did
+    that. An `lstat` before the listing, and a listing through a file descriptor, did not
+    help. An open of a record stalled for more than 75 s, also with the mount option
+    `nohandlecache`.
+    So on these mounts `_inspect_lock_path()` uses `lstat`, and only on `<lock>` and on
+    records whose token the caller has. It also sets the timestamp of such a record, because
+    `lstat` can show a record for a second after another mount moved it away.
+    Listing `.locktmp` is safe (12,657 listings in the same test).
+  - The publish needs no `rmdir` of an empty `<lock>` there: if the server refuses the
+    rename because `<lock>` exists, `cifs_rename2()` removes an empty directory itself and
+    repeats the rename (Linux 4.18 to 7.0).
 
 ### Verification Boundary
 
@@ -174,9 +182,9 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   PID namespaces via `unshare` (`XFLOCK_REQUIRE_NAMESPACE_TESTS=1`), independent
   machine-ID cross-checks (`/etc/machine-id`, `ioreg`, `reg query`), fork-into-new-PID-1
   ownership checks, and deterministic fault-injection replays (lost NFSv3 `RENAME`,
-  `ESTALE`, stale directory views, one wrong answer at each release step, `.locktmp`
-  vanish races, empty-`<lock>` races, Linux SMB
-  `EIO`/`ENOTDIR`/`.__smb*`/synthetic-`st_ino` shifts, NFS close-time flush errors,
+  `ESTALE`, stale directory views, one wrong answer at each release step, a `.locktmp`
+  deleted by hand, empty-`<lock>` races, Linux SMB
+  `EIO`/`ENOTDIR`, NFS close-time flush errors,
   post-commit interrupts).
   Time namespaces are tested with synthetic values only.
 - **Live-executed network-filesystem CI (`verify-network-fs.yml`):** Runs on PRs
@@ -206,11 +214,11 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     cycle).
   - **Default-option SMB 3.0** across two independent client sessions (`nosharesock`,
     `vers=3.0`, `cache=strict`, `actimeo=1`, `closetimeo=1`): overlap oracle (`160/160`
-    holds, `0` overlaps), `SIGKILL` stress (`110+` holds, `45+` kills, `0`
-    overlaps), and invariants (~10.4 ms uncontended cycle).
+    holds, `0` overlaps), `SIGKILL` stress in which the harness releases the lock of each
+    killed holder by its token (`0` overlaps), and invariants (~10.4 ms uncontended cycle).
   - **SMB 3.0 with `noserverino`** (synthetic client-side inode numbers): overlap oracle
-    (`100/100` holds, `0` overlaps), `SIGKILL` stress (`220+` holds, `30+` kills, `0`
-    overlaps), and invariants (~10.0 ms uncontended cycle).
+    (`100/100` holds, `0` overlaps), the same `SIGKILL` stress (`0` overlaps), and invariants
+    (~10.0 ms uncontended cycle).
 - **Local disk formats (`verify-network-fs.yml`, `devtools/netfs/loopback.sh disks`):**
   btrfs, xfs, vfat, exfat, tmpfs, and overlayfs on Linux each pass the overlap oracle
   and the `SIGKILL` stress with `0` overlaps.
@@ -234,21 +242,14 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   Without the stale-view recovery, acquire stalled within about ten operations; with it,
   1,869 operations completed.
 - **Manual single-host Linux pass (2026-12-23, commit `06f24ee`, kernel 6.18, x86_64,
-  Python 3.13; not CI):** Run on local and FUSE mounts only; no cloud or multi-host
-  network drive was available.
+  Python 3.13; not CI):** Run on one host; no cloud or multi-host network drive was
+  available.
   - **ext4, tmpfs, and overlayfs:** `SIGKILL` contention with 8 processes and with 4
     processes × 4 threads, checked by both a non-blocking kernel `flock` witness and a
     `CLOCK_MONOTONIC` overlap oracle: 26,401 holds, 1,374 kills, `0` violations.
   - **ext4 power cut** (`EXT4_IOC_SHUTDOWN` without a journal flush, then remount): with
     `fsync=True`, no zero-byte or partial owner record in 80 locks; with `fsync=False`,
     all 40 locks cut 2.5 s after acquisition kept a zero-byte owner record.
-  - **FUSE:** `bindfs` (one mount) passed `verify_network_fs.py` (`0` overlaps) and the
-    full lock pytest suite.
-    `sshfs` (two mounts of one local directory over a local OpenSSH SFTP pipe) passed
-    `verify_network_fs.py` in that narrow same-user `posix-rename@openssh.com` setup,
-    but failed the lock pytest suite on SFTP v3 semantics (`EPERM` errno collapse,
-    forged `ctime`, server `umask`, missing `mkfifo`, `EBADMSG` on long names) and is
-    explicitly **unsupported** (see [Operational Boundaries](xflock-reference.md#operational-boundaries)).
 - **Outside single-host CI:** Independent multi-host cloud and LAN mounts (such as AWS
   EFS, GCP Filestore, Azure Files, or multi-machine SMB servers) and non-Linux SMB
   clients (macOS/Windows clients writing AppleDouble `._*` sidecars on xattr-less
@@ -265,7 +266,6 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
 
 ```python
 LOCK_OWNER_FILE_PREFIX: str = "owner-"
-LOCK_FORMAT_VERSION: str = "xflock/v1.0"
 DEFAULT_LOCK_TIMEOUT_S: float = 30.0
 DEFAULT_LOCK_POLL_INTERVAL_S: float = 0.05
 ```
@@ -336,9 +336,9 @@ share lock directories safely on Linux, macOS, Windows, NFS, and SMB.
 
 1. **`protocol.rs` (`#![forbid(unsafe_code)]`):** Wire constants, public types
    (`LockOptions`, `LockHolderState`, `LockError`, `WithLockError`), token and path/name
-   validation, pure-Rust SHA-256 and HMAC-SHA256 `machine_id` derivation, strict RFC
-   8259 JSON parser and deterministic serializer, Linux `/proc` and `mountinfo` parsers,
-   and the two-stage pure Rule 6 liveness evaluator.
+   validation, pure-Rust SHA-256 and HMAC-SHA256 `machine_id` derivation, a small reader
+   and writer for the flat owner record, Linux `/proc` and `mountinfo` parsers, and the
+   two-stage pure Rule 6 liveness evaluator.
 2. **`fs.rs` (scoped `#[expect(unsafe_code)]` FFI with `// SAFETY:` comments):**
    Narrow internal `FsOps` and `ClockOps` seams, OS CSPRNG, direct Unix and Win32
    filesystem primitives, `\\?\` verbatim long-path normalization, verified local-FS
@@ -427,9 +427,6 @@ diverge silently from `xflock/v1.0` requirements and are bypassed in `rust/src/f
     `LockError::Lost` if this acquisition no longer held the lock.
 
   `Drop` releases on a best-effort basis and never panics.
-- **`lock_name` with an unpaired surrogate:** JSON can escape one (`"\ud800"`), but a Rust
-  `String` cannot hold it, so the Rust parser reads such a `lock_name` as missing.
-  The field is informational: all three implementations judge the record valid.
 - **Async runtimes:** When integrating with `tokio` or another async runtime, do not
   sleep inside `spawn_blocking` across the retry loop (which risks blocking-pool
   starvation under contention); run short single-attempt steps and sleep on the async
@@ -445,7 +442,7 @@ The TypeScript package ([`typescript/`](../typescript/), ESM with `.d.mts`
 declarations, `engines.node >= 20`, zero runtime dependencies) implements
 [`xflock-spec.md`](xflock-spec.md) using Node.js built-ins only.
 
-### Four-Layer Architecture and Strict `bigint` JSON Parser
+### Four-Layer Architecture and Owner Records
 
 `typescript/src/` mirrors the same four-layer acyclic layout (`protocol.ts` → `fs.ts` →
 `liveness.ts` → `locking.ts`, re-exported from `index.ts`) over an internal
@@ -454,14 +451,9 @@ The seam supplies raw facts: system calls, the output of a system utility, and c
 Everything that decides, such as the parsers and the liveness rules, is above it and runs
 in the tests as it runs in production.
 
-- **Strict RFC 8259 `bigint` JSON parser (`protocol.ts`):** Because JavaScript’s
-  `JSON.parse()` decodes every number as IEEE-754 float64—corrupting 64-bit
-  `start_ticks` values above `2^53 - 1` and accepting float literals such as `1.0` as
-  integers—`protocol.ts` implements a zero-dependency RFC 8259 parser and deterministic
-  serializer directly. It decodes integer fields as exact `bigint`, enforces `pid` in
-  `[1, 2^32 - 1]` and `start_ticks` in `[0n, 2n**64n - 1n]`, rejects booleans, float
-  literals (`1.0`, `1e2`), and `NaN`/`Infinity` anywhere (including unknown `v1.x`
-  keys), and enforces the 64 KiB byte cap and 128-level nesting cap.
+- **Owner records (`protocol.ts`):** One regular expression checks the grammar of the
+  record, `JSON.parse()` reads it, and one check per member follows. Every integer of a record is below 2^53, so a JavaScript number holds it
+  exactly.
 
 ### Shared Generator Step Machine, Aborts, and What Blocks the Thread
 
@@ -504,9 +496,8 @@ Full per-operation parity and boundaries are tracked in
   relative lock path is refused if the working directory cannot be named as text.
 - **Linux:** Uses pure `node:fs` (`statfsSync`, `/proc/self/fdinfo`,
   `/proc/self/mountinfo`, `/proc/<pid>/stat`, `O_NOFOLLOW | O_NONBLOCK`, `O_DIRECTORY`,
-  `/etc/machine-id`) and cached `getconf CLK_TCK` when `needCreateTime` is required.
-  Node `fs.constants` lacks `O_PATH` (falls back to `O_RDONLY | O_NONBLOCK`) and
-  `llistxattr`.
+  `/etc/machine-id`).
+  Node `fs.constants` lacks `O_PATH` (falls back to `O_RDONLY | O_NONBLOCK`).
 - **macOS:** Uses live `/usr/sbin/ioreg` (`IOPlatformUUID`), `/usr/sbin/sysctl`
   (`kern.bootsessionuuid`, `kern.boottime`), `/bin/df -P -l --` cross-checked with
   `/sbin/mount` for verified local-FS checks, and `/bin/ps` for zombie detection and
@@ -515,12 +506,12 @@ Full per-operation parity and boundaries are tracked in
   (~10–40 ms per call) and `fs.lutimesSync` passes explicit client timestamps rather
   than `UTIME_NOW`.
 - **Windows (limited, non-full-v1):** Each acquire reads `MachineGuid` once with
-  `%SystemRoot%\System32\reg.exe` (`/reg:64`), and takes the boot time from
-  `Date.now()/1000 - os.uptime()`. Pure Node cannot call the Win32 handle APIs, so:
+  `%SystemRoot%\System32\reg.exe` (`/reg:64`).
+  Pure Node cannot call the Win32 handle APIs, so:
   - Every holder is `"unknown"`, and a dead one is never reclaimed.
     Probes return at once, without a subprocess and without `process.kill(pid, 0)`
     (`XF-LIV-06`).
-  - Owner records have no `create_time`. Python and Rust reclaim the lock of a dead
+  - Owner records have a `start` of `null`. Python and Rust reclaim the lock of a dead
     TypeScript holder by its PID.
   - `fs.Stats` does not show reparse points that Node.js does not report as symbolic
     links.

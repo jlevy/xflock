@@ -14,10 +14,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use crate::protocol;
-use crate::protocol::{LINUX_SMB_FS_MAGICS, PlatformOs};
+use crate::protocol::{LINUX_FUSE_FS_MAGIC, LINUX_SMB_FS_MAGICS, PlatformOs};
 
 pub(crate) const WIN_RETRY_S: f64 = 1.0;
 pub(crate) const WIN_RETRY_POLL_S: f64 = 0.01;
+const SMB_NOT_A_DIR_RECHECK_S: f64 = 2.0;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const WIN_ERROR_INVALID_FUNCTION: i32 = 1;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -37,13 +38,9 @@ pub(crate) struct StatInfo {
     pub is_dir: bool,
     pub is_file: bool,
     pub is_symlink_or_reparse: bool,
-    pub dev: u64,
-    pub ino: u64,
     pub size: u64,
     pub mtime_s: f64,
     pub ctime_s: f64,
-    pub uid: Option<u32>,
-    pub gid: Option<u32>,
     pub mode: u32,
 }
 
@@ -148,12 +145,15 @@ pub(crate) trait FsOps: Send + Sync {
     fn fsync_dir_if_supported(&self, path: &Path) -> io::Result<bool>;
     fn read_regular_file(&self, path: &Path, max_bytes: usize) -> io::Result<ReadRegularResult>;
     fn utime_now(&self, path: &Path, follow_symlinks: bool) -> io::Result<()>;
-    fn access_wx(&self, path: &Path) -> bool;
-    fn list_xattr_names(&self, path: &Path) -> Vec<String>;
     fn is_verified_local_filesystem(&self, path: &Path) -> bool;
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool;
-    fn parent_is_sticky(&self, lock_path: &Path) -> bool;
-    fn linux_overflow_uid(&self) -> Option<u32>;
+    /// Whether the lock directory `path` may be listed, and a record in it opened. Not on a Linux
+    /// SMB mount (XF-INS-05), and not on Linux if `statfs` fails, as it can on a soft SMB mount
+    /// while it reconnects.
+    fn may_look_into(&self, path: &Path) -> bool;
+    fn is_linux_fuse_mount(&self, dir: &Path) -> bool;
+    /// Whether this user may create and rename entries in the directory `path` (POSIX `access`).
+    fn may_write_dir(&self, path: &Path) -> bool;
     fn realpath(&self, path: &Path) -> PathBuf;
     fn fill_random_bytes(&self, buf: &mut [u8]) -> io::Result<()>;
 }
@@ -261,14 +261,6 @@ impl FsOps for EintrRetry<'_> {
         retry_eintr(|| self.0.utime_now(path, follow_symlinks))
     }
 
-    fn access_wx(&self, path: &Path) -> bool {
-        self.0.access_wx(path)
-    }
-
-    fn list_xattr_names(&self, path: &Path) -> Vec<String> {
-        self.0.list_xattr_names(path)
-    }
-
     fn is_verified_local_filesystem(&self, path: &Path) -> bool {
         self.0.is_verified_local_filesystem(path)
     }
@@ -277,12 +269,16 @@ impl FsOps for EintrRetry<'_> {
         self.0.is_linux_smb_filesystem(path)
     }
 
-    fn parent_is_sticky(&self, lock_path: &Path) -> bool {
-        self.0.parent_is_sticky(lock_path)
+    fn may_look_into(&self, path: &Path) -> bool {
+        self.0.may_look_into(path)
     }
 
-    fn linux_overflow_uid(&self) -> Option<u32> {
-        self.0.linux_overflow_uid()
+    fn is_linux_fuse_mount(&self, dir: &Path) -> bool {
+        self.0.is_linux_fuse_mount(dir)
+    }
+
+    fn may_write_dir(&self, path: &Path) -> bool {
+        self.0.may_write_dir(path)
     }
 
     fn realpath(&self, path: &Path) -> PathBuf {
@@ -338,19 +334,17 @@ pub(crate) fn is_nofollow_or_nonreg_errno(err: &io::Error) -> bool {
     }
 }
 
-#[cfg(all(test, not(unix)))]
+/// `EIO` with an explanation, which an OS error cannot carry.
 #[derive(Debug)]
-pub(crate) struct SyntheticEio;
+pub(crate) struct ExplainedEio(pub(crate) String);
 
-#[cfg(all(test, not(unix)))]
-impl std::fmt::Display for SyntheticEio {
+impl std::fmt::Display for ExplainedEio {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("EIO")
+        f.write_str(&self.0)
     }
 }
 
-#[cfg(all(test, not(unix)))]
-impl std::error::Error for SyntheticEio {}
+impl std::error::Error for ExplainedEio {}
 
 #[cfg(all(test, not(unix)))]
 #[derive(Debug)]
@@ -450,18 +444,11 @@ pub(crate) fn is_path_absent_error(err: &io::Error) -> bool {
 
 pub(crate) fn is_eio_error(err: &io::Error) -> bool {
     #[cfg(unix)]
-    {
-        err.raw_os_error() == Some(libc::EIO)
+    if err.raw_os_error() == Some(libc::EIO) {
+        return true;
     }
-    #[cfg(all(test, not(unix)))]
-    {
-        has_synthetic_error::<SyntheticEio>(err)
-    }
-    #[cfg(not(any(unix, test)))]
-    {
-        let _ = err;
-        false
-    }
+    err.get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<ExplainedEio>)
 }
 
 pub(crate) fn is_permission_error(err: &io::Error) -> bool {
@@ -518,24 +505,8 @@ pub(crate) fn is_space_exhausted_errno(err: &io::Error) -> bool {
     }
 }
 
-pub(crate) fn is_locktmp_fallback_errno(err: &io::Error) -> bool {
-    is_space_exhausted_errno(err) || is_permission_error(err)
-}
-
-pub(crate) fn is_locktmp_race_error(err: &io::Error) -> bool {
-    let base =
-        matches!(err.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) || is_estale_error(err);
-    #[cfg(unix)]
-    {
-        base || matches!(
-            err.raw_os_error(),
-            Some(libc::ENOENT | libc::EINVAL | libc::ESTALE)
-        )
-    }
-    #[cfg(not(unix))]
-    {
-        base
-    }
+pub(crate) fn is_missing_error(err: &io::Error) -> bool {
+    err.kind() == ErrorKind::NotFound || is_estale_error(err)
 }
 
 #[allow(
@@ -579,10 +550,6 @@ pub(crate) fn is_dir_open_unsupported_errno(err: &io::Error) -> bool {
 
 pub(crate) fn is_linux_smb_transient_error(fs: &dyn FsOps, err: &io::Error, path: &Path) -> bool {
     is_eio_error(err) && fs.is_linux_smb_filesystem(path)
-}
-
-pub(crate) fn is_linux_smb_silly_rename(fs: &dyn FsOps, name: &str, path: &Path) -> bool {
-    name.starts_with(".__smb") && fs.is_linux_smb_filesystem(path)
 }
 
 // ---- Windows `\\?\` Verbatim Long-Path Normalization ----
@@ -809,50 +776,42 @@ pub(crate) fn drop_stale_dir_cache(fs: &dyn FsOps, parent: &Path, children: &[&P
     revalidate_parent_dir(fs, parent);
 }
 
+/// `lstat` of a directory or link. Fails with [`ErrorKind::NotADirectory`] for anything else.
+///
+/// If Samba gives a new directory the inode number of a deleted file, `cifs.ko` can show the
+/// attributes of that file, or `ENOTDIR`, until they expire (`actimeo`, 1 s by default). So a Linux
+/// SMB mount must say so for [`SMB_NOT_A_DIR_RECHECK_S`]. If `deadline` comes first, the answer may
+/// still be wrong, and this fails with `EIO` instead.
 pub(crate) fn lstat_dir_or_recheck_smb(
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
     path: &Path,
+    deadline: f64,
 ) -> io::Result<StatInfo> {
-    let parent = path.parent().unwrap_or_else(|| Path::new(""));
-    for attempt in 0..4 {
+    let give_up = clock.monotonic_s() + SMB_NOT_A_DIR_RECHECK_S;
+    loop {
         match fs.lstat(path) {
-            Err(err) if is_enotdir_error(&err) => {
-                if attempt < 3 && fs.is_linux_smb_filesystem(path) {
-                    clock.sleep(Duration::from_secs_f64(WIN_RETRY_POLL_S));
-                    revalidate_parent_dir(fs, parent);
-                    continue;
-                }
-                return Err(err);
-            }
-            Err(err) => return Err(err),
-            Ok(st) => {
-                if st.is_symlink_or_reparse || st.is_dir {
-                    return Ok(st);
-                }
-                if attempt < 3 && fs.is_linux_smb_filesystem(path) {
-                    clock.sleep(Duration::from_secs_f64(WIN_RETRY_POLL_S));
-                    revalidate_parent_dir(fs, parent);
-                    continue;
-                }
-                return Ok(st);
-            }
+            Ok(st) if st.is_symlink_or_reparse || st.is_dir => return Ok(st),
+            Err(err) if !is_enotdir_error(&err) => return Err(err),
+            _ => {}
         }
+        let remaining = give_up.min(deadline) - clock.monotonic_s();
+        if !fs.is_linux_smb_filesystem(path) || (remaining <= 0.0 && give_up <= deadline) {
+            return Err(io::Error::new(
+                ErrorKind::NotADirectory,
+                format!("not a directory: {}", path.display()),
+            ));
+        }
+        if remaining <= 0.0 {
+            return Err(io::Error::other(ExplainedEio(format!(
+                "not a directory, but an SMB mount can say so wrongly for up to \
+                 {SMB_NOT_A_DIR_RECHECK_S} s, and the timeout ended before that: {}",
+                path.display()
+            ))));
+        }
+        sleep_positive_secs(clock, (5.0 * WIN_RETRY_POLL_S).min(remaining));
+        revalidate_parent_dir(fs, path.parent().unwrap_or_else(|| Path::new("")));
     }
-    unreachable!("4-attempt loop always returns on attempt 3")
-}
-
-pub(crate) fn require_real_dir(
-    fs: &dyn FsOps,
-    clock: &dyn ClockOps,
-    path: &Path,
-    message: &str,
-) -> io::Result<()> {
-    let st = lstat_dir_or_recheck_smb(fs, clock, path)?;
-    if st.is_symlink_or_reparse || !st.is_dir {
-        return Err(io::Error::new(ErrorKind::NotADirectory, message.to_owned()));
-    }
-    Ok(())
 }
 
 /// Sets the timestamp of the directory `path`, and returns whether that worked.
@@ -865,8 +824,17 @@ pub(crate) fn touch_dir_nofollow(fs: &dyn FsOps, path: &Path) -> bool {
         && fs.utime_now(path, false).is_ok()
 }
 
-pub(crate) fn touch_owner_file_best_effort(fs: &dyn FsOps, lock_path: &Path, owner_name: &str) {
-    let _ = fs.utime_now(&lock_path.join(owner_name), false);
+/// Sets the timestamp of `owner-<token>.json`. Returns `false` if the error says that no record can
+/// be reached at its path, and `true` after any other error, such as a refusal.
+pub(crate) fn touch_owner_file_best_effort(
+    fs: &dyn FsOps,
+    lock_path: &Path,
+    owner_name: &str,
+) -> bool {
+    !fs.utime_now(&lock_path.join(owner_name), false)
+        .is_err_and(|err| {
+            is_missing_error(&err) || is_enotdir_error(&err) || is_nofollow_errno(&err)
+        })
 }
 
 // ---- Production `RealFs` Implementation ----
@@ -946,13 +914,9 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         is_dir: ft.is_dir(),
         is_file: ft.is_file(),
         is_symlink_or_reparse: ft.is_symlink(),
-        dev: meta.dev(),
-        ino: meta.ino(),
         size: meta.len(),
         mtime_s,
         ctime_s,
-        uid: Some(meta.uid()),
-        gid: Some(meta.gid()),
         mode: meta.mode(),
     }
 }
@@ -979,55 +943,10 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         is_dir: ft.is_dir(),
         is_file: ft.is_file(),
         is_symlink_or_reparse: is_reparse,
-        dev: 0,
-        ino: 0,
         size: meta.len(),
         mtime_s,
         ctime_s,
-        uid: None,
-        gid: None,
         mode: 0,
-    }
-}
-
-/// `symlink_metadata` with the file ID, which std keeps to itself.
-///
-/// This opens the path as std does: for no access, sharing all, and not following a reparse point.
-/// Type, times and ID come from this one handle, so they describe one object. A handle without
-/// access does not count in sharing checks, and it is closed on return, so it can get in the way
-/// of another process no more than `symlink_metadata` does.
-#[cfg(windows)]
-fn win_lstat(path: &Path) -> io::Result<StatInfo> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
-    };
-
-    let path = to_win_verbatim_path(path);
-    let opened = std::fs::OpenOptions::new()
-        .access_mode(0)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&path);
-    match opened {
-        Ok(file) => {
-            let mut st = metadata_to_stat_info(&file.metadata()?);
-            if let Ok(info) = win_handle_info(file.as_raw_handle()) {
-                let id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-                // A file system without IDs reports zeros, and all ones for one that does not fit.
-                if id != u64::MAX {
-                    (st.dev, st.ino) = (u64::from(info.dwVolumeSerialNumber), id);
-                }
-            }
-            Ok(st)
-        }
-        // Here std goes on to read the entry in the parent directory, which has no ID.
-        Err(err) if is_permission_error(&err) => {
-            Ok(metadata_to_stat_info(&std::fs::symlink_metadata(&path)?))
-        }
-        Err(err) => Err(err),
     }
 }
 
@@ -1196,13 +1115,10 @@ impl FsOps for RealFs {
 
     fn lstat(&self, path: &Path) -> io::Result<StatInfo> {
         #[cfg(windows)]
-        {
-            win_lstat(path)
-        }
+        let meta = std::fs::symlink_metadata(to_win_verbatim_path(path))?;
         #[cfg(not(windows))]
-        {
-            Ok(metadata_to_stat_info(&std::fs::symlink_metadata(path)?))
-        }
+        let meta = std::fs::symlink_metadata(path)?;
+        Ok(metadata_to_stat_info(&meta))
     }
 
     fn stat(&self, path: &Path) -> io::Result<StatInfo> {
@@ -1701,126 +1617,6 @@ impl FsOps for RealFs {
         }
     }
 
-    fn access_wx(&self, path: &Path) -> bool {
-        #[cfg(unix)]
-        {
-            let Ok(c_path) = path_to_cstring(path) else {
-                return false;
-            };
-            #[expect(
-                unsafe_code,
-                reason = "Checking W_OK|X_OK directory permissions via libc::access"
-            )]
-            // SAFETY: `c_path` is a valid NUL-terminated C string.
-            let result =
-                raw_call(|| unsafe { libc::access(c_path.as_ptr(), libc::W_OK | libc::X_OK) });
-            result.is_ok()
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = path;
-            true
-        }
-    }
-
-    fn list_xattr_names(&self, path: &Path) -> Vec<String> {
-        #[cfg(target_os = "linux")]
-        {
-            let Ok(c_path) = path_to_cstring(path) else {
-                return Vec::new();
-            };
-            #[expect(
-                unsafe_code,
-                reason = "Querying POSIX/NFSv4 ACL xattrs without following symlinks"
-            )]
-            // SAFETY: `c_path` is a valid NUL-terminated C string; NULL buffer queries required size.
-            let needed =
-                raw_call(|| unsafe { libc::llistxattr(c_path.as_ptr(), std::ptr::null_mut(), 0) })
-                    .unwrap_or(0);
-            if needed <= 0 {
-                return Vec::new();
-            }
-            #[expect(
-                clippy::cast_sign_loss,
-                reason = "needed > 0 verified immediately above"
-            )]
-            let mut buf = vec![0u8; needed as usize];
-            #[expect(unsafe_code, reason = "Reading xattr name list via libc::llistxattr")]
-            // SAFETY: `c_path` is valid and `buf` has length `buf.len()`.
-            let actual = raw_call(|| unsafe {
-                libc::llistxattr(c_path.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
-            })
-            .unwrap_or(0);
-            if actual <= 0 {
-                return Vec::new();
-            }
-            #[expect(
-                clippy::cast_sign_loss,
-                reason = "actual > 0 verified immediately above"
-            )]
-            let slice = &buf[..(actual as usize).min(buf.len())];
-            slice
-                .split(|&b| b == 0)
-                .filter(|part| !part.is_empty())
-                .map(|part| String::from_utf8_lossy(part).into_owned())
-                .collect()
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let Ok(c_path) = path_to_cstring(path) else {
-                return Vec::new();
-            };
-            #[expect(unsafe_code, reason = "Querying macOS xattrs with XATTR_NOFOLLOW")]
-            // SAFETY: `c_path` is a valid NUL-terminated C string; NULL buffer queries size.
-            let needed = raw_call(|| unsafe {
-                libc::listxattr(
-                    c_path.as_ptr(),
-                    std::ptr::null_mut(),
-                    0,
-                    libc::XATTR_NOFOLLOW,
-                )
-            })
-            .unwrap_or(0);
-            if needed <= 0 {
-                return Vec::new();
-            }
-            #[expect(
-                clippy::cast_sign_loss,
-                reason = "needed > 0 verified immediately above"
-            )]
-            let mut buf = vec![0u8; needed as usize];
-            #[expect(unsafe_code, reason = "Reading macOS xattr names with XATTR_NOFOLLOW")]
-            // SAFETY: `c_path` is valid and `buf` has length `buf.len()`.
-            let actual = raw_call(|| unsafe {
-                libc::listxattr(
-                    c_path.as_ptr(),
-                    buf.as_mut_ptr().cast(),
-                    buf.len(),
-                    libc::XATTR_NOFOLLOW,
-                )
-            })
-            .unwrap_or(0);
-            if actual <= 0 {
-                return Vec::new();
-            }
-            #[expect(
-                clippy::cast_sign_loss,
-                reason = "actual > 0 verified immediately above"
-            )]
-            let slice = &buf[..(actual as usize).min(buf.len())];
-            slice
-                .split(|&b| b == 0)
-                .filter(|part| !part.is_empty())
-                .map(|part| String::from_utf8_lossy(part).into_owned())
-                .collect()
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let _ = path;
-            Vec::new()
-        }
-    }
-
     fn is_verified_local_filesystem(&self, path: &Path) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -1878,39 +1674,57 @@ impl FsOps for RealFs {
         }
     }
 
-    fn parent_is_sticky(&self, lock_path: &Path) -> bool {
-        #[cfg(unix)]
+    fn may_look_into(&self, path: &Path) -> bool {
+        #[cfg(target_os = "linux")]
         {
-            let Some(parent) = lock_path.parent() else {
-                return false;
-            };
-            #[allow(
-                clippy::cast_lossless,
-                clippy::unnecessary_cast,
-                reason = "libc::S_ISVTX is u16 on macOS and u32 on Linux"
-            )]
-            let sticky_bit = libc::S_ISVTX as u32;
-            retry_eintr(|| self.stat(parent)).is_ok_and(|st| (st.mode & sticky_bit) != 0)
+            let magic = path
+                .parent()
+                .and_then(linux_statfs_magic)
+                .or_else(|| linux_statfs_magic(path));
+            magic.is_some_and(|m| !LINUX_SMB_FS_MAGICS.contains(&m))
         }
-        #[cfg(not(unix))]
+        #[cfg(not(target_os = "linux"))]
         {
-            let _ = lock_path;
+            let _ = path;
+            true
+        }
+    }
+
+    fn is_linux_fuse_mount(&self, dir: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            linux_statfs_magic(dir) == Some(LINUX_FUSE_FS_MAGIC)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (dir, LINUX_FUSE_FS_MAGIC);
             false
         }
     }
 
-    fn linux_overflow_uid(&self) -> Option<u32> {
-        #[cfg(target_os = "linux")]
+    fn may_write_dir(&self, path: &Path) -> bool {
+        #[cfg(unix)]
         {
-            std::fs::read_to_string("/proc/sys/kernel/overflowuid")
-                .ok()?
-                .trim()
-                .parse::<u32>()
-                .ok()
+            path_to_cstring(path).is_ok_and(|cstr| {
+                raw_call(|| {
+                    #[expect(unsafe_code, reason = "std has no equivalent of faccessat(2)")]
+                    // SAFETY: `cstr` is a valid NUL-terminated string.
+                    unsafe {
+                        libc::faccessat(
+                            libc::AT_FDCWD,
+                            cstr.as_ptr(),
+                            libc::W_OK | libc::X_OK,
+                            libc::AT_EACCESS,
+                        )
+                    }
+                })
+                .is_ok()
+            })
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(unix))]
         {
-            None
+            let _ = path;
+            true
         }
     }
 
@@ -2115,6 +1929,18 @@ mod tests {
         assert_eq!(fstype.as_deref(), Some("9p"));
     }
 
+    /// A soft SMB mount can fail `statfs` while it reconnects. Then a lock is not looked into.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_lock_is_not_looked_into_where_statfs_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(RealFs.may_look_into(&dir.path().join("x.lock")));
+        // `statfs` fails for the parent and for the lock.
+        let unknown = dir.path().join("gone").join("x.lock");
+        assert!(!RealFs.may_look_into(&unknown));
+        assert!(!RealFs.is_linux_smb_filesystem(&unknown));
+    }
+
     #[test]
     fn only_some_errors_mean_that_a_path_is_absent() {
         let absent = |code| is_path_absent_error(&io::Error::from_raw_os_error(code));
@@ -2175,22 +2001,6 @@ mod tests {
         }
         let flush_dir = || assert!(RealFs.fsync_dir_if_supported(dir.path()).unwrap());
         assert_eq!(flushes(&flush_dir), 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_parent_sticky_bit_is_read_from_disk() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        for (mode, sticky) in [(0o1777, true), (0o755, false)] {
-            std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(mode)).unwrap();
-            assert_eq!(
-                RealFs.parent_is_sticky(&dir.path().join("x.lock")),
-                sticky,
-                "{mode:o}"
-            );
-        }
     }
 
     #[cfg(target_os = "linux")]
@@ -2334,95 +2144,6 @@ mod tests {
             ReadRegularResult::Oversized
         );
         assert!(fs.fsync_dir_if_supported(dir.path()).unwrap());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_lstat_identifies_the_object_at_a_path() {
-        let id = |path: &Path| {
-            let st = RealFs.lstat(path).unwrap();
-            assert_ne!(st.ino, 0, "{}", path.display());
-            (st.dev, st.ino)
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let [first, second, moved, link] =
-            ["first", "second", "moved", "link"].map(|name| dir.path().join(name));
-        std::fs::create_dir(&first).unwrap();
-        std::fs::create_dir(&second).unwrap();
-        let of_first = id(&first);
-        assert_ne!(of_first, id(&second));
-        assert_eq!(of_first, id(&first));
-        std::fs::write(first.join("file"), "").unwrap();
-        assert_ne!(id(&first.join("file")), of_first);
-
-        RealFs.rename(&first, &moved).unwrap();
-        assert_eq!(of_first, id(&moved));
-        std::fs::create_dir(&first).unwrap();
-        assert_ne!(of_first, id(&first));
-
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .args([&link, &moved])
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
-        assert_ne!(of_first, id(&link));
-        assert!(RealFs.lstat(&link).unwrap().is_symlink_or_reparse);
-    }
-
-    /// Apart from the ID, `lstat` answers as `symlink_metadata` does, whether or not it can open the
-    /// path.
-    #[cfg(windows)]
-    #[test]
-    fn windows_lstat_answers_as_std_does() {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE};
-
-        let dir = tempfile::tempdir().unwrap();
-        let at = |name: &str| dir.path().join(name);
-        for name in ["file", "exclusive", "pending"] {
-            std::fs::write(at(name), name).unwrap();
-        }
-        let exclusive = std::fs::OpenOptions::new()
-            .write(true)
-            .share_mode(0)
-            .open(at("exclusive"))
-            .unwrap();
-        // The deletion waits for `reader`.
-        let reader = std::fs::File::open(at("pending")).unwrap();
-        drop(
-            std::fs::OpenOptions::new()
-                .access_mode(DELETE)
-                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-                .open(at("pending"))
-                .unwrap(),
-        );
-        let below_a_file = at("file").join("child");
-        for path in [
-            dir.path().to_path_buf(),
-            at("file"),
-            at("exclusive"),
-            at("pending"),
-            at("missing"),
-            at("missing").join("child"),
-            below_a_file,
-            at("not*a:name"),
-        ] {
-            let ours = RealFs.lstat(&path).map(|st| StatInfo {
-                dev: 0,
-                ino: 0,
-                ..st
-            });
-            let std = std::fs::symlink_metadata(to_win_verbatim_path(&path));
-            let std = std.map(|meta| metadata_to_stat_info(&meta));
-            assert_eq!(
-                ours.map_err(|err| err.raw_os_error()),
-                std.map_err(|err| err.raw_os_error()),
-                "{}",
-                path.display()
-            );
-        }
-        drop((exclusive, reader));
     }
 
     #[cfg(windows)]

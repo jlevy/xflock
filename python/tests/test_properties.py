@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import math
-import string
 from datetime import UTC, datetime
 
 from hypothesis import given, settings
@@ -73,25 +72,6 @@ def test_property_impossible_calendar_tokens_fail_closed_utc(
 
 
 @settings(max_examples=150, derandomize=True)
-@given(value=st.text(alphabet=_SAFE_TEXT_ALPHABET, min_size=1, max_size=255))
-def test_property_safe_unicode_text_accepted_up_to_255_codepoints(value: str) -> None:
-    assert proto._is_text_field(value, allow_empty=False)
-
-
-@settings(max_examples=150, derandomize=True)
-@given(
-    prefix=st.text(alphabet=string.ascii_letters + string.digits + "_-", max_size=10),
-    bad=_FORBIDDEN_CHARS,
-    suffix=st.text(alphabet=string.ascii_letters + string.digits + "_-", max_size=10),
-)
-def test_property_forbidden_codepoints_always_rejected_in_text(
-    prefix: str, bad: str, suffix: str
-) -> None:
-    value = f"{prefix}{bad}{suffix}"
-    assert not proto._is_text_field(value, allow_empty=True)
-
-
-@settings(max_examples=150, derandomize=True)
 @given(
     base=st.sampled_from(
         ["CON", "PRN", "AUX", "NUL"]
@@ -110,60 +90,10 @@ def test_property_windows_device_names_always_rejected(base: str, ext: str, lowe
 @settings(max_examples=150, derandomize=True)
 @given(
     token=_VALID_TOKENS,
-    pid=st.integers(min_value=1, max_value=proto._MAX_WIN_PID),
-    minor=st.integers(min_value=0, max_value=999),
-    start_ticks=st.one_of(st.none(), st.integers(min_value=0, max_value=2**64 - 1)),
-    create_time=st.one_of(
-        st.none(),
-        st.floats(min_value=1.0, max_value=4_000_000_000.0, allow_nan=False, allow_infinity=False),
-    ),
-    extra_val=st.one_of(st.none(), st.booleans(), st.integers(-100, 100), st.text(max_size=20)),
+    version=st.integers(min_value=2),
 )
-def test_property_v1x_owner_records_accept_valid_and_ignore_unknown_keys(
-    token: str,
-    pid: int,
-    minor: int,
-    start_ticks: int | None,
-    create_time: float | None,
-    extra_val: object,
-) -> None:
-    payload = {
-        "format": f"xflock/v1.{minor}",
-        "token": token,
-        "future_top_level": extra_val,
-        "owner": {
-            "host": "worker-01",
-            "pid": pid,
-            "start_ticks": start_ticks,
-            "create_time": create_time,
-            "future_owner_field": extra_val,
-        },
-    }
-    raw = json.dumps(payload).encode("utf-8")
-    parsed = proto._parse_owner_record(raw, filename_token=token)
-    assert parsed is not None
-    owner = parsed["owner"]
-    assert isinstance(owner, dict)
-    assert owner["pid"] == pid
-    assert owner["start_ticks"] == start_ticks
-
-
-@settings(max_examples=150, derandomize=True)
-@given(
-    token=_VALID_TOKENS,
-    major=st.integers(min_value=2, max_value=999_999),
-    minor=st.integers(min_value=0, max_value=999),
-)
-def test_property_unsupported_major_versions_fail_closed(
-    token: str, major: int, minor: int
-) -> None:
-    raw = json.dumps(
-        {
-            "format": f"xflock/v{major}.{minor}",
-            "token": token,
-            "owner": {"host": "worker-01", "pid": 42},
-        }
-    ).encode("utf-8")
+def test_property_newer_record_versions_fail_closed(token: str, version: int) -> None:
+    raw = json.dumps({"xflock": version, "token": token, "pid": 42}).encode("utf-8")
     assert proto._parse_owner_record(raw, filename_token=token) is None
 
 
@@ -180,23 +110,18 @@ def test_property_machine_id_hmac_always_32_lowercase_hex(raw_bytes: bytes) -> N
 
 @settings(max_examples=150, derandomize=True)
 @given(
-    expected_ct=st.floats(
-        min_value=10.0, max_value=4_000_000_000.0, allow_nan=False, allow_infinity=False
-    ),
-    actual_ct=st.floats(
-        min_value=10.0, max_value=4_000_000_000.0, allow_nan=False, allow_infinity=False
-    ),
+    platform=st.sampled_from(["linux", "darwin", "win32"]),
+    expected=st.none() | st.integers(min_value=0, max_value=5000),
+    actual=st.none() | st.integers(min_value=0, max_value=5000),
 )
-def test_property_linux_rule6_create_time_only_never_returns_dead(
-    expected_ct: float, actual_ct: float
+def test_property_only_an_earlier_recorded_start_proves_a_reused_pid(
+    platform: proto._PlatformOS, expected: int | None, actual: int | None
 ) -> None:
     verdict = proto._evaluate_pid_probe(
-        "linux",
-        proto._PidProbeOutcome("alive", actual_create_time=actual_ct, actual_start_ticks=None),
-        expected_create_time=expected_ct,
-        expected_start_ticks=None,
+        platform, "alive", actual_start=actual, expected_start=expected
     )
-    assert verdict != "dead"
+    if verdict == "dead":
+        assert expected is not None and actual is not None and expected < actual
 
 
 @settings(max_examples=150, derandomize=True)

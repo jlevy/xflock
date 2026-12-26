@@ -1,5 +1,5 @@
 """
-Zero-dependency Tier 2 live cross-language interoperability harness for `xflock/v1.0`.
+Zero-dependency Tier 2 live cross-language interoperability harness for `xflock`.
 
 Accepts 1 or more explicit conformance drivers (`--driver <name>=<cmd>`, `--build-python-wheel`,
 or `XFLOCK_DRIVER_PYTHON` / `XFLOCK_DRIVER_RUST` / `XFLOCK_DRIVER_TS`, with zero `PATH`
@@ -10,8 +10,7 @@ fallback). With 1 driver, exercises `(A, A)`; with 2+ drivers, exercises every o
 2. `SIGKILL` crash + dead-owner reclaim
 3. Cross-language operator release by token
 4. ABA late-releaser refusal (evicted holder must not disturb successor)
-5. `xflock/v1.1` additive forward compatibility
-6. Mixed-case volume aliasing (when running on a case-insensitive filesystem)
+5. Mixed-case volume aliasing (when running on a case-insensitive filesystem)
 
 Plus a simultaneous multi-worker `CLOCK_MONOTONIC` overlap oracle (`overlaps == 0`), which
 also counts how often each language found the lock held by the other and fails if that
@@ -43,14 +42,13 @@ if str(REPO_ROOT) not in sys.path:
 from conformance import parity_classes  # noqa: E402
 from conformance.run_conformance import (  # noqa: E402
     DriverSpec,
-    _make_token,  # pyright: ignore[reportPrivateUsage]
     _readline_with_timeout,  # pyright: ignore[reportPrivateUsage]
     _scrubbed_env,  # pyright: ignore[reportPrivateUsage]
-    _spawn_guaranteed_dead_pid,  # pyright: ignore[reportPrivateUsage]
     _terminate_proc,  # pyright: ignore[reportPrivateUsage]
     build_packaged_python_driver,
     build_packaged_rust_driver,
     build_packaged_ts_driver,
+    leftovers,
     resolve_drivers,
     run_driver_json,
 )
@@ -269,11 +267,8 @@ def expect_dead_holder(label: str, contender: DriverSpec, lock: Path, token: str
 def run_pair_matrix(
     holder: DriverSpec,
     contender: DriverSpec,
-    *,
-    holder_owner: dict[str, Any],
-    dead_pid: int,
 ) -> dict[str, Any]:
-    """Run all 6 interop checks for one ordered `(holder, contender)` pair."""
+    """Run all 5 interop checks for one ordered `(holder, contender)` pair."""
     label = f"{holder.name}->{contender.name}"
     live_state = state_of_live_holder(holder, contender)
     results: dict[str, Any] = {}
@@ -315,8 +310,8 @@ def run_pair_matrix(
         )
         if rc2 != 0 or not res2.get("ok") or res2.get("released") is not True:
             raise AssertionError(f"[{label}] contender handoff acquire failed: {res2}")
-        if list(root.iterdir()):
-            raise AssertionError(f"[{label}] handoff left clutter: {list(root.iterdir())}")
+        if left := leftovers(root):
+            raise AssertionError(f"[{label}] handoff left clutter: {left}")
         results["contention_and_handoff"] = "pass"
 
     # 2. SIGKILL crash + dead-owner reclaim
@@ -331,8 +326,8 @@ def run_pair_matrix(
             _close_proc_pipes(proc)
 
         expect_dead_holder(label, contender, lock, tok)
-        if list(root.iterdir()):
-            raise AssertionError(f"[{label}] crash reclaim left clutter: {list(root.iterdir())}")
+        if left := leftovers(root):
+            raise AssertionError(f"[{label}] crash reclaim left clutter: {left}")
         results["sigkill_crash_and_reclaim"] = "pass"
 
     # 3. Operator release by token
@@ -360,8 +355,8 @@ def run_pair_matrix(
             if proc.poll() is None:
                 _kill_hold(proc)
             _close_proc_pipes(proc)
-        if list(root.iterdir()):
-            raise AssertionError(f"[{label}] operator release left clutter: {list(root.iterdir())}")
+        if left := leftovers(root):
+            raise AssertionError(f"[{label}] operator release left clutter: {left}")
         results["operator_release_by_token"] = "pass"
 
     # 4. ABA late-releaser refusal
@@ -400,39 +395,11 @@ def run_pair_matrix(
                     if p.poll() is None:
                         _kill_hold(p)
                     _close_proc_pipes(p)
-        if list(root.iterdir()):
-            raise AssertionError(f"[{label}] ABA left clutter: {list(root.iterdir())}")
+        if left := leftovers(root):
+            raise AssertionError(f"[{label}] ABA left clutter: {left}")
         results["aba_late_releaser_refusal"] = "pass"
 
-    # 5. xflock/v1.1 forward compatibility
-    with tempfile.TemporaryDirectory(prefix="xflock-interop-v11-") as tmp:
-        root = Path(tmp)
-        lock = root / "v11.lock"
-        lock.mkdir()
-        v11_tok = _make_token()
-        v11_owner = {
-            **holder_owner,
-            "pid": dead_pid,
-            "create_time": 1.0 if holder_owner.get("create_time") is not None else None,
-            "start_ticks": 1 if holder_owner.get("start_ticks") is not None else None,
-            "future_owner_flag": True,
-        }
-        v11_rec = {
-            "format": "xflock/v1.1",
-            "lock_name": "v11.lock",
-            "token": v11_tok,
-            "future_meta": {"tier": 2, "source": holder.name},
-            "owner": v11_owner,
-        }
-        (lock / f"owner-{v11_tok}.json").write_text(
-            json.dumps(v11_rec, sort_keys=True), encoding="utf-8"
-        )
-        expect_dead_holder(label, contender, lock, v11_tok)
-        if list(root.iterdir()):
-            raise AssertionError(f"[{label}] v1.1 left clutter: {list(root.iterdir())}")
-        results["v1_1_forward_compat"] = "pass"
-
-    # 6. Mixed-case aliasing (when filesystem is case-insensitive)
+    # 5. Mixed-case aliasing (when filesystem is case-insensitive)
     with tempfile.TemporaryDirectory(prefix="xflock-interop-case-") as tmp:
         root = Path(tmp)
         if not _is_case_insensitive_dir(root):
@@ -457,8 +424,8 @@ def run_pair_matrix(
             finally:
                 _close_proc_pipes(proc)
             expect_dead_holder(label, contender, upper, tok)
-            if list(root.iterdir()):
-                raise AssertionError(f"[{label}] mixed-case left clutter: {list(root.iterdir())}")
+            if left := leftovers(root):
+                raise AssertionError(f"[{label}] mixed-case left clutter: {left}")
             results["mixed_case_aliasing"] = "pass"
 
     return results
@@ -641,24 +608,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
             return 0 if all_ok else 1
 
-        identities: dict[str, dict[str, Any]] = {}
-        for drv in drivers:
-            with tempfile.TemporaryDirectory(prefix=f"xflock-interop-id-{drv.name}-") as id_tmp:
-                rc, ident = run_driver_json(drv, ["identity", "--path", id_tmp])
-                if rc != 0:
-                    raise RuntimeError(f"driver {drv.name!r} identity failed: {ident}")
-                identities[drv.name] = dict(ident["owner"])
-
         pair_results: dict[str, Any] = {}
         for holder, contender in driver_pairs(drivers):
             key = f"{holder.name}->{contender.name}"
-            pair_results[key] = run_pair_matrix(
-                holder,
-                contender,
-                holder_owner=identities[holder.name],
-                # New for each pair: a record without a start time looks alive if its PID is reused.
-                dead_pid=_spawn_guaranteed_dead_pid(),
-            )
+            pair_results[key] = run_pair_matrix(holder, contender)
             print(f"interop[{key}]: PASS {pair_results[key]}", flush=True)
 
         oracle = run_overlap_oracle(

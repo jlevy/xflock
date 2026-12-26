@@ -90,6 +90,13 @@ uv run --project python --locked pytest python/tests/test_xflock.py --basetemp="
 
 Expected: `PASS` on every line, `overlaps=0`, and `local_fs=False`.
 
+On a Linux SMB mount, nobody takes over the lock of a killed holder, and a look into a held
+lock can hang the kernel.
+So leave out the last command there, and pass the directory of the drive on the server as
+`--server-dir` if it is on this machine: the harness then finds the lock of a killed holder
+there and releases it by its token.
+Otherwise pass `--sigkill-seconds 0`.
+
 ## Test Loopback NFS and SMB, and Local Disk Formats
 
 ```bash
@@ -109,14 +116,10 @@ With `NFS_LAYOUT=one-client` both mounts belong to one client (the second with
 `nosharecache`), and the server recalls nothing between them; users get that only by
 mounting one export twice on one host.
 Set `KILL_ROUNDS` to repeat the NFSv4.2 kill test more often, for rare failures.
-The SMB command also triggers two known bugs of the Linux SMB client on purpose
-(`smb_client_bugs.py`) and checks that locks survive them.
-If a bug did not occur in time, it prints `NOT TESTED`; set `SMB_BUG_SECONDS=600` and
+The SMB command also triggers a known bug of the Linux SMB client on purpose
+(`smb_client_bugs.py`) and checks that locks survive it.
+If the bug did not occur in time, it prints `NOT TESTED`; set `SMB_BUG_SECONDS=600` and
 repeat.
-From Samba 4.22 on, the server grants leases on directories, and the Linux client then
-keeps each directory that it lists open.
-Set `SMB_DIR_LEASES=no` to turn that off on the server, or `SMB_MOUNT_OPTS=nohandlecache`
-to turn it off on the client.
 To keep the mounts for manual work, run the steps separately: `up`, `test`, `down`.
 
 ## Test Separate Hosts With Virtual Machines
@@ -300,8 +303,8 @@ for lock_dir in locks:
         bad.append((lock_dir.name, "0-byte owner file"))
         continue
     rec = json.loads(raw.decode("utf-8"))
-    if rec.get("format") != "xflock/v1.0":
-        bad.append((lock_dir.name, f"unexpected format={rec.get('format')!r}"))
+    if rec.get("xflock") != 1:
+        bad.append((lock_dir.name, f"unexpected version={rec.get('xflock')!r}"))
 print(f"checked={len(locks)} bad={len(bad)}")
 assert not bad, f"Corrupt post-power-cut locks: {bad}"
 PY

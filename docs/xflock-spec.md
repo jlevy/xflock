@@ -21,9 +21,13 @@ For a lock at `<parent>/<name>`:
   regular owner file `<parent>/<name>/owner-<token>.json`. An **empty**
   `<parent>/<name>/` directory is an explicit unlocked or in-transition state.
 - **`<parent>/.<name>.locktmp/` (the sidecar directory) [`XF-LAY-02`]:** Administration
-  directory on the same filesystem as `<parent>/<name>/`. **Implementations MUST
-  tolerate `.<name>.locktmp` vanishing concurrently and MAY remove it when empty.** When
-  present, `.<name>.locktmp/` contains only three protocol-owned entry types:
+  directory on the same filesystem as `<parent>/<name>/`. A writer creates it when it is
+  missing, and **implementations MUST NOT remove it**: this one hidden directory remains
+  next to the lock.
+  It MAY be deleted by hand when no process uses the lock.
+  If it disappears while a process acquires or releases, that process MAY create it once
+  more, or fail with a clear error.
+  `.<name>.locktmp/` contains only three protocol-owned entry types:
   - **`stage-<token>/owner-<token>.json`:** Pre-populated staging directory published
     into `<parent>/<name>/` by one atomic directory rename.
   - **`retire-<attempt_id>.json`:** Per-attempt retirement receipt moved atomically out
@@ -74,12 +78,7 @@ with 6-digit fractional microseconds followed by a lowercase base36 random suffi
   `60`) MUST be treated as unparsable and MUST fail closed to `unknown` for time-gated
   checks.
 
-### Bounded Text, Path Anchoring, and Name Validation
-
-A valid **text** string [`XF-NAM-01`] contains at most 255 Unicode code points and none
-of: U+0000–U+001F, U+007F–U+009F, U+D800–U+DFFF, U+061C, U+200E, U+200F, U+2028,
-U+2029, U+202A–U+202E, or U+2066–U+2069 (controls, surrogates, line/paragraph
-separators, and bidirectional controls).
+### Path Anchoring and Name Validation
 
 Before performing filesystem mutations, implementations MUST validate the lock path:
 
@@ -88,9 +87,10 @@ Before performing filesystem mutations, implementations MUST validate the lock p
 2. [`XF-NAM-04`] Anchor relative paths against the working directory at call time
    without dereferencing a final symlink, so later working-directory changes cannot
    strand release and a symlink at `<lock>` fails as not a directory.
-   On Windows, reject a path or a working directory with a `:` anywhere but after the
-   ASCII letter of its drive (`C:\dir`, `\\?\C:\dir`), one that starts with `\\.\` (the
-   name of a device), and a working directory that is not absolute.
+   On Windows, reject a path that depends on the current drive or on the working directory
+   of a drive (`\name`, `C:name`). The anchored path must be absolute, have a `:` only after
+   the ASCII letter of its drive (`C:\dir`, `\\?\C:\dir`), and not start with `\\.\` (the
+   name of a device).
 3. [`XF-NAM-02`] On every system, reject a `<name>` that does not match
    `^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`, that ends with `.`, or whose part before the
    first `.` is, in any letter case, a Windows device name: `CON`, `PRN`, `AUX`, `NUL`,
@@ -99,92 +99,83 @@ Before performing filesystem mutations, implementations MUST validate the lock p
    name is that of a sidecar directory.
    A hidden lock goes into a hidden directory, such as `.mytool/app.lock`.
    No other rule applies to parent components.
+4. [`XF-NAM-05`] On Linux, refuse to acquire a lock whose parent directory is on a FUSE
+   mount (`statfs` type `0x65735546`, which virtiofs has too).
+   If the caller asks for missing parent directories, check the deepest directory that
+   exists before making any, and the parent again after.
+   A release does not check this.
 
-## 2. Owner Record JSON Schema and Versioning
+## 2. Owner Record
 
-`owner-<token>.json` is the sole JSON record format in `xflock/v1.0` [`XF-JSN-01`]: a
-strict RFC 8259 UTF-8 JSON object (no UTF-8 BOM and no non-standard `NaN`, `Infinity`,
-or `-Infinity` tokens anywhere, including unknown keys) whose serialized byte length
-MUST NOT exceed **64 KiB** (65,536 bytes), whose JSON container (object/array) nesting
-depth MUST NOT exceed **128**, and in which no object at any nesting depth has two
-members with the same name.
-Depth is the nesting depth in the JSON text: the top-level object is at depth 1, and an
-object or array directly inside a container at depth *n* is at depth *n* + 1, whether or
-not a reader uses the value.
-Braces and brackets inside strings do not count.
-Member names are compared after resolving escape sequences, code point by code point,
-with no Unicode normalization or case folding; an unpaired surrogate escape compares by
-its own value.
-Writers MUST NOT emit duplicate member names.
-Readers MUST reject records larger than 64 KiB, container nesting depth greater than
-128, a duplicate member name in any object (including objects under unknown keys),
-invalid UTF-8, malformed or non-standard JSON, or non-object top-level values.
-Two readers must never see different values for one field of the same record, so a
-duplicate name is rejected and never resolved by position.
-Readers MUST validate ignored unknown numeric fields for RFC 8259 syntax without
-failing on arbitrary-length digit counts (do not require converting ignored unknown
-numbers to host-native or digit-capped integers).
+`owner-<token>.json` is the only record of the protocol [`XF-JSN-01`]. It is at most 4096
+bytes long, and it is one flat JSON object in a smaller grammar:
+
+- Every member is `"<name>":<value>`, and every value is a string, a number, or `null`.
+- A name or a string is printable ASCII (`0x20` to `0x7E`) other than `"` and `\`, between
+  double quotes. So it has no escape sequence.
+- A number is `0`, or a digit from `1` to `9` followed by at most 15 digits.
+- White space (space, tab, LF, CR) may stand between tokens, and before and after the
+  object, as in JSON.
+- Of a name that occurs twice, the last value counts, and no number that counts is above
+  2^53 - 1.
 
 ```json
-{
-  "format": "xflock/v1.0",
-  "lock_name": "index.lock",
-  "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-  "owner": {
-    "host": "worker-01.example",
-    "pid": 12345,
-    "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57",
-    "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-    "pidns": "pid:[4026531836]",
-    "timens": "time:[4026531834]",
-    "start_ticks": 987654,
-    "create_time": 1766154600.125
-  }
-}
+{"xflock":1,"token":"20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n","host":"worker-01.example","pid":12345,"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":"pid:[4026531836]","timens":"time:[4026531834]","start":987654}
 ```
 
-### Top-Level Fields and Versioning
+A writer writes every member below, each once. The order of the members and the white
+space between them are free. A value that the writer does not know, or that does not fit
+the form of its member, is written as `null`.
 
-- **`format` (REQUIRED) [`XF-JSN-02`]:** String matching
-  `^xflock/v([1-9][0-9]{0,8})\.([0-9]{1,9})$`. Writers conforming to this
-  specification emit `"xflock/v1.0"`.
-  - **Minor versions (`major == 1`, such as `xflock/v1.1`):** Strictly additive.
-    Readers MUST accept any `xflock/v1.<minor>` record and MUST ignore unknown
-    top-level and `owner` keys.
-  - **Unsupported major versions (`v2.*`) or missing/malformed `format`:** Readers MUST
-    fail closed (treat the record as invalid; never reclaim or prune).
-- **`token` (REQUIRED) [`XF-JSN-06`]:** String matching the normative token grammar;
-  MUST equal `<token>` in the filename `owner-<token>.json`.
-- **`owner` (REQUIRED) [`XF-JSN-06`]:** JSON object defined below.
-- **`lock_name` (OPTIONAL, informational) [`XF-JSN-06`]:** Writers SHOULD emit
-  `lock_name` set to the lock directory’s basename `<name>` for human debugging.
-  Readers MUST NOT reject a record for a missing, differently cased, or mismatched
-  `lock_name`, and MUST NOT require a same-inode alias check.
+A reader checks the size and the grammar, reads the members (a JSON parser can, once the
+grammar holds), and then checks each member below [`XF-JSN-03`]. If the file does not have
+the grammar, or a member is missing or does not have its form, the record is
+**unreadable**: the lock is held, and no reader ever reclaims it. An empty, truncated, or
+oversized file is unreadable in the same way. So every reader judges every file alike.
 
-### `owner` Object Fields
-
-| Field | Requirement | Type and Normative Semantics |
+| Member | Form | Meaning |
 | --- | --- | --- |
-| `host` | REQUIRED [`XF-JSN-03`, `XF-JSN-07`] | Non-empty valid **text**: node name (`uname().nodename` on POSIX; `GetHostNameW` or `GetComputerNameExW(ComputerNamePhysicalDnsHostname)` on Windows—the mixed-case, untruncated DNS host label matching CPython `socket.gethostname()`, not 15-char uppercase NetBIOS `GetComputerNameW` and not an FQDN). Generic names (`localhost`, `localhost.localdomain`, `localhost6`, `localhost6.localdomain6`, `(none)`, case-insensitive) never qualify for earlier-boot reclaim. If the OS returns an empty or text-invalid node name, writers MUST emit `"(none)"` and readers whose own node name is empty or invalid MUST NOT match local scope. |
-| `pid` | REQUIRED [`XF-JSN-03`] | Integer in `[1, 2^32 - 1]` (JSON booleans excluded): process identifier. |
-| `machine_id` | OPTIONAL nullable [`XF-JSN-03`, `XF-JSN-05`] | Non-empty valid **text** or `null`: keyed HMAC-SHA256 digest of the platform machine identifier (defined below). |
-| `boot_id` | OPTIONAL nullable [`XF-JSN-03`, `XF-JSN-08`] | Non-empty valid **text** or `null`: authentic Linux `/proc/sys/kernel/random/boot_id` UUID (rejected if bind-mounted), macOS `sysctl kern.bootsessionuuid` UUID (or `boot:<kern.boottime seconds>`), or Windows diagnostic `boot:<floor(now - GetTickCount64() / 1000)>`. |
-| `pidns` | OPTIONAL nullable [`XF-JSN-03`, `XF-JSN-09`] | Non-empty valid **text** or `null`: Linux `readlink("/proc/self/ns/pid")` when `/proc` belongs to the writer’s PID namespace (below); `null` elsewhere. |
-| `timens` | OPTIONAL nullable [`XF-JSN-03`, `XF-JSN-09`] | Non-empty valid **text** or `null`: Linux `readlink("/proc/thread-self/ns/time")` (falling back to `/proc/self/ns/time` on `ENOENT`); `null` elsewhere. |
-| `start_ticks` | OPTIONAL nullable [`XF-JSN-03`, `XF-JSN-04`] | Integer in `[0, 2^64 - 1]` (JSON booleans excluded) or `null`: Linux field 22 (`starttime`) of `/proc/<pid>/stat` in the writer’s time namespace. |
-| `create_time` | OPTIONAL nullable [`XF-JSN-03`, `XF-JSN-04`] | Finite number `> 0` (JSON booleans excluded) or `null`: process start time in Unix seconds (Linux `btime + start_ticks / CLK_TCK`; macOS `proc_pidinfo(PROC_PIDTBSDINFO)`; Windows `GetProcessTimes`). |
+| `xflock` | integer `>= 1` | The version of the record. This specification defines version 1. |
+| `token` | the token grammar of Section 1 | Equals `<token>` in the name of the file. |
+| `host` | `[A-Za-z0-9._-]{1,255}` or `null` | Node name (`uname().nodename` on POSIX; `GetComputerNameExW(ComputerNamePhysicalDnsHostname)` on Windows). |
+| `pid` | integer in `[1, 2^32 - 1]` | Process identifier. |
+| `machine_id` | `[0-9a-f]{32}` or `null` | Keyed digest of the machine identifier (below). |
+| `boot_id` | lowercase UUID `[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}` or `null` | Linux `/proc/sys/kernel/random/boot_id` (not if it is bind-mounted, [`XF-LIV-03`]); macOS `sysctl kern.bootsessionuuid`; `null` on Windows. |
+| `pidns` | `pid:\[[0-9]{1,10}\]` or `null` | Linux `readlink("/proc/self/ns/pid")` when `/proc` belongs to the PID namespace of the writer (below); `null` elsewhere. |
+| `timens` | `time:\[[0-9]{1,10}\]` or `null` | Linux `readlink("/proc/thread-self/ns/time")` (or `/proc/self/ns/time` on `ENOENT`); `null` elsewhere and on a kernel without time namespaces. |
+| `start` | integer in `[0, 2^53 - 1]` or `null` | When the process started [`XF-JSN-04`]. Linux: field 22 (`starttime`) of `/proc/<pid>/stat`, in clock ticks since boot in the time namespace of the writer. macOS and Windows: milliseconds since 1970-01-01 UTC (`proc_pidinfo(PROC_PIDTBSDINFO)`; `GetProcessTimes`). `null` unless the writer read it from the kernel. |
 
-Readers MUST treat omitted optional nullable keys identically to `null`, while strictly
-validating type and syntax whenever present and non-null [`XF-JSN-03`].
-Writers MUST emit `null` for `start_ticks` or `create_time` unless computed accurately
-(within 1 s for `create_time`) [`XF-JSN-04`]. **Linux writer rule [`XF-JSN-04`]:** Linux
-writers MUST emit `start_ticks` whenever they emit `create_time`; if `start_ticks` is
-unavailable, `create_time` MUST be `null`.
+`start` is compared only by a reader on the same host as the writer (Section 4), so its
+unit is the unit of that system and the record does not name it.
 
-- **Exact kernel `boot_id` UUIDs [`XF-JSN-08`]:** An exact kernel `boot_id` matches
-  `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`
-  (case-insensitive). Readers MUST lowercase both sides before comparing.
-  `boot:<seconds>` and non-UUID strings are never exact kernel UUIDs.
+### Versions
+
+Every version of xflock reads the records of every earlier version. No version needs to
+read the record of a later one [`XF-JSN-01`]:
+
+- The version is one integer. Any change to the members of the record or to their
+  meaning raises it by one.
+- A reader looks at `xflock` before any other member. If it is greater than the newest
+  version that the reader knows, the record is unreadable, whatever its other members
+  are, and the timeout message says that a newer version of xflock holds the lock and
+  that this program needs an upgrade.
+- A reader of version *n* reads every record of versions 1 to *n*. The conformance
+  vectors hold one example record of each version, and an example is never changed or
+  removed.
+
+The following is the same in every version, so two programs of different versions never
+hold one lock at the same time; only cleanup after a crash needs a reader that knows the
+record:
+
+- the lock directory `<parent>/<name>/` and its publication by one atomic rename
+  (Section 3.1);
+- the names `owner-<token>.json`, `.<name>.locktmp/`, `stage-<token>/`,
+  `retire-<id>.json`, and `clean-<id>/`, and the token grammar;
+- the record has the grammar above and at most 4096 bytes, and its `xflock` member is
+  its version, so every reader finds the version of a record of any later version.
+
+### Derived Values
+
 - **`machine_id` derivation (normative) [`XF-JSN-05`]:** Strip surrounding ASCII
   whitespace from the raw platform identifier bytes and encode the first 32 lowercase
   hex digits of `HMAC-SHA256(key=identifier_bytes, msg=UTF8("xflock/v1.0 machine_id"))`:
@@ -204,8 +195,8 @@ unavailable, `create_time` MUST be `null`.
   never `\r` or Unicode line separators, so embedded line breaks in task names cannot
   forge fields) lists exactly one PID equal to the caller’s PID (falling back to
   `readlink("/proc/self")` matching the decimal PID string).
-  Otherwise, writers MUST emit `pidns`, `start_ticks`, and `create_time` as `null` and
-  readers MUST classify owners as `unknown`.
+  Otherwise, writers MUST emit `pidns` and `start` as `null` and readers MUST classify
+  owners as `unknown`.
 
 ## 3. Atomic State Transitions
 
@@ -214,38 +205,59 @@ All transitions MUST refuse symlinks, NTFS junctions, and reparse points at `<lo
 verify regular-file type without blocking before reading `owner-<token>.json` or
 `retire-<attempt_id>.json` (so planted FIFOs or device nodes never hang callers)
 [`XF-PUB-03`].
+A transition checks each path once, with `lstat`, before it uses it.
+It does not check again for a path that is replaced in the meantime: whoever can write
+`<parent>` can also remove the lock, so such a check would protect nothing.
+
+No rule of this specification compares inode numbers.
+Two locks are told apart by the token in the name of the record, and an SMB client can
+make up a new inode number for each answer.
 
 ### 3.1 Publish (Acquire)
 
-1. **Stage [`XF-PUB-01`]:** Create `<parent>/.<name>.locktmp/stage-<token>/` (retrying
-   transient errors if `.<name>.locktmp/` vanished concurrently) and write
+1. **Stage [`XF-PUB-01`]:** Create `<parent>/.<name>.locktmp/stage-<token>/` and write
    `owner-<token>.json` containing the complete JSON record.
    Writers SHOULD flush `owner-<token>.json` (and `stage-<token>/` on POSIX) to durable
    storage before committing whenever post-power-loss reboot recovery is required
    [`XF-PUB-04`].
 2. **Commit [`XF-PUB-01`]:** Atomically execute `rename(stage-<token>, <lock>)`.
-   - **Success [`XF-PUB-05`]:** The caller holds `<lock>` with `<token>`. If an error or
-     interruption occurs after commit before control returns to the caller, the caller
-     SHOULD run bounded retirement of its exact `<token>`.
-   - **Lost-reply and contention reconciliation [`XF-PUB-02`]:** After `ENOENT`
-     (possible lost NFSv3 `RENAME` reply or pruned stage) or after contention errors
-     (`EEXIST`, `ENOTEMPTY`, `EACCES`, `EPERM`, `EBUSY`), if inspecting `<lock>/`
-     observes a valid `owner-<token>.json` with the acquirer’s own `<token>`, the
-     acquirer MUST treat the commit as succeeded and complete handoff cleanly rather
-     than stranding its own lock.
-     An error from the commit does not prove that the rename was not applied, and that
-     inspection can itself fail. An acquirer that gives up (timeout, error, or
-     interruption) MUST NOT assume that an attempted commit failed unless
-     `stage-<token>` is still present in `.<name>.locktmp/`; otherwise [`XF-PUB-05`]
-     applies to `<token>` as if the commit had succeeded.
-     To check this, it first refreshes any cached view of `.<name>.locktmp/`, and then
-     uses an operation on `stage-<token>` that a client does not answer from cached
-     attributes, such as setting its timestamp.
+   - **Success [`XF-PUB-05`]:** After a rename that reported success, the caller MUST set
+     the timestamp of `<lock>/owner-<token>.json`, by path and without following a link.
+     If the error says that no such file can be reached at that path (`ENOENT`, `ENOTDIR`,
+     `ELOOP`, `ESTALE`), the caller has not acquired the lock: it removes `<lock>/` if it
+     is empty, and continues with step 1 until its deadline.
+     In every other case, also after another error of this call, it holds `<lock>` with
+     `<token>`.
+     The reason is that a server can hold the rename back while a holder prunes the stage
+     and releases.
+     Samba then moves the emptied directory to `<lock>` and reports success.
+     If an error or interruption occurs after commit before control returns to the caller,
+     the caller SHOULD run bounded retirement of its exact `<token>`.
+   - **Refused commit [`XF-PUB-02`]:** An error from the commit does not tell whether the
+     rename was applied, because an NFS or SMB client can lose the reply.
+     `stage-<token>` tells it: while it is still present in `.<name>.locktmp/`, the
+     caller has not acquired `<lock>`. So, whatever the error is:
+     - If `stage-<token>` is present, the caller waits and repeats the `rename` until its
+       deadline. It reports the error at once only if waiting cannot help: `<parent>` does
+       not exist, this user may not write `<parent>` (on POSIX, according to `access`), or
+       the disk is full (`ENOSPC`, `EDQUOT`).
+     - If the `rename` reports `ENOENT` because `stage-<token>` is gone, the caller looks
+       for a regular file `owner-<token>.json` in `<lock>/`. If it is there, the commit
+       succeeded, and [`XF-PUB-05`] applies. If not, a pruner took the stage, and the
+       caller continues with step 1.
+     - A waiter that finds its own `<token>` in `<lock>/` MUST treat the commit as
+       succeeded rather than stranding its own lock.
+     - An acquirer that gives up (timeout, error, or interruption) MUST NOT assume that an
+       attempted commit failed unless `stage-<token>` is still present; otherwise
+       [`XF-PUB-05`] applies to `<token>` as if the commit had succeeded.
+     To check for `stage-<token>`, it first refreshes any cached view of
+     `.<name>.locktmp/`, and then uses an operation on `stage-<token>` that a client does
+     not answer from cached attributes, such as setting its timestamp.
      If either of the two fails, with whatever error, `stage-<token>` counts as gone.
    - **Empty `<lock>/` [`XF-PUB-06`]:** An empty non-symlink `<lock>/` is
      unlocked/in-transition.
      On POSIX, `rename(stage-<token>, <lock>)` atomically replaces it; on filesystems
-     where renaming onto an existing empty directory fails (Windows NTFS, SMB), an
+     where renaming onto an existing empty directory fails (Windows NTFS, SMB on macOS), an
      acquirer observing an empty non-symlink `<lock>/` MAY remove it via `rmdir(<lock>)`
      and retry `rename`. Implementations MUST NOT remove non-empty unrelated
      directories.
@@ -255,6 +267,8 @@ verify regular-file type without blocking before reading `owner-<token>.json` or
      [Section 3.3](#33-release-and-dead-owner-reclaim) and retry `rename`.
    - **Timeout [`XF-PUB-07`]:** On timeout, implementations MUST NOT retire a live or
      unknown holder and MUST NOT write probe files or mutate non-empty lock directories.
+     The error names the last refusal of the commit, except `ENOTEMPTY` and `EEXIST`,
+     which are the usual answers while somebody holds the lock.
      If inspection clears an unlocked empty `<lock>/`, an implementation MAY attempt at
      most one post-deadline `rename` to claim it.
 
@@ -269,8 +283,8 @@ On a filesystem not verified as local, a waiter may set the timestamps of `<lock
 - **Symlink, reparse point, or non-directory [`XF-INS-01`]:** Fail immediately as not a
   directory.
 - **0 entries [`XF-INS-01`]:** Empty (unlocked or in-transition).
-- **Regular file `owner-<token>.json` (`<= 64 KiB`, valid `xflock/v1.<minor>` JSON,
-  matching `<token>`, valid `owner` schema):**
+- **Regular file `owner-<token>.json` that holds a readable record
+  ([Section 2](#2-owner-record)) with the same `<token>`:**
   - [`XF-INS-01`] If it is the **sole** entry in `<lock>/`: valid held lock.
   - [`XF-INS-02`] If **foreign non-owner entries** (such as `.DS_Store`, `._*`,
     `Thumbs.db`, or `.nfs*`) also appear in `<lock>/`: contenders MUST fail closed (not
@@ -283,9 +297,18 @@ On a filesystem not verified as local, a waiter may set the timestamps of `<lock
 - **Transient I/O failure [`XF-INS-04`]:** An inspection I/O error (such as `EMFILE` or
   `EIO`) MUST NOT be classified as invalid on-disk content; it MUST fail closed as
   `unknown`.
+- **Linux SMB mounts [`XF-INS-05`]:** On such a mount, implementations MUST NOT list
+  `<lock>/` or open a record in it: while others publish or release, that can block the
+  kernel of the client for good.
+  If `statfs` on Linux names the file system of neither `<parent>` nor `<lock>/`, as on a
+  soft SMB mount while the client reconnects, they treat the lock in the same way.
+  They use only the names that they know, which are `<lock>/` itself and records whose
+  `<token>` the caller has.
+  So a waiter there reports contention without a holder, and never takes over the lock of a
+  dead one.
 - **Anything else [`XF-INS-01`]** (non-owner entries with no valid owner file, multiple
-  owner files, symlink/FIFO owner file, corrupt or oversized JSON, unsupported major
-  format, or token mismatch): invalid (fail closed; never auto-reclaimed).
+  owner files, symlink/FIFO owner file, or an unreadable record): invalid (fail closed;
+  never auto-reclaimed).
 
 ### 3.3 Release and Dead-Owner Reclaim
 
@@ -299,11 +322,13 @@ and dead-owner reclaim:
   NFS remounts, or FAT/exFAT/SMB `noserverino` inode reloads).
 - **Normal retirement via sidecar receipt [`XF-RET-01`]:**
   1. Generate a fresh unique `<attempt_id>` matching the token grammar.
-  2. Verify `<lock>/` is a real directory containing a valid `owner-<token>.json` for
-     the target `<token>`. If `<lock>/` is absent, empty, or holds a different token,
-     return `false`. Foreign non-owner siblings alongside `owner-<token>.json` MUST NOT
-     block retiring `owner-<token>.json`.
-  3. Ensure `.<name>.locktmp/` exists (tolerating concurrent removal).
+  2. Verify with `lstat` that `<lock>/` is a real directory and `owner-<token>.json` for
+     the target `<token>` is a regular file in it. That is enough: release neither lists
+     `<lock>/` nor reads the record, so foreign siblings and an unreadable record do not
+     block it. Only if this check fails, inspect `<lock>/`
+     ([Section 3.2](#32-inspection)): if it is absent, empty, or holds a different token,
+     return `false`.
+  3. Ensure `.<name>.locktmp/` exists.
   4. Best-effort refresh `owner-<token>.json`’s modification timestamp so long-held
      locks produce a fresh receipt timestamp.
   5. Atomically execute
@@ -314,41 +339,46 @@ and dead-owner reclaim:
      reporting the error, refresh any cached view of `.<name>.locktmp/` and then:
      - If `.<name>.locktmp/retire-<attempt_id>.json` exists as a regular file with
        matching `token`, this caller won: proceed to step 7 and return `true`.
-     - Otherwise, after `ENOENT`, `ESTALE`, or macOS `EINVAL`: if
-       `<lock>/owner-<token>.json` is still present, `.<name>.locktmp/` vanished
-       concurrently: recreate it and retry boundedly from step 3; if it is absent, another
-       actor already retired `<token>`: return `false`.
+     - Otherwise, after `ENOENT`, `ESTALE`, or `EINVAL` (which macOS answers when two
+       processes rename the same record at once): if `<lock>/owner-<token>.json` is still
+       present, retry boundedly from step 3; if it is absent, another actor already
+       retired `<token>`: return `false`.
      - Otherwise: retry boundedly from step 3 if the platform policy
        ([`conformance/fs-policy-matrix.md`](../conformance/fs-policy-matrix.md)) treats
-       the error as transient, use the [`XF-RET-02`] fallback where that rule allows it,
-       or report the error.
+       the error as transient, unlink in place if the disk is full [`XF-RET-02`], or
+       report the error.
      Every retry reuses the same `<attempt_id>` and repeats this check.
   7. Attempt `rmdir(<lock>)` (suppressing `ENOENT`, and suppressing `ENOTEMPTY`/`EEXIST`
      when a successor already holds `<lock>`).
-  8. Unlink `.<name>.locktmp/retire-<attempt_id>.json` (suppressing `ENOENT`), MAY
-     attempt `rmdir(.<name>.locktmp)` when empty, and return `true`.
-- **Degraded direct-`unlink` fallback [`XF-RET-02`]:** When `.<name>.locktmp/` cannot be
-  created or entered due to space, quota, or permission errors (`ENOSPC`, `EDQUOT`,
-  `EACCES`, `EPERM`), callers MAY fall back to direct token-named
-  `unlink(<lock>/owner-<token>.json)` followed by `rmdir(<lock>)`. This fallback is
-  equally token-safe and interoperable with all `v1.0` peers.
-  Callers SHOULD NOT use it for a refused rename (`EIO`) on Linux SMB mounts, where the
-  delete can stay pending and block `<lock>`.
+  8. Unlink `.<name>.locktmp/retire-<attempt_id>.json` (suppressing `ENOENT`) and return
+     `true`.
+- **Full disk [`XF-RET-02`]:** When step 3 or step 5 fails with `ENOSPC` or `EDQUOT`,
+  callers SHOULD `unlink(<lock>/owner-<token>.json)` in place instead and go on with
+  step 7. A full XFS or btrfs can refuse the rename, which may need a new block, but not
+  the unlink. The unlink names the token too, so it is as safe as the rename, and it works
+  with every implementation.
+  Callers SHOULD NOT unlink in place after a refused rename (`EIO`) on Linux SMB mounts,
+  where the delete can stay pending and block `<lock>`.
 - **Foreign siblings left behind [`XF-RET-04`]:** After retiring `owner-<token>.json`,
   if `rmdir(<lock>)` fails because foreign non-owner entries remain (and no
   `owner-<token>.json` for a successor is present), implementations MUST NOT blindly
   delete those foreign entries and SHOULD report the leftover entries clearly so an
   operator can inspect and remove them.
+  On a Linux SMB mount, where release does not list `<lock>/` ([`XF-INS-05`]), it returns
+  `true` without such a report.
 
 ### 3.4 Bounded Sidecar Pruning
 
 Implementations MAY prune expired protocol-owned entries inside `.<name>.locktmp/`
 strictly by age, never by liveness inference:
 
-- **Minimum retention [`XF-PRN-02`]:** Retention MUST be at least **300 seconds**; when
-  waiting with a positive timeout, implementations SHOULD use at least
-  `max(300s, timeout + 300s)`, and active waiters SHOULD refresh `stage-<token>/`
-  `mtime` periodically well inside that window (for example, every 75 s).
+- **Holder only [`XF-PRN-05`]:** Only a process that holds the lock prunes entries of that
+  lock's sidecar, and it finishes before it returns the lock to its caller.
+- **Retention [`XF-PRN-02`]:** An entry MUST be older than **1 hour** before it is pruned.
+  Waiters SHOULD refresh the `mtime` of `stage-<token>/` every 15 minutes, measured with a
+  monotonic clock.
+  If a stage is pruned nevertheless, for example after a waiter was suspended, the waiter
+  stages again.
 - **Age anchor [`XF-PRN-03`]:** Age SHOULD be measured against a current timestamp from
   the same mount (such as the committed `<lock>/` `mtime`), using `mtime` for
   `stage-<token>/` and `clean-<id>/`, and `max(st_mtime, st_ctime)` on POSIX (`st_mtime`
@@ -361,28 +391,27 @@ strictly by age, never by liveness inference:
 - **Strict scope [`XF-PRN-04`]:** Pruners MUST only remove entries matching
   `^stage-(<TOKEN>)$`, `^retire-(<TOKEN>)\.json$`, or `^clean-(<TOKEN>)$`, MUST NOT
   follow symlinks or reparse points, and MUST ignore all other names (including
-  `.nfs*`).
+  `.nfs*`). They MUST keep an entry whose record is unreadable, except one whose record
+  file is empty, which is what a crash leaves behind.
 
 ## 4. Conservative Process Liveness Contract
 
 **Fundamental rule [`XF-LIV-05`]: Implementations MUST NEVER judge an owner `dead`
-without positive proof.** A reader classifies a validated `owner` as `alive`, `dead`, or
-`unknown`. Any unreadable metadata, ambiguous OS error, clock anomaly, or out-of-scope
-host MUST yield `unknown`. Only `dead` permits automatic retirement.
+without positive proof.** A reader classifies the owner of a readable record as `alive`,
+`dead`, or `unknown`. Any unreadable metadata, ambiguous OS error, clock anomaly, or
+out-of-scope host MUST yield `unknown`. Only `dead` permits automatic retirement.
 
-Evaluate in order:
+Below, `owner.<member>` is a member of the record, and a local value is the one that the
+reader finds for its own process. Evaluate in order:
 
 1. **Same-host scope [`XF-LIV-01`]:**
-   - Local node name is non-empty valid **text** equal to `owner.host`.
+   - The local node name has the form of `host` and equals `owner.host`.
    - `owner.machine_id` equals local `machine_id` (both MUST be non-null on Windows).
    - On Linux, `owner.pidns` equals local `pidns` (both non-null, with own-PID-namespace
      `/proc`), and `owner.timens` equals local `timens` (distinguishing absent `ENOENT`
      on kernels `< 5.6`, which matches `null`, from unreadable errors such as `EACCES`,
      which MUST fail closed to `unknown`). On non-Linux, `owner.pidns` MUST be `null`.
-   - On non-Windows, both `boot_id` values are non-null and match (identical strings;
-     exact kernel UUIDs compared lowercase; or two `boot:<seconds>` values within `±5` s,
-     where each `<seconds>` MUST match `0|[1-9][0-9]{0,14}`: ASCII digits only, with no
-     sign, space, underscore, or leading zero; on Linux,
+   - On non-Windows, both `boot_id` values are non-null and equal (on Linux,
      `/proc/sys/kernel/random/boot_id` MUST be rejected as `null` if its `st_dev`
      differs from `/proc` or it appears as a mount point in `/proc/self/mountinfo`
      [`XF-LIV-03`]).
@@ -390,14 +419,14 @@ Evaluate in order:
 2. **Earlier-boot reclaim (strictly gated) [`XF-LIV-02`]:** A differing `boot_id` on an
    otherwise matching host proves the holder `dead` ONLY when **all** of the following
    hold:
-   - `owner.host` equals the local node name, is non-empty valid **text**, and is not a
-     generic name (`localhost`, `localhost.localdomain`, `localhost6`,
-     `localhost6.localdomain6`, `(none)`, case-insensitive).
+   - `owner.host` equals the local node name and is not a generic name (`localhost`,
+     `localhost.localdomain`, `localhost6`, `localhost6.localdomain6`,
+     case-insensitive).
    - Both `machine_id` values are non-null and equal.
    - On Linux, `owner.pidns` matches local `pidns` and equals the initial PID namespace
      `pid:[4026531836]` (`PROC_PID_INIT_INO` / `PID_NS_INIT_INO`, `0xEFFFFFFC`).
-   - On Linux or macOS, both `boot_id` values are authentic exact kernel UUIDs (on
-     Linux, verified not bind-mounted [`XF-LIV-03`]) whose lowercase forms differ.
+   - On Linux or macOS, both `boot_id` values are non-null (on Linux, verified not
+     bind-mounted [`XF-LIV-03`]) and differ.
    - **Verified local-only filesystem [`XF-LIV-02`, `XF-LIV-03`]:** The lock resides on
      a filesystem verified to be strictly local (non-network, non-shared-VM):
      - **Linux:** Both `statfs` filesystem magic AND the mount’s filesystem type in
@@ -435,18 +464,16 @@ Evaluate in order:
      not falsely treat other users’ live processes as dead.
    - Any other error → `unknown`.
 4. **PID reuse check:**
-   - **Linux [`XF-LIV-04`]:** Compare `start_ticks` exactly when both recorded and live
-     values are known: recorded `<` live → `dead`; recorded `>` live → `unknown`; equal
-     → `alive`. **A Linux record with `create_time` and `start_ticks: null` MAY confirm
-     a matching running process or return `unknown`, and MUST NEVER be judged `dead`.**
-     (Linux derives process wall-clock start time from `/proc/stat` `btime + start_ticks
-     / CLK_TCK`, and `btime` shifts whenever the wall clock steps forward under NTP or
-     VM resume, making a live process appear newer than its recorded `create_time`.)
-   - **macOS and Windows [`XF-LIV-07`]:** Both kernels retain an absolute process
-     creation timestamp (`proc_pidinfo(PROC_PIDTBSDINFO)` on macOS; `GetProcessTimes` on
-     Windows), so comparing `create_time` with a `±1.0` s tolerance is sound: recorded
-     start earlier by `> 1.0` s → `dead`; later by `> 1.0` s → `unknown`; within `±1.0`
-     s → `alive`.
+   - **Linux [`XF-LIV-04`]:** Compare `start` exactly when both the recorded and the
+     live value are known: recorded `<` live → `dead`; recorded `>` live → `unknown`;
+     equal → `alive`. A record with `start: null` MAY confirm a matching running process
+     or return `unknown`, and MUST NEVER be judged `dead`. (Clock ticks since boot do
+     not move when the wall clock is set; a wall-clock start time on Linux does, because
+     it is derived from `btime`.)
+   - **macOS and Windows [`XF-LIV-07`]:** Both kernels keep an absolute creation time
+     of a process, so `start` is compared with a tolerance of `±1.0` s: recorded start
+     earlier by `> 1.0` s → `dead`; later by `> 1.0` s → `unknown`; within `±1.0` s →
+     `alive`.
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

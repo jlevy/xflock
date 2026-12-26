@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 
 import {
+  LINUX_FUSE_FS_MAGIC,
   LINUX_LOCAL_FS_MAGICS,
   LINUX_SMB_FS_MAGICS,
   MACOS_MNT_LOCAL,
@@ -29,6 +30,12 @@ import {
 export const LINUX_MOUNTINFO_PATH = "/proc/self/mountinfo";
 
 export const NOFOLLOW_CODES: ReadonlySet<string> = new Set(["ELOOP", "EMLINK", "EFTYPE"]);
+const RECORD_UNREACHABLE_CODES: ReadonlySet<string> = new Set([
+  ...NOFOLLOW_CODES,
+  "ENOENT",
+  "ENOTDIR",
+  "ESTALE",
+]);
 export const NOFOLLOW_OR_NONREG_CODES: ReadonlySet<string> = new Set([
   "ELOOP",
   "EMLINK",
@@ -56,7 +63,6 @@ export const WIN_RETRY_POLL_MS = 10;
 export const WIN_ERROR_DIR_NOT_EMPTY = 145;
 
 const MAX_SET_TIMEOUT_MS = 2_147_483_647;
-const S_ISVTX = 0o1000;
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
 const MACOS_MOUNT_LINE_RE = /^(.+) on (.+) \(([^,)]+)(?:,\s*(.*))?\)$/;
@@ -69,12 +75,8 @@ export interface StatInfo {
   readonly mode: number;
   readonly size: number;
   readonly dev: number;
-  /** Exact, because the file ID on NTFS can exceed 2^53. 0 is unknown. */
-  readonly ino: bigint;
   readonly mtimeMs: number;
   readonly ctimeMs: number;
-  readonly uid: number;
-  readonly gid: number;
 }
 
 export interface ReadRegularFileResult {
@@ -90,8 +92,6 @@ interface OsConstants {
   readonly O_NOFOLLOW: number;
   readonly O_NONBLOCK: number;
   readonly O_DIRECTORY: number;
-  readonly W_OK: number;
-  readonly X_OK: number;
 }
 
 /**
@@ -121,17 +121,15 @@ export interface FsOps {
   close(fd: number): void;
   lutimes(targetPath: string, atimeS: number, mtimeS: number): void;
   utimes(targetPath: string, atimeS: number, mtimeS: number): void;
-  access(targetPath: string, mode: number): void;
   readFileBytes(targetPath: string): Uint8Array;
+  /** `access(targetPath, W_OK | X_OK)`. Throws its error. */
+  accessWx(targetPath: string): void;
   statfsMagic(targetPath: string): number | null;
   getCwd(): string;
   /** `<dev>:<ino>`, exact. Two paths with the same value name the same directory. */
   statIdentity(targetPath: string): string;
   getPid(): number;
-  getUid(): number | null;
   hostname(): string;
-  /** Seconds since the system started. */
-  uptimeS(): number;
   /** `kill(pid, 0)`. Throws its error. */
   kill0(pid: number): void;
   /** Standard output of a command, or `null` if it did not run or did not succeed. */
@@ -323,11 +321,8 @@ function statsToStatInfo(st: fs.BigIntStats): StatInfo {
     mode: Number(st.mode),
     size: Number(st.size),
     dev: Number(st.dev),
-    ino: st.ino,
     mtimeMs: nsToMs(st.mtimeNs),
     ctimeMs: nsToMs(st.ctimeNs),
-    uid: Number(st.uid),
-    gid: Number(st.gid),
   };
 }
 
@@ -347,8 +342,6 @@ export function createDefaultFsOps(): FsOps {
     O_NOFOLLOW: fs.constants.O_NOFOLLOW || 0,
     O_NONBLOCK: fs.constants.O_NONBLOCK || 0,
     O_DIRECTORY: fs.constants.O_DIRECTORY || 0,
-    W_OK: fs.constants.W_OK,
-    X_OK: fs.constants.X_OK,
   };
 
   const fsOps: FsOps = {
@@ -435,11 +428,13 @@ export function createDefaultFsOps(): FsOps {
     utimes(targetPath: string, atimeS: number, mtimeS: number): void {
       fs.utimesSync(targetPath, atimeS, mtimeS);
     },
-    access(targetPath: string, mode: number): void {
-      fs.accessSync(targetPath, mode);
-    },
     readFileBytes(targetPath: string): Uint8Array {
       return fs.readFileSync(targetPath);
+    },
+    accessWx(targetPath: string): void {
+      // HACK(conformance/fs-policy-matrix.md #13): Node `fs.accessSync` calls `access(2)` and
+      // checks real UID/GID rather than effective UID/GID (`faccessat(..., AT_EACCESS)`).
+      fs.accessSync(targetPath, fs.constants.W_OK | fs.constants.X_OK);
     },
     statfsMagic(targetPath: string): number | null {
       if (platform !== "linux") {
@@ -461,14 +456,8 @@ export function createDefaultFsOps(): FsOps {
     getPid(): number {
       return process.pid;
     },
-    getUid(): number | null {
-      return typeof process.geteuid === "function" ? process.geteuid() : null;
-    },
     hostname(): string {
       return os.hostname();
-    },
-    uptimeS(): number {
-      return os.uptime();
     },
     kill0(pid: number): void {
       process.kill(pid, 0);
@@ -688,16 +677,30 @@ export function isLinuxSmbFilesystem(ops: RuntimeOps, targetPath: string): boole
   return magic !== null && LINUX_SMB_FS_MAGICS.has(magic);
 }
 
+/**
+ * Whether the lock directory `lockPath` may be listed, and a record in it opened. Not on a Linux SMB
+ * mount (XF-INS-05), and not on Linux if `statfs` fails, as it can on a soft SMB mount while it
+ * reconnects.
+ */
+export function mayLookInto(ops: RuntimeOps, lockPath: string): boolean {
+  if (ops.fs.platform !== "linux") {
+    return true;
+  }
+  let magic = linuxStatfsMagic(ops, parentDirPath(lockPath));
+  magic ??= linuxStatfsMagic(ops, lockPath);
+  return magic !== null && !LINUX_SMB_FS_MAGICS.has(magic);
+}
+
+export function isLinuxFuseMount(ops: RuntimeOps, dir: string): boolean {
+  return linuxStatfsMagic(ops, dir) === LINUX_FUSE_FS_MAGIC;
+}
+
 export function isLinuxSmbTransientError(
   ops: RuntimeOps,
   err: unknown,
   targetPath: string,
 ): boolean {
   return getErrnoCode(err) === "EIO" && isLinuxSmbFilesystem(ops, targetPath);
-}
-
-export function isLinuxSmbSillyRename(ops: RuntimeOps, name: string, targetPath: string): boolean {
-  return name.startsWith(".__smb") && isLinuxSmbFilesystem(ops, targetPath);
 }
 
 /** Return the device and the mount point in the output of `df -P -l -- <path>`. */
@@ -834,11 +837,15 @@ export function touchDirNofollow(ops: RuntimeOps, targetPath: string): boolean {
   }
 }
 
+/**
+ * Sets the timestamp of `owner-<token>.json`. Returns `false` if the error says that no record can
+ * be reached at its path, and `true` after any other error, such as a refusal.
+ */
 export function touchOwnerFileBestEffort(
   ops: RuntimeOps,
   lockDir: string,
   ownerName: string,
-): void {
+): boolean {
   try {
     const nowS = ops.clock.nowMs() / 1000.0;
     ops.fs.lutimes(joinChildPath(lockDir, ownerName), nowS, nowS);
@@ -846,8 +853,9 @@ export function touchOwnerFileBestEffort(
     if (!isErrnoError(err)) {
       throw err;
     }
-    // Best-effort timestamp refresh before retirement.
+    return !RECORD_UNREACHABLE_CODES.has(getErrnoCode(err) ?? "");
   }
+  return true;
 }
 
 export function revalidateParentDir(ops: RuntimeOps, parent: string): void {
@@ -962,29 +970,4 @@ export function fsyncDirIfSupported(ops: RuntimeOps, dirPath: string): boolean {
     ops.fs.close(dirFd);
   }
   return true;
-}
-
-export function parentIsSticky(ops: RuntimeOps, lockPath: string): boolean {
-  try {
-    return (ops.fs.stat(parentDirPath(lockPath)).mode & S_ISVTX) !== 0;
-  } catch {
-    return false;
-  }
-}
-
-export function linuxOverflowUid(ops: RuntimeOps): number | null {
-  if (ops.fs.platform !== "linux") {
-    return null;
-  }
-  try {
-    const text = Buffer.from(ops.fs.readFileBytes("/proc/sys/kernel/overflowuid"))
-      .toString("ascii")
-      .trim();
-    if (/^[0-9]+$/.test(text)) {
-      return Number(text);
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }

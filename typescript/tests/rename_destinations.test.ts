@@ -16,7 +16,12 @@ import {
   releaseXflockSyncWithOps,
 } from "../src/locking.js";
 import { locktmpDir, ownerFilename } from "../src/protocol.js";
-import { type FaultRuntime, createFaultRuntime, writeOwnerFile } from "./fault_helpers.js";
+import {
+  type FaultRuntime,
+  createFaultRuntime,
+  writeOwnerFile,
+  entriesOf,
+} from "./fault_helpers.js";
 
 const NOW = { timeoutMs: 0, fsync: false };
 const WINDOWS = { platform: "win32", pidns: null, timens: null } as const;
@@ -53,7 +58,7 @@ function checkRefusals(dir: string, ops: RuntimeOps): void {
       fs.symlinkSync(to, path.join(dir, name), "file");
     }
   }
-  const before = fs.readdirSync(dir).sort();
+  const before = entriesOf(dir);
   for (const lockPath of [file, ...links]) {
     expect(() => acquireXflockSyncWithOps(lockPath, NOW, ops), lockPath).toThrow(
       expect.objectContaining({ code: "ENOTDIR" }),
@@ -64,7 +69,7 @@ function checkRefusals(dir: string, ops: RuntimeOps): void {
     expect(fs.lstatSync(link).isSymbolicLink(), link).toBe(true);
   }
   expect(fs.readdirSync(target)).toEqual([]);
-  expect(fs.readdirSync(dir).sort()).toEqual(before);
+  expect(entriesOf(dir)).toEqual(before);
 }
 
 /** Check that an empty directory in the place of a lock is taken, but not a held lock. */
@@ -141,8 +146,8 @@ describe("the destination of a rename (XF-PUB-03, XF-RET-01)", () => {
       const nowS = rt.clock.nowMs() / 1000;
       const token = "20200101T000000Z-000000-1111111111111111";
       const stage = path.join(locktmpDir(lockPath), `stage-${token}`);
-      writeOwnerFile(stage, { token, lockName: "x.lock", mtimeS: nowS - 7200 });
-      pruneExpiredSidecarsSync(lockPath, 300, { nowS, ops: rt.ops });
+      writeOwnerFile(stage, { token, mtimeS: nowS - 7200 });
+      pruneExpiredSidecarsSync(lockPath, { nowS, ops: rt.ops });
       expect(fs.readFileSync(planted(), "utf8")).toBe("precious");
       expect(fs.readdirSync(stage)).toEqual([ownerFilename(token)]);
     });

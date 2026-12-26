@@ -13,6 +13,7 @@ import errno
 import functools
 import itertools
 import logging
+import math
 import os
 import platform
 import stat
@@ -48,24 +49,20 @@ __all__ = (
     "_WIN_RETRY_S",
     "_close",
     "_drop_stale_dir_cache",
-    "_exists",
     "_fsync_dir_if_supported",
     "_fsync_if_supported",
     "_import_ctypes",
     "_is_dir",
+    "_is_linux_fuse_mount",
     "_is_linux_smb_filesystem",
-    "_is_linux_smb_silly_rename",
     "_is_linux_smb_transient_error",
-    "_is_symlink",
     "_is_symlink_or_reparse_point",
     "_is_verified_local_filesystem",
-    "_linux_overflow_uid",
     "_lstat_dir_or_recheck_smb",
     "_macos_libc",
-    "_parent_is_sticky",
+    "_may_look_into",
     "_read_regular_file",
     "_rename_file_exclusive_on_win32",
-    "_require_real_dir",
     "_retry_eintr",
     "_retry_win_permission",
     "_revalidate_parent_dir",
@@ -85,12 +82,18 @@ _O_BINARY = getattr(os, "O_BINARY", 0)
 _NOFOLLOW_ERRNOS: frozenset[int] = frozenset(
     e for e in (errno.ELOOP, errno.EMLINK, getattr(errno, "EFTYPE", None)) if e is not None
 )
+_RECORD_UNREACHABLE_ERRNOS: frozenset[int] = _NOFOLLOW_ERRNOS | {
+    errno.ENOENT,
+    errno.ENOTDIR,
+    errno.ESTALE,
+}
 _NOFOLLOW_OR_NONREG_ERRNOS: frozenset[int] = _NOFOLLOW_ERRNOS | frozenset(
     {errno.ENOTDIR, errno.EISDIR}
 )
 
 _WIN_RETRY_S = 1.0
 _WIN_RETRY_POLL_S = 0.01
+_SMB_NOT_A_DIR_RECHECK_S = 2.0
 _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 # Strict allow-lists of verified local, non-shared filesystems for earlier-boot reclaim (Rule 6.2).
@@ -222,8 +225,6 @@ def _win_kernel32() -> Any | None:
         k32 = win_dll("kernel32", use_last_error=True)
         c_uint32_p = ct.POINTER(ct.c_uint32)
         c_uint64_p = ct.POINTER(ct.c_uint64)
-        k32.GetTickCount64.argtypes = []
-        k32.GetTickCount64.restype = ct.c_uint64
         k32.OpenProcess.argtypes = [ct.c_uint32, ct.c_int, ct.c_uint32]
         k32.OpenProcess.restype = ct.c_void_p
         k32.WaitForSingleObject.argtypes = [ct.c_void_p, ct.c_uint32]
@@ -560,8 +561,9 @@ def _linux_statfs_magic(path: Path) -> int | None:
         # Far larger than the 120-byte Linux struct: a test that fakes `sys.platform` on macOS gets
         # the 2168-byte macOS struct here, which must not overflow the buffer.
         buf = ct.create_string_buffer(4096)
-        if statfs_fn(os.fsencode(path), buf) != 0:
-            return None
+        while statfs_fn(os.fsencode(path), buf) != 0:
+            if ct.get_errno() != errno.EINTR:
+                return None
         return _decode_linux_statfs_type(
             buf[:8],
             machine=platform.machine(),
@@ -584,14 +586,28 @@ def _is_linux_smb_filesystem(path: Path) -> bool:
     return magic in _LINUX_SMB_FS_MAGICS
 
 
+def _may_look_into(path: Path) -> bool:
+    """
+    Return whether the lock directory `path` may be listed, and a record in it opened. Not on a
+    Linux SMB mount (XF-INS-05), and not on Linux if `statfs` fails, as it can on a soft SMB mount
+    while it reconnects.
+    """
+    if not sys.platform.startswith("linux"):
+        return True
+    magic = _linux_statfs_magic(path.parent)
+    if magic is None:
+        magic = _linux_statfs_magic(path)
+    return magic is not None and magic not in _LINUX_SMB_FS_MAGICS
+
+
+def _is_linux_fuse_mount(directory: Path) -> bool:
+    """Return `True` iff `directory` is on a Linux FUSE mount."""
+    return _linux_statfs_magic(directory) == _protocol._LINUX_FUSE_FS_MAGIC
+
+
 def _is_linux_smb_transient_error(exc: OSError, path: Path) -> bool:
     """Return `True` when `exc` is a Linux CIFS/SMB transient `EIO` share/delete collision."""
     return exc.errno == errno.EIO and _is_linux_smb_filesystem(path)
-
-
-def _is_linux_smb_silly_rename(name: str, path: Path) -> bool:
-    """Return `True` for Linux CIFS/SMB ephemeral `.__smb*` silly-rename placeholders."""
-    return name.startswith(".__smb") and _is_linux_smb_filesystem(path)
 
 
 def _read_proc_mountinfo() -> str | None:
@@ -705,33 +721,19 @@ _PATH_ABSENT_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno
 _PATH_ABSENT_WIN_ERRORS = frozenset({21, 123, 1921})
 
 
-def _path_mode(path: Path, *, follow_symlinks: bool = True) -> int | None:
-    """Return `st_mode` of `path`, or `None` if there is no such path. Raises any other error."""
+def _is_dir(path: Path) -> bool:
+    """Whether `path` is a directory. Raises an error that does not answer the question."""
     try:
-        if follow_symlinks:
-            return _retry_eintr(os.stat, path).st_mode
-        return _retry_eintr(os.lstat, path).st_mode
+        return stat.S_ISDIR(_retry_eintr(os.stat, path).st_mode)
     except OSError as exc:
         if (
             exc.errno in _PATH_ABSENT_ERRNOS
             or getattr(exc, "winerror", None) in _PATH_ABSENT_WIN_ERRORS
         ):
-            return None
+            return False
         raise
     except ValueError:  # An embedded null character.
-        return None
-
-
-def _exists(path: Path) -> bool:
-    return _path_mode(path) is not None
-
-
-def _is_dir(path: Path) -> bool:
-    return stat.S_ISDIR(_path_mode(path) or 0)
-
-
-def _is_symlink(path: Path) -> bool:
-    return stat.S_ISLNK(_path_mode(path, follow_symlinks=False) or 0)
+        return False
 
 
 def _scan_dir_names(path: Path, limit: int | None) -> list[str]:
@@ -799,40 +801,37 @@ def _drop_stale_dir_cache(parent: Path, *children: Path) -> None:
     _revalidate_parent_dir(parent)
 
 
-def _lstat_dir_or_recheck_smb(path: Path) -> os.stat_result:
+def _lstat_dir_or_recheck_smb(path: Path, *, deadline: float = math.inf) -> os.stat_result:
     """
-    `os.lstat(path)` with bounded revalidation on Linux CIFS/SMB mounts.
+    `os.lstat(path)` of a directory or link. Raises `NotADirectoryError` for anything else.
 
-    When a Samba backing filesystem (like ext4) immediately reuses an unlinked regular
-    file's inode number for a new directory, Linux `cifs.ko` can briefly report `S_IFREG`
-    or `ENOTDIR` before autodisabling `serverino`. Rechecking up to 3 times (~30 ms)
-    clears that transient collision while failing immediately on symlinks, Windows reparse
-    points, and non-SMB paths.
+    If Samba gives a new directory the inode number of a deleted file, `cifs.ko` can show the
+    attributes of that file, or `ENOTDIR`, until they expire (`actimeo`, 1 s by default). So a
+    Linux SMB mount must say so for `_SMB_NOT_A_DIR_RECHECK_S`. If `deadline` comes first, the
+    answer may still be wrong, and this raises `EIO` instead.
     """
-    for attempt in range(4):
+    give_up = time.monotonic() + _SMB_NOT_A_DIR_RECHECK_S
+    while True:
         try:
             st = _retry_eintr(os.lstat, path)
-        except NotADirectoryError:
-            if attempt < 3 and _is_linux_smb_filesystem(path):
-                time.sleep(_WIN_RETRY_POLL_S)
-                _revalidate_parent_dir(path.parent)
-                continue
-            raise
-        if _is_symlink_or_reparse_point(st) or stat.S_ISDIR(st.st_mode):
-            return st
-        if attempt < 3 and _is_linux_smb_filesystem(path):
-            time.sleep(_WIN_RETRY_POLL_S)
-            _revalidate_parent_dir(path.parent)
-            continue
-        return st
-    raise AssertionError("unreachable")  # pragma: no cover
-
-
-def _require_real_dir(path: Path, message: str) -> None:
-    """Verify `path` is a real directory (not a symlink/reparse point or regular file)."""
-    st = _lstat_dir_or_recheck_smb(path)
-    if _is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
-        raise NotADirectoryError(message)
+            if _is_symlink_or_reparse_point(st) or stat.S_ISDIR(st.st_mode):
+                return st
+            error = NotADirectoryError(errno.ENOTDIR, "not a directory", str(path))
+        except NotADirectoryError as exc:
+            error = exc
+        if not _is_linux_smb_filesystem(path):
+            raise error
+        remaining = min(give_up, deadline) - time.monotonic()
+        if remaining <= 0:
+            if give_up <= deadline:
+                raise error
+            detail = (
+                f"not a directory, but an SMB mount can say so wrongly for up to "
+                f"{_SMB_NOT_A_DIR_RECHECK_S:g} s, and the timeout ended before that"
+            )
+            raise OSError(errno.EIO, detail, str(path)) from error
+        time.sleep(min(5 * _WIN_RETRY_POLL_S, remaining))
+        _revalidate_parent_dir(path.parent)
 
 
 def _touch_dir_nofollow(path: Path) -> bool:
@@ -855,13 +854,23 @@ def _touch_dir_nofollow(path: Path) -> bool:
         return False
 
 
-def _touch_owner_file_best_effort(path: Path, owner_name: str) -> None:
-    """Refresh `owner-<token>.json`'s timestamp best-effort before retirement."""
-    with contextlib.suppress(OSError):
+def _touch_owner_file_best_effort(path: Path, owner_name: str) -> bool:
+    """
+    Set the timestamp of `owner-<token>.json`. Return `False` if the error says that no record can
+    be reached at its path, and `True` after any other error, such as a refusal.
+    """
+    owner_path = path / owner_name
+    try:
         if os.utime in os.supports_follow_symlinks:
-            _retry_eintr(os.utime, path / owner_name, None, follow_symlinks=False)
+            _retry_eintr(os.utime, owner_path, None, follow_symlinks=False)
         else:
-            _retry_eintr(os.utime, path / owner_name, None)
+            st = _retry_eintr(os.lstat, owner_path)
+            if _is_symlink_or_reparse_point(st) or not stat.S_ISREG(st.st_mode):
+                return False
+            _retry_eintr(os.utime, owner_path, None)
+    except OSError as exc:
+        return exc.errno not in _RECORD_UNREACHABLE_ERRNOS
+    return True
 
 
 def _win_flush_file_buffers(fd: int) -> bool:
@@ -920,21 +929,3 @@ def _fsync_dir_if_supported(path: Path) -> bool:
     finally:
         _close(dir_fd)
     return True
-
-
-def _parent_is_sticky(lock_path: Path) -> bool:
-    """Return `True` if `lock_path.parent` has the POSIX sticky bit (`S_ISVTX`) set."""
-    try:
-        return bool(_retry_eintr(os.stat, lock_path.parent).st_mode & stat.S_ISVTX)
-    except OSError:
-        return False
-
-
-def _linux_overflow_uid() -> int | None:
-    """Return Linux `/proc/sys/kernel/overflowuid`, or `None` off Linux or if unreadable."""
-    if not sys.platform.startswith("linux"):
-        return None
-    with contextlib.suppress(OSError, ValueError):
-        # Python loads the ASCII codec on first use, and a lock operation must not import.
-        return int(Path("/proc/sys/kernel/overflowuid").read_text(encoding="utf-8").strip())
-    return None

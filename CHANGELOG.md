@@ -29,7 +29,7 @@ across Python, Rust, and TypeScript.
   tried again and a panic-safe `Drop`, `LockOptions`, and typed `LockError` and
   `WithLockError`.
 - **TypeScript package (`xflock`, Node.js 20 or newer)**: Zero-dependency ESM package
-  with `.d.mts` declarations, strict RFC 8259 `bigint` JSON parsing, an asynchronous API
+  with `.d.mts` declarations, an asynchronous API
   that yields to the event loop between polls and accepts an `AbortSignal`, and
   `Symbol.dispose` and `Symbol.asyncDispose` support, providing `withXflock`,
   `withXflockSync`, `acquireXflock`, `acquireXflockSync`, `releaseXflock`,
@@ -37,14 +37,21 @@ across Python, Rust, and TypeScript.
   `ForeignEntriesLeftoverError`.
 - **Cross-language interoperability**: Python, Rust, and TypeScript processes contend
   safely on shared lock directories, support cross-language operator release by token,
-  reclaim proven-dead local holders across languages, and preserve forward compatibility
-  with additive `xflock/v1.x` owner records.
+  and reclaim proven-dead local holders across languages. The owner record is one flat JSON
+  object with an integer version, and every version reads the records of earlier ones.
 
 ### Known Limits
 
+- **Hidden directory**: One empty directory, `.<name>.locktmp/`, stays next to each lock.
+  You may delete it when no process uses the lock.
 - **Lock names**: The last component of a lock path is up to 128 ASCII letters, digits, `_`,
   `-`, and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device
   name such as `NUL`.
+- **SMB mounts on Linux**: The lock of a dead holder is not taken over, and a timeout names no
+  holder, because a look into a held lock can hang the kernel of the client. An operator
+  releases the lock by its token. Automatic takeover there is planned.
+- **FUSE mounts**: Not supported. On Linux, an acquire on one fails with an error.
+- **Windows paths**: `C:name`, `\name`, and a drive that is not a letter are refused.
 - **TypeScript on Windows**: Never reclaims the lock of a dead holder, and two concurrent
   releases of one lock can both report success. A file or link that another program creates
   at the lock path during an acquire can be replaced by the lock.

@@ -22,7 +22,7 @@ describe("the process that asks (XF-LIV-06)", () => {
   it("is never dead", () => {
     const own = buildOwnerIdentity(defaultRuntimeOps);
     expect(own.pid).toBe(process.pid);
-    expect(pidIdentity(defaultRuntimeOps, process.pid)).not.toBe("dead");
+    expect(pidIdentity(defaultRuntimeOps, own)).not.toBe("dead");
     expect(probeOwnerLiveness(defaultRuntimeOps, own)).not.toBe(false);
   });
 });
@@ -33,8 +33,8 @@ if (process.platform === "win32") {
     it("is unknown, never dead", () => {
       const child = spawnSync(process.execPath, ["-e", ""], { stdio: "ignore" });
       expect(child.status).toBe(0);
-      expect(pidIdentity(defaultRuntimeOps, child.pid)).toBeNull();
       const owner = { ...buildOwnerIdentity(defaultRuntimeOps), pid: child.pid };
+      expect(pidIdentity(defaultRuntimeOps, owner)).toBeNull();
       expect(probeOwnerLiveness(defaultRuntimeOps, owner)).toBeNull();
     });
   });
@@ -49,11 +49,12 @@ if (process.platform !== "win32") {
       const exited = once(child, "exit");
       const pid = child.pid!;
       const giveUpAt = performance.now() + 10_000;
-      while (pidIdentity(defaultRuntimeOps, pid) !== "dead" && performance.now() < giveUpAt) {
+      const owner = { ...buildOwnerIdentity(defaultRuntimeOps), pid };
+      while (pidIdentity(defaultRuntimeOps, owner) !== "dead" && performance.now() < giveUpAt) {
         defaultRuntimeOps.clock.sleepSync(50);
       }
       expect(() => process.kill(pid, 0)).not.toThrow();
-      expect(pidIdentity(defaultRuntimeOps, pid)).toBe("dead");
+      expect(pidIdentity(defaultRuntimeOps, owner)).toBe("dead");
       if (process.platform === "darwin") {
         expect(parseMacosPs(ps(pid, "UTC") ?? "")).toMatchObject({ alive: false });
       }
@@ -67,13 +68,12 @@ if (process.platform === "darwin") {
     // If `ps` ignored `TZ`, a holder west of UTC would record a start time that is hours too early,
     // and other processes would take it for a reused PID while it still holds the lock.
     it("follows TZ, and is the start time in UTC", () => {
-      const startedAt = Date.now() / 1000 - process.uptime();
-      const utc = parseMacosPs(ps(process.pid, "UTC") ?? "")?.createTime ?? Number.NaN;
-      const honolulu =
-        parseMacosPs(ps(process.pid, "Pacific/Honolulu") ?? "")?.createTime ?? Number.NaN;
-      expect(utc - honolulu).toBe(36_000);
-      expect(Math.abs(utc - startedAt)).toBeLessThanOrEqual(2);
-      expect(buildOwnerIdentity(defaultRuntimeOps).create_time).toBe(utc);
+      const startedAt = Date.now() - process.uptime() * 1000;
+      const utc = parseMacosPs(ps(process.pid, "UTC") ?? "")?.start ?? Number.NaN;
+      const honolulu = parseMacosPs(ps(process.pid, "Pacific/Honolulu") ?? "")?.start ?? Number.NaN;
+      expect(utc - honolulu).toBe(36_000_000);
+      expect(Math.abs(utc - startedAt)).toBeLessThanOrEqual(2000);
+      expect(buildOwnerIdentity(defaultRuntimeOps).start).toBe(utc);
     });
   });
 }

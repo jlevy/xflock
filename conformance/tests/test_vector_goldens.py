@@ -21,9 +21,6 @@ if str(REPO_ROOT) not in sys.path:
 from devtools import generate_vectors  # noqa: E402
 
 GENERIC = _protocol._GENERIC_HOST_NAMES
-WITHOUT_NEL = re.compile(
-    r"[\x00-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]"
-)
 
 
 def test_a_bug_in_the_python_reference_cannot_become_an_expected_answer(
@@ -34,25 +31,24 @@ def test_a_bug_in_the_python_reference_cannot_become_an_expected_answer(
 
     def reuse_check_accepts_older_ticks(*args: Any, **kwargs: Any) -> Any:
         verdict = real(*args, **kwargs)
-        return "verified" if verdict == "dead" and args[1].state == "alive" else verdict
+        return "verified" if verdict == "dead" and args[1] == "alive" else verdict
 
     monkeypatch.setattr(_protocol, "_evaluate_pid_probe", reuse_check_accepts_older_ticks)
     assert generate_vectors.main(["--output-dir", str(tmp_path)]) == 1
     assert list(tmp_path.iterdir()) == []
     stderr = capsys.readouterr().err
-    assert 'GOLDEN: s2b-linux-ticks-older-recycled-dead: expected "dead"' in stderr
+    assert 'GOLDEN: s2b-linux-older-recycled-dead: expected "dead"' in stderr
     assert 'generated "verified"' in stderr
 
 
 @pytest.mark.parametrize(
     ("name", "value", "case"),
     [
-        ("_MAX_OWNER_BYTES", 1_048_576, "rec-invalid-65537-bytes-oversized"),
-        ("_MAX_OWNER_BYTES", 65_535, "rec-valid-exact-65536-bytes"),
+        ("_MAX_RECORD_INT", 2**53, "rec-start-2-pow-53"),
+        ("_RECORD_VERSION", 2, "rec-newer-version"),
         ("_LINUX_MACHINE_ID_RE", re.compile(rb"^[0-9a-fA-F]{32}$"), "linux-mid-invalid-uppercase"),
         ("_MACOS_MNT_LOCAL", 0x4000, "macos-fs-apfs-local"),
-        ("_MAX_START_TICKS", 2**64 - 2, "rec-valid-ticks-u64-max"),
-        ("_FORBIDDEN_TEXT_RE", WITHOUT_NEL, "text-forbid-c1-nel-0085"),
+        ("_START_TOLERANCE_MS", 1001, "s2b-darwin-1001ms-earlier-dead"),
         *[
             ("_GENERIC_HOST_NAMES", GENERIC - {name}, f"s1-earlier-boot-rejected-generic-{suffix}")
             for name, suffix in (
@@ -88,7 +84,7 @@ def test_a_reference_that_reads_a_windows_path_differently_stops_the_generator(
         return "C:\\" + _protocol._win_split_root(path)[2] if win else path
 
     monkeypatch.setattr(_protocol, "_anchor_lock_path", loses_the_share)
-    with pytest.raises(ValueError, match="win-path-rooted-in-unc-dir: expected"):
+    with pytest.raises(ValueError, match="win-path-relative-in-share: expected"):
         generate_vectors.main(["--output-dir", str(tmp_path)])
     assert list(tmp_path.iterdir()) == []
 

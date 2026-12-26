@@ -132,12 +132,13 @@ def _cmd_identity(args: argparse.Namespace) -> int:
     try:
         owner_file = probe_lock / f"owner-{lease.token}.json"
         record: dict[str, Any] = json.loads(owner_file.read_text(encoding="utf-8"))
-        owner: dict[str, Any] = dict(record["owner"])
+        owner: dict[str, Any] = record
     finally:
         lease.release()
 
     # Determine `is_verified_local_fs` purely behaviorally using ONLY public
-    # `acquire_xflock(timeout=0.0, reclaim_dead=True)` against a synthetic earlier-boot lock.
+    # `acquire_xflock(reclaim_dead=True)` against a synthetic earlier-boot lock. On a Linux SMB
+    # mount, nobody looks at the holder, and the state is "contended".
     synth_lock = target_dir / f"xflock-localprobe-{probe_id}.lock"
     synth_locktmp = target_dir / f".{synth_lock.name}.locktmp"
     # Year-2000 UTC timestamp is >120 s before any current machine's boot time.
@@ -147,32 +148,22 @@ def _cmd_identity(args: argparse.Namespace) -> int:
     while synth_boot.lower() == own_boot:
         synth_boot = str(uuid.uuid4())
 
-    synth_owner: dict[str, Any] = {
-        "host": owner.get("host"),
-        "pid": os.getpid(),
-        "machine_id": owner.get("machine_id"),
-        "boot_id": synth_boot,
-        "pidns": owner.get("pidns"),
-        "timens": owner.get("timens"),
-        "start_ticks": None,
-        "create_time": None,
-    }
-    synth_record = {
-        "format": "xflock/v1.0",
-        "lock_name": synth_lock.name,
+    synth_record = owner | {
         "token": synth_token,
-        "owner": synth_owner,
+        "pid": os.getpid(),
+        "boot_id": synth_boot,
+        "start": None,
     }
     is_verified_local_fs = False
     try:
         synth_lock.mkdir()
         (synth_lock / f"owner-{synth_token}.json").write_text(
-            json.dumps(synth_record, sort_keys=True), encoding="utf-8"
+            json.dumps(synth_record), encoding="utf-8"
         )
         try:
             reclaimed = acquire_xflock(synth_lock, timeout=0.0, reclaim_dead=True, fsync=False)
         except LockTimeoutError as exc:
-            if exc.holder_state != "unknown":
+            if exc.holder_state not in ("unknown", "contended"):
                 raise RuntimeError(
                     f"unexpected holder_state during behavioral local-FS probe: {exc.holder_state!r}"
                 ) from exc

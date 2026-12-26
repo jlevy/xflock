@@ -33,8 +33,6 @@ if str(REPO_ROOT) not in sys.path:
 import xflock._protocol as proto  # noqa: E402
 from conformance import diff_fuzz  # noqa: E402
 
-_NO_PROCESS: dict[str, Any] = {"create_time": None}
-
 
 def test_deterministic_generation_covers_all_families() -> None:
     count = 20 * len(diff_fuzz.ALL_FAMILIES)
@@ -63,17 +61,15 @@ def _records(cases: list[dict[str, Any]], output: dict[str, Any]) -> list[dict[s
 
 
 def test_floats_are_compared_exactly() -> None:
-    cases: list[dict[str, Any]] = [{"id": "0000:proc_mount", "family": "proc_mount", "input": {}}]
+    cases: list[dict[str, Any]] = [{"id": "0000:token", "family": "token", "input": {}}]
 
     def diverges(left: float, right: float) -> bool:
         per_lang = {
-            "python": _records(cases, {"parsed": {"create_time": left}}),
-            "rust": _records(cases, {"parsed": {"create_time": right}}),
+            "python": _records(cases, {"timestamp_utc": left}),
+            "rust": _records(cases, {"timestamp_utc": right}),
         }
         return bool(diff_fuzz.compare_batches(cases, per_lang, ["python", "rust"]))
 
-    # What Python and Rust once returned for the same 2**53 + 1 clock ticks.
-    assert diverges(90073692547409.94, 90073692547409.92)
     assert diverges(1_700_000_000.25, math.nextafter(1_700_000_000.25, math.inf))
     assert diverges(1e-10, 0.0)
     assert diverges(math.nan, math.nan)
@@ -87,32 +83,13 @@ def test_float_divergence_of_one_unit_in_the_last_place_is_reported() -> None:
     cases = diff_fuzz.generate_cases(seed=20261224, count=2000)
     reference = diff_fuzz.evaluate_python_batch(cases)
     mutated = copy.deepcopy(reference)
-    target = next(r for r in mutated if (r["output"].get("parsed") or _NO_PROCESS)["create_time"])
-    parsed_out = target["output"]["parsed"]
-    parsed_out["create_time"] = math.nextafter(parsed_out["create_time"], math.inf)
+    target = next(r for r in mutated if r["output"].get("timestamp_utc"))
+    output = target["output"]
+    output["timestamp_utc"] = math.nextafter(output["timestamp_utc"], math.inf)
     divergences = diff_fuzz.compare_batches(
         cases, {"python": reference, "typescript": mutated}, ["python", "typescript"]
     )
     assert [d.case_id for d in divergences] == [target["id"]]
-
-
-def test_language_that_rounds_a_large_tick_count_differently_is_reported(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    parse = proto._parse_linux_proc_stat
-
-    def rounds_once(raw: str, *, clk_tck: int, boot_time_s: int | None) -> Any:
-        parsed = parse(raw, clk_tck=clk_tck, boot_time_s=boot_time_s)
-        if parsed is not None and boot_time_s is not None:
-            alive, create_time, ticks = parsed
-            if create_time is not None and ticks is not None:
-                return alive, boot_time_s + ticks / clk_tck, ticks
-        return parsed
-
-    found = _diverging_cases(monkeypatch, "_parse_linux_proc_stat", rounds_once, 70_000)
-    assert found
-    for case in found:
-        assert int(case["input"]["raw"].rpartition(")")[2].split()[19]) > 2**53
 
 
 def test_lock_path_generator_covers_every_form_of_both_path_rules() -> None:
@@ -145,15 +122,13 @@ def test_lock_path_generator_covers_every_form_of_both_path_rules() -> None:
         r"\\\\\.\\UNC\\server\\",
     ):
         assert any(re.match(form, raw) for raw, _, _ in win), form
-    assert {r"1:\work", "C:", "C:work"} <= {cwd for _, cwd, _ in win}
+    assert {r"1:\work", "C:work"} <= {cwd for _, cwd, _ in win}
 
-    # The two forms with a known difference are left out.
-    for raw, cwd, path in win:
+    # The form with a known difference is left out.
+    for raw, cwd, _ in win:
         if str(PureWindowsPath(cwd) / raw).startswith("\\\\?\\"):
             _, _, below_drive = proto._win_split_root(raw.replace("/", "\\").rstrip("\\"))
             assert not {"", "."} & set(below_drive.split("\\")[:-1]), raw
-        if re.match(r"[A-Z]:", path.drive) and not path.root:
-            assert PureWindowsPath(cwd).drive == path.drive, raw
 
 
 def test_rust_evaluates_the_lock_paths_that_are_absolute_on_this_host() -> None:
@@ -214,63 +189,6 @@ def _diverging_cases(
     return [case for case in cases if case["id"] in found]
 
 
-def _record_text(case: dict[str, Any]) -> str:
-    return bytes.fromhex(case["input"]["raw_hex"]).decode()
-
-
-@pytest.mark.parametrize("keep", ["first", "last"])
-def test_reader_that_keeps_one_of_two_equal_names_is_reported(
-    monkeypatch: pytest.MonkeyPatch, keep: str
-) -> None:
-    def members(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        return dict(pairs if keep == "last" else reversed(pairs))
-
-    found = _diverging_cases(monkeypatch, "_unique_json_members", members)
-    assert {case["family"] for case in found} == {"owner_json"}
-    texts = [_record_text(case) for case in found]
-    assert any(re.search(r'"ext":.*\{"[^{]*,"', text) for text in texts), "in a nested object"
-    assert any(re.search(r'"host":"h","(?!pid)', text) for text in texts), "in `owner`"
-    assert any('"pid":7' in text for text in texts), "of a field that readers use"
-    assert any("\\ud800" in text for text in texts), "spelled with an unpaired surrogate"
-    assert any("[" * 128 in text for text in texts), "that hides the depth of a value"
-
-
-def test_reader_that_counts_only_the_depth_of_kept_values_is_reported(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def any_depth(_decoded: object, _limit: int) -> bool:
-        return True
-
-    found = _diverging_cases(monkeypatch, "_within_json_depth", any_depth)
-    assert {case["family"] for case in found} == {"owner_json"}
-    assert all(re.search(r"(\[\s*){128}|(\{\"\w+\":){128}", _record_text(c)) for c in found)
-
-
-def test_reader_that_uses_the_recorded_lock_name_is_reported(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    parse = proto._parse_owner_record_with_detail
-
-    def checks_the_name(raw: bytes, *, filename_token: str | None = None) -> Any:
-        info, detail = parse(raw, filename_token=filename_token)
-        if info is not None and not proto._is_valid_lock_name(str(info.get("lock_name", "a"))):
-            return None, "invalid lock_name"
-        return info, detail
-
-    found = _diverging_cases(monkeypatch, "_parse_owner_record_with_detail", checks_the_name)
-    assert found and all('"lock_name":' in _record_text(case) for case in found)
-
-
-def test_an_unpaired_surrogate_in_a_recorded_lock_name_reads_as_missing() -> None:
-    record = {"valid": True, "lock_name": "a\ud800"}
-    case: dict[str, Any] = {"id": "0000:owner_json", "family": "owner_json", "input": {}}
-    records = {
-        "python": _records([case], record),
-        "rust": _records([case], {**record, "lock_name": None}),
-    }
-    assert diff_fuzz.compare_batches([case], records, ["python", "rust"]) == []
-
-
 def test_language_that_recognizes_other_file_names_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -313,23 +231,19 @@ def test_writer_of_another_record_is_reported(monkeypatch: pytest.MonkeyPatch) -
     write = proto._serialize_owner_record
 
     def patched(change: Callable[[bytes], bytes]) -> list[dict[str, Any]]:
-        def writer(lock_name: str, token: str, owner: dict[str, object]) -> bytes:
-            return change(write(lock_name, token, owner))
+        def writer(token: str, owner: dict[str, object]) -> bytes:
+            return change(write(token, owner))
 
         found = _diverging_cases(monkeypatch, "_serialize_owner_record", writer)
         assert {case["family"] for case in found} <= {"serialize"}
         return found
 
-    assert patched(lambda raw: raw.replace(b"\\u2028", b"")), "a character is lost"
-    assert patched(lambda raw: raw.replace(b"\\t", b"\t")), "a control character is not escaped"
-    assert patched(lambda raw: raw.replace(b', "timens": null', b"")), "a member is left out"
-    assert patched(lambda raw: raw.replace(b"0.30000000000000004", b"0.3")), "a digit is lost"
-    assert patched(lambda raw: raw.replace(b"9007199254740993", b"9007199254740992"))
+    assert patched(lambda raw: raw.replace(b',"timens":null', b"")), "a member is left out"
+    assert patched(lambda raw: raw.replace(b'"host":null', b'"host":""')), "another unknown"
+    assert patched(lambda raw: raw.replace(b'"start":9007199254740991', b'"start":null'))
 
     # Another spelling of the same record is no divergence.
-    assert patched(lambda raw: raw.replace(b"1700000000.0", b"1700000000")) == []
-    assert patched(lambda raw: raw.replace(b"\\u00e9", "é".encode())) == []
-    assert patched(lambda raw: raw.replace(b'": ', b'":')) == []
+    assert patched(lambda raw: raw.replace(b'":', b'": ')) == []
 
 
 def test_reader_of_proc_text_with_a_looser_grammar_is_reported(
@@ -350,19 +264,18 @@ def test_reader_of_proc_text_with_a_looser_grammar_is_reported(
         "btime",
     }
     found = _diverging_cases(monkeypatch, "_proc_number", any_integer, 40_000)
-    assert ops(found) == {"proc_stat"}
-    texts = "".join(case["input"]["raw"] for case in found)
+    assert ops(found) == {"proc_stat", "btime"}
+    texts = "".join(case["input"].get("raw", "") for case in found)
     for spelling in (
         r" \+[0-9]",
         " 0[0-9]",
         "[0-9]_[0-9]",
         "[\u0660-\u0669]",
         "[\uff10-\uff19]",
+        str(2**53),
         str(2**64),
     ):
         assert re.search(spelling, texts), spelling
-    found = _diverging_cases(monkeypatch, "_parse_boot_seconds", any_integer)
-    assert ops(found) == {"btime", "boot_match"}
 
 
 def test_reader_of_another_mount_or_type_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -427,64 +340,18 @@ def test_language_that_takes_another_file_system_for_local_is_reported(
         assert {(c["family"], c["input"]["op"]) for c in found} == {("local_fs", op)}, replacement
 
 
-def test_liveness_check_that_takes_a_time_that_is_no_finite_number_is_reported(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def earlier_boot(
-        *, is_verified_local_fs: bool, boot_time_utc: float | None, token_utc: float | None
-    ) -> str:
-        if not is_verified_local_fs or boot_time_utc is None or token_utc is None:
-            return "unknown"
-        return "dead" if token_utc < boot_time_utc - proto._EARLIER_BOOT_MARGIN_S else "unknown"
-
-    found = _diverging_cases(monkeypatch, "_evaluate_earlier_boot", earlier_boot)
-    assert found and all(case["input"]["op"] == "earlier_boot" for case in found)
-    for case in found:
-        assert {"Infinity", "-Infinity"} & {
-            case["input"]["boot_time_utc"],
-            case["input"]["token_utc"],
-        }
-
-
-def test_reader_with_a_looser_boot_seconds_grammar_is_reported(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def loose(boot_id: str) -> int | None:
-        try:
-            return int(boot_id.removeprefix("boot:"))
-        except ValueError:
-            return None
-
-    found = _diverging_cases(monkeypatch, "_boot_fallback_seconds", loose)
-    assert {case["input"].get("op") for case in found} == {"boot_match"}
-    recorded = "".join(f"{case['input']['recorded']} {case['input']['current']}" for case in found)
-    for spelling in (
-        r"boot:\+",
-        "boot: ",
-        "boot:0[0-9]",
-        "_",
-        "\n",
-        "[\u0660-\u0669]",
-        "[\uff10-\uff19]",
-    ):
-        assert re.search(spelling, recorded), repr(spelling)
-
-
 def test_the_default_run_reports_a_bound_that_is_off_by_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     count = diff_fuzz.DEFAULT_COUNT
-    sixteen_digits = re.compile(r"0|[1-9][0-9]{0,15}")
-    found = _diverging_cases(monkeypatch, "_BOOT_SECONDS_RE", sixteen_digits, count)
-    assert {case["input"]["op"] for case in found} == {"btime", "boot_match"}
+    found = _diverging_cases(monkeypatch, "_MAX_RECORD_INT", 2**53, count)
+    assert {"btime", "proc_stat"} <= {case["input"].get("op") for case in found}
 
-    just_below = math.nextafter(proto._CREATE_TIME_TOLERANCE_S, 0)
-    found = _diverging_cases(monkeypatch, "_CREATE_TIME_TOLERANCE_S", just_below, count)
-    difference = {
-        case["input"]["expected_create_time"] - case["input"]["outcome"]["actual_create_time"]
-        for case in found
-    }
-    assert difference == {-proto._CREATE_TIME_TOLERANCE_S, proto._CREATE_TIME_TOLERANCE_S}
+    for tolerance, differences in ((999, {-1000, 1000}), (1001, {-1001, 1001})):
+        found = _diverging_cases(monkeypatch, "_START_TOLERANCE_MS", tolerance, count)
+        assert differences <= {
+            case["input"]["expected_start"] - case["input"]["actual_start"] for case in found
+        }
 
 
 def test_a_path_that_windows_takes_literally_is_compared_exactly() -> None:

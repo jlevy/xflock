@@ -20,7 +20,6 @@ import {
 import {
   DEFAULT_LOCK_POLL_INTERVAL_MS,
   DEFAULT_LOCK_TIMEOUT_MS,
-  LOCK_FORMAT_VERSION,
   LOCK_OWNER_FILE_PREFIX,
   LockLostError,
   LockTimeoutError,
@@ -42,32 +41,26 @@ import {
   acquireXflockSyncWithOps,
   acquireXflockWithOps,
   clearRuntimeState,
-  inspectLockPathGen,
   pruneExpiredSidecarsSync,
   releaseForContextExitAsync,
   releaseForContextExitSync,
   releaseXflockSyncWithOps,
   releaseXflockWithOps,
-  runSync,
   withXflockWithOps,
 } from "../src/locking.js";
 import {
-  EXACT_BOOT_ID_RE,
   INITIAL_PIDNS,
   MAX_OWNER_BYTES,
-  isTextField,
   locktmpDir,
   newLockToken,
   ownerFilename,
+  parseOwnerRecord,
   serializeOwnerRecord,
-  validateLockPath,
 } from "../src/protocol.js";
 import {
-  TEST_BOOT_TIME_UTC,
   TEST_BOOT_UUID,
-  TEST_OTHER_BOOT_UUID,
   TEST_MACHINE_ID_HASH,
-  TEST_SELF_START_TICKS,
+  TEST_SELF_START,
   TEST_TIMENS,
   createFaultRuntime,
   patchStat,
@@ -244,7 +237,7 @@ describe("xflock native mapped tests", () => {
       const expectedTotal = (asyncActorCount + workerCount + childCount) * incrementsPerActor;
       expect(Number(fs.readFileSync(counterPath, "utf8").trim())).toBe(expectedTotal);
       expect(fs.existsSync(lockPath)).toBe(false);
-      expect(fs.existsSync(locktmpDir(lockPath))).toBe(false);
+      expect(fs.readdirSync(locktmpDir(lockPath))).toEqual([]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -332,7 +325,7 @@ describe("xflock native mapped tests", () => {
       ) as unknown;
       expect(JSON.parse(stdout)).toEqual({ refusals: [refused, refused], absolute: true });
       const left = fs.readdirSync(tmpDir, { encoding: "buffer" }).map((n) => n.toString("latin1"));
-      expect(left.sort()).toEqual(["caf\xe9", "child.mjs"]);
+      expect(left.sort()).toEqual([".absolute.lock.locktmp", "caf\xe9", "child.mjs"]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -388,7 +381,7 @@ describe("xflock native mapped tests", () => {
     try {
       const lockPath = path.join(rt.rootDir, "jitter.lock");
       writeOwnerFile(lockPath, {
-        owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+        owner: { pid: 4242, start: TEST_SELF_START },
       });
       const sleepDurations: number[] = [];
       let jitterIdx = 0;
@@ -452,7 +445,7 @@ describe("xflock native mapped tests", () => {
           boot_id: TEST_BOOT_UUID,
           pidns: INITIAL_PIDNS,
           timens: TEST_TIMENS,
-          start_ticks: 100n,
+          start: 100,
         },
       });
       const verdict = probeOwnerLiveness(rt.ops, {
@@ -462,8 +455,7 @@ describe("xflock native mapped tests", () => {
         boot_id: TEST_BOOT_UUID,
         pidns: INITIAL_PIDNS,
         timens: TEST_TIMENS,
-        start_ticks: 100n,
-        create_time: null,
+        start: 100,
       });
       expect(verdict).toBeNull();
       expect(killCalls).toBe(0);
@@ -497,56 +489,40 @@ describe("xflock native mapped tests", () => {
         },
       });
       try {
-        const identity = buildOwnerIdentity(rt.ops);
-        expect(identity.host).toBe("(none)");
-        expect(isTextField(identity.host, false)).toBe(true);
+        const written = serializeOwnerRecord({
+          token: newLockToken(),
+          owner: buildOwnerIdentity(rt.ops),
+        });
+        const { owner } = parseOwnerRecord(written)!;
+        expect(owner.host).toBeNull();
         // The name in the record is not the name of this host, so no process is judged by it: not
         // this one, and not one that is gone.
-        expect(probeOwnerLiveness(rt.ops, identity)).toBeNull();
-        expect(probeOwnerLiveness(rt.ops, { ...identity, pid: 77_777 })).toBeNull();
+        expect(probeOwnerLiveness(rt.ops, owner)).toBeNull();
+        expect(probeOwnerLiveness(rt.ops, { ...owner, pid: 77_777 })).toBeNull();
       } finally {
         rt.cleanup();
       }
-    }
-
-    // On a host that is really called "(none)", the name matches and the boot ID decides (XF-LIV-01),
-    // so a holder that is gone is dead, as in Python. A generic name without a machine ID never
-    // proves an earlier boot (Rule 6.2).
-    const rtNone = createFaultRuntime({ host: "(none)", machineIdBytes: null });
-    try {
-      const lockPath = path.join(rtNone.rootDir, "none.lock");
-      const token = "20200101T000000Z-000000-1111111111111111";
-      const owner = testOwner({ host: "(none)", machine_id: null });
-      writeOwnerFile(lockPath, { token, owner });
-      const probe = (bootId: string) =>
-        probeOwnerLiveness(rtNone.ops, { ...owner, boot_id: bootId }, { lockPath, token });
-      expect(probe(TEST_BOOT_UUID)).toBe(false);
-      expect(probe(TEST_OTHER_BOOT_UUID)).toBeNull();
-    } finally {
-      rtNone.cleanup();
     }
   });
 
   it("local_boot_id_is_in_the_canonical_form_rule_6_2_takes", () => {
     const liveBoot = localBootId(defaultRuntimeOps);
     if (process.platform === "win32") {
-      expect(liveBoot === null || liveBoot.startsWith("boot:")).toBe(true);
+      expect(liveBoot).toBeNull();
     } else if (liveBoot !== null) {
-      expect(EXACT_BOOT_ID_RE.test(liveBoot)).toBe(true);
+      expect(liveBoot).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
       expect(liveBoot).not.toBe("00000000-0000-0000-0000-000000000000");
     }
 
-    // Synthetic lowercase/uppercase UUID canonicalization on Linux & macOS.
-    const rtLinux = createFaultRuntime({
-      platform: "linux",
-      bootId: "aabbccdd-1122-3344-5566-77889900aabb",
+    // macOS prints it in capital letters.
+    const rtMac = createFaultRuntime({
+      platform: "darwin",
+      bootId: "AABBCCDD-1122-3344-5566-77889900AABB",
     });
     try {
-      const b = localBootId(rtLinux.ops);
-      expect(b).toBe("aabbccdd-1122-3344-5566-77889900aabb");
-      expect(b !== null && EXACT_BOOT_ID_RE.test(b)).toBe(true);
+      expect(localBootId(rtMac.ops)).toBe("aabbccdd-1122-3344-5566-77889900aabb");
     } finally {
-      rtLinux.cleanup();
+      rtMac.cleanup();
     }
   });
 
@@ -570,7 +546,7 @@ describe("xflock native mapped tests", () => {
           boot_id: earlierBoot,
           pidns: containerPidns,
           timens: TEST_TIMENS,
-          start_ticks: 50n,
+          start: 50,
         },
       });
       const verdict = probeOwnerLiveness(
@@ -582,8 +558,7 @@ describe("xflock native mapped tests", () => {
           boot_id: earlierBoot,
           pidns: containerPidns,
           timens: TEST_TIMENS,
-          start_ticks: 50n,
-          create_time: null,
+          start: 50,
         },
         { lockPath, token: oldToken },
       );
@@ -619,7 +594,7 @@ describe("xflock native mapped tests", () => {
           boot_id: earlierBoot,
           pidns: INITIAL_PIDNS,
           timens: TEST_TIMENS,
-          start_ticks: TEST_SELF_START_TICKS,
+          start: TEST_SELF_START,
         },
       });
       const lease = acquireXflockSyncWithOps(
@@ -752,7 +727,7 @@ describe("xflock native mapped tests", () => {
   it("win_read_regular_file_live_and_bounded", () => {
     const tmpDir = makeTempDir("xflock-readreg-");
     try {
-      // 1. Live valid, exact boundary (64 KiB), oversized (64 KiB + 1), directory, symlink.
+      // 1. Live valid, exact boundary (4096 bytes), oversized (4097 bytes), directory, symlink.
       const small = path.join(tmpDir, "small.json");
       fs.writeFileSync(small, '{"ok":true}', "utf8");
       const rSmall = readRegularFile(defaultRuntimeOps, small, MAX_OWNER_BYTES);
@@ -786,7 +761,7 @@ describe("xflock native mapped tests", () => {
         }
       }
 
-      // 2. Simulated win32 readRegularFile refuses reparse points and enforces 64 KiB bound.
+      // 2. Simulated win32 readRegularFile refuses reparse points.
       const rtWin = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
       try {
         const winRec = path.join(rtWin.rootDir, "win.json");
@@ -823,9 +798,7 @@ describe("xflock native mapped tests", () => {
         const sd = path.join(lt, `stage-${tok}`);
         fs.mkdirSync(sd);
         const rec = serializeOwnerRecord({
-          format: LOCK_FORMAT_VERSION,
           token: tok,
-          lock_name: "cap.lock",
           owner: {
             host: "fault-host.local",
             pid: 4242,
@@ -833,8 +806,7 @@ describe("xflock native mapped tests", () => {
             boot_id: TEST_BOOT_UUID,
             pidns: null,
             timens: null,
-            start_ticks: null,
-            create_time: null,
+            start: null,
           },
         });
         fs.writeFileSync(path.join(sd, ownerFilename(tok)), rec);
@@ -842,20 +814,20 @@ describe("xflock native mapped tests", () => {
       }
 
       // Pass 1: default cap is 64 -> leaves exactly 16!
-      const pruned1 = pruneExpiredSidecarsSync(lockPath, 300, {
+      const pruned1 = pruneExpiredSidecarsSync(lockPath, {
         nowS: rt.clock.nowMs() / 1000.0,
         ops: rt.ops,
       });
       expect(pruned1).toBe(true);
       expect(fs.readdirSync(lt).length).toBe(totalExpired - 64);
 
-      // Pass 2: drains remaining 16 and removes empty .locktmp/.
-      const pruned2 = pruneExpiredSidecarsSync(lockPath, 300, {
+      // Pass 2: drains the remaining 16.
+      const pruned2 = pruneExpiredSidecarsSync(lockPath, {
         nowS: rt.clock.nowMs() / 1000.0,
         ops: rt.ops,
       });
       expect(pruned2).toBe(true);
-      expect(fs.existsSync(lt)).toBe(false);
+      expect(fs.readdirSync(lt)).toEqual([]);
     } finally {
       rt.cleanup();
     }
@@ -875,7 +847,7 @@ describe("xflock native mapped tests", () => {
         fs.writeFileSync(path.join(lt, `.nfs${i.toString(16).padStart(8, "0")}`), "");
       }
       const nowS = rt.clock.nowMs() / 1000.0;
-      expect(pruneExpiredSidecarsSync(lockPath, 300, { nowS, ops: rt.ops })).toBe(false);
+      expect(pruneExpiredSidecarsSync(lockPath, { nowS, ops: rt.ops })).toBe(false);
       expect(readSync).toHaveBeenCalledTimes(limit);
       expect(closeSync).toHaveBeenCalledTimes(1);
       expect(fs.readdirSync(lt)).toHaveLength(2 * limit);
@@ -899,9 +871,7 @@ describe("xflock native mapped tests", () => {
           const tok = newLockToken();
           const f = path.join(lt, `retire-${tok}.json`);
           const rec = serializeOwnerRecord({
-            format: LOCK_FORMAT_VERSION,
             token: tok,
-            lock_name: "throttle.lock",
             owner: {
               host: "fault-host.local",
               pid: 4242,
@@ -909,8 +879,7 @@ describe("xflock native mapped tests", () => {
               boot_id: null,
               pidns: null,
               timens: null,
-              start_ticks: null,
-              create_time: null,
+              start: null,
             },
           });
           fs.writeFileSync(f, rec);
@@ -956,14 +925,14 @@ describe("xflock native mapped tests", () => {
       expect(afterFirst.length).toBe(0);
       expect(l1.releaseSync()).toBe(true);
 
-      // 3. Immediate second acquire within retentionS / 4 is throttled (no rescan!).
+      // 3. A second acquire within 15 min does not scan again.
       addExpiredRetire(3);
       const l2 = acquireXflockSyncWithOps(lockPath, { timeoutMs: 1000, fsync: false }, ops);
       expect(scanCount).toBe(1);
       expect(l2.releaseSync()).toBe(true);
 
-      // 4. Advance monotonic clock past retentionS / 4 (> 75s) -> pruning resumes!
-      rt.clock.sleepSync(80_000);
+      // 4. It does so after 15 min of the monotonic clock.
+      rt.clock.sleepSync(910_000);
       const l3 = acquireXflockSyncWithOps(lockPath, { timeoutMs: 1000, fsync: false }, ops);
       expect(scanCount).toBe(2);
       const afterThird = fs.readdirSync(lt).filter((n) => n.startsWith("retire-"));
@@ -974,7 +943,7 @@ describe("xflock native mapped tests", () => {
     }
   });
 
-  it("process_identity_cached_and_start_ticks_skips_btime", () => {
+  it("process_identity_is_cached", () => {
     const reads = new Map<string, number>();
     const taken = (key: string): number => {
       const n = reads.get(key) ?? 0;
@@ -986,7 +955,7 @@ describe("xflock native mapped tests", () => {
     };
     const rt = createFaultRuntime({
       platform: "linux",
-      startTicksOf: (pid) => (pid === 4242 ? TEST_SELF_START_TICKS : 500n),
+      startOf: (pid) => (pid === 4242 ? TEST_SELF_START : 500),
       fsOverrides: (base) => ({
         readFileBytes(p) {
           count(p);
@@ -1010,7 +979,7 @@ describe("xflock native mapped tests", () => {
       expect(id2).toEqual(id1);
       expect(id1.pidns).toBe(INITIAL_PIDNS);
       expect(id1.timens).toBe(TEST_TIMENS);
-      expect(id1.start_ticks).toBe(TEST_SELF_START_TICKS);
+      expect(id1.start).toBe(TEST_SELF_START);
 
       // Immutable fields cached after first call!
       for (const once of [
@@ -1018,26 +987,15 @@ describe("xflock native mapped tests", () => {
         "/proc/self/ns/pid",
         "/proc/thread-self/ns/time",
         "/proc/4242/stat",
-        "/proc/stat",
-        "getconf",
       ]) {
         expect(taken(once), once).toBe(1);
       }
       // The machine ID can change under a running process.
       expect(taken("/etc/machine-id")).toBe(2);
 
-      // Probing an owner record that carries start_ticks skips btime!
-      const owner = testOwner({
-        pid: 9999,
-        start_ticks: 500n,
-        create_time: TEST_BOOT_TIME_UTC + 5,
-      });
-      expect(probeOwnerLiveness(rt.ops, owner)).toBe(true);
+      expect(probeOwnerLiveness(rt.ops, testOwner({ pid: 9999, start: 500 }))).toBe(true);
       expect(taken("/proc/9999/stat")).toBe(1);
       expect(taken("/proc/stat")).toBe(0);
-      expect(probeOwnerLiveness(rt.ops, { ...owner, start_ticks: null })).toBe(true);
-      expect(taken("/proc/stat")).toBe(1);
-      expect(taken("getconf")).toBe(0);
     } finally {
       rt.cleanup();
     }
@@ -1196,7 +1154,6 @@ describe("public API ergonomics, disposables, and validation", () => {
   });
 
   it("validates public options, tokens, paths, constants, and zero runtime deps", async () => {
-    expect(LOCK_FORMAT_VERSION).toBe("xflock/v1.0");
     expect(DEFAULT_LOCK_TIMEOUT_MS).toBe(30_000);
     expect(DEFAULT_LOCK_POLL_INTERVAL_MS).toBe(50);
     expect(LOCK_OWNER_FILE_PREFIX).toBe("owner-");
@@ -1282,7 +1239,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     }
   });
 
-  it("handles foreign leftover entries on sync and async release (including >10 leftovers & SMB silly-rename)", async () => {
+  it("handles foreign leftover entries on sync and async release (including >10 leftovers)", async () => {
     const rt = createFaultRuntime();
     try {
       // 1. Sync release with 12 foreign files retires owner file, marks handle released, lists leftovers + (+2 more).
@@ -1311,42 +1268,12 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       fs.writeFileSync(path.join(lock3, "note.txt"), "keep");
       expect(releaseXflockSyncWithOps(lock3, { token: newLockToken() }, rt.ops)).toBe(false);
       expect(fs.existsSync(path.join(lock3, ownerFilename(h3.token)))).toBe(true);
-
-      // 4. Linux SMB silly-rename leftover inside <lock> retries rmdir until server clears it.
-      const rtSmb = createFaultRuntime({ linuxSmb: true });
-      try {
-        const lockSmb = path.join(rtSmb.rootDir, "smbsilly.lock");
-        const tok = writeOwnerFile(lockSmb);
-        const silly = path.join(lockSmb, ".__smb00001");
-        fs.writeFileSync(silly, "");
-        let rmdirTries = 0;
-        const opsSmb: RuntimeOps = {
-          ...rtSmb.ops,
-          fs: {
-            ...rtSmb.ops.fs,
-            rmdir(p: string) {
-              if (p === lockSmb && rmdirTries < 2) {
-                rmdirTries += 1;
-                if (rmdirTries === 2) {
-                  fs.unlinkSync(silly);
-                }
-                throw makeErrnoError("ENOTEMPTY", "silly rename lingering", p);
-              }
-              rtSmb.baseFs.rmdir(p);
-            },
-          },
-        };
-        expect(releaseXflockSyncWithOps(lockSmb, { token: tok }, opsSmb)).toBe(true);
-        expect(rmdirTries).toBe(2);
-      } finally {
-        rtSmb.cleanup();
-      }
     } finally {
       rt.cleanup();
     }
   });
 
-  it("covers fs-clock probeFsNowGen (with transient locktmp race & fallback) and diverse sidecar kinds", () => {
+  it("covers fs-clock probeFsNowGen and its fallback, and diverse sidecar kinds", () => {
     const rt = createFaultRuntime();
     try {
       const lockPath = path.join(rt.rootDir, "fsclock.lock");
@@ -1366,7 +1293,6 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       fs.writeFileSync(
         path.join(cleanValid, ownerFilename(cleanTok)),
         serializeOwnerRecord({
-          format: LOCK_FORMAT_VERSION,
           token: cleanTok,
           owner: {
             host: "fault-host.local",
@@ -1375,8 +1301,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
             boot_id: null,
             pidns: null,
             timens: null,
-            start_ticks: null,
-            create_time: null,
+            start: null,
           },
         }),
       );
@@ -1399,26 +1324,9 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       fs.writeFileSync(badRetire, "not json!!!");
       fs.utimesSync(badRetire, oldS, oldS);
 
-      // Inject one transient ENOENT during probeFsNowGen open so retry loop executes!
-      let probeFailOnce = true;
-      const opsRace: RuntimeOps = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          open(p: string, flags: number, mode?: number) {
-            if (probeFailOnce && p.includes("retire-")) {
-              probeFailOnce = false;
-              throw makeErrnoError("ENOENT", "transient locktmp race on probe", p);
-            }
-            return rt.ops.fs.open(p, flags, mode);
-          },
-        },
-      };
-
       // Omit nowS so probeFsNowGen() runs live!
-      const pruned = pruneExpiredSidecarsSync(lockPath, 300, { ops: opsRace });
+      const pruned = pruneExpiredSidecarsSync(lockPath, { ops: rt.ops });
       expect(pruned).toBe(true);
-      expect(probeFailOnce).toBe(false);
       expect(fs.existsSync(emptyStage)).toBe(false);
       expect(fs.existsSync(cleanValid)).toBe(false);
       expect(fs.existsSync(cleanEmptyRec)).toBe(false);
@@ -1441,7 +1349,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           },
         },
       };
-      expect(pruneExpiredSidecarsSync(lockPath, 300, { ops: opsFallback })).toBe(true);
+      expect(pruneExpiredSidecarsSync(lockPath, { ops: opsFallback })).toBe(true);
       expect(fs.existsSync(emptyStage2)).toBe(false);
     } finally {
       rt.cleanup();
@@ -1467,10 +1375,10 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       }
       expect(hSelf.releaseSync()).toBe(true);
 
-      // 2. Unverified live PID (no start_ticks / create_time).
+      // 2. Unverified live PID (no start time).
       const unvLock = path.join(rt.rootDir, "unv.lock");
       writeOwnerFile(unvLock, {
-        owner: { pid: 4242, start_ticks: null, create_time: null },
+        owner: { pid: 4242, start: null },
       });
       try {
         acquireXflockSyncWithOps(unvLock, { timeoutMs: 0, fsync: false }, rt.ops);
@@ -1482,13 +1390,13 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         expect(te.message).toContain("start time could not be checked");
       }
 
-      // 3. Unsupported newer lock format xflock/v2.0 -> holderState="invalid", newer version message.
+      // 3. Record of a newer version -> holderState="invalid", newer version message.
       const v2Lock = path.join(rt.rootDir, "v2.lock");
       const v2Tok = newLockToken();
       fs.mkdirSync(v2Lock);
       fs.writeFileSync(
         path.join(v2Lock, ownerFilename(v2Tok)),
-        JSON.stringify({ format: "xflock/v2.0", token: v2Tok, owner: { host: "h", pid: 1 } }),
+        JSON.stringify({ xflock: 2, token: v2Tok }),
       );
       try {
         acquireXflockSyncWithOps(v2Lock, { timeoutMs: 0, fsync: false }, rt.ops);
@@ -1572,7 +1480,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     }
   });
 
-  it("covers win32 DELETE_PENDING inspect retries, reconcile exhaustion, direct-unlink SMB EIO, and sync signal abort", () => {
+  it("covers win32 DELETE_PENDING inspect retries, reconcile exhaustion, and sync signal abort", () => {
     // 1. win32 DELETE_PENDING transient EACCES retries inside inspectLockPathGen (readdir + open) & rmdir empty.
     const rtWin = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
     try {
@@ -1644,43 +1552,11 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       rtWin.cleanup();
     }
 
-    // 2. Direct-unlink fallback with Linux SMB EIO after unlink succeeded -> recovers on ENOENT!
-    const rtSmb = createFaultRuntime({ linuxSmb: true });
-    try {
-      const lockSmb = path.join(rtSmb.rootDir, "smbunlink.lock");
-      const tok = writeOwnerFile(lockSmb);
-      let unlinkEioOnce = true;
-      const opsDirect: RuntimeOps = {
-        ...rtSmb.ops,
-        fs: {
-          ...rtSmb.ops.fs,
-          mkdir(p: string, mode: number, recursive?: boolean) {
-            if (p === locktmpDir(lockSmb)) {
-              throw makeErrnoError("ENOSPC", "full disk", p);
-            }
-            rtSmb.baseFs.mkdir(p, mode, recursive);
-          },
-          unlink(p: string) {
-            if (p.includes("owner-") && unlinkEioOnce) {
-              unlinkEioOnce = false;
-              rtSmb.baseFs.unlink(p);
-              throw makeErrnoError("EIO", "SMB EIO after unlink", p);
-            }
-            rtSmb.baseFs.unlink(p);
-          },
-        },
-      };
-      expect(releaseXflockSyncWithOps(lockSmb, { token: tok }, opsDirect)).toBe(true);
-      expect(fs.existsSync(lockSmb)).toBe(false);
-    } finally {
-      rtSmb.cleanup();
-    }
-
-    // 3. Sync acquire with AbortSignal aborted mid-sleep unwinds generator & cleans stageDir!
+    // 2. Sync acquire with AbortSignal aborted mid-sleep unwinds generator & cleans stageDir!
     const rtAbort = createFaultRuntime();
     try {
       const lockAbort = path.join(rtAbort.rootDir, "syncabort.lock");
-      writeOwnerFile(lockAbort, { owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS } });
+      writeOwnerFile(lockAbort, { owner: { pid: 4242, start: TEST_SELF_START } });
       const ctrl = new AbortController();
       const abortReason = new Error("sync-mid-sleep-abort");
       const opsAbort: RuntimeOps = {
@@ -1701,13 +1577,13 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         ),
       ).toThrow(/sync-mid-sleep-abort/);
       // Staged directory cleaned up; holder's lock still intact!
-      expect(fs.existsSync(locktmpDir(lockAbort))).toBe(false);
+      expect(fs.readdirSync(locktmpDir(lockAbort))).toEqual([]);
       expect(fs.existsSync(lockAbort)).toBe(true);
     } finally {
       rtAbort.cleanup();
     }
 
-    // 4. Operator release on non-dir / symlink / unexpected lock directory raises ENOTDIR / EIO.
+    // 3. Operator release on non-dir / symlink / unexpected lock directory raises ENOTDIR / EIO.
     const rtErr = createFaultRuntime();
     try {
       const regFile = path.join(rtErr.rootDir, "file.lock");
@@ -1733,7 +1609,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     }
   });
 
-  it("covers locktmp ENOTDIR/SMB recovery, retire requireRealDir races, and win32 lstat/open exhaustion", () => {
+  it("covers locktmp ENOTDIR/SMB recovery, retire races, and win32 lstat/open exhaustion", () => {
     // 1. Existing regular file at .locktmp raises ENOTDIR.
     const rtFileLt = createFaultRuntime();
     try {
@@ -1785,39 +1661,29 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       rtSmbLt.cleanup();
     }
 
-    // 3. retireLockGen: lock vanishes between inspect and requireRealDir, plus SMB EIO retry during inspect & requireRealDir.
+    // 3. retireLockGen: the lock vanishes before the retire rename, and EIO of an SMB mount is retried.
     const rtRet = createFaultRuntime({ linuxSmb: true, verifiedLocal: false });
     try {
-      // (a) Vanishes right before requireRealDir -> returns false cleanly.
+      // (a) Vanishes right before the rename -> returns false cleanly.
       const lockVanish = path.join(rtRet.rootDir, "vanishdir.lock");
       const tokV = writeOwnerFile(lockVanish);
-      let lstatHits = 0;
       const opsVanish: RuntimeOps = {
         ...rtRet.ops,
         fs: {
           ...rtRet.ops.fs,
-          lstat(p: string) {
-            if (p === lockVanish) {
-              lstatHits += 1;
-              // Hits 1-3 are during inspectLockPathGen; hit 4 is requireRealDirGen!
-              if (lstatHits >= 4) {
-                if (fs.existsSync(lockVanish)) {
-                  fs.rmSync(lockVanish, { recursive: true, force: true });
-                }
-                throw makeErrnoError("ENOENT", "vanished before requireRealDir", p);
-              }
+          lutimes(p: string, atimeS: number, mtimeS: number) {
+            if (path.dirname(p) === lockVanish) {
+              fs.rmSync(lockVanish, { recursive: true, force: true });
             }
-            return rtRet.baseFs.lstat(p);
+            rtRet.baseFs.lutimes(p, atimeS, mtimeS);
           },
         },
       };
       expect(releaseXflockSyncWithOps(lockVanish, { token: tokV }, opsVanish)).toBe(false);
 
-      // (b) Transient SMB EIO during inspect AND during requireRealDir retries and succeeds!
+      // (b) EIO at the first look and in the inspection that follows.
       const lockSmbRel = path.join(rtRet.rootDir, "smbrel.lock");
       const tokS = writeOwnerFile(lockSmbRel);
-      let inspectEioOnce = true;
-      let reqDirEioOnce = true;
       let relLstats = 0;
       const opsSmbRel: RuntimeOps = {
         ...rtRet.ops,
@@ -1826,13 +1692,8 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           lstat(p: string) {
             if (p === lockSmbRel) {
               relLstats += 1;
-              if (relLstats === 1 && inspectEioOnce) {
-                inspectEioOnce = false;
-                throw makeErrnoError("EIO", "SMB inspect EIO", p);
-              }
-              if (relLstats === 5 && reqDirEioOnce) {
-                reqDirEioOnce = false;
-                throw makeErrnoError("EIO", "SMB requireRealDir EIO", p);
+              if (relLstats <= 2) {
+                throw makeErrnoError("EIO", "SMB EIO", p);
               }
             }
             return rtRet.baseFs.lstat(p);
@@ -1840,37 +1701,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         },
       };
       expect(releaseXflockSyncWithOps(lockSmbRel, { token: tokS }, opsSmbRel)).toBe(true);
-      expect(inspectEioOnce).toBe(false);
-      expect(reqDirEioOnce).toBe(false);
-
-      // (c) Direct-unlink fallback with SMB EIO until deadline passes, then final lstat confirms ENOENT!
-      const lockDirect = path.join(rtRet.rootDir, "directdead.lock");
-      const tokD = writeOwnerFile(lockDirect);
-      let unlinkedOnce = false;
-      const opsDirectDead: RuntimeOps = {
-        ...rtRet.ops,
-        fs: {
-          ...rtRet.ops.fs,
-          mkdir(p: string, mode: number, recursive?: boolean) {
-            if (p === locktmpDir(lockDirect)) {
-              throw makeErrnoError("ENOSPC", "full disk", p);
-            }
-            rtRet.baseFs.mkdir(p, mode, recursive);
-          },
-          unlink(p: string) {
-            if (p.includes("owner-")) {
-              if (!unlinkedOnce) {
-                unlinkedOnce = true;
-                rtRet.baseFs.unlink(p);
-              }
-              throw makeErrnoError("EIO", "persistent SMB EIO after unlink", p);
-            }
-            rtRet.baseFs.unlink(p);
-          },
-        },
-      };
-      expect(releaseXflockSyncWithOps(lockDirect, { token: tokD }, opsDirectDead)).toBe(true);
-      expect(fs.existsSync(lockDirect)).toBe(false);
+      expect(relLstats).toBeGreaterThan(2);
     } finally {
       rtRet.cleanup();
     }
@@ -1928,10 +1759,10 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         expect((err as LockTimeoutError).holderState).toBe("unknown");
       }
 
-      // Release on win32 with transient EACCES during inspect and requireRealDir retries cleanly.
+      // Release on win32 with transient EACCES during inspect retries cleanly.
       const lockW2 = path.join(rtWin.rootDir, "winrel.lock");
       const tokW2 = writeOwnerFile(lockW2);
-      let winRelInspectFails = 6; // exhausts 5 retries inside inspectLockPathGen, then outer retireLockGen retries!
+      let winRelInspectFails = 8; // More than one inspection retries, so retireLockGen has to.
       const opsWinRel: RuntimeOps = {
         ...rtWin.ops,
         fs: {
@@ -1946,69 +1777,34 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         },
       };
       expect(releaseXflockSyncWithOps(lockW2, { token: tokW2 }, opsWinRel)).toBe(true);
+      expect(winRelInspectFails).toBe(0);
     } finally {
       rtWin.cleanup();
     }
   });
 
-  it("covers reconcileLostRename exhaustion, unsettled-token adoption & rollback, and inspect transition races", () => {
-    // 1. reconcileLostRenameGen: staged inode committed at <lock> with corrupt owner JSON across all 3 attempts -> EIO!
-    const rtRec = createFaultRuntime({ verifiedLocal: false });
-    try {
-      const lockPath = path.join(rtRec.rootDir, "reconcile_corrupt.lock");
-      let renameCorrupted = false;
-      const opsCorrupt: RuntimeOps = {
-        ...rtRec.ops,
-        fs: {
-          ...rtRec.ops.fs,
-          rename(src: string, dst: string) {
-            if (!renameCorrupted && dst === lockPath) {
-              renameCorrupted = true;
-              rtRec.baseFs.rename(src, dst);
-              // Corrupt the owner JSON inside the committed inode so reconcile hits "unexpected" x3!
-              for (const entry of fs.readdirSync(lockPath)) {
-                fs.writeFileSync(path.join(lockPath, entry), "{corrupt!!!");
-              }
-              throw makeErrnoError("ENOENT", "lost NFSv3 RENAME reply", src);
-            }
-            rtRec.baseFs.rename(src, dst);
-          },
-        },
-      };
-      try {
-        acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, opsCorrupt);
-        expect.unreachable();
-      } catch (err) {
-        expect(getErrnoCode(err)).toBe("EIO");
-        expect((err as Error).message).toContain("could not confirm whether lock");
-      }
-    } finally {
-      rtRec.cleanup();
-    }
-
-    // 2. Unsettled token adoption: rename 1 commits on server & throws ENOENT, first reconcile sees stale ENOENT,
+  it("covers unsettled-token adoption & rollback, and inspect transition races", () => {
+    // 1. Unsettled token adoption: rename 1 commits on server & throws ENOENT, the look that follows sees stale ENOENT,
     //    stage 1 abandoned as unsettled, stage 2 created -> rename 2 hits EEXIST -> waiter inspects and ADOPTS token 1!
     const rtAdopt = createFaultRuntime({ verifiedLocal: false });
     try {
       const lockPath = path.join(rtAdopt.rootDir, "adopt.lock");
-      let firstRenameDone = false;
-      let hideLockOnce = true;
+      let renameCount = 0;
       const opsAdopt: RuntimeOps = {
         ...rtAdopt.ops,
         fs: {
           ...rtAdopt.ops.fs,
           rename(src: string, dst: string) {
-            if (!firstRenameDone && dst === lockPath) {
-              firstRenameDone = true;
+            renameCount += dst === lockPath ? 1 : 0;
+            if (renameCount === 1 && dst === lockPath) {
               rtAdopt.baseFs.rename(src, dst);
               throw makeErrnoError("ENOENT", "lost reply on rename 1", src);
             }
             rtAdopt.baseFs.rename(src, dst);
           },
           lstat(p: string) {
-            if (firstRenameDone && hideLockOnce && p === lockPath) {
-              hideLockOnce = false;
-              throw makeErrnoError("ENOENT", "stale negative cache during reconcile", p);
+            if (renameCount === 1 && p === lockPath) {
+              throw makeErrnoError("ENOENT", "stale negative cache", p);
             }
             return rtAdopt.baseFs.lstat(p);
           },
@@ -2019,8 +1815,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         { timeoutMs: 500, fsync: false },
         opsAdopt,
       );
-      expect(firstRenameDone).toBe(true);
-      expect(hideLockOnce).toBe(false);
+      expect(renameCount).toBe(2);
       // Adopted token 1 is live on disk and stage 2 was cleaned up!
       expect(fs.existsSync(path.join(lockPath, ownerFilename(adopted.token)))).toBe(true);
       expect(adopted.releaseSync()).toBe(true);
@@ -2029,12 +1824,10 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       rtAdopt.cleanup();
     }
 
-    // 3. Unsettled token rollback: same lost rename + stale reconcile, then stage 2 hits fatal EIO -> rollback retires token 1!
+    // 2. Unsettled token rollback: same lost rename + stale look, then stage 2 hits a full disk -> rollback retires token 1!
     const rtUnsetRoll = createFaultRuntime({ verifiedLocal: false });
     try {
       const lockPath = path.join(rtUnsetRoll.rootDir, "unsetroll.lock");
-      let firstRenameDone = false;
-      let hideLockCount = 1;
       let renameCount = 0;
       const opsRoll: RuntimeOps = {
         ...rtUnsetRoll.ops,
@@ -2043,18 +1836,16 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           rename(src: string, dst: string) {
             if (dst === lockPath) {
               renameCount += 1;
-              if (!firstRenameDone) {
-                firstRenameDone = true;
+              if (renameCount === 1) {
                 rtUnsetRoll.baseFs.rename(src, dst);
                 throw makeErrnoError("ENOENT", "lost reply 1", src);
               }
-              throw makeErrnoError("EIO", "fatal EIO on stage 2 commit", dst);
+              throw makeErrnoError("ENOSPC", "no space for stage 2 commit", dst);
             }
             rtUnsetRoll.baseFs.rename(src, dst);
           },
           lstat(p: string) {
-            if (firstRenameDone && hideLockCount > 0 && p === lockPath) {
-              hideLockCount -= 1;
+            if (renameCount === 1 && p === lockPath) {
               throw makeErrnoError("ENOENT", "stale negative cache", p);
             }
             return rtUnsetRoll.baseFs.lstat(p);
@@ -2063,7 +1854,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       };
       expect(() =>
         acquireXflockSyncWithOps(lockPath, { timeoutMs: 500, fsync: false }, opsRoll),
-      ).toThrow(/fatal EIO on stage 2 commit/);
+      ).toThrow(/no space for stage 2 commit/);
       expect(renameCount).toBe(2);
       // Rollback found unsettled token 1 via findUnsettledTokenGen and retired it!
       expect(fs.existsSync(lockPath)).toBe(false);
@@ -2071,7 +1862,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       rtUnsetRoll.cleanup();
     }
 
-    // 4. inspectLockPathGen transition retries: owner file disappears (ENOENT) on open across all 4 attempts -> io_error!
+    // 3. inspectLockPathGen transition retries: owner file disappears (ENOENT) on open across all 4 attempts -> io_error!
     const rtTrans = createFaultRuntime();
     try {
       const lockPath = path.join(rtTrans.rootDir, "trans.lock");
@@ -2094,10 +1885,10 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       } catch (err) {
         expect(err).toBeInstanceOf(LockTimeoutError);
         expect((err as LockTimeoutError).holderState).toBe("unknown");
-        expect((err as LockTimeoutError).message).toContain("missing owner-");
+        expect((err as LockTimeoutError).message).toContain("phantom missing owner file");
       }
 
-      // readdir ESTALE during non-raising inspect returns absent -> times out as contended!
+      // A listing that stays stale while the directory is there says nothing about the holder.
       const opsReaddirEstale: RuntimeOps = {
         ...rtTrans.ops,
         fs: {
@@ -2115,7 +1906,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         expect.unreachable();
       } catch (err) {
         expect(err).toBeInstanceOf(LockTimeoutError);
-        expect((err as LockTimeoutError).holderState).toBe("contended");
+        expect((err as LockTimeoutError).holderState).toBe("unknown");
       }
     } finally {
       rtTrans.cleanup();
@@ -2123,7 +1914,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
   });
 
   it("covers stage-vanished restaging, persistent open ESTALE / readdir EACCES, pruning races, and dead-reclaim-failed diagnostics", () => {
-    // 1. Stage vanishes right before fsyncDir (fsync=true) AND right before final lstat(stageDir) -> restages cleanly!
+    // 1. Stage vanishes right before fsyncDir (fsync=true) -> restages cleanly!
     const rtStage = createFaultRuntime();
     try {
       const lock1 = path.join(rtStage.rootDir, "stagevanish_fsync.lock");
@@ -2147,28 +1938,8 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       expect(h1.releaseSync()).toBe(true);
       clearRuntimeState(rtStage.ops);
 
-      const lock2 = path.join(rtStage.rootDir, "stagevanish_lstat.lock");
-      let vanishBeforeLstat = true;
-      const opsVanishLstat: RuntimeOps = {
-        ...rtStage.ops,
-        fs: {
-          ...rtStage.ops.fs,
-          lstat(p: string) {
-            if (vanishBeforeLstat && path.basename(p).startsWith("stage-")) {
-              vanishBeforeLstat = false;
-              fs.rmSync(p, { recursive: true, force: true });
-              throw makeErrnoError("ENOENT", "stage vanished before lstat", p);
-            }
-            return rtStage.baseFs.lstat(p);
-          },
-        },
-      };
-      const h2 = acquireXflockSyncWithOps(lock2, { timeoutMs: 500, fsync: false }, opsVanishLstat);
-      expect(vanishBeforeLstat).toBe(false);
-      expect(h2.releaseSync()).toBe(true);
-
       // Locktmp vanishes right when mkdir(stageDir) runs -> retries locktmp creation!
-      const lock3 = path.join(rtStage.rootDir, "ltvanish_mkdir.lock");
+      const lock2 = path.join(rtStage.rootDir, "ltvanish_mkdir.lock");
       let vanishLtOnce = true;
       const opsVanishLt: RuntimeOps = {
         ...rtStage.ops,
@@ -2177,21 +1948,21 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           mkdir(p: string, mode: number, recursive?: boolean) {
             if (vanishLtOnce && path.basename(p).startsWith("stage-")) {
               vanishLtOnce = false;
-              fs.rmSync(locktmpDir(lock3), { recursive: true, force: true });
+              fs.rmSync(locktmpDir(lock2), { recursive: true, force: true });
               throw makeErrnoError("ENOENT", "locktmp vanished before stage mkdir", p);
             }
             rtStage.baseFs.mkdir(p, mode, recursive);
           },
         },
       };
-      const h3 = acquireXflockSyncWithOps(lock3, { timeoutMs: 500, fsync: false }, opsVanishLt);
+      const h2 = acquireXflockSyncWithOps(lock2, { timeoutMs: 500, fsync: false }, opsVanishLt);
       expect(vanishLtOnce).toBe(false);
-      expect(h3.releaseSync()).toBe(true);
+      expect(h2.releaseSync()).toBe(true);
     } finally {
       rtStage.cleanup();
     }
 
-    // 2. Persistent open ESTALE (non-raising), persistent lstat EIO, and inode-swap during corrupt JSON read!
+    // 2. Persistent open ESTALE (non-raising), persistent lstat EIO, and a reclaim that fails!
     const rtInsp = createFaultRuntime();
     try {
       const lockEstale = path.join(rtInsp.rootDir, "open_estale.lock");
@@ -2355,7 +2126,6 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       fs.writeFileSync(
         path.join(vanishRename, ownerFilename(vrTok)),
         serializeOwnerRecord({
-          format: LOCK_FORMAT_VERSION,
           token: vrTok,
           owner: {
             host: "fault-host.local",
@@ -2364,8 +2134,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
             boot_id: null,
             pidns: null,
             timens: null,
-            start_ticks: null,
-            create_time: null,
+            start: null,
           },
         }),
       );
@@ -2415,7 +2184,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           },
         },
       };
-      pruneExpiredSidecarsSync(lockP, 300, { nowS: freshMs / 1000.0, ops: opsPruneRace });
+      pruneExpiredSidecarsSync(lockP, { nowS: freshMs / 1000.0, ops: opsPruneRace });
       expect(fs.existsSync(freshStage)).toBe(true);
       expect(fs.existsSync(freshRetire)).toBe(true);
     } finally {
@@ -2511,7 +2280,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       } catch (err) {
         expect(err).toBeInstanceOf(LockTimeoutError);
         expect((err as LockTimeoutError).holderState).toBe("invalid");
-        expect((err as LockTimeoutError).message).toContain("exceeds max size");
+        expect((err as LockTimeoutError).message).toContain("unreadable owner-");
       }
 
       // Unsettled token rollback when another valid holder owns <lock> leaves other holder untouched!
@@ -2529,7 +2298,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
                 fs.rmSync(src, { recursive: true, force: true });
                 throw makeErrnoError("ENOENT", "stage pruned", src);
               }
-              throw makeErrnoError("EIO", "stage 2 fatal EIO", dst);
+              throw makeErrnoError("ENOSPC", "no space for stage 2", dst);
             }
             rtExtra.baseFs.rename(src, dst);
           },
@@ -2537,52 +2306,14 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       };
       expect(() =>
         acquireXflockSyncWithOps(lockOther, { timeoutMs: 500, fsync: false }, opsOther),
-      ).toThrow(/stage 2 fatal EIO/);
+      ).toThrow(/no space for stage 2/);
       expect(fs.existsSync(path.join(lockOther, ownerFilename(otherTok)))).toBe(true);
-
-      // Corrupt JSON read while <lock> inode changes mid-inspection retries cleanly!
-      const lockSwap = path.join(rtExtra.rootDir, "inodeswap.lock");
-      const swapTok = newLockToken();
-      fs.mkdirSync(lockSwap);
-      fs.writeFileSync(path.join(lockSwap, ownerFilename(swapTok)), "{bad");
-      let swapped = false;
-      let swapLstatCount = 0;
-      const opsSwap: RuntimeOps = {
-        ...rtExtra.ops,
-        fs: {
-          ...rtExtra.ops.fs,
-          lstat(p: string) {
-            const st = rtExtra.baseFs.lstat(p);
-            if (p === lockSwap) {
-              swapLstatCount += 1;
-              if (!swapped && swapLstatCount >= 3) {
-                swapped = true;
-                // Replace lockSwap content with valid JSON and simulated new inode!
-                fs.rmSync(lockSwap, { recursive: true, force: true });
-                writeOwnerFile(lockSwap, {
-                  owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
-                });
-                return patchStat(rtExtra.baseFs.lstat(p), { ino: st.ino + 7777n });
-              }
-            }
-            return st;
-          },
-        },
-      };
-      try {
-        acquireXflockSyncWithOps(lockSwap, { timeoutMs: 0, fsync: false }, opsSwap);
-        expect.unreachable();
-      } catch (err) {
-        expect(err).toBeInstanceOf(LockTimeoutError);
-        expect(swapped).toBe(true);
-        expect((err as LockTimeoutError).holderState).toBe("running");
-      }
     } finally {
       rtExtra.cleanup();
     }
   });
 
-  it("covers abort rollback sleeps (sync & async), raising lstatLiveDir EIO, and SMB ENOTDIR lstat recheck", async () => {
+  it("covers abort rollback sleeps (sync & async), a lasting lstat EIO, and SMB ENOTDIR lstat recheck", async () => {
     // 1. Async & sync abort during post-commit where rollback encounters one transient EIO (yields an uninterruptible retry sleep).
     for (const mode of ["sync", "async"] as const) {
       const rt = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
@@ -2639,29 +2370,24 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           ).rejects.toThrow(/abort-async/);
         }
         expect(unlinkFails).toBe(0);
-        expect(fs.existsSync(locktmpDir(lockPath))).toBe(false);
+        expect(fs.readdirSync(locktmpDir(lockPath))).toEqual([]);
       } finally {
         rt.cleanup();
       }
     }
 
-    // 2. Raising inspect (during release) propagates EIO from lstatLiveDirGen + SMB ENOTDIR on lstat rechecks cleanly!
+    // 2. Raising inspect (during release) propagates EIO of lstat + SMB ENOTDIR on lstat rechecks cleanly!
     const rtSmb = createFaultRuntime({ linuxSmb: true });
     try {
       const lockEio = path.join(rtSmb.rootDir, "live_eio.lock");
       const tokEio = writeOwnerFile(lockEio);
-      let lstatHits = 0;
       const opsLiveEio: RuntimeOps = {
         ...rtSmb.ops,
         fs: {
           ...rtSmb.ops.fs,
           lstat(p: string) {
             if (p === lockEio) {
-              lstatHits += 1;
-              // Hit 1 succeeds (initial stat), hit 2 (lstatLiveDirGen after readdir) raises EIO!
-              if (lstatHits >= 2) {
-                throw makeErrnoError("EIO", "live dir EIO", p);
-              }
+              throw makeErrnoError("EIO", "lstat EIO", p);
             }
             return rtSmb.baseFs.lstat(p);
           },
@@ -2703,69 +2429,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     }
   });
 
-  // A file ID can be unknown (0) at one look only, for example while Windows does not let us open
-  // the path, and that can last as long as the record cannot be read. The lock is still there: a
-  // release must not say it was lost. Two known IDs do show that another directory is there now.
-  it("an_unknown_file_id_does_not_make_a_lock_look_replaced", () => {
-    for (const { listedId, readId, replaced } of [
-      { listedId: 7n, readId: 0n, replaced: false },
-      { listedId: 0n, readId: 7n, replaced: false },
-      { listedId: 7n, readId: 8n, replaced: true },
-    ]) {
-      const rt = createFaultRuntime();
-      try {
-        const lockPath = path.join(rt.rootDir, "x.lock");
-        const token = writeOwnerFile(lockPath);
-        let readable = false;
-        let reads = 0;
-        let afterRead = false;
-        const ops: RuntimeOps = {
-          ...rt.ops,
-          fs: {
-            ...rt.ops.fs,
-            readdir(p: string) {
-              afterRead = false;
-              return rt.baseFs.readdir(p);
-            },
-            open(p: string, flags: number, mode?: number) {
-              if (path.dirname(p) === lockPath) {
-                reads += 1;
-                afterRead = true;
-                if (!readable) {
-                  throw makeErrnoError("EIO", "Input/output error", p);
-                }
-              }
-              return rt.baseFs.open(p, flags, mode);
-            },
-            lstat(p: string) {
-              const st = rt.baseFs.lstat(p);
-              const id = afterRead ? readId : listedId;
-              return p === lockPath ? patchStat(st, { dev: Number(id), ino: id }) : st;
-            },
-          },
-        };
-        const release = () => releaseXflockSyncWithOps(lockPath, { token }, ops);
-        if (replaced) {
-          expect(release()).toBe(false);
-        } else {
-          expect(release).toThrow("Input/output error");
-        }
-        // A corrupt record is read again only if another directory is there now.
-        const ownerFile = path.join(lockPath, ownerFilename(token));
-        const record = fs.readFileSync(ownerFile);
-        fs.writeFileSync(ownerFile, "{");
-        [readable, reads] = [true, 0];
-        expect(runSync(inspectLockPathGen(ops, lockPath), ops).kind).toBe("unexpected");
-        expect(reads).toBe(replaced ? 4 : 1);
-        fs.writeFileSync(ownerFile, record);
-        expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
-      } finally {
-        rt.cleanup();
-      }
-    }
-  });
-
-  it("reads an exact file ID, and every other value as fs.Stats has it", () => {
+  it("reads every value as fs.Stats has it", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-stat-"));
     try {
       const file = path.join(root, "f");
@@ -2774,46 +2438,17 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       const fd = fs.openSync(file, "r");
       try {
         const expected = fs.lstatSync(file);
-        const { ino } = fs.lstatSync(file, { bigint: true });
-        const { mode, size, dev, mtimeMs, ctimeMs, uid, gid } = expected;
+        const { mode, size, dev, mtimeMs, ctimeMs } = expected;
         expect(mtimeMs % 1).not.toBe(0);
         const ops = defaultRuntimeOps.fs;
         for (const st of [ops.lstat(file), ops.stat(file), ops.fstat(fd)]) {
-          expect(st).toMatchObject({ mode, size, dev, ino, mtimeMs, ctimeMs, uid, gid });
+          expect(st).toMatchObject({ mode, size, dev, mtimeMs, ctimeMs });
           expect([st.isFile, st.isDirectory, st.isSymbolicLink]).toEqual([true, false, false]);
         }
       } finally {
         fs.closeSync(fd);
       }
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("notices a replaced lock although a JS number cannot tell the two file IDs apart", () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-file-id-"));
-    const real = { lstat: fs.lstatSync, open: fs.openSync };
-    try {
-      const lockPath = path.join(root, "x.lock");
-      const { token } = acquireXflockSync(lockPath, { timeoutMs: 0 });
-      let fileId = 2n ** 53n;
-      vi.spyOn(fs, "lstatSync").mockImplementation(((p: string, options?: fs.StatSyncOptions) => {
-        const st = real.lstat(p, options)!;
-        if (path.basename(p) === "x.lock") {
-          st.ino = typeof st.ino === "bigint" ? fileId : Number(fileId);
-        }
-        return st;
-      }) as typeof fs.lstatSync);
-      vi.spyOn(fs, "openSync").mockImplementation((p, flags, mode) => {
-        if (path.basename(path.dirname(String(p))) !== "x.lock") {
-          return real.open(p, flags, mode);
-        }
-        fileId += 1n;
-        throw makeErrnoError("EIO", "the record was read while the lock was replaced", String(p));
-      });
-      expect(releaseXflockSync(lockPath, { token })).toBe(false);
-    } finally {
-      vi.restoreAllMocks();
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
@@ -3008,15 +2643,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     expect(clock.monotonicMs() - start).toBeGreaterThan(29);
   });
 
-  it("handles Windows drive-relative paths consistently and guards XfLock construction (A8, A10)", () => {
-    expect(validateLockPath("C:app.lock", "C:\\dir", "win32")).toBe("C:\\dir\\app.lock");
-    expect(validateLockPath("c:sub\\app.lock", "C:\\dir", "win32")).toBe("C:\\dir\\sub\\app.lock");
-    expect(validateLockPath("C:app.lock", "C:\\", "win32")).toBe("C:\\app.lock");
-    expect(() => validateLockPath("C:.", "C:\\dir", "win32")).toThrow(RangeError);
-    expect(() => validateLockPath("C:..", "C:\\dir", "win32")).toThrow(RangeError);
-    expect(() => validateLockPath("C:nul.lock", "C:\\dir", "win32")).toThrow(RangeError);
-    expect(() => validateLockPath("D:app.lock", "C:\\dir", "win32")).toThrow(RangeError);
-
+  it("refuses to construct an XfLock from outside (A10)", () => {
     expect(
       () => new (XfLock as unknown as new (...a: unknown[]) => XfLock)(Symbol("bad"), "/x", "t"),
     ).toThrow(TypeError);

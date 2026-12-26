@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { expect } from "vitest";
+
 import {
   type ClockOps,
   type FsOps,
@@ -14,13 +16,21 @@ import {
 } from "../src/fs.js";
 import {
   INITIAL_PIDNS,
-  LOCK_FORMAT_VERSION,
   type OwnerIdentity,
   type PlatformOs,
   newLockToken,
   ownerFilename,
   serializeOwnerRecord,
 } from "../src/protocol.js";
+
+/** What is in `dir`, but for the `.<name>.locktmp` of a lock, which stays and must be empty. */
+export function entriesOf(dir: string): string[] {
+  const names = fs.readdirSync(dir).sort();
+  for (const name of names.filter((entry) => entry.endsWith(".locktmp"))) {
+    expect(fs.readdirSync(path.join(dir, name)), name).toEqual([]);
+  }
+  return names.filter((entry) => !entry.endsWith(".locktmp"));
+}
 
 export interface VirtualClock extends ClockOps {
   readonly sleeps: number[];
@@ -78,15 +88,13 @@ export interface FaultRuntimeConfig {
   readonly bootId?: string | null;
   readonly bootTimeUtc?: number | null;
   readonly pid?: number | (() => number);
-  readonly uid?: number | null;
   readonly verifiedLocal?: boolean;
   readonly linuxSmb?: boolean;
   readonly pidns?: string | null;
   readonly timens?: string | null;
   readonly procfsOwn?: boolean;
-  readonly clkTck?: number;
-  /** Start ticks of a running process, or `null` if no process has that PID. */
-  readonly startTicksOf?: (pid: number) => bigint | null;
+  /** `start` of a running process as in a record, or `null` if no process has that PID. */
+  readonly startOf?: (pid: number) => number | null;
   /** Members that replace those of `baseFs`. As a function, it gets `baseFs`. */
   readonly fsOverrides?: Partial<FsOps> | ((baseFs: FsOps) => Partial<FsOps>);
   readonly clock?: VirtualClock;
@@ -98,6 +106,7 @@ export interface FaultRuntime {
   /** The real file system with the raw facts of the configured machine, without `fsOverrides`. */
   readonly baseFs: FsOps;
   readonly rootDir: string;
+  /** Removes `rootDir`. On Linux SMB, it also fails the test if a call looked into a lock. */
   cleanup(): void;
 }
 
@@ -108,15 +117,15 @@ export const TEST_OTHER_BOOT_UUID = "661f9511-f3ac-52e5-b827-557766551111";
 export const TEST_TIMENS = "time:[4026531834]";
 export const TEST_MAC_UUID = "0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9";
 export const TEST_BOOT_TIME_UTC = 1_766_150_000;
-export const TEST_SELF_START_TICKS = 50_000n;
+export const TEST_SELF_START = 50_000;
 
 export function makeTempRoot(prefix = "xflock-fault-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
 /** One line of `/proc/<pid>/stat`. */
-export function linuxProcStat(pid: number, startTicks: bigint, state = "S"): Uint8Array {
-  const fields = [state, ...Array<string>(16).fill("0"), "1", "0", String(startTicks), "0"];
+export function linuxProcStat(pid: number, start: number, state = "S"): Uint8Array {
+  const fields = [state, ...Array<string>(16).fill("0"), "1", "0", String(start), "0"];
   return Buffer.from(`${pid} (node) ${fields.join(" ")}\n`, "utf8");
 }
 
@@ -124,8 +133,8 @@ const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 
 /** One line of `ps -o state=,lstart=` with `TZ=UTC` and `LC_ALL=C`. */
-export function macosPsLine(createTimeUtc: number, state = "S"): string {
-  const d = new Date(createTimeUtc * 1000);
+export function macosPsLine(startMs: number, state = "S"): string {
+  const d = new Date(startMs);
   const day = String(d.getUTCDate()).padStart(2, " ");
   const time = d.toISOString().slice(11, 19);
   return `${state}    ${DAYS[d.getUTCDay()]} ${MONTHS[d.getUTCMonth()]} ${day} ${time} ${d.getUTCFullYear()}    \n`;
@@ -163,8 +172,7 @@ interface EmulatedMachine {
   readonly pidns: string | null;
   readonly timens: string | null;
   readonly procfsOwn: boolean;
-  readonly clkTck: number;
-  readonly startTicksOf: (pid: number) => bigint | null;
+  readonly startOf: (pid: number) => number | null;
 }
 
 /** The answers of the operating system that describe `m`. None of them is a conclusion. */
@@ -195,8 +203,8 @@ function rawFacts(m: EmulatedMachine): Partial<FsOps> {
     if (pid === undefined) {
       return undefined;
     }
-    const ticks = m.startTicksOf(Number(pid));
-    return ticks !== null ? linuxProcStat(Number(pid), ticks) : null;
+    const start = m.startOf(Number(pid));
+    return start !== null ? linuxProcStat(Number(pid), start) : null;
   };
 
   /** Output of the commands that macOS and Windows need, or `null` if the command fails. */
@@ -204,7 +212,7 @@ function rawFacts(m: EmulatedMachine): Partial<FsOps> {
     const command = `${path.win32.basename(exe)} ${args.join(" ")}`;
     const machineId = m.machineIdBytes !== null ? Buffer.from(m.machineIdBytes).toString() : null;
     if (platform === "linux") {
-      return command === "getconf CLK_TCK" ? `${m.clkTck}\n` : null;
+      return null;
     }
     if (platform === "win32") {
       return command.startsWith("reg.exe query") && machineId !== null
@@ -223,10 +231,8 @@ function rawFacts(m: EmulatedMachine): Partial<FsOps> {
       return m.bootTimeUtc !== null ? `{ sec = ${m.bootTimeUtc}, usec = 0 } Fri Dec 19\n` : null;
     }
     if (command.startsWith("ps -p ")) {
-      const ticks = m.startTicksOf(Number(args[1]));
-      return ticks !== null && m.bootTimeUtc !== null
-        ? macosPsLine(m.bootTimeUtc + Number(ticks) / m.clkTck)
-        : null;
+      const start = m.startOf(Number(args[1]));
+      return start !== null ? macosPsLine(start) : null;
     }
     const device = m.verifiedLocal ? "/dev/disk3s5" : "//user@server/share";
     if (command.startsWith("df -P -l ")) {
@@ -245,9 +251,8 @@ function rawFacts(m: EmulatedMachine): Partial<FsOps> {
     statIdentity: (p) => hostFs.statIdentity(p === "." ? m.rootDir : p),
     getPid: () => m.pid(),
     hostname: () => m.host,
-    uptimeS: () => m.clock.nowMs() / 1000 - (m.bootTimeUtc ?? 0),
     kill0(pid: number): void {
-      if (m.startTicksOf(pid) === null) {
+      if (m.startOf(pid) === null) {
         throw makeErrnoError("ESRCH", "kill");
       }
     },
@@ -431,7 +436,6 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
   const bootTimeUtc = config.bootTimeUtc === undefined ? TEST_BOOT_TIME_UTC : config.bootTimeUtc;
   const configPid = config.pid ?? 4242;
   const pid = typeof configPid === "function" ? configPid : () => configPid;
-  const uid = config.uid === undefined ? 1000 : config.uid;
   const verifiedLocal = config.verifiedLocal ?? !config.linuxSmb;
   const linuxSmb = config.linuxSmb ?? false;
   const pidns =
@@ -439,9 +443,7 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
   const timens =
     config.timens === undefined ? (platform === "linux" ? TEST_TIMENS : null) : config.timens;
   const procfsOwn = config.procfsOwn ?? true;
-  const clkTck = config.clkTck ?? 100;
-  const startTicksOf =
-    config.startTicksOf ?? ((p: number) => (p === pid() ? TEST_SELF_START_TICKS : null));
+  const startOf = config.startOf ?? ((p: number) => (p === pid() ? TEST_SELF_START : null));
 
   const baseFs: FsOps = {
     ...hostFs,
@@ -460,27 +462,43 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
       pidns,
       timens,
       procfsOwn,
-      clkTck,
-      startTicksOf,
+      startOf,
     }),
     osConstants: {
       ...hostFs.osConstants,
       O_DIRECTORY: syntheticODir,
     },
-    getUid: () => uid,
   };
   const overrides =
     typeof config.fsOverrides === "function" ? config.fsOverrides(baseFs) : config.fsOverrides;
 
+  const members = { ...baseFs, ...overrides };
+  const looks: string[] = [];
+  if (linuxSmb) {
+    // On Linux SMB, no call may list `<lock>`, or open it or a file in it (XF-INS-05). A `catch`
+    // can hide the error, so `cleanup()` fails the test for each look too.
+    const refuseLookInto = (p: string): void => {
+      if (p.split(/[\\/]/).some((part) => part.endsWith(".lock"))) {
+        looks.push(p);
+        throw new Error(`a call looks into the lock: ${p}`);
+      }
+    };
+    const { readdir, scanDir, open } = members;
+    members.readdir = (p) => (refuseLookInto(p), readdir(p));
+    members.scanDir = (p) => (refuseLookInto(p), scanDir(p));
+    members.open = (p, flags, mode) => (refuseLookInto(p), open(p, flags, mode));
+  }
+
   return {
     // Like production. A test that spreads over `ops.fs` replaces wrapped members, so a test that
     // injects `EINTR` must pass its fault through `fsOverrides`.
-    ops: { fs: withEintrRetry({ ...baseFs, ...overrides }), clock },
+    ops: { fs: withEintrRetry(members), clock },
     clock,
     baseFs,
     rootDir,
     cleanup(): void {
       fs.rmSync(rootDir, { recursive: true, force: true });
+      expect(looks, "calls that looked into the lock").toEqual([]);
     },
   };
 }
@@ -494,8 +512,7 @@ export function testOwner(patch: Partial<OwnerIdentity> = {}): OwnerIdentity {
     boot_id: TEST_BOOT_UUID,
     pidns: INITIAL_PIDNS,
     timens: TEST_TIMENS,
-    start_ticks: 100n,
-    create_time: TEST_BOOT_TIME_UTC + 1,
+    start: 100,
     ...patch,
   };
 }
@@ -504,20 +521,13 @@ export function writeOwnerFile(
   lockDir: string,
   options?: {
     readonly token?: string;
-    readonly format?: string;
     readonly owner?: Partial<OwnerIdentity>;
-    readonly lockName?: string;
     readonly mtimeS?: number;
   },
 ): string {
   const token = options?.token ?? newLockToken();
   fs.mkdirSync(lockDir, { recursive: true });
-  const encoded = serializeOwnerRecord({
-    format: options?.format ?? LOCK_FORMAT_VERSION,
-    lock_name: options?.lockName ?? path.basename(lockDir),
-    token,
-    owner: testOwner(options?.owner),
-  });
+  const encoded = serializeOwnerRecord({ token, owner: testOwner(options?.owner) });
   const filePath = path.join(lockDir, ownerFilename(token));
   fs.writeFileSync(filePath, encoded);
   if (options?.mtimeS !== undefined) {
@@ -533,4 +543,56 @@ export function patchStat(st: StatInfo, patch: Partial<StatInfo>): StatInfo {
 
 export function okReadResult(data: Uint8Array): ReadRegularFileResult {
   return { status: "ok", data };
+}
+
+/**
+ * A machine on which the first `count` renames onto `x.lock` fail with `code`, before or after they
+ * take effect. `state` counts listings of `x.lock`.
+ */
+export function createFailingPublishRuntime(
+  code: string,
+  count: number,
+  applied = false,
+  config: FaultRuntimeConfig = {},
+): {
+  readonly rt: FaultRuntime;
+  readonly lockPath: string;
+  readonly state: { left: number; lists: number };
+} {
+  const state = { left: count, lists: 0 };
+  const rt = createFaultRuntime({
+    ...config,
+    fsOverrides: (inner) => {
+      const more =
+        typeof config.fsOverrides === "function" ? config.fsOverrides(inner) : config.fsOverrides;
+      return {
+        ...more,
+        rename(src, dst) {
+          const fails = path.basename(dst) === "x.lock" && state.left > 0;
+          if (!fails || applied) {
+            inner.rename(src, dst);
+          }
+          if (fails) {
+            state.left -= 1;
+            throw makeErrnoError(code, `publish refused with ${code}`, dst);
+          }
+        },
+        readdir(p) {
+          state.lists += path.basename(p) === "x.lock" ? 1 : 0;
+          return (more?.readdir ?? inner.readdir)(p);
+        },
+      };
+    },
+  });
+  return { rt, lockPath: path.join(rt.rootDir, "x.lock"), state };
+}
+
+/** The error that `call` throws. */
+export function thrownBy(call: () => unknown): unknown {
+  try {
+    call();
+  } catch (err) {
+    return err;
+  }
+  throw new Error("nothing was thrown");
 }

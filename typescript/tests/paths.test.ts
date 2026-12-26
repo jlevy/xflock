@@ -13,6 +13,7 @@ import {
   parentDirPath,
   validateLockPath,
 } from "../src/protocol.js";
+import { entriesOf } from "./fault_helpers.js";
 
 describe("path syntax belongs to the host (XF-LAY-01)", () => {
   it("treats a backslash and a drive letter as ordinary characters on POSIX", () => {
@@ -63,10 +64,10 @@ describe("path syntax belongs to the host (XF-LAY-01)", () => {
           expect(second, lockPath).toBeInstanceOf(LockTimeoutError);
           expect((second as LockTimeoutError).holderState, lockPath).toBe("running");
           expect(await held.release(), lockPath).toBe(true);
-          expect(fs.readdirSync(parent), lockPath).toEqual([]);
+          expect(entriesOf(parent), lockPath).toEqual([]);
         }
       }
-      expect(fs.readdirSync(tmpDir).sort()).toEqual(["C:dir", "we\\ird"]);
+      expect(entriesOf(tmpDir)).toEqual(["C:dir", "we\\ird"]);
     } finally {
       process.chdir(oldCwd);
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -76,17 +77,6 @@ describe("path syntax belongs to the host (XF-LAY-01)", () => {
 
 /** `[input, working directory, anchored path]`, or `null` where the path is rejected. */
 const WINDOWS_CASES: readonly (readonly [string, string, string | null])[] = [
-  // Rooted: anchored to the drive, or to the share, of the working directory.
-  [String.raw`\app.lock`, String.raw`\\server\share\dir`, String.raw`\\server\share\app.lock`],
-  [String.raw`\sub\app.lock`, String.raw`\\server\share`, String.raw`\\server\share\sub\app.lock`],
-  [String.raw`\app.lock`, String.raw`C:\work`, String.raw`C:\app.lock`],
-  ["/app.lock", String.raw`C:\work`, String.raw`C:\app.lock`],
-  [String.raw`\app.lock`, String.raw`\\?\C:\work`, String.raw`\\?\C:\app.lock`],
-  [
-    String.raw`\app.lock`,
-    String.raw`\\?\UNC\server\share\dir`,
-    String.raw`\\?\UNC\server\share\app.lock`,
-  ],
   // Relative.
   ["app.lock", String.raw`C:\work`, String.raw`C:\work\app.lock`],
   ["app.lock", "C:\\", String.raw`C:\app.lock`],
@@ -98,12 +88,6 @@ const WINDOWS_CASES: readonly (readonly [string, string, string | null])[] = [
   ["sub/app.lock", String.raw`C:\work`, String.raw`C:\work\sub\app.lock`],
   [String.raw`.\app.lock`, String.raw`C:\work`, String.raw`C:\work\app.lock`],
   [String.raw`..\app.lock`, String.raw`C:\work\x`, String.raw`C:\work\x\..\app.lock`],
-  // Drive-relative: only on the drive of the working directory.
-  ["C:app.lock", String.raw`C:\work`, String.raw`C:\work\app.lock`],
-  [String.raw`C:sub\app.lock`, String.raw`C:\work`, String.raw`C:\work\sub\app.lock`],
-  ["c:app.lock", String.raw`C:\work`, String.raw`C:\work\app.lock`],
-  ["C:app.lock", String.raw`D:\work`, null],
-  ["C:app.lock", String.raw`\\server\share`, null],
   // Absolute.
   [String.raw`C:\app.lock`, String.raw`D:\work`, String.raw`C:\app.lock`],
   ["C:/app.lock", String.raw`D:\work`, String.raw`C:\app.lock`],
@@ -115,6 +99,14 @@ const WINDOWS_CASES: readonly (readonly [string, string, string | null])[] = [
     String.raw`\\?\C:\app.lock`,
     String.raw`\\?\UNC\server\share\app.lock`,
   ].map((input) => [input, String.raw`C:\work`, input.replaceAll("/", "\\")] as const),
+  // Relative to a drive, which has a working directory of its own.
+  ...[
+    "C:app.lock",
+    String.raw`C:sub\app.lock`,
+    "D:app.lock",
+    String.raw`\app.lock`,
+    "/app.lock",
+  ].map((input) => [input, String.raw`C:\work`, null] as const),
   // A drive or a share has no name of its own, and some names are reserved.
   ...[
     String.raw`\\server\share`,
@@ -161,7 +153,7 @@ describe("lock path anchoring (XF-NAM-04)", () => {
 
   it("refuses a drive that is not a letter, which node:fs cannot open", () => {
     for (const input of [
-      ...["1:\\x.lock", "1:/a/x.lock", "1:x.lock", "é:\\x.lock", "::x.lock"],
+      ...["1:\\x.lock", "1:/a/x.lock", "é:\\x.lock"],
       ...["a1:\\x.lock", "\u{1f600}:\\x.lock"],
     ]) {
       // Node.js takes the whole text for a name below the working directory.
@@ -203,12 +195,6 @@ describe("lock path anchoring (XF-NAM-04)", () => {
     expect(validateLockPath("/srv/\ufffd/x.lock", "/", "linux")).toBe("/srv/\ufffd/x.lock");
   });
 
-  it("refuses to anchor to a Windows working directory without a drive or share", () => {
-    for (const cwd of ["", "work", String.raw`\work`, "C:work", "C:"]) {
-      expect(() => validateLockPath("app.lock", cwd, "win32"), cwd).toThrow(RangeError);
-    }
-  });
-
   it("reads the working directory only for a path that is not absolute", () => {
     const unavailable = (): string => {
       throw new Error("no working directory");
@@ -219,8 +205,6 @@ describe("lock path anchoring (XF-NAM-04)", () => {
     for (const [input, platform] of [
       ["app.lock", "linux"],
       ["app.lock", "win32"],
-      ["\\app.lock", "win32"],
-      ["C:app.lock", "win32"],
     ] as const) {
       expect(() => validateLockPath(input, unavailable, platform), input).toThrow(
         "no working directory",
@@ -280,6 +264,7 @@ if (process.platform === "win32") {
       await expect(acquireXflock(other, options)).rejects.toMatchObject(notADirectory);
 
       expect(fs.readdirSync(tmpDir).sort()).toEqual([
+        ".junction.lock.locktmp",
         ".other.lock.locktmp",
         "junction.lock",
         "target",
@@ -299,7 +284,7 @@ if (process.platform === "win32") {
         expect(fs.readdirSync(plain), lockPath).toEqual([ownerFilename(held.token)]);
         await expect(acquireXflock(plain, options), lockPath).rejects.toThrow(LockTimeoutError);
         expect(await held.release(), lockPath).toBe(true);
-        expect(fs.readdirSync(parent), lockPath).toEqual([]);
+        expect(entriesOf(parent), lockPath).toEqual([]);
       }
     });
   });

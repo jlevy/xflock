@@ -17,11 +17,13 @@ Simple, portable file locking has been a messy systems problem for decades:
    `rclone mount`, `sshfs`, and host folders shared through virtiofs or gRPC FUSE): They
    are almost always unreliable for locks, because they lack atomic directory semantics
    or POSIX cache guarantees under concurrent workloads.
+   On Linux, `xflock` refuses to acquire a lock on one.
 4. **`xflock` uses standard atomic directory operations instead:** Acquirers stage
    `.<name>.locktmp/stage-<token>/owner-<token>.json`, flush it by default
    (`fsync=True`), publish it to `<lock>` in one atomic rename, and retire only
    `owner-<token>.json` on release or dead-owner reclaim—eliminating ABA races by
-   construction with zero unlocked clutter and **fail-closed** safety across hosts.
+   construction, with **fail-closed** safety across hosts.
+   One empty hidden directory, `.<name>.locktmp/`, stays next to an unlocked lock.
 
 For first-principles design rationale, kernel evidence, and an 8-alternative
 comparison, see the [lock reference](docs/xflock-reference.md); for the
@@ -32,10 +34,10 @@ language-neutral `xflock/v1.0` wire specification, see
 
 | Language | Directory | Status | LOC | Runtime Dependencies |
 | --- | --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock/v1.0`) | ~5.6k (~15.5k tests) | 0 (stdlib only) |
-| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock/v1.0`) | ~9.2k (~7.8k tests) | OS bindings only (`libc`, `windows-sys`) |
-| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock/v1.0` on Linux and macOS; limited on Windows) | ~6.9k (~12.7k tests) | 0 (Node.js built-ins only) |
-| Conformance Suite | [conformance/](conformance/) | Active (Tiers 1–3) | ~5.3k harness (~12.2k JSON) | 0 (stdlib only) |
+| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock/v1.0`) | ~5.0k (~14.5k tests) | 0 (stdlib only) |
+| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock/v1.0`) | ~8.4k (~8.6k tests) | OS bindings only (`libc`, `windows-sys`) |
+| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock/v1.0` on Linux and macOS; limited on Windows) | ~6.0k (~12.9k tests) | 0 (Node.js built-ins only) |
+| Conformance Suite | [conformance/](conformance/) | Active (Tiers 1–3) | ~4.8k harness (~9.6k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification
 ([docs/xflock-spec.md](docs/xflock-spec.md)) and pass the shared
@@ -88,10 +90,15 @@ finally:
 Recommended `.gitignore` entries (for locks named `*.lock`):
 
 ```gitignore
-# xflock lock directories and ephemeral sidecar directories
+# xflock lock directories and sidecar directories
 *.lock/
 .*.locktmp/
 ```
+
+`.<name>.locktmp/` stays when the lock is released, so use a fixed set of lock names.
+A new name for each job leaves one empty directory per job, and the parent directory cannot
+be removed with `rmdir` until they are gone. You can delete them when no program uses the
+lock.
 
 ## Choosing a Lock
 
@@ -99,10 +106,10 @@ Recommended `.gitignore` entries (for locks named `*.lock`):
 | --- | --- | --- | --- | --- | --- |
 | Safe on local Linux, macOS, Windows | ✅ (Python and Rust full v1; TypeScript Linux/macOS full v1, Windows limited) | ✅ | ✅ | ✅ | ✅ |
 | Safe on default-option NFS (v3/v4) | ✅ | ❌ | ❌ | ⚠️ (`noac` only) | ❌ |
-| Safe on SMB and FAT/exFAT | ✅ | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
+| Safe on SMB and FAT/exFAT | ⚠️ (no break on Linux SMB) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
-| Auto-recovers after local `SIGKILL` / crash | ✅ | ✅ (kernel) | ⚠️ (local only) | ❌ (manual) | ✅ |
-| ABA-safe reclaim and zero unlocked clutter | ✅ | ❌ (stays) | ⚠️ (local only) | ⚠️ (`.filelock/`) | ❌ (DB files) |
+| Auto-recovers after local `SIGKILL` / crash | ✅ (not on Linux SMB) | ✅ (kernel) | ⚠️ (local only) | ❌ (manual) | ✅ |
+| ABA-safe reclaim, and nothing visible left when unlocked | ⚠️ (one empty hidden directory) | ❌ (stays) | ⚠️ (local only) | ⚠️ (`.filelock/`) | ❌ (DB files) |
 | Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ✅ |
 | Runtime dependencies | 0 | 0 | 0 | 0 | 0 (stdlib) |
 

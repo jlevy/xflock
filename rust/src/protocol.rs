@@ -2,13 +2,13 @@
 
 #![forbid(unsafe_code)]
 
-//! Layer 0 (`xflock/v1.0` wire protocol): public types, constants, strict RFC 8259 JSON
-//! codec, token grammar, path/name validation, keyed HMAC-SHA256 `machine_id`, `/proc`
+//! Layer 0 (`xflock/v1.0` wire protocol): public types, constants, owner record
+//! reader and writer, token grammar, path/name validation, keyed HMAC-SHA256 `machine_id`, `/proc`
 //! and `mountinfo` parsers, and the two-stage lazy pure Rule 6 liveness evaluator.
 //!
 //! Zero OS bindings and zero internal dependencies.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::io;
@@ -24,17 +24,10 @@ pub const DEFAULT_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Filename prefix of the token-named owner record `<lock>/owner-<token>.json`.
 pub const LOCK_OWNER_FILE_PREFIX: &str = "owner-";
 
-/// Self-identifying wire format version for `owner-<token>.json` records (Spec v1.0).
-pub const LOCK_FORMAT_VERSION: &str = "xflock/v1.0";
-
-pub(crate) const SIDECAR_RETENTION_S: f64 = 300.0;
-pub(crate) const LOCK_FORMAT_MAJOR: u64 = 1;
-pub(crate) const MAX_TEXT_FIELD_CHARS: usize = 255;
-pub(crate) const UNKNOWN_HOST_FALLBACK: &str = "(none)";
+pub(crate) const SIDECAR_RETENTION_S: f64 = 3600.0;
 pub(crate) const LOCKTMP_SUFFIX: &str = ".locktmp";
 pub(crate) const UNSUPPORTED_FORMAT_DETAIL: &str = "unsupported lock format";
-pub(crate) const MAX_OWNER_BYTES: usize = 65_536;
-pub(crate) const MAX_JSON_DEPTH: usize = 128;
+pub(crate) const MAX_OWNER_BYTES: usize = 4096;
 
 pub(crate) const CROSS_USER_HINT: &str = "every process sharing a lock must run as the same user, \
 or share a group with umask 002 on a setgid, non-sticky parent directory";
@@ -42,13 +35,10 @@ pub(crate) const REFERENCE_URL: &str =
     "https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md";
 
 pub(crate) const MAX_POSIX_PID: u32 = 0x7FFF_FFFF;
-pub(crate) const MAX_WIN_PID: u32 = 0xFFFF_FFFF;
 
-pub(crate) const CREATE_TIME_TOLERANCE_S: f64 = 1.0;
-pub(crate) const BOOT_FALLBACK_TOLERANCE_S: i64 = 5;
+/// How far two readings of a start time on macOS or Windows may differ.
+const START_TOLERANCE_MS: u64 = 1000;
 pub(crate) const EARLIER_BOOT_MARGIN_S: f64 = 60.0;
-pub(crate) const BOOT_PREFIX: &str = "boot:";
-const BOOT_SECONDS_MAX_DIGITS: usize = 15;
 pub(crate) const INITIAL_PIDNS: &str = "pid:[4026531836]";
 pub(crate) const TIMENS_UNSUPPORTED: &str = "";
 
@@ -83,6 +73,8 @@ pub(crate) const LINUX_SMB_FS_MAGICS: &[u64] = &[
     0xFE53_4D42, // SMB2_SUPER_MAGIC
 ];
 
+pub(crate) const LINUX_FUSE_FS_MAGIC: u64 = 0x6573_5546; // FUSE_SUPER_MAGIC, also of virtiofs
+
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const MACOS_MNT_LOCAL: u32 = 0x0000_1000;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -94,7 +86,6 @@ const GENERIC_HOST_NAMES: &[&str] = &[
     "localhost.localdomain",
     "localhost6",
     "localhost6.localdomain6",
-    "(none)",
 ];
 
 const BASE36_CHARS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
@@ -182,7 +173,8 @@ impl LockOptions {
         self
     }
 
-    /// Whether to reclaim locks whose holder is strictly proven dead under Rule 6.
+    /// Whether to reclaim locks whose holder is strictly proven dead under Rule 6. On a Linux SMB
+    /// mount, no lock is reclaimed.
     #[must_use]
     pub fn reclaim_dead(mut self, reclaim_dead: bool) -> Self {
         self.reclaim_dead = reclaim_dead;
@@ -226,7 +218,8 @@ pub enum LockError {
     Timeout {
         /// Absolute lock path that timed out.
         lock_path: PathBuf,
-        /// Token of the valid holder observed at timeout, if any.
+        /// Token of the valid holder observed at timeout, if any. Always `None` on a Linux SMB
+        /// mount.
         holder_token: Option<String>,
         /// Diagnostic classification of the lock path at timeout.
         holder_state: LockHolderState,
@@ -486,24 +479,22 @@ impl<E: Error + 'static> Error for WithLockError<E> {
 
 // ---- Wire Protocol Structures ----
 
-/// Normalized `xflock/v1.x` `"owner"` object.
+/// The members of an owner record that describe the process which holds the lock.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OwnerIdentity {
-    pub host: String,
+    pub host: Option<String>,
     pub pid: u32,
     pub machine_id: Option<String>,
     pub boot_id: Option<String>,
     pub pidns: Option<String>,
     pub timens: Option<String>,
-    pub start_ticks: Option<u64>,
-    pub create_time: Option<f64>,
+    /// Clock ticks since boot on Linux, milliseconds since 1970 elsewhere.
+    pub start: Option<u64>,
 }
 
-/// Validated `xflock/v1.x` owner JSON record.
+/// An owner record that a reader accepted.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OwnerRecord {
-    pub format: String,
-    pub lock_name: Option<String>,
     pub token: String,
     pub owner: OwnerIdentity,
 }
@@ -514,7 +505,8 @@ pub(crate) enum InspectionKind {
     Absent,
     Empty,
     Valid,
-    Unread,
+    /// A directory on a Linux SMB mount, whose content is not known.
+    Unlisted,
     NotADir,
     Unexpected,
     IoError,
@@ -524,48 +516,45 @@ pub(crate) enum InspectionKind {
 #[derive(Clone, Debug)]
 pub(crate) struct LockInspection {
     pub kind: InspectionKind,
-    pub dev: u64,
-    pub ino: u64,
     pub mtime: f64,
     pub record: Option<OwnerRecord>,
-    #[allow(dead_code)]
     pub owner_file: Option<String>,
     pub detail: String,
-    pub uid: Option<u32>,
-    pub gid: Option<u32>,
 }
 
 impl LockInspection {
     pub(crate) fn absent() -> Self {
         Self {
             kind: InspectionKind::Absent,
-            dev: 0,
-            ino: 0,
             mtime: 0.0,
             record: None,
             owner_file: None,
             detail: String::new(),
-            uid: None,
-            gid: None,
         }
     }
 
     pub(crate) fn not_a_dir(detail: impl Into<String>) -> Self {
         Self {
             kind: InspectionKind::NotADir,
-            dev: 0,
-            ino: 0,
             mtime: 0.0,
             record: None,
             owner_file: None,
             detail: detail.into(),
-            uid: None,
-            gid: None,
         }
     }
 
+    pub(crate) fn io_error(mtime: f64, detail: String) -> Self {
+        Self {
+            kind: InspectionKind::IoError,
+            mtime,
+            detail,
+            ..Self::absent()
+        }
+    }
+
+    /// The token in the name of the record that was found.
     pub(crate) fn token(&self) -> Option<&str> {
-        self.record.as_ref().map(|r| r.token.as_str())
+        self.owner_file.as_deref().and_then(match_owner_file)
     }
 
     pub(crate) fn owner(&self) -> Option<&OwnerIdentity> {
@@ -624,50 +613,12 @@ pub(crate) enum LivenessAction {
     NeedPidProbe,
 }
 
-/// Stage 1 Rule 6 decision instructing Layer 2 which OS probe (if any) to execute.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct LivenessScopeDecision {
-    pub action: LivenessAction,
-    pub need_create_time: bool,
-}
-
-impl LivenessScopeDecision {
-    pub(crate) const fn unknown() -> Self {
-        Self {
-            action: LivenessAction::Unknown,
-            need_create_time: false,
-        }
-    }
-
-    pub(crate) const fn need_earlier_boot() -> Self {
-        Self {
-            action: LivenessAction::NeedEarlierBootCheck,
-            need_create_time: false,
-        }
-    }
-
-    pub(crate) const fn need_pid_probe(need_create_time: bool) -> Self {
-        Self {
-            action: LivenessAction::NeedPidProbe,
-            need_create_time,
-        }
-    }
-}
-
-/// Raw OS PID probe state passed to Stage 2b [`evaluate_pid_probe`].
+/// What the OS says about a PID, passed to Stage 2b [`evaluate_pid_probe`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PidProbeState {
     Alive,
     Dead,
     Unknown,
-}
-
-/// Pure OS PID probe outcome passed to Stage 2b [`evaluate_pid_probe`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PidProbeOutcome {
-    pub state: PidProbeState,
-    pub actual_create_time: Option<f64>,
-    pub actual_start_ticks: Option<u64>,
 }
 
 /// Stage 2b PID-identity verdict.
@@ -910,25 +861,6 @@ pub(crate) const fn is_forbidden_text_codepoint(cp: u32) -> bool {
     )
 }
 
-/// Bounded text: at most 255 Unicode scalar values with no forbidden control/surrogate/bidi chars.
-pub(crate) fn is_text_field(raw: &str, allow_empty: bool) -> bool {
-    if !allow_empty && raw.is_empty() {
-        return false;
-    }
-    let mut count = 0usize;
-    for ch in raw.chars() {
-        count += 1;
-        if count > MAX_TEXT_FIELD_CHARS || is_forbidden_text_codepoint(u32::from(ch)) {
-            return false;
-        }
-    }
-    true
-}
-
-pub(crate) fn optional_text_or_none(raw: Option<String>) -> Option<String> {
-    raw.filter(|s| is_text_field(s, false))
-}
-
 /// Whether `raw` is a lock name (`XF-NAM-02`): a small alphabet that means the same name on every
 /// system and server.
 pub(crate) fn is_valid_lock_name(raw: &str) -> bool {
@@ -1000,15 +932,17 @@ fn win_drive_len(path: &str) -> Option<usize> {
     })
 }
 
-/// Whether a Windows path written with `\` has a `:` only after the letter of its drive, and does
-/// not name a device (`\\.\`).
+/// Whether a Windows path written with `\` has a `:` only after the letter of its drive, does not
+/// name a device (`\\.\`), and has both a drive or share and a root, or neither. `C:name` depends on
+/// a working directory that Windows keeps for each drive, and `\name` on the current drive.
 #[cfg(any(not(unix), test))]
 fn is_supported_win_path(path: &str) -> bool {
     let (drive, rest) = path.split_at(win_drive_len(path).unwrap_or(0));
     let letter = drive.strip_prefix(r"\\?\").unwrap_or(drive);
     let is_drive = matches!(letter.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':']);
     let is_device = path.starts_with(r"\\") && path.trim_start_matches('\\').starts_with(r".\");
-    !is_device && (is_drive || !drive.contains(':')) && !rest.contains(':')
+    let is_drive_relative = drive.is_empty() == rest.starts_with('\\');
+    !is_device && !is_drive_relative && (is_drive || !drive.contains(':')) && !rest.contains(':')
 }
 
 /// Validate and anchor a lock path against the current working directory without resolving a final
@@ -1025,16 +959,16 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
     };
     #[cfg(windows)]
     {
-        // `std::path::absolute` calls `GetFullPathNameW` on Windows: anchors `C:foo.lock`,
-        // `\foo.lock`, `./foo.lock`, and `../foo.lock` and collapses `.`/`..` before `\\?\`
-        // verbatim normalization without dereferencing a final symlink/reparse point.
+        // `std::path::absolute` calls `GetFullPathNameW` on Windows: anchors a relative path and
+        // collapses `.`/`..` before `\\?\` verbatim normalization without dereferencing a final
+        // symlink/reparse point.
         let anchored = std::path::absolute(&path).map_err(LockError::io)?;
         // The second check is for the working directory. The first sees what `..` removes.
         for path in [&path, &anchored] {
             if !path.to_str().is_some_and(is_supported_win_path) {
                 return Err(LockError::invalid_input(format!(
-                    "unsupported lock path: {} (it names a device, or has a ':' that does not \
-                     follow a drive letter from A to Z)",
+                    "unsupported lock path: {} (it is relative to a drive, names a device, or has \
+                     a ':' that does not follow a drive letter from A to Z)",
                     escape_diagnostic_str(&path.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
                 )));
             }
@@ -1081,485 +1015,194 @@ pub(crate) fn escape_diagnostic_str(raw: &str, max_chars: usize) -> String {
     out
 }
 
-// ---- Strict RFC 8259 JSON Parser & Deterministic Serializer ----
+// ---- Owner Record: a Flat JSON Object, Then One Check per Field ----
 
-#[derive(Debug, Clone)]
-struct JsonString {
-    text: String,
-    has_lone_surrogate: bool,
-}
+const RECORD_VERSION: u64 = 1;
+const MAX_RECORD_INT: u64 = (1 << 53) - 1;
 
-impl JsonString {
-    /// A `String` cannot hold an unpaired surrogate, so `text` is only for display if there is one.
-    fn from_units(units: &[u16]) -> Self {
-        match String::from_utf16(units) {
-            Ok(text) => Self {
-                text,
-                has_lone_surrogate: false,
-            },
-            Err(_) => Self {
-                text: String::from_utf16_lossy(units),
-                has_lone_surrogate: true,
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-enum JsonNumber {
-    Int(i128),
-    BigInt(String),
-    Float(f64),
-}
-
-#[derive(Debug, Clone)]
-enum JsonValue {
+/// A value of a record: a string of printable ASCII, an integer below 2^53, or null.
+#[derive(Clone, Debug, PartialEq)]
+enum FlatValue {
+    Str(String),
+    Int(u64),
     Null,
-    Bool,
-    Number(JsonNumber),
-    Str(JsonString),
-    Array,
-    Object(BTreeMap<String, JsonValue>),
 }
 
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-    depth: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    fn new(input: &'a str) -> Self {
-        Self {
-            bytes: input.as_bytes(),
-            pos: 0,
-            depth: 0,
-        }
-    }
-
-    fn parse_root(mut self) -> Result<JsonValue, ()> {
-        // Strict RFC 8259 rejects UTF-8 BOM prefix.
-        if self.bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            return Err(());
-        }
-        self.skip_ws();
-        let val = self.parse_value()?;
-        self.skip_ws();
-        if self.pos != self.bytes.len() {
-            return Err(());
-        }
-        Ok(val)
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(&b) = self.bytes.get(self.pos) {
-            if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn parse_value(&mut self) -> Result<JsonValue, ()> {
-        self.skip_ws();
-        let b = self.peek().ok_or(())?;
-        match b {
-            b'{' => self.parse_object(),
-            b'[' => self.parse_array(),
-            b'"' => self
-                .parse_string()
-                .map(|units| JsonValue::Str(JsonString::from_units(&units))),
-            b't' => self.expect_bytes(b"true").map(|()| JsonValue::Bool),
-            b'f' => self.expect_bytes(b"false").map(|()| JsonValue::Bool),
-            b'n' => self.expect_bytes(b"null").map(|()| JsonValue::Null),
-            b'-' | b'0'..=b'9' => self.parse_number().map(JsonValue::Number),
-            // Rejects NaN, Infinity, -Infinity, trailing garbage, etc.
-            _ => Err(()),
-        }
-    }
-
-    fn expect_bytes(&mut self, literal: &[u8]) -> Result<(), ()> {
-        if self.bytes.get(self.pos..self.pos + literal.len()) == Some(literal) {
-            self.pos += literal.len();
-            Ok(())
-        } else {
-            Err(())
-        }
-    }
-
-    fn parse_object(&mut self) -> Result<JsonValue, ()> {
-        self.depth += 1;
-        if self.depth > MAX_JSON_DEPTH {
-            return Err(());
-        }
-        self.pos += 1; // '{'
-        self.skip_ws();
-        let mut map = BTreeMap::new();
-        // Keeping one of two equal names would let two readers see different owners in one record.
-        // The names are compared as UTF-16, which also tells unpaired surrogates apart.
-        let mut names = HashSet::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            self.depth -= 1;
-            return Ok(JsonValue::Object(map));
-        }
-        loop {
-            self.skip_ws();
-            if self.peek() != Some(b'"') {
-                return Err(());
-            }
-            let name = self.parse_string()?;
-            let key = JsonString::from_units(&name);
-            if !names.insert(name) {
-                return Err(());
-            }
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(());
-            }
-            self.pos += 1;
-            let val = self.parse_value()?;
-            // Preserve valid keys; keys with lone surrogates cannot match any known ASCII schema key.
-            if !key.has_lone_surrogate {
-                map.insert(key.text, val);
-            }
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                }
-                Some(b'}') => {
-                    self.pos += 1;
-                    self.depth -= 1;
-                    return Ok(JsonValue::Object(map));
-                }
-                _ => return Err(()),
-            }
-        }
-    }
-
-    fn parse_array(&mut self) -> Result<JsonValue, ()> {
-        self.depth += 1;
-        if self.depth > MAX_JSON_DEPTH {
-            return Err(());
-        }
-        self.pos += 1; // '['
-        self.skip_ws();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            self.depth -= 1;
-            return Ok(JsonValue::Array);
-        }
-        loop {
-            let _val = self.parse_value()?;
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                }
-                Some(b']') => {
-                    self.pos += 1;
-                    self.depth -= 1;
-                    return Ok(JsonValue::Array);
-                }
-                _ => return Err(()),
-            }
-        }
-    }
-
-    fn parse_hex4(&mut self) -> Result<u16, ()> {
-        let slice = self.bytes.get(self.pos..self.pos + 4).ok_or(())?;
-        let mut val: u16 = 0;
-        for &b in slice {
-            let digit = match b {
-                b'0'..=b'9' => u16::from(b - b'0'),
-                b'a'..=b'f' => u16::from(b - b'a' + 10),
-                b'A'..=b'F' => u16::from(b - b'A' + 10),
-                _ => return Err(()),
-            };
-            val = (val << 4) | digit;
-        }
-        self.pos += 4;
-        Ok(val)
-    }
-
-    /// Return the UTF-16 code units of the unescaped string, the only form that keeps the value of
-    /// an unpaired surrogate escape.
-    fn parse_string(&mut self) -> Result<Vec<u16>, ()> {
-        self.pos += 1; // '"'
-        let mut units = Vec::new();
-        while let Some(&b) = self.bytes.get(self.pos) {
-            match b {
-                b'"' => {
-                    self.pos += 1;
-                    return Ok(units);
-                }
-                b'\\' => {
-                    self.pos += 1;
-                    let esc = *self.bytes.get(self.pos).ok_or(())?;
-                    self.pos += 1;
-                    units.push(match esc {
-                        b'"' | b'\\' | b'/' => u16::from(esc),
-                        b'b' => 0x08,
-                        b'f' => 0x0C,
-                        b'n' => 0x0A,
-                        b'r' => 0x0D,
-                        b't' => 0x09,
-                        b'u' => self.parse_hex4()?,
-                        _ => return Err(()),
-                    });
-                }
-                0x00..=0x1F => return Err(()),
-                _ => {
-                    // Valid UTF-8 slice: advance to next special byte (`"`, `\`, or control).
-                    let start = self.pos;
-                    self.pos += 1;
-                    while let Some(&nb) = self.bytes.get(self.pos) {
-                        if nb == b'"' || nb == b'\\' || nb < 0x20 {
-                            break;
-                        }
-                        self.pos += 1;
-                    }
-                    let chunk =
-                        std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
-                    units.extend(chunk.encode_utf16());
-                }
-            }
-        }
-        Err(())
-    }
-
-    fn parse_number(&mut self) -> Result<JsonNumber, ()> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        match self.peek() {
-            Some(b'0') => {
-                self.pos += 1;
-                // Leading zeros like `01` are forbidden by RFC 8259.
-                if matches!(self.peek(), Some(b'0'..=b'9')) {
-                    return Err(());
-                }
-            }
-            Some(b'1'..=b'9') => {
-                self.pos += 1;
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => return Err(()),
-        }
-
-        let mut is_float = false;
-        if self.peek() == Some(b'.') {
-            is_float = true;
-            self.pos += 1;
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(());
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            is_float = true;
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(());
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-
-        let raw = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
-        if is_float {
-            let val = raw.parse::<f64>().map_err(|_| ())?;
-            Ok(JsonNumber::Float(val))
-        } else if let Ok(i) = raw.parse::<i128>() {
-            Ok(JsonNumber::Int(i))
-        } else {
-            Ok(JsonNumber::BigInt(raw.to_owned()))
-        }
+fn skip_json_ws(src: &[u8], at: &mut usize) {
+    while matches!(src.get(*at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+        *at += 1;
     }
 }
 
-fn parse_format_version(raw: &str) -> Option<(u64, u64)> {
-    let rest = raw.strip_prefix("xflock/v")?;
-    let (maj_s, min_s) = rest.split_once('.')?;
-    // ^xflock/v([1-9][0-9]{0,8})\.([0-9]{1,9})$
-    if maj_s.is_empty() || maj_s.len() > 9 || min_s.is_empty() || min_s.len() > 9 {
+/// A string of printable ASCII without escapes. Every writer writes only such strings.
+fn flat_string(src: &[u8], at: &mut usize) -> Option<String> {
+    if src.get(*at) != Some(&b'"') {
         return None;
     }
-    let maj_bytes = maj_s.as_bytes();
-    if !(b'1'..=b'9').contains(&maj_bytes[0]) || !maj_bytes[1..].iter().all(u8::is_ascii_digit) {
+    let start = *at + 1;
+    let len = src[start..].iter().position(|&b| b == b'"')?;
+    let body = &src[start..start + len];
+    if body
+        .iter()
+        .any(|&b| !(0x20..=0x7E).contains(&b) || b == b'\\')
+    {
         return None;
     }
-    if !min_s.as_bytes().iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let major = maj_s.parse::<u64>().ok()?;
-    let minor = min_s.parse::<u64>().ok()?;
-    Some((major, minor))
+    *at = start + len + 1;
+    Some(String::from_utf8_lossy(body).into_owned())
 }
 
-fn json_valid_text(val: &JsonValue, allow_empty: bool) -> Option<&str> {
-    match val {
-        JsonValue::Str(js) if !js.has_lone_surrogate && is_text_field(&js.text, allow_empty) => {
-            Some(js.text.as_str())
+fn flat_value(src: &[u8], at: &mut usize) -> Option<FlatValue> {
+    match src.get(*at)? {
+        b'"' => flat_string(src, at).map(FlatValue::Str),
+        b'n' => {
+            let rest = src[*at..].strip_prefix(b"null")?;
+            *at = src.len() - rest.len();
+            Some(FlatValue::Null)
+        }
+        b'0'..=b'9' => {
+            let len = src[*at..].iter().take_while(|b| b.is_ascii_digit()).count();
+            let digits = &src[*at..*at + len];
+            if len > 16 || (len > 1 && digits[0] == b'0') {
+                return None;
+            }
+            *at += len;
+            let value = digits
+                .iter()
+                .fold(0u64, |n, &b| n * 10 + u64::from(b - b'0'));
+            Some(FlatValue::Int(value))
         }
         _ => None,
     }
 }
 
-fn json_optional_text(map: &BTreeMap<String, JsonValue>, key: &str) -> Result<Option<String>, ()> {
-    match map.get(key) {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(v) => json_valid_text(v, false)
-            .map(|s| Some(s.to_owned()))
-            .ok_or(()),
-    }
-}
-
-fn validate_owner_map(map: &BTreeMap<String, JsonValue>) -> Option<OwnerIdentity> {
-    let host = json_valid_text(map.get("host")?, false)?.to_owned();
-    let pid_i128 = match map.get("pid")? {
-        JsonValue::Number(JsonNumber::Int(n)) => *n,
-        _ => return None,
-    };
-    if pid_i128 < 1 || pid_i128 > i128::from(MAX_WIN_PID) {
+/// Read the grammar of a record in every version (`XF-JSN-01`): a JSON object of at most 4096
+/// bytes whose values are strings of printable ASCII without escapes, integers without a sign of
+/// at most 16 digits, and null. So the crate needs no JSON library. Any other input is
+/// unreadable. Of a repeated name the last value counts, as in `json.loads` and `JSON.parse`, and
+/// no integer that counts may exceed 2^53 - 1.
+fn parse_flat_object(src: &[u8]) -> Option<BTreeMap<String, FlatValue>> {
+    if src.len() > MAX_OWNER_BYTES {
         return None;
     }
-    let pid = u32::try_from(pid_i128).ok()?;
-
-    let machine_id = json_optional_text(map, "machine_id").ok()?;
-    let boot_id = json_optional_text(map, "boot_id").ok()?;
-    let pidns = json_optional_text(map, "pidns").ok()?;
-    let timens = json_optional_text(map, "timens").ok()?;
-
-    let create_time = match map.get("create_time") {
-        None | Some(JsonValue::Null) => None,
-        Some(JsonValue::Number(num)) => {
-            let val = match num {
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "JSON create_time is validated as a finite f64 > 0 per XF-JSN-03"
-                )]
-                JsonNumber::Int(n) => *n as f64,
-                JsonNumber::BigInt(s) => s.parse::<f64>().ok()?,
-                JsonNumber::Float(f) => *f,
-            };
-            if !is_valid_create_time(val) {
+    let mut map = BTreeMap::new();
+    let mut at = 0;
+    skip_json_ws(src, &mut at);
+    if src.get(at) != Some(&b'{') {
+        return None;
+    }
+    at += 1;
+    skip_json_ws(src, &mut at);
+    if src.get(at) == Some(&b'}') {
+        at += 1;
+    } else {
+        loop {
+            skip_json_ws(src, &mut at);
+            let key = flat_string(src, &mut at)?;
+            skip_json_ws(src, &mut at);
+            if src.get(at) != Some(&b':') {
                 return None;
             }
-            Some(val)
+            at += 1;
+            skip_json_ws(src, &mut at);
+            map.insert(key, flat_value(src, &mut at)?);
+            skip_json_ws(src, &mut at);
+            at += 1;
+            match src.get(at - 1)? {
+                b',' => {}
+                b'}' => break,
+                _ => return None,
+            }
         }
-        Some(_) => return None,
-    };
-
-    let start_ticks = match map.get("start_ticks") {
-        None | Some(JsonValue::Null) => None,
-        Some(JsonValue::Number(JsonNumber::Int(n))) => Some(u64::try_from(*n).ok()?),
-        Some(_) => return None,
-    };
-
-    Some(OwnerIdentity {
-        host,
-        pid,
-        machine_id,
-        boot_id,
-        pidns,
-        timens,
-        start_ticks,
-        create_time,
-    })
+    }
+    skip_json_ws(src, &mut at);
+    let exact = map
+        .values()
+        .all(|value| !matches!(value, FlatValue::Int(n) if *n > MAX_RECORD_INT));
+    (at == src.len() && exact).then_some(map)
 }
 
-pub(crate) fn is_valid_create_time(value: f64) -> bool {
-    value.is_finite() && value > 0.0
+fn all_hex_lower(s: &str) -> bool {
+    s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Parse and strictly validate an `xflock/v1.x` owner JSON record (`XF-JSN-01`..`XF-JSN-06`).
+/// `<prefix>:[<1 to 10 digits>]`, the form of a namespace link.
+fn is_ns_field(s: &str, prefix: &str) -> bool {
+    s.strip_prefix(prefix)
+        .and_then(|r| r.strip_prefix(":["))
+        .and_then(|r| r.strip_suffix(']'))
+        .is_some_and(|d| (1..=10).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `raw` is a node name that a record can hold.
+pub(crate) fn is_host(raw: &str) -> bool {
+    (1..=255).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The one check of each text field of a record.
+fn record_text_ok(key: &str, value: &str) -> bool {
+    match key {
+        "host" => is_host(value),
+        "machine_id" => value.len() == MACHINE_ID_HEX_CHARS && all_hex_lower(value),
+        "boot_id" => is_lower_uuid(value),
+        "pidns" => is_ns_field(value, "pid"),
+        "timens" => is_ns_field(value, "time"),
+        _ => false,
+    }
+}
+
+/// Read an owner record. Anything that is not a record of this version or an older one is
+/// unreadable, so the lock counts as held.
 pub(crate) fn parse_owner_record_with_detail(
     raw: &[u8],
     filename: &str,
     filename_token: Option<&str>,
 ) -> Result<OwnerRecord, String> {
-    if raw.len() > MAX_OWNER_BYTES {
-        return Err(format!("{filename} exceeds max size"));
+    let rec = parse_flat_object(raw).unwrap_or_default();
+    match rec.get("xflock") {
+        Some(&FlatValue::Int(version)) if version > RECORD_VERSION => Err(format!(
+            "{UNSUPPORTED_FORMAT_DETAIL}: record version {version}"
+        )),
+        _ => record_from(&rec)
+            .filter(|record| filename_token.is_none_or(|expected| record.token == expected))
+            .ok_or_else(|| format!("unreadable {filename}")),
     }
-    let Ok(text) = std::str::from_utf8(raw) else {
-        return Err(format!("invalid {filename}"));
-    };
-    let Ok(JsonValue::Object(root)) = JsonParser::new(text).parse_root() else {
-        return Err(format!("invalid {filename}"));
-    };
+}
 
-    let format = match root.get("format") {
-        Some(JsonValue::Str(js)) if !js.text.is_empty() && !js.has_lone_surrogate => {
-            if let Some((major, _minor)) = parse_format_version(&js.text) {
-                if major != LOCK_FORMAT_MAJOR {
-                    return Err(format!(
-                        "{UNSUPPORTED_FORMAT_DETAIL} {}",
-                        escape_diagnostic_str(&js.text, 64)
-                    ));
-                }
-                js.text.clone()
-            } else {
-                return Err(format!(
-                    "{UNSUPPORTED_FORMAT_DETAIL} {}",
-                    escape_diagnostic_str(&js.text, 64)
-                ));
-            }
-        }
-        Some(JsonValue::Str(js)) if js.has_lone_surrogate => {
-            return Err(format!(
-                "{UNSUPPORTED_FORMAT_DETAIL} {}",
-                escape_diagnostic_str(&js.text, 64)
-            ));
-        }
-        _ => return Err(format!("missing or invalid lock format in {filename}")),
-    };
-
-    let token = match root.get("token") {
-        Some(JsonValue::Str(js)) if !js.has_lone_surrogate && is_valid_token(&js.text) => {
-            js.text.clone()
-        }
-        _ => return Err(format!("invalid token in {filename}")),
-    };
-    if let Some(expected) = filename_token {
-        if token != expected {
-            return Err(format!("token mismatch in {filename}"));
-        }
-    }
-
-    let owner = match root.get("owner") {
-        Some(JsonValue::Object(owner_map)) => {
-            validate_owner_map(owner_map).ok_or_else(|| format!("invalid owner in {filename}"))?
-        }
-        _ => return Err(format!("invalid owner in {filename}")),
-    };
-
-    let lock_name = match root.get("lock_name") {
-        Some(JsonValue::Str(js)) if !js.has_lone_surrogate => Some(js.text.clone()),
+fn record_from(rec: &BTreeMap<String, FlatValue>) -> Option<OwnerRecord> {
+    let int = |key: &str| match rec.get(key) {
+        Some(&FlatValue::Int(value)) => Some(value),
         _ => None,
     };
-
-    Ok(OwnerRecord {
-        format,
-        lock_name,
-        token,
-        owner,
+    let text = |key: &str| match rec.get(key)? {
+        FlatValue::Null => Some(None),
+        FlatValue::Str(value) if record_text_ok(key, value) => Some(Some(value.clone())),
+        _ => None,
+    };
+    let Some(FlatValue::Str(token)) = rec.get("token") else {
+        return None;
+    };
+    let pid = u32::try_from(int("pid")?).ok()?;
+    if int("xflock")? == 0 || !is_valid_token(token) || pid == 0 {
+        return None;
+    }
+    Some(OwnerRecord {
+        token: token.clone(),
+        owner: OwnerIdentity {
+            host: text("host")?,
+            pid,
+            machine_id: text("machine_id")?,
+            boot_id: text("boot_id")?,
+            pidns: text("pidns")?,
+            timens: text("timens")?,
+            start: match rec.get("start")? {
+                FlatValue::Null => None,
+                _ => Some(int("start")?),
+            },
+        },
     })
 }
 
@@ -1567,77 +1210,27 @@ pub(crate) fn parse_owner_record(raw: &[u8], filename_token: Option<&str>) -> Op
     parse_owner_record_with_detail(raw, "owner record", filename_token).ok()
 }
 
-fn push_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{0008}' => out.push_str("\\b"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-fn push_json_opt_str(out: &mut String, val: Option<&str>) {
-    match val {
-        Some(s) => push_json_str(out, s),
-        None => out.push_str("null"),
-    }
-}
-
-/// Deterministic RFC 8259 JSON serialization with sorted keys matching Python `json.dumps(..., sort_keys=True)`.
-pub(crate) fn serialize_owner_record(
-    lock_name: &str,
-    token: &str,
-    owner: &OwnerIdentity,
-) -> Vec<u8> {
-    use std::fmt::Write as _;
-
-    let mut out = String::with_capacity(384);
-    out.push_str("{\"format\":");
-    push_json_str(&mut out, LOCK_FORMAT_VERSION);
-    out.push_str(",\"lock_name\":");
-    push_json_str(&mut out, lock_name);
-    out.push_str(",\"owner\":{\"boot_id\":");
-    push_json_opt_str(&mut out, owner.boot_id.as_deref());
-    out.push_str(",\"create_time\":");
-    match owner.create_time {
-        Some(ct) if is_valid_create_time(ct) => {
-            let _ = write!(out, "{ct}");
-        }
-        _ => out.push_str("null"),
-    }
-    out.push_str(",\"host\":");
-    push_json_str(&mut out, &owner.host);
-    out.push_str(",\"machine_id\":");
-    push_json_opt_str(&mut out, owner.machine_id.as_deref());
-    out.push_str(",\"pid\":");
-    let _ = write!(out, "{}", owner.pid);
-    out.push_str(",\"pidns\":");
-    push_json_opt_str(&mut out, owner.pidns.as_deref());
-    out.push_str(",\"start_ticks\":");
-    match owner.start_ticks {
-        Some(ticks) => {
-            let _ = write!(out, "{ticks}");
-        }
-        None => out.push_str("null"),
-    }
-    out.push_str(",\"timens\":");
-    push_json_opt_str(&mut out, owner.timens.as_deref());
-    out.push_str("},\"token\":");
-    push_json_str(&mut out, token);
-    out.push('}');
-    out.into_bytes()
+/// Write an owner record. A value that does not fit its field is written as `null`.
+pub(crate) fn serialize_owner_record(token: &str, owner: &OwnerIdentity) -> Vec<u8> {
+    let text = |key: &str, value: &Option<String>| match value {
+        Some(value) if record_text_ok(key, value) => format!("\"{value}\""),
+        _ => String::from("null"),
+    };
+    let start = owner
+        .start
+        .filter(|&start| start <= MAX_RECORD_INT)
+        .map_or_else(|| String::from("null"), |start| start.to_string());
+    format!(
+        "{{\"xflock\":{RECORD_VERSION},\"token\":\"{token}\",\"host\":{},\"pid\":{},\
+         \"machine_id\":{},\"boot_id\":{},\"pidns\":{},\"timens\":{},\"start\":{start}}}\n",
+        text("host", &owner.host),
+        owner.pid,
+        text("machine_id", &owner.machine_id),
+        text("boot_id", &owner.boot_id),
+        text("pidns", &owner.pidns),
+        text("timens", &owner.timens),
+    )
+    .into_bytes()
 }
 
 // ---- Pure SHA-256 & HMAC-SHA256 Machine-ID Derivation ----
@@ -1906,68 +1499,30 @@ pub(crate) fn normalize_windows_machine_id(raw: &str) -> Option<Vec<u8>> {
 
 // ---- Boot IDs, `/proc`, Mountinfo, and Local-FS Classification ----
 
-pub(crate) fn is_exact_boot_id_uuid(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    if bytes[8] != b'-' || bytes[13] != b'-' || bytes[18] != b'-' || bytes[23] != b'-' {
-        return false;
-    }
-    bytes.iter().enumerate().all(|(i, b)| {
-        if matches!(i, 8 | 13 | 18 | 23) {
-            *b == b'-'
-        } else {
-            b.is_ascii_hexdigit()
-        }
-    })
+/// Whether `value` is a lowercase UUID with hyphens, the form of a recorded boot ID.
+fn is_lower_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => matches!(b, b'0'..=b'9' | b'a'..=b'f'),
+        })
 }
 
-pub(crate) fn is_exact_boot_id_for_os(value: &str, platform: PlatformOs) -> bool {
-    matches!(platform, PlatformOs::Linux | PlatformOs::Darwin) && is_exact_boot_id_uuid(value)
+/// Return a boot UUID in the form of a record, or `None` for anything else.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn normalize_boot_id(raw: &str) -> Option<String> {
+    let value = raw.trim().to_ascii_lowercase();
+    is_lower_uuid(&value).then_some(value)
 }
 
-/// Return the number that `text` spells as `0|[1-9][0-9]*`, else `None`.
+/// Return the number up to 2^53 - 1 that `text` spells as `0|[1-9][0-9]*`, else `None`.
 ///
 /// `parse()` alone would also take a sign and leading zeros.
-fn parse_decimal(text: &str) -> Option<u64> {
+fn proc_number(text: &str) -> Option<u64> {
     if text != "0" && text.starts_with(['0', '+']) {
         return None;
     }
-    text.parse().ok()
-}
-
-/// Return the `<seconds>` that `digits` spells as `0|[1-9][0-9]{0,14}`, else `None`.
-///
-/// The length limit keeps the value exact in the native number of every implementation.
-fn parse_boot_seconds(digits: &str) -> Option<i64> {
-    if digits.len() > BOOT_SECONDS_MAX_DIGITS {
-        return None;
-    }
-    parse_decimal(digits)?.try_into().ok()
-}
-
-/// Return `<seconds>` of a grammatical `boot:<seconds>` value, else `None`.
-fn boot_fallback_seconds(boot_id: &str) -> Option<i64> {
-    parse_boot_seconds(boot_id.strip_prefix(BOOT_PREFIX)?)
-}
-
-/// Compare two boot IDs: identical strings, exact UUIDs ignoring case, or two `boot:<seconds>`
-/// values within the tolerance.
-pub(crate) fn boot_ids_match(recorded: Option<&str>, current: Option<&str>) -> bool {
-    let (Some(rec), Some(cur)) = (recorded, current) else {
-        return false;
-    };
-    if rec == cur {
-        return true;
-    }
-    if is_exact_boot_id_uuid(rec) && is_exact_boot_id_uuid(cur) {
-        return rec.eq_ignore_ascii_case(cur);
-    }
-    match (boot_fallback_seconds(rec), boot_fallback_seconds(cur)) {
-        (Some(rec_s), Some(cur_s)) => (rec_s - cur_s).abs() <= BOOT_FALLBACK_TOLERANCE_S,
-        _ => false,
-    }
+    text.parse().ok().filter(|&value| value <= MAX_RECORD_INT)
 }
 
 /// Split `/proc` text at spaces, tabs and LF only (`split_whitespace` has other separators too).
@@ -1989,48 +1544,30 @@ pub(crate) fn nstgid_names_only(status: &str, pid: u32) -> Option<bool> {
 
 /// Extract `btime` Unix seconds from `/proc/stat` text (strict LF-only split).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn parse_linux_btime(proc_stat: &str) -> Option<i64> {
+pub(crate) fn parse_linux_btime(proc_stat: &str) -> Option<u64> {
     let line = proc_stat.split('\n').find(|l| l.starts_with("btime "))?;
-    parse_boot_seconds(proc_fields(line).nth(1)?)
+    proc_number(proc_fields(line).nth(1)?)
 }
 
-/// Parse `/proc/<pid>/stat` into `(alive, create_time_s, start_ticks)`.
+/// Parse `/proc/<pid>/stat` into `(alive, start in clock ticks since boot)`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn parse_linux_proc_stat(
-    raw: &str,
-    clk_tck: i64,
-    boot_time_s: Option<i64>,
-) -> Option<(bool, Option<f64>, Option<u64>)> {
+pub(crate) fn parse_linux_proc_stat(raw: &str) -> Option<(bool, Option<u64>)> {
     let rparen = raw.rfind(')')?;
     let fields: Vec<&str> = proc_fields(&raw[rparen + 1..]).collect();
     if fields.len() < 20 {
         return None;
     }
-    let state = fields[0];
-    if state == "X" || state == "x" {
-        return Some((false, None, None));
-    }
-    if state == "Z" {
-        // State `Z` describes the thread-group leader only; `num_threads > 1` is still alive.
-        if parse_decimal(fields[17])? <= 1 {
-            return Some((false, None, None));
-        }
-    }
-    let Some(ticks) = parse_decimal(fields[19]) else {
-        return Some((true, None, None));
+    // State `Z` describes the thread-group leader only; `num_threads > 1` is still alive.
+    let dead = match fields[0] {
+        "X" | "x" => true,
+        "Z" => proc_number(fields[17])? <= 1,
+        _ => false,
     };
-    let ct = match (boot_time_s, clk_tck) {
-        (Some(btime), clk) if clk > 0 => {
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "Linux btime + start_ticks / CLK_TCK is represented as f64 Unix seconds"
-            )]
-            let ct_val = (btime as f64) + (ticks as f64) / (clk as f64);
-            Some(ct_val)
-        }
-        _ => None,
-    };
-    Some((true, ct, Some(ticks)))
+    Some(if dead {
+        (false, None)
+    } else {
+        (true, proc_number(fields[19]))
+    })
 }
 
 /// Decode octal escapes (e.g. `\040`) used in `/proc/self/mountinfo` mount points.
@@ -2148,127 +1685,55 @@ pub(crate) fn is_macos_local_fs(f_flags: u32, raw_fstype: &[u8]) -> bool {
 
 // ---- Two-Stage Lazy Pure Rule 6 Liveness Evaluator ----
 
-pub(crate) fn is_valid_pid_for_os(pid: u32, platform: PlatformOs) -> bool {
-    let max_pid = if platform == PlatformOs::Win32 {
-        MAX_WIN_PID
-    } else {
-        MAX_POSIX_PID
-    };
-    pid >= 1 && pid <= max_pid
-}
-
-pub(crate) fn need_create_time_for_probe(
-    platform: PlatformOs,
-    expected_start_ticks: Option<u64>,
-    expected_create_time: Option<f64>,
-) -> bool {
-    platform != PlatformOs::Linux
-        || (expected_start_ticks.is_none() && expected_create_time.is_some())
-}
-
-pub(crate) fn earlier_boot_preconditions_met(
-    platform: PlatformOs,
-    host: &str,
-    machine_id: Option<&str>,
-    pidns: Option<&str>,
-    recorded_boot_id: &str,
-    current_boot_id: &str,
-    token_utc: Option<f64>,
-) -> bool {
-    if !is_text_field(host, false)
-        || machine_id.is_none()
-        || GENERIC_HOST_NAMES
-            .iter()
-            .any(|g| g.eq_ignore_ascii_case(host))
-    {
-        return false;
-    }
-    if platform == PlatformOs::Linux && pidns != Some(INITIAL_PIDNS) {
-        return false;
-    }
-    if !(is_exact_boot_id_for_os(recorded_boot_id, platform)
-        && is_exact_boot_id_for_os(current_boot_id, platform))
-    {
-        return false;
-    }
-    if recorded_boot_id.eq_ignore_ascii_case(current_boot_id) {
-        return false;
-    }
-    token_utc.is_some_and(f64::is_finite)
-}
-
-/// Stage 1 pure Rule 6 scope evaluator (zero OS syscalls).
+/// Stage 1 pure Rule 6 scope evaluator (zero OS syscalls) for a record that a reader accepted.
 pub(crate) fn evaluate_liveness_scope(
     owner: &OwnerIdentity,
     local: &LocalLivenessScope<'_>,
     token_utc: Option<f64>,
-) -> LivenessScopeDecision {
-    if !is_text_field(local.host, false) {
-        return LivenessScopeDecision::unknown();
-    }
-    if owner.host != local.host || owner.machine_id.as_deref() != local.machine_id {
-        return LivenessScopeDecision::unknown();
-    }
+) -> LivenessAction {
     let linux = local.platform == PlatformOs::Linux;
-    if linux {
-        let (Some(rec_pidns), Some(cur_pidns)) = (owner.pidns.as_deref(), local.pidns) else {
-            return LivenessScopeDecision::unknown();
-        };
-        if rec_pidns != cur_pidns {
-            return LivenessScopeDecision::unknown();
-        }
-    } else if owner.pidns.as_deref() != local.pidns {
-        return LivenessScopeDecision::unknown();
+    let windows = local.platform == PlatformOs::Win32;
+    if owner.host.as_deref() != Some(local.host)
+        || owner.machine_id.as_deref() != local.machine_id
+        || owner.pidns.as_deref() != local.pidns
+        || (linux && local.pidns.is_none())
+        || (windows && local.machine_id.is_none())
+    {
+        return LivenessAction::Unknown;
     }
-
-    if local.platform == PlatformOs::Win32 {
-        if local.machine_id.is_none() || !is_valid_pid_for_os(owner.pid, local.platform) {
-            return LivenessScopeDecision::unknown();
-        }
-        return LivenessScopeDecision::need_pid_probe(true);
+    if windows {
+        return LivenessAction::NeedPidProbe;
     }
-
-    let (Some(rec_boot), Some(cur_boot)) = (owner.boot_id.as_deref(), local.boot_id) else {
-        return LivenessScopeDecision::unknown();
+    let (Some(recorded_boot), Some(local_boot)) = (owner.boot_id.as_deref(), local.boot_id) else {
+        return LivenessAction::Unknown;
     };
-    if !boot_ids_match(Some(rec_boot), Some(cur_boot)) {
-        if earlier_boot_preconditions_met(
-            local.platform,
-            &owner.host,
-            local.machine_id,
-            local.pidns,
-            rec_boot,
-            cur_boot,
-            token_utc,
-        ) {
-            return LivenessScopeDecision::need_earlier_boot();
-        }
-        return LivenessScopeDecision::unknown();
+    if recorded_boot != local_boot {
+        let generic_host = GENERIC_HOST_NAMES
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(local.host));
+        let proof_is_possible = local.machine_id.is_some()
+            && !generic_host
+            && (!linux || local.pidns == Some(INITIAL_PIDNS))
+            && token_utc.is_some();
+        return if proof_is_possible {
+            LivenessAction::NeedEarlierBootCheck
+        } else {
+            LivenessAction::Unknown
+        };
     }
-
     if linux {
         let Some(local_timens) = local.timens else {
-            return LivenessScopeDecision::unknown();
+            return LivenessAction::Unknown;
         };
-        let expected_timens = if local_timens == TIMENS_UNSUPPORTED {
-            None
-        } else {
-            Some(local_timens)
-        };
-        if owner.timens.as_deref() != expected_timens {
-            return LivenessScopeDecision::unknown();
+        if owner.timens.as_deref() != Some(local_timens).filter(|&ns| ns != TIMENS_UNSUPPORTED) {
+            return LivenessAction::Unknown;
         }
     }
-
-    if !is_valid_pid_for_os(owner.pid, local.platform) {
-        return LivenessScopeDecision::unknown();
+    if owner.pid <= MAX_POSIX_PID {
+        LivenessAction::NeedPidProbe
+    } else {
+        LivenessAction::Unknown
     }
-
-    LivenessScopeDecision::need_pid_probe(need_create_time_for_probe(
-        local.platform,
-        owner.start_ticks,
-        owner.create_time,
-    ))
 }
 
 /// Stage 2a pure Rule 6.2 decision after checking verified local FS and current boot time.
@@ -2277,61 +1742,43 @@ pub(crate) fn evaluate_earlier_boot(
     boot_time_utc: Option<f64>,
     token_utc: Option<f64>,
 ) -> EarlierBootVerdict {
-    let (Some(bt), Some(tu)) = (boot_time_utc, token_utc) else {
-        return EarlierBootVerdict::Unknown;
-    };
-    if !is_verified_local_fs || !bt.is_finite() || !tu.is_finite() {
-        return EarlierBootVerdict::Unknown;
-    }
-    if tu < (bt - EARLIER_BOOT_MARGIN_S) {
-        EarlierBootVerdict::Dead
-    } else {
-        EarlierBootVerdict::Unknown
+    match (boot_time_utc, token_utc) {
+        (Some(boot), Some(token))
+            if is_verified_local_fs && token < boot - EARLIER_BOOT_MARGIN_S =>
+        {
+            EarlierBootVerdict::Dead
+        }
+        _ => EarlierBootVerdict::Unknown,
     }
 }
 
 /// Stage 2b pure Rule 6.3 / 6.4 PID-identity classifier.
 pub(crate) fn evaluate_pid_probe(
     platform: PlatformOs,
-    outcome: PidProbeOutcome,
-    expected_create_time: Option<f64>,
-    expected_start_ticks: Option<u64>,
+    state: PidProbeState,
+    actual_start: Option<u64>,
+    expected_start: Option<u64>,
 ) -> PidIdentityVerdict {
-    match outcome.state {
+    match state {
         PidProbeState::Unknown => return PidIdentityVerdict::Unknown,
         PidProbeState::Dead => return PidIdentityVerdict::Dead,
         PidProbeState::Alive => {}
     }
-
-    if let (Some(exp_ticks), Some(act_ticks)) = (expected_start_ticks, outcome.actual_start_ticks) {
-        if exp_ticks == act_ticks {
-            return PidIdentityVerdict::Verified;
-        }
-        return if exp_ticks < act_ticks {
-            PidIdentityVerdict::Dead
-        } else {
-            PidIdentityVerdict::Unknown
-        };
+    let (Some(expected), Some(actual)) = (expected_start, actual_start) else {
+        return PidIdentityVerdict::Unverified;
+    };
+    let tolerance = if platform == PlatformOs::Linux {
+        0
+    } else {
+        START_TOLERANCE_MS
+    };
+    if expected.abs_diff(actual) <= tolerance {
+        PidIdentityVerdict::Verified
+    } else if expected < actual {
+        PidIdentityVerdict::Dead
+    } else {
+        PidIdentityVerdict::Unknown
     }
-
-    if let (Some(exp_ct), Some(act_ct)) = (expected_create_time, outcome.actual_create_time) {
-        if !(exp_ct.is_finite() && act_ct.is_finite()) {
-            return PidIdentityVerdict::Unknown;
-        }
-        if (exp_ct - act_ct).abs() <= CREATE_TIME_TOLERANCE_S {
-            return PidIdentityVerdict::Verified;
-        }
-        if platform == PlatformOs::Linux {
-            // Linux derives create_time from /proc/stat btime, which shifts on forward NTP steps.
-            return PidIdentityVerdict::Unknown;
-        }
-        if exp_ct < act_ct - CREATE_TIME_TOLERANCE_S {
-            return PidIdentityVerdict::Dead;
-        }
-        return PidIdentityVerdict::Unknown;
-    }
-
-    PidIdentityVerdict::Unverified
 }
 
 #[cfg(test)]
@@ -2382,14 +1829,55 @@ mod tests {
             .collect()
     }
 
-    fn parse_opt_u64_str(val: &Value) -> Option<u64> {
-        val.as_str().map(|s| s.parse::<u64>().unwrap())
+    /// The owner members of a record or a vector as JSON.
+    fn owner_fields(raw: &Value) -> OwnerIdentity {
+        let text = |key: &str| raw[key].as_str().map(str::to_owned);
+        OwnerIdentity {
+            host: text("host"),
+            pid: u32::try_from(raw["pid"].as_u64().unwrap()).unwrap(),
+            machine_id: text("machine_id"),
+            boot_id: text("boot_id"),
+            pidns: text("pidns"),
+            timens: text("timens"),
+            start: raw["start"].as_u64(),
+        }
     }
 
-    fn parse_opt_f64(val: &Value) -> Option<f64> {
-        // NaN and the infinities have no JSON number, so they come as text.
-        val.as_str()
-            .map_or_else(|| val.as_f64(), |s| Some(s.parse().unwrap()))
+    fn local_scope(raw: &Value) -> LocalLivenessScope<'_> {
+        LocalLivenessScope {
+            platform: parse_platform(raw["platform"].as_str().unwrap()),
+            host: raw["host"].as_str().unwrap_or(""),
+            machine_id: raw["machine_id"].as_str(),
+            pidns: raw["pidns"].as_str(),
+            boot_id: raw["boot_id"].as_str(),
+            timens: raw["timens"].as_str(),
+        }
+    }
+
+    fn action_name(action: LivenessAction) -> &'static str {
+        match action {
+            LivenessAction::Unknown => "unknown",
+            LivenessAction::NeedEarlierBootCheck => "need_earlier_boot_check",
+            LivenessAction::NeedPidProbe => "need_pid_probe",
+        }
+    }
+
+    fn parse_probe_state(s: &str) -> PidProbeState {
+        match s {
+            "alive" => PidProbeState::Alive,
+            "dead" => PidProbeState::Dead,
+            "unknown" => PidProbeState::Unknown,
+            other => panic!("unknown probe state {other:?}"),
+        }
+    }
+
+    fn verdict_name(verdict: PidIdentityVerdict) -> Option<&'static str> {
+        match verdict {
+            PidIdentityVerdict::Verified => Some("verified"),
+            PidIdentityVerdict::Unverified => Some("unverified"),
+            PidIdentityVerdict::Dead => Some("dead"),
+            PidIdentityVerdict::Unknown => None,
+        }
     }
 
     fn parse_platform(s: &str) -> PlatformOs {
@@ -2468,35 +1956,6 @@ mod tests {
         let Some(doc) = load_vector_doc("names_and_paths.json") else {
             return;
         };
-        for case in doc["text_field_cases"].as_array().unwrap() {
-            let cid = case["id"].as_str().unwrap();
-            let inp = case["input"].as_str().unwrap();
-            let exp = &case["expected"];
-            assert_eq!(
-                is_text_field(inp, false),
-                exp["valid_non_empty"].as_bool().unwrap(),
-                "{cid}"
-            );
-            assert_eq!(
-                is_text_field(inp, true),
-                exp["valid_allow_empty"].as_bool().unwrap(),
-                "{cid}"
-            );
-        }
-
-        for case in doc["surrogate_codepoint_cases"].as_array().unwrap() {
-            let cid = case["id"].as_str().unwrap();
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "test fixture codepoints fit in u32"
-            )]
-            let cp = case["codepoint"].as_u64().unwrap() as u32;
-            let exp = &case["expected"];
-            assert!(is_forbidden_text_codepoint(cp), "{cid}");
-            assert!(!exp["valid_non_empty"].as_bool().unwrap(), "{cid}");
-            assert!(!exp["valid_allow_empty"].as_bool().unwrap(), "{cid}");
-        }
-
         for case in doc["lock_name_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
             let inp = case["input"].as_str().unwrap();
@@ -2564,13 +2023,7 @@ mod tests {
             .collect();
         assert_eq!(
             BTreeSet::from_iter(lists),
-            BTreeSet::from([
-                "text_field_cases",
-                "surrogate_codepoint_cases",
-                "lock_name_cases",
-                "lock_path_cases",
-                "win_lock_path_cases",
-            ])
+            BTreeSet::from(["lock_name_cases", "lock_path_cases", "win_lock_path_cases",])
         );
     }
 
@@ -2579,78 +2032,33 @@ mod tests {
         let Some(doc) = load_vector_doc("owner_records.json") else {
             return;
         };
-        assert_eq!(
-            doc["max_owner_bytes"].as_u64().unwrap(),
-            MAX_OWNER_BYTES as u64
-        );
-
+        let filename_token = doc["filename_token"].as_str();
         for case in doc["cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
-            let raw: Vec<u8> = if let Some(s) = case.get("raw_utf8").and_then(Value::as_str) {
-                #[expect(clippy::cast_possible_truncation, reason = "pad fits in usize")]
-                let pad = case
-                    .get("pad_trailing_spaces")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize;
-                let mut v = s.as_bytes().to_vec();
-                v.resize(v.len() + pad, b' ');
-                v
-            } else {
-                decode_hex(case["raw_hex"].as_str().unwrap())
-            };
-            let filename_token = case["filename_token"].as_str();
             let exp = &case["expected"];
-
+            // One byte for each character.
+            let raw = case["raw"].as_str().unwrap().chars();
+            let raw: Vec<u8> = raw.map(|c| u8::try_from(c).unwrap()).collect();
             let res = parse_owner_record_with_detail(&raw, "owner record", filename_token);
-            if exp["valid"].as_bool().unwrap() {
-                let rec = res.unwrap_or_else(|e| panic!("{cid}: unexpected error {e:?}"));
-                assert_eq!(rec.format, exp["format"].as_str().unwrap(), "{cid}");
-                assert_eq!(rec.token, exp["token"].as_str().unwrap(), "{cid}");
-                let exp_owner = &exp["owner"];
-                assert_eq!(rec.owner.host, exp_owner["host"].as_str().unwrap(), "{cid}");
-                assert_eq!(
-                    u64::from(rec.owner.pid),
-                    exp_owner["pid"].as_u64().unwrap(),
-                    "{cid}"
-                );
-                assert_eq!(
-                    rec.owner.machine_id.as_deref(),
-                    exp_owner["machine_id"].as_str(),
-                    "{cid}"
-                );
-                assert_eq!(
-                    rec.owner.boot_id.as_deref(),
-                    exp_owner["boot_id"].as_str(),
-                    "{cid}"
-                );
-                assert_eq!(
-                    rec.owner.pidns.as_deref(),
-                    exp_owner["pidns"].as_str(),
-                    "{cid}"
-                );
-                assert_eq!(
-                    rec.owner.timens.as_deref(),
-                    exp_owner["timens"].as_str(),
-                    "{cid}"
-                );
-                assert_eq!(
-                    rec.owner.start_ticks,
-                    parse_opt_u64_str(&exp_owner["start_ticks_str"]),
-                    "{cid}"
-                );
-                assert_eq!(
-                    rec.owner.create_time,
-                    exp_owner["create_time"].as_f64(),
-                    "{cid}"
-                );
-            } else {
-                let err = res.expect_err(&format!("{cid}: expected rejection"));
+            if !exp["valid"].as_bool().unwrap() {
+                let err = res.expect_err(cid);
                 assert_eq!(
                     err.starts_with(UNSUPPORTED_FORMAT_DETAIL),
-                    exp["unsupported_format"].as_bool().unwrap(),
-                    "{cid}: detail={err:?}"
+                    exp["newer_version"].as_bool().unwrap(),
+                    "{cid}: {err}"
                 );
+                continue;
             }
+            let rec = res.unwrap_or_else(|e| panic!("{cid}: {e}"));
+            let owner = &rec.owner;
+            assert_eq!(*owner, owner_fields(exp), "{cid}");
+            // What a writer writes, every reader reads as the same record.
+            let written = serialize_owner_record(&rec.token, owner);
+            assert_eq!(
+                parse_owner_record(&written, filename_token),
+                Some(rec),
+                "{cid}"
+            );
         }
     }
 
@@ -2748,31 +2156,24 @@ mod tests {
         }
     }
 
-    /// A start time that no `start_ticks` can hold says nothing about a recycled PID.
+    /// A start time that no record can hold says nothing about a recycled PID.
     #[test]
     fn proc_stat_start_time_out_of_range_is_unknown_and_never_judged() {
-        let parse = |start: &str| {
+        let judge = |start: &str| {
             let raw = format!("42 (x) S{} {start} 0 0", " 0".repeat(18));
-            parse_linux_proc_stat(&raw, 100, Some(1_000)).unwrap()
+            let (alive, actual) = parse_linux_proc_stat(&raw).unwrap();
+            assert!(alive);
+            evaluate_pid_probe(
+                PlatformOs::Linux,
+                PidProbeState::Alive,
+                actual,
+                Some(MAX_RECORD_INT),
+            )
         };
-        for huge in ["18446744073709551616", &"9".repeat(401)] {
-            assert_eq!(parse(huge), (true, None, None), "{huge}");
-            for (create_time, start_ticks) in [(None, Some(777)), (Some(1_007.77), None)] {
-                let outcome = PidProbeOutcome {
-                    state: PidProbeState::Alive,
-                    actual_create_time: parse(huge).1,
-                    actual_start_ticks: parse(huge).2,
-                };
-                assert_eq!(
-                    evaluate_pid_probe(PlatformOs::Linux, outcome, create_time, start_ticks),
-                    PidIdentityVerdict::Unverified
-                );
-            }
+        for huge in ["9007199254740992", &"9".repeat(401)] {
+            assert_eq!(judge(huge), PidIdentityVerdict::Unverified, "{huge}");
         }
-        // Every value that a record can hold is kept exactly.
-        let (alive, create_time, start_ticks) = parse("18446744073709551615");
-        assert!(alive && create_time.is_some_and(f64::is_finite));
-        assert_eq!(start_ticks, Some(u64::MAX));
+        assert_eq!(judge("9007199254740991"), PidIdentityVerdict::Verified);
     }
 
     #[test]
@@ -2796,36 +2197,21 @@ mod tests {
             let cid = case["id"].as_str().unwrap();
             assert_eq!(
                 parse_linux_btime(case["proc_stat"].as_str().unwrap()),
-                case["expected"].as_i64(),
+                case["expected"].as_u64(),
                 "{cid}"
             );
         }
 
         for case in doc["proc_stat_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
-            let actual = parse_linux_proc_stat(
-                case["raw"].as_str().unwrap(),
-                case["clk_tck"].as_i64().unwrap(),
-                case["boot_time_s"].as_i64(),
+            let exp = &case["expected"];
+            assert_eq!(
+                parse_linux_proc_stat(case["raw"].as_str().unwrap()),
+                exp["alive"]
+                    .as_bool()
+                    .map(|alive| (alive, exp["start"].as_u64())),
+                "{cid}"
             );
-            if case["expected"].is_null() {
-                assert_eq!(actual, None, "{cid}");
-            } else {
-                let (alive, ct, ticks) = actual.unwrap_or_else(|| panic!("{cid}: expected Some"));
-                let exp = &case["expected"];
-                assert_eq!(alive, exp["alive"].as_bool().unwrap(), "{cid}");
-                match exp["create_time"].as_f64() {
-                    None => assert_eq!(ct, None, "{cid}"),
-                    Some(exp_ct) => {
-                        let got_ct = ct.unwrap_or_else(|| panic!("{cid}: expected create_time"));
-                        assert!(
-                            (got_ct - exp_ct).abs() <= 1e-9,
-                            "{cid}: {got_ct} vs {exp_ct}"
-                        );
-                    }
-                }
-                assert_eq!(ticks, parse_opt_u64_str(&exp["start_ticks_str"]), "{cid}");
-            }
         }
 
         for case in doc["mountinfo_unescape_cases"].as_array().unwrap() {
@@ -2898,60 +2284,25 @@ mod tests {
             return;
         };
 
-        for case in doc["boot_id_cases"].as_array().unwrap() {
+        for case in doc["local_boot_id_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
             assert_eq!(
-                boot_ids_match(case["recorded"].as_str(), case["current"].as_str()),
-                case["expected"].as_bool().unwrap(),
-                "{cid}"
-            );
-        }
-
-        for case in doc["exact_boot_id_cases"].as_array().unwrap() {
-            let cid = case["id"].as_str().unwrap();
-            let plat = parse_platform(case["platform"].as_str().unwrap());
-            assert_eq!(
-                is_exact_boot_id_for_os(case["value"].as_str().unwrap(), plat),
-                case["expected"].as_bool().unwrap(),
+                normalize_boot_id(case["raw"].as_str().unwrap()).as_deref(),
+                case["expected"].as_str(),
                 "{cid}"
             );
         }
 
         for case in doc["stage1_scope_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
-            let raw_owner = &case["owner"];
-            let pid_raw = raw_owner["pid"].as_i64().unwrap_or(0);
-            let pid_u32 = u32::try_from(pid_raw).unwrap_or(0);
-            let owner = OwnerIdentity {
-                host: raw_owner["host"].as_str().unwrap().to_owned(),
-                pid: pid_u32,
-                machine_id: raw_owner["machine_id"].as_str().map(str::to_owned),
-                boot_id: raw_owner["boot_id"].as_str().map(str::to_owned),
-                pidns: raw_owner["pidns"].as_str().map(str::to_owned),
-                timens: raw_owner["timens"].as_str().map(str::to_owned),
-                start_ticks: parse_opt_u64_str(&raw_owner["start_ticks_str"]),
-                create_time: raw_owner["create_time"].as_f64(),
-            };
-            let loc = &case["local"];
-            let local = LocalLivenessScope {
-                platform: parse_platform(loc["platform"].as_str().unwrap()),
-                host: loc["host"].as_str().unwrap(),
-                machine_id: loc["machine_id"].as_str(),
-                pidns: loc["pidns"].as_str(),
-                boot_id: loc["boot_id"].as_str(),
-                timens: loc["timens"].as_str(),
-            };
-            let decision = evaluate_liveness_scope(&owner, &local, case["token_utc"].as_f64());
-            let expected_action = match case["expected"]["action"].as_str().unwrap() {
-                "unknown" => LivenessAction::Unknown,
-                "need_earlier_boot_check" => LivenessAction::NeedEarlierBootCheck,
-                "need_pid_probe" => LivenessAction::NeedPidProbe,
-                other => panic!("{cid}: unknown expected action {other:?}"),
-            };
-            assert_eq!(decision.action, expected_action, "{cid}");
+            let action = evaluate_liveness_scope(
+                &owner_fields(&case["owner"]),
+                &local_scope(&case["local"]),
+                case["token_utc"].as_f64(),
+            );
             assert_eq!(
-                decision.need_create_time,
-                case["expected"]["need_create_time"].as_bool().unwrap(),
+                Some(action_name(action)),
+                case["expected"].as_str(),
                 "{cid}"
             );
         }
@@ -2973,32 +2324,17 @@ mod tests {
 
         for case in doc["stage2b_pid_probe_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
-            let out = &case["outcome"];
-            let state = match out["state"].as_str().unwrap() {
-                "alive" => PidProbeState::Alive,
-                "dead" => PidProbeState::Dead,
-                "unknown" => PidProbeState::Unknown,
-                other => panic!("{cid}: unknown state {other:?}"),
-            };
-            let outcome = PidProbeOutcome {
-                state,
-                actual_create_time: out["actual_create_time"].as_f64(),
-                actual_start_ticks: parse_opt_u64_str(&out["actual_start_ticks_str"]),
-            };
             let verdict = evaluate_pid_probe(
                 parse_platform(case["platform"].as_str().unwrap()),
-                outcome,
-                case["expected_create_time"].as_f64(),
-                parse_opt_u64_str(&case["expected_start_ticks_str"]),
+                parse_probe_state(case["state"].as_str().unwrap()),
+                case["actual_start"].as_u64(),
+                case["expected_start"].as_u64(),
             );
-            let exp = match case["expected_verdict"].as_str() {
-                Some("verified") => PidIdentityVerdict::Verified,
-                Some("unverified") => PidIdentityVerdict::Unverified,
-                Some("dead") => PidIdentityVerdict::Dead,
-                None => PidIdentityVerdict::Unknown,
-                Some(other) => panic!("{cid}: unknown verdict {other:?}"),
-            };
-            assert_eq!(verdict, exp, "{cid}");
+            assert_eq!(
+                verdict_name(verdict),
+                case["expected_verdict"].as_str(),
+                "{cid}"
+            );
         }
     }
 
@@ -3009,24 +2345,6 @@ mod tests {
             prop::array::uniform12(any::<u8>()),
         )
             .prop_map(|(secs, micros, rand)| format_token(secs, micros, rand))
-    }
-
-    fn arb_forbidden_char() -> impl Strategy<Value = char> {
-        let mut chars: Vec<char> = Vec::new();
-        for c in 0x00u32..=0x1Fu32 {
-            chars.push(char::from_u32(c).unwrap());
-        }
-        for c in 0x7Fu32..=0x9Fu32 {
-            chars.push(char::from_u32(c).unwrap());
-        }
-        chars.extend(['\u{061C}', '\u{200E}', '\u{200F}', '\u{2028}', '\u{2029}']);
-        for c in 0x202Au32..=0x202Eu32 {
-            chars.push(char::from_u32(c).unwrap());
-        }
-        for c in 0x2066u32..=0x2069u32 {
-            chars.push(char::from_u32(c).unwrap());
-        }
-        prop::sample::select(chars)
     }
 
     proptest! {
@@ -3056,16 +2374,6 @@ mod tests {
         }
 
         #[test]
-        fn prop_forbidden_codepoints_rejected_in_text(
-            prefix in "[A-Za-z0-9_-]{0,10}",
-            bad in arb_forbidden_char(),
-            suffix in "[A-Za-z0-9_-]{0,10}",
-        ) {
-            let value = format!("{prefix}{bad}{suffix}");
-            prop_assert!(!is_text_field(&value, true));
-        }
-
-        #[test]
         fn prop_windows_device_names_rejected(
             base in prop::sample::select(vec![
                 "CON", "PRN", "AUX", "NUL",
@@ -3081,66 +2389,11 @@ mod tests {
         }
 
         #[test]
-        fn prop_owner_record_round_trip(
-            token in arb_valid_token(),
-            pid in 1u32..=MAX_WIN_PID,
-            start_ticks in prop::option::of(any::<u64>()),
-            create_time in prop::option::of(1.0f64..4_000_000_000.0f64),
-        ) {
-            let owner = OwnerIdentity {
-                host: String::from("worker-01"),
-                pid,
-                machine_id: Some(String::from("37c7ebc6409b69a8a2a7a1d716905d57")),
-                boot_id: Some(String::from("550e8400-e29b-41d4-a716-446655440000")),
-                pidns: Some(String::from(INITIAL_PIDNS)),
-                timens: None,
-                start_ticks,
-                create_time,
-            };
-            let raw = serialize_owner_record("app.lock", &token, &owner);
-            let parsed = parse_owner_record(&raw, Some(&token)).expect("serialized record must parse");
-            prop_assert_eq!(parsed.format, LOCK_FORMAT_VERSION);
-            prop_assert_eq!(parsed.token, token);
-            prop_assert_eq!(parsed.owner.pid, pid);
-            prop_assert_eq!(parsed.owner.start_ticks, start_ticks);
-        }
-
-        #[test]
-        fn prop_unsupported_major_versions_fail_closed(
-            token in arb_valid_token(),
-            major in 2u32..=999_999,
-            minor in 0u32..=999,
-        ) {
-            let raw = format!(
-                "{{\"format\":\"xflock/v{major}.{minor}\",\"token\":\"{token}\",\"owner\":{{\"host\":\"worker-01\",\"pid\":42}}}}"
-            );
-            prop_assert!(parse_owner_record(raw.as_bytes(), Some(&token)).is_none());
-        }
-
-        #[test]
         fn prop_machine_id_hmac_always_32_lowercase_hex(raw_bytes in prop::collection::vec(any::<u8>(), 1..=64)) {
             let digest = hash_machine_id(&raw_bytes);
             prop_assert_eq!(digest.len(), 32);
             prop_assert!(digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
             prop_assert_eq!(digest, hash_machine_id(&raw_bytes));
-        }
-
-        #[test]
-        fn prop_linux_rule6_create_time_only_never_dead(
-            expected_ct in 10.0f64..4_000_000_000.0f64,
-            actual_ct in 10.0f64..4_000_000_000.0f64,
-        ) {
-            let verdict = evaluate_pid_probe(
-                PlatformOs::Linux,
-                PidProbeOutcome {
-                    state: PidProbeState::Alive,
-                    actual_create_time: Some(actual_ct),
-                    actual_start_ticks: None,
-                },
-                Some(expected_ct),
-                None,
-            );
-            prop_assert_ne!(verdict, PidIdentityVerdict::Dead);
         }
 
         #[test]
@@ -3156,109 +2409,6 @@ mod tests {
             } else {
                 prop_assert_eq!(verdict, EarlierBootVerdict::Dead);
             }
-        }
-    }
-
-    #[test]
-    fn boot_seconds_grammar_is_exact_ascii_digits() {
-        let matches = |a: &str, b: &str| {
-            let forward = boot_ids_match(Some(a), Some(b));
-            assert_eq!(forward, boot_ids_match(Some(b), Some(a)), "{a:?} {b:?}");
-            forward
-        };
-        for near in ["boot:95", "boot:100", "boot:105"] {
-            assert!(matches(near, "boot:100"), "{near:?}");
-        }
-        assert!(matches("boot:999999999999994", "boot:999999999999999"));
-        assert!(matches("boot:0", "boot:5"));
-        for no_match in [
-            "boot:94",
-            "boot:106",
-            "boot:+100",
-            "boot:-100",
-            "boot: 100",
-            "boot:100 ",
-            "boot:100\n",
-            "boot:1_00",
-            "boot:0100",
-            "boot:\u{0661}\u{0660}\u{0660}",
-            "boot:100.0",
-            "boot:",
-            "100",
-        ] {
-            assert!(!matches(no_match, "boot:100"), "{no_match:?}");
-        }
-        // 16 digits exceed the grammar, also for the smallest difference.
-        assert!(!matches("boot:1000000000000000", "boot:999999999999999"));
-        assert!(!matches("boot:1000000000000000", "boot:1000000000000001"));
-        // Identical strings match, whatever they contain.
-        assert!(matches("boot:+100", "boot:+100"));
-    }
-
-    #[test]
-    fn owner_record_rejects_duplicate_member_names() {
-        const TOKEN: &str = "20261223T193000Z-123456-abc123def456";
-        for (ext, valid) in [
-            // Every nesting level, including objects under an unknown key and inside an array.
-            (r#"{"a":1,"a":2}"#, false),
-            (r#"{"a":1,"a":1}"#, false),
-            (r#"[{"a":1,"a":2}]"#, false),
-            (r#"{"b":{"a":1,"a":2}}"#, false),
-            // Names are compared after resolving escapes, by code point.
-            (r#"{"pid":1,"p\u0069d":2}"#, false),
-            (r#"{"\ud800":1,"\ud800":2}"#, false),
-            (r#"{"\ud800":1,"\ud801":2}"#, true),
-            (r#"{"\ud800":1,"\udc00":2}"#, true),
-            ("{\"\u{1F600}\":1,\"\\ud83d\\ude00\":2}", false),
-            // No Unicode normalization and no case folding.
-            (r#"{"\u00e9":1,"e\u0301":2}"#, true),
-            (r#"{"a":1,"A":2}"#, true),
-            // The same name in two different objects is not a duplicate.
-            (r#"{"a":{"a":1},"b":{"a":1}}"#, true),
-        ] {
-            let raw = format!(
-                r#"{{"format":"xflock/v1.1","token":"{TOKEN}","owner":{{"host":"worker-01","pid":42}},"ext":{ext}}}"#
-            );
-            assert_eq!(
-                parse_owner_record(raw.as_bytes(), Some(TOKEN)).is_some(),
-                valid,
-                "{ext}"
-            );
-        }
-    }
-
-    #[test]
-    fn owner_record_duplicate_of_a_known_field_is_malformed_json() {
-        const TOKEN: &str = "20261223T193000Z-123456-abc123def456";
-        let format = r#""format":"xflock/v1.0""#;
-        let newer = r#""format":"xflock/v2.0""#;
-        let token = format!(r#""token":"{TOKEN}""#);
-        let fields = r#""host":"worker-01","pid":42"#;
-        let owner = format!(r#""owner":{{{fields}}}"#);
-        let deep = format!(
-            "{}{}",
-            "[".repeat(MAX_JSON_DEPTH),
-            "]".repeat(MAX_JSON_DEPTH)
-        );
-
-        let valid = format!("{{{format},{token},{owner}}}");
-        assert!(parse_owner_record(valid.as_bytes(), Some(TOKEN)).is_some());
-        for raw in [
-            format!("{{{format},{token},{token},{owner}}}"),
-            format!("{{{newer},{format},{token},{owner}}}"),
-            format!("{{{format},{newer},{token},{owner}}}"),
-            format!(r#"{{{format},{token},"owner":{{{fields},"pid":43}}}}"#),
-            format!("{{{format},{token},{owner},{owner}}}"),
-            // An unknown key whose first value is nested too deeply and whose last value is not.
-            format!(r#"{{{format},{token},{owner},"x":{deep},"x":0}}"#),
-        ] {
-            // Not an "unsupported format", also when the repeated name is `format`.
-            assert_eq!(
-                parse_owner_record_with_detail(raw.as_bytes(), "owner record", Some(TOKEN))
-                    .unwrap_err(),
-                "invalid owner record",
-                "{raw}"
-            );
         }
     }
 
@@ -3357,19 +2507,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_relative_forms_are_anchored_like_the_working_directory() {
-        use std::path::Component;
-
         let cwd = std::env::current_dir().unwrap();
-        let Some(Component::Prefix(prefix)) = cwd.components().next() else {
-            panic!("{cwd:?} has no prefix");
-        };
-        let prefix = prefix.as_os_str().to_str().unwrap();
-        let anchored = |raw: &str| validate_lock_path(Path::new(raw)).unwrap();
-        assert_eq!(anchored("x.lock"), cwd.join("x.lock"));
-        let rooted = PathBuf::from(format!(r"{prefix}\x.lock"));
-        assert_eq!(anchored(r"\x.lock"), rooted);
-        if prefix.ends_with(':') {
-            assert_eq!(anchored(&format!("{prefix}x.lock")), cwd.join("x.lock"));
+        for raw in ["x.lock", r".\x.lock", "./x.lock"] {
+            let anchored = validate_lock_path(Path::new(raw)).unwrap();
+            assert_eq!(anchored, cwd.join("x.lock"), "{raw}");
         }
     }
 
@@ -3392,17 +2533,16 @@ mod tests {
                 "C:.foo.locktmp",
                 "C:.",
                 "C:..",
+                "C:app.lock",
+                r"C:sub\app.lock",
+                r"\app.lock",
+                "/app.lock",
             ] {
                 assert!(
                     validate_lock_path(Path::new(bad)).is_err(),
                     "expected rejection for {bad:?}"
                 );
             }
-            let rel = validate_lock_path(Path::new("./app.lock")).expect("dot-relative path");
-            assert!(rel.is_absolute());
-            assert!(!rel.to_string_lossy().contains(r"\.\"));
-            let drv = validate_lock_path(Path::new("C:app.lock")).expect("drive-relative path");
-            assert!(drv.is_absolute());
         }
         // Extreme timestamps clamp to valid UTC calendar dates (never e.g. 19700229 or 99990229).
         let lo = format_token(-999_999_999, 0, [0u8; 12]);
@@ -3429,19 +2569,6 @@ mod tests {
         out
     }
 
-    fn owner_fields(raw: &Value) -> OwnerIdentity {
-        OwnerIdentity {
-            host: raw["host"].as_str().expect("owner.host").to_owned(),
-            pid: u32::try_from(raw["pid"].as_u64().expect("owner.pid")).expect("pid fits in u32"),
-            machine_id: raw["machine_id"].as_str().map(str::to_owned),
-            boot_id: raw["boot_id"].as_str().map(str::to_owned),
-            pidns: raw["pidns"].as_str().map(str::to_owned),
-            timens: raw["timens"].as_str().map(str::to_owned),
-            start_ticks: parse_opt_u64_str(&raw["start_ticks_str"]),
-            create_time: parse_opt_f64(&raw["create_time"]),
-        }
-    }
-
     fn eval_diff_fuzz_case(case: &Value) -> Value {
         let family = case["family"].as_str().expect("missing family");
         let inp = &case["input"];
@@ -3459,8 +2586,6 @@ mod tests {
                 let raw = inp["raw"].as_str().expect("name.raw");
                 serde_json::json!({
                     "valid_lock_name": is_valid_lock_name(raw),
-                    "text_non_empty": is_text_field(raw, false),
-                    "text_allow_empty": is_text_field(raw, true),
                 })
             }
             "file_name" => {
@@ -3474,7 +2599,6 @@ mod tests {
             }
             "serialize" => {
                 let written = serialize_owner_record(
-                    inp["lock_name"].as_str().expect("serialize.lock_name"),
                     inp["token"].as_str().expect("serialize.token"),
                     &owner_fields(&inp["owner"]),
                 );
@@ -3487,18 +2611,16 @@ mod tests {
                     Ok(rec) => serde_json::json!({
                         "valid": true,
                         "unsupported_format": false,
-                        "format": rec.format,
-                        "token": rec.token,
-                        "lock_name": rec.lock_name,
-                        "owner": {
+                        "record": {
+                            "xflock": RECORD_VERSION,
+                            "token": rec.token,
                             "host": rec.owner.host,
                             "pid": rec.owner.pid,
                             "machine_id": rec.owner.machine_id,
                             "boot_id": rec.owner.boot_id,
                             "pidns": rec.owner.pidns,
                             "timens": rec.owner.timens,
-                            "start_ticks_str": rec.owner.start_ticks.map(|v| v.to_string()),
-                            "create_time": rec.owner.create_time,
+                            "start": rec.owner.start,
                         },
                     }),
                     Err(detail) => serde_json::json!({
@@ -3558,15 +2680,9 @@ mod tests {
             "proc_mount" => match inp["op"].as_str().expect("proc_mount.op") {
                 "proc_stat" => {
                     let raw = inp["raw"].as_str().expect("proc_stat.raw");
-                    let clk_tck = inp["clk_tck"].as_i64().expect("proc_stat.clk_tck");
-                    let boot_time_s = inp["boot_time_s"].as_i64();
-                    match parse_linux_proc_stat(raw, clk_tck, boot_time_s) {
-                        Some((alive, ct, ticks)) => serde_json::json!({
-                            "parsed": {
-                                "alive": alive,
-                                "create_time": ct,
-                                "start_ticks_str": ticks.map(|v| v.to_string()),
-                            },
+                    match parse_linux_proc_stat(raw) {
+                        Some((alive, start)) => serde_json::json!({
+                            "parsed": { "alive": alive, "start": start },
                         }),
                         None => serde_json::json!({ "parsed": Value::Null }),
                     }
@@ -3625,35 +2741,20 @@ mod tests {
             },
             "rule6" => match inp["op"].as_str().expect("rule6.op") {
                 "scope" => {
-                    let owner = owner_fields(&inp["owner"]);
-                    let loc = &inp["local"];
-                    let local = LocalLivenessScope {
-                        platform: parse_platform(loc["platform"].as_str().expect("local.platform")),
-                        host: loc["host"].as_str().expect("local.host"),
-                        machine_id: loc["machine_id"].as_str(),
-                        pidns: loc["pidns"].as_str(),
-                        boot_id: loc["boot_id"].as_str(),
-                        timens: loc["timens"].as_str(),
-                    };
-                    let dec =
-                        evaluate_liveness_scope(&owner, &local, parse_opt_f64(&inp["token_utc"]));
-                    let action = match dec.action {
-                        LivenessAction::Unknown => "unknown",
-                        LivenessAction::NeedEarlierBootCheck => "need_earlier_boot_check",
-                        LivenessAction::NeedPidProbe => "need_pid_probe",
-                    };
-                    serde_json::json!({
-                        "action": action,
-                        "need_create_time": dec.need_create_time,
-                    })
+                    let action = evaluate_liveness_scope(
+                        &owner_fields(&inp["owner"]),
+                        &local_scope(&inp["local"]),
+                        inp["token_utc"].as_f64(),
+                    );
+                    serde_json::json!({ "action": action_name(action) })
                 }
                 "earlier_boot" => {
                     let verdict = evaluate_earlier_boot(
                         inp["is_verified_local_fs"]
                             .as_bool()
                             .expect("is_verified_local_fs"),
-                        parse_opt_f64(&inp["boot_time_utc"]),
-                        parse_opt_f64(&inp["token_utc"]),
+                        inp["boot_time_utc"].as_f64(),
+                        inp["token_utc"].as_f64(),
                     );
                     let label = match verdict {
                         EarlierBootVerdict::Dead => "dead",
@@ -3662,42 +2763,17 @@ mod tests {
                     serde_json::json!({ "verdict": label })
                 }
                 "pid_probe" => {
-                    let out = &inp["outcome"];
-                    let state = match out["state"].as_str().expect("outcome.state") {
-                        "alive" => PidProbeState::Alive,
-                        "dead" => PidProbeState::Dead,
-                        "unknown" => PidProbeState::Unknown,
-                        other => panic!("unknown probe state {other:?}"),
-                    };
-                    let outcome = PidProbeOutcome {
-                        state,
-                        actual_create_time: parse_opt_f64(&out["actual_create_time"]),
-                        actual_start_ticks: parse_opt_u64_str(&out["actual_start_ticks_str"]),
-                    };
                     let verdict = evaluate_pid_probe(
                         parse_platform(inp["platform"].as_str().expect("pid_probe.platform")),
-                        outcome,
-                        parse_opt_f64(&inp["expected_create_time"]),
-                        parse_opt_u64_str(&inp["expected_start_ticks_str"]),
+                        parse_probe_state(inp["state"].as_str().expect("pid_probe.state")),
+                        inp["actual_start"].as_u64(),
+                        inp["expected_start"].as_u64(),
                     );
-                    let label: Value = match verdict {
-                        PidIdentityVerdict::Verified => Value::String(String::from("verified")),
-                        PidIdentityVerdict::Unverified => Value::String(String::from("unverified")),
-                        PidIdentityVerdict::Dead => Value::String(String::from("dead")),
-                        PidIdentityVerdict::Unknown => Value::Null,
-                    };
-                    serde_json::json!({ "verdict": label })
+                    serde_json::json!({ "verdict": verdict_name(verdict) })
                 }
-                "boot_match" => {
-                    let plat = parse_platform(inp["platform"].as_str().expect("boot_match.plat"));
-                    let recorded = inp["recorded"].as_str();
-                    let current = inp["current"].as_str();
-                    serde_json::json!({
-                        "matched": boot_ids_match(recorded, current),
-                        "recorded_exact": recorded.is_some_and(|v| is_exact_boot_id_for_os(v, plat)),
-                        "current_exact": current.is_some_and(|v| is_exact_boot_id_for_os(v, plat)),
-                    })
-                }
+                "boot_id" => serde_json::json!({
+                    "boot_id": normalize_boot_id(inp["raw"].as_str().expect("boot_id.raw")),
+                }),
                 other => panic!("unknown rule6 op {other:?}"),
             },
             // Only paths that are absolute on this host: Rust has no working directory to pass in.
@@ -3751,11 +2827,9 @@ mod tests {
                 // Built-in deterministic Layer 0 smoke batch (zero silent skip).
                 let tok = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n";
                 let valid_rec = format!(
-                    "{{\"format\":\"xflock/v1.0\",\"token\":\"{tok}\",\"owner\":{{\"host\":\"worker-01\",\"pid\":42,\"start_ticks\":18446744073709551615}}}}"
+                    "{{\"start\":null, \"timens\":null,\"pidns\":\"pid:[4026531836]\",\"boot_id\":null,\"machine_id\":null,\"pid\":42,\"host\":null,\"token\":\"{tok}\",\"xflock\":1}}"
                 );
-                let v2_rec = format!(
-                    "{{\"format\":\"xflock/v2.0\",\"token\":\"{tok}\",\"owner\":{{\"host\":\"worker-01\",\"pid\":42}}}}"
-                );
+                let v2_rec = String::from("{\"xflock\":2}");
                 let smoke_cases: Vec<(Value, Value)> = vec![
                     // 1-3: token
                     (
@@ -3773,19 +2847,19 @@ mod tests {
                     // 4-7: name
                     (
                         serde_json::json!({"id":"s04","family":"name","input":{"raw":"app.lock"}}),
-                        serde_json::json!({"valid_lock_name":true,"text_non_empty":true,"text_allow_empty":true}),
+                        serde_json::json!({"valid_lock_name":true}),
                     ),
                     (
                         serde_json::json!({"id":"s05","family":"name","input":{"raw":"con.lock"}}),
-                        serde_json::json!({"valid_lock_name":false,"text_non_empty":true,"text_allow_empty":true}),
+                        serde_json::json!({"valid_lock_name":false}),
                     ),
                     (
                         serde_json::json!({"id":"s06","family":"name","input":{"raw":"my index.lock"}}),
-                        serde_json::json!({"valid_lock_name":false,"text_non_empty":true,"text_allow_empty":true}),
+                        serde_json::json!({"valid_lock_name":false}),
                     ),
                     (
                         serde_json::json!({"id":"s07","family":"name","input":{"raw":""}}),
-                        serde_json::json!({"valid_lock_name":false,"text_non_empty":false,"text_allow_empty":true}),
+                        serde_json::json!({"valid_lock_name":false}),
                     ),
                     // 8-9: owner_json
                     (
@@ -3793,18 +2867,16 @@ mod tests {
                         serde_json::json!({
                             "valid":true,
                             "unsupported_format":false,
-                            "format":"xflock/v1.0",
-                            "token":tok,
-                            "lock_name":Value::Null,
-                            "owner":{
-                                "host":"worker-01",
+                            "record":{
+                                "xflock":1,
+                                "token":tok,
+                                "host":Value::Null,
                                 "pid":42,
                                 "machine_id":Value::Null,
                                 "boot_id":Value::Null,
-                                "pidns":Value::Null,
+                                "pidns":"pid:[4026531836]",
                                 "timens":Value::Null,
-                                "start_ticks_str":"18446744073709551615",
-                                "create_time":Value::Null
+                                "start":Value::Null
                             }
                         }),
                     ),
@@ -3827,8 +2899,8 @@ mod tests {
                     ),
                     // 13-16: proc_mount
                     (
-                        serde_json::json!({"id":"s13","family":"proc_mount","input":{"op":"proc_stat","raw":"42 (app (1)) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 2 0 500 0 0\n","clk_tck":100,"boot_time_s":1_700_000_000}}),
-                        serde_json::json!({"parsed":{"alive":true,"create_time":1_700_000_005.0,"start_ticks_str":"500"}}),
+                        serde_json::json!({"id":"s13","family":"proc_mount","input":{"op":"proc_stat","raw":"42 (app (1)) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 2 0 500 0 0\n"}}),
+                        serde_json::json!({"parsed":{"alive":true,"start":500}}),
                     ),
                     (
                         serde_json::json!({"id":"s14","family":"proc_mount","input":{"op":"nstgid","status":"Name:\tapp\nNStgid:\t42\n","pid":42}}),
@@ -3852,22 +2924,22 @@ mod tests {
                             "id":"s18","family":"rule6",
                             "input":{
                                 "op":"scope",
-                                "owner":{"host":"worker-01","pid":42,"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":INITIAL_PIDNS,"timens":Value::Null,"start_ticks_str":"500","create_time":Value::Null},
+                                "owner":{"host":"worker-01","pid":42,"machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":INITIAL_PIDNS,"timens":Value::Null,"start":500},
                                 "local":{"platform":"linux","host":"worker-01","machine_id":"37c7ebc6409b69a8a2a7a1d716905d57","pidns":INITIAL_PIDNS,"boot_id":"550e8400-e29b-41d4-a716-446655440000","timens":""},
                                 "token_utc":1_700_000_000.0
                             }
                         }),
-                        serde_json::json!({"action":"need_pid_probe","need_create_time":false}),
+                        serde_json::json!({"action":"need_pid_probe"}),
                     ),
                     (
                         serde_json::json!({"id":"s19","family":"rule6","input":{"op":"earlier_boot","is_verified_local_fs":true,"boot_time_utc":1_700_000_100.0,"token_utc":1_700_000_039.5}}),
                         serde_json::json!({"verdict":"dead"}),
                     ),
                     (
-                        serde_json::json!({"id":"s20","family":"rule6","input":{"op":"pid_probe","platform":"linux","outcome":{"state":"alive","actual_create_time":2000.0,"actual_start_ticks_str":Value::Null},"expected_create_time":1000.0,"expected_start_ticks_str":Value::Null}}),
-                        serde_json::json!({"verdict":Value::Null}),
+                        serde_json::json!({"id":"s20","family":"rule6","input":{"op":"pid_probe","platform":"darwin","state":"alive","actual_start":2001,"expected_start":1000}}),
+                        serde_json::json!({"verdict":"dead"}),
                     ),
-                    // 21-28: file names, record text, mounts, local file systems, no finite number
+                    // 21-27: file names, record text, mounts, local file systems, boot ID
                     (
                         serde_json::json!({"id":"s21","family":"file_name","input":{"raw":format!("retire-{tok}.json")}}),
                         serde_json::json!({"owner":Value::Null,"stage":Value::Null,"retire":tok,"clean":Value::Null}),
@@ -3876,12 +2948,12 @@ mod tests {
                         serde_json::json!({
                             "id":"s22","family":"serialize",
                             "input":{
-                                "lock_name":"x.lock","token":tok,
-                                "owner":{"host":"é \"q\"","pid":42,"machine_id":Value::Null,"boot_id":Value::Null,"pidns":Value::Null,"timens":Value::Null,"start_ticks_str":"18446744073709551615","create_time":"1700000000.25"}
+                                "token":tok,
+                                "owner":{"host":"worker-01","pid":42,"machine_id":"not one","boot_id":"550e8400-e29b-41d4-a716-446655440000","pidns":Value::Null,"timens":Value::Null,"start":987_654}
                             }
                         }),
                         serde_json::json!({"written":format!(
-                            "{{\"format\":\"xflock/v1.0\",\"lock_name\":\"x.lock\",\"owner\":{{\"boot_id\":null,\"create_time\":1700000000.25,\"host\":\"é \\\"q\\\"\",\"machine_id\":null,\"pid\":42,\"pidns\":null,\"start_ticks\":18446744073709551615,\"timens\":null}},\"token\":\"{tok}\"}}"
+                            "{{\"xflock\":1,\"token\":\"{tok}\",\"host\":\"worker-01\",\"pid\":42,\"machine_id\":null,\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":null,\"timens\":null,\"start\":987654}}\n"
                         )}),
                     ),
                     (
@@ -3901,8 +2973,8 @@ mod tests {
                         serde_json::json!({"local":true}),
                     ),
                     (
-                        serde_json::json!({"id":"s27","family":"rule6","input":{"op":"earlier_boot","is_verified_local_fs":true,"boot_time_utc":"Infinity","token_utc":1_700_000_039.5}}),
-                        serde_json::json!({"verdict":"unknown"}),
+                        serde_json::json!({"id":"s27","family":"rule6","input":{"op":"boot_id","raw":" 550E8400-E29B-41D4-A716-446655440000\n"}}),
+                        serde_json::json!({"boot_id":"550e8400-e29b-41d4-a716-446655440000"}),
                     ),
                 ];
                 assert_eq!(smoke_cases.len(), 27);

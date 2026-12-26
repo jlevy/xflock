@@ -6,7 +6,6 @@ Zero internal `xflock` imports and zero `ctypes` imports.
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import hashlib
 import hmac
@@ -20,77 +19,63 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast, final
+from typing import Any, Literal
 
 __all__ = (
     "DEFAULT_LOCK_POLL_INTERVAL_S",
     "DEFAULT_LOCK_TIMEOUT_S",
-    "LOCK_FORMAT_VERSION",
     "LOCK_OWNER_FILE_PREFIX",
     "LockHolderState",
     "LockLostError",
     "LockTimeoutError",
-    "_BOOT_FALLBACK_TOLERANCE_S",
-    "_BOOT_PREFIX",
     "_CLEAN_ENTRY_RE",
-    "_CREATE_TIME_TOLERANCE_S",
     "_CROSS_USER_HINT",
     "_EARLIER_BOOT_MARGIN_S",
-    "_EXACT_BOOT_ID_RE",
     "_GENERIC_HOST_NAMES",
     "_INITIAL_PIDNS",
+    "_LINUX_FUSE_FS_MAGIC",
     "_LINUX_LOCAL_FSTYPES",
     "_LINUX_LOCAL_FS_MAGICS",
     "_LINUX_MACHINE_ID_RE",
     "_LINUX_SMB_FS_MAGICS",
-    "_LivenessScopeDecision",
     "_LocalLivenessScope",
     "_LockInspection",
     "_MACHINE_ID_HEX_CHARS",
     "_MACHINE_ID_HMAC_MESSAGE",
     "_MACOS_LOCAL_FS_TYPES",
     "_MACOS_MNT_LOCAL",
-    "_MAX_JSON_DEPTH",
     "_MAX_OWNER_BYTES",
     "_MAX_POSIX_PID",
+    "_MAX_RECORD_INT",
     "_MAX_WIN_PID",
     "_OWNER_FILE_RE",
     "_PidIdentityVerdict",
-    "_PidProbeOutcome",
     "_PlatformOS",
     "_REFERENCE_URL",
     "_RETIRE_ENTRY_RE",
     "_SIDECAR_RETENTION_S",
     "_STAGE_ENTRY_RE",
+    "_START_TOLERANCE_MS",
     "_TIMENS_UNSUPPORTED",
-    "_UNKNOWN_HOST_FALLBACK",
     "_UNSUPPORTED_FORMAT_DETAIL",
     "_anchor_lock_path",
-    "_boot_ids_match",
-    "_earlier_boot_preconditions_met",
     "_evaluate_earlier_boot",
     "_evaluate_liveness_scope",
     "_evaluate_pid_probe",
     "_format_macos_machine_id",
     "_hash_machine_id",
-    "_is_exact_boot_id_for_os",
     "_is_linux_local_fs",
     "_is_macos_local_fs",
-    "_is_text_field",
-    "_is_valid_create_time",
     "_is_valid_lock_name",
-    "_is_valid_pid_for_os",
     "_is_valid_token",
     "_locktmp_dir",
     "_mountinfo_covers_path",
-    "_need_create_time_for_probe",
     "_new_lock_token",
+    "_normalize_boot_id",
     "_normalize_linux_machine_id",
     "_normalize_windows_machine_id",
     "_nstgid_names_only",
-    "_optional_text_or_none",
     "_owner_filename",
-    "_owner_pid_probe_args",
     "_parse_linux_btime",
     "_parse_linux_fdinfo_mnt_id",
     "_parse_linux_mountinfo_fstype",
@@ -114,31 +99,35 @@ DEFAULT_LOCK_POLL_INTERVAL_S: float = 0.05
 LOCK_OWNER_FILE_PREFIX: str = "owner-"
 """Filename prefix of the token-named owner record `<lock>/owner-<token>.json`."""
 
-LOCK_FORMAT_VERSION: str = "xflock/v1.0"
-"""Self-identifying wire format version for `owner-<token>.json` records (Spec v1.0)."""
+_SIDECAR_RETENTION_S = 3600.0
+"""How old an entry of `.<name>.locktmp/` must be before the holder of the lock prunes it."""
 
-_SIDECAR_RETENTION_S = 300.0
-"""Minimum seconds to retain abandoned sidecars inside `.<name>.locktmp/` before pruning."""
-
-_LOCK_FORMAT_MAJOR = 1
-_LOCK_FORMAT_RE = re.compile(r"^xflock/v([1-9][0-9]{0,8})\.([0-9]{1,9})$")
-_MAX_TEXT_FIELD_CHARS = 255
-# Fixed code-point ban so the text rule never depends on the interpreter's Unicode database:
-# C0 controls, DEL and C1 controls, surrogates, line/paragraph separators, and bidi controls.
-_FORBIDDEN_TEXT_RE = re.compile(
-    r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
-)
+_RECORD_VERSION = 1
 _LOCK_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?<!\.)")
 _WINDOWS_DEVICE_RE = re.compile(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)")
-_REQUIRED_OWNER_KEYS = frozenset({"host", "pid"})
-_OPTIONAL_OWNER_TEXT_KEYS = ("machine_id", "boot_id", "pidns", "timens")
-_UNKNOWN_HOST_FALLBACK = "(none)"
+# One pattern per text field of a record. A value that is unknown is `null`.
+_HOST_RE = re.compile(r"[A-Za-z0-9._-]{1,255}")
+_RECORD_TEXT_FIELDS: dict[str, re.Pattern[str]] = {
+    "host": _HOST_RE,
+    "machine_id": re.compile(r"[0-9a-f]{32}"),
+    "boot_id": re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+    "pidns": re.compile(r"pid:\[[0-9]{1,10}\]"),
+    "timens": re.compile(r"time:\[[0-9]{1,10}\]"),
+}
+_MAX_RECORD_INT = 2**53 - 1
+# The grammar of a record in every version (`XF-JSN-01`), on its bytes: a flat object whose values
+# are strings of printable ASCII without `"` and `\`, integers without a sign, and `null`. A run of
+# white space is always followed by a fixed token, so no input makes the match backtrack far.
+_WS = rb"[ \t\n\r]*"
+_STR = rb'"[ !#-\[\]-~]*"'
+_MEMBER = _STR + _WS + b":" + _WS + b"(?:" + _STR + rb"|0|[1-9][0-9]{0,15}|null)" + _WS
+_RECORD_RE = re.compile(
+    _WS + rb"\{" + _WS + b"(?:" + _MEMBER + b"(?:," + _WS + _MEMBER + rb")*)?\}" + _WS
+)
 
 _LOCKTMP_SUFFIX = ".locktmp"
 _UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format"
-_MAX_OWNER_BYTES = 65_536
-_MAX_JSON_DEPTH = 128
-_MAX_JSON_INT_CHARS = 30
+_MAX_OWNER_BYTES = 4096
 
 _BASE36_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 _TOKEN_RAND_BITS = 96
@@ -157,25 +146,16 @@ _REFERENCE_URL = "https://github.com/jlevy/xflock/blob/main/docs/xflock-referenc
 
 _MAX_POSIX_PID = 0x7FFF_FFFF
 _MAX_WIN_PID = 0xFFFF_FFFF
-_MAX_START_TICKS = 0xFFFF_FFFF_FFFF_FFFF
 
-# Scoped process-liveness constants (Rule 6: Linux / macOS / Windows).
-_CREATE_TIME_TOLERANCE_S = 1.0
-_BOOT_FALLBACK_TOLERANCE_S = 5
+# How far apart two readings of one start time may be, except on Linux, which counts exact ticks.
+_START_TOLERANCE_MS = 1000
 _EARLIER_BOOT_MARGIN_S = 60.0
-_BOOT_PREFIX = "boot:"
-# At most 15 digits, so that every implementation can hold the value exactly in its native number.
-_BOOT_SECONDS_RE = re.compile(r"0|[1-9][0-9]{0,14}")
 # The grammar of `/proc` text is in "Text from `/proc`" in `conformance/fs-policy-matrix.md`.
 _PROC_FIELD_RE = re.compile(r"[^ \t\n]+")
-_PROC_NUMBER_RE = re.compile(r"0|[1-9][0-9]{0,19}")
-# Case-insensitive hyphenated RFC 4122 UUID for exact kernel boot IDs (Linux / macOS).
-_EXACT_BOOT_ID_RE = re.compile(
-    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-)
+_PROC_NUMBER_RE = re.compile(r"0|[1-9][0-9]{0,15}")
 # Generic node names shared by unrelated machines (never qualify for earlier-boot proof).
 _GENERIC_HOST_NAMES = frozenset(
-    {"localhost", "localhost.localdomain", "localhost6", "localhost6.localdomain6", "(none)"}
+    {"localhost", "localhost.localdomain", "localhost6", "localhost6.localdomain6"}
 )
 # Fixed inode number for Linux's initial PID namespace (PROC_PID_INIT_INO / PID_NS_INIT_INO).
 _INITIAL_PIDNS = f"pid:[{0xEFFFFFFC}]"
@@ -227,6 +207,7 @@ _LINUX_SMB_FS_MAGICS: frozenset[int] = frozenset(
         0xFE534D42,  # SMB2_SUPER_MAGIC
     }
 )
+_LINUX_FUSE_FS_MAGIC = 0x65735546  # FUSE_SUPER_MAGIC, also of virtiofs
 _MACOS_MNT_LOCAL = 0x0000_1000
 _MACOS_LOCAL_FS_TYPES: frozenset[bytes] = frozenset(
     {b"apfs", b"hfs", b"ufs", b"msdos", b"exfat", b"tmpfs"}
@@ -254,7 +235,8 @@ class LockTimeoutError(RuntimeError):
     Attributes:
         lock_path: The absolute lock path that could not be acquired.
         holder_token: The token of the valid lock record observed at timeout, or `None`
-            if the lock path was absent, empty, unexpected, or unreadable due to an I/O error.
+            if the lock path was absent, empty, unexpected, or unreadable due to an I/O error,
+            and always on a Linux SMB mount.
         holder_state: One of `"running"`, `"contended"`, `"unknown"`, `"dead"`, or
             `"invalid"`, so callers can choose between retrying and escalating without
             parsing the message. Inspection I/O errors (`EMFILE`, `EIO`, `EACCES`, etc.)
@@ -320,19 +302,6 @@ def _locktmp_dir(lock_path: Path) -> Path:
     return lock_path.parent / f".{lock_path.name}{_LOCKTMP_SUFFIX}"
 
 
-def _parse_format_version(raw: object) -> tuple[int, int] | None:
-    """Parse `xflock/v<MAJOR>.<MINOR>` into `(major, minor)`, or `None` if invalid."""
-    if not isinstance(raw, str):
-        return None
-    m = _LOCK_FORMAT_RE.fullmatch(raw)
-    if m is None:
-        return None
-    try:
-        return int(m.group(1)), int(m.group(2))
-    except ValueError:
-        return None
-
-
 def _new_lock_token() -> str:
     """Return a UTC-timestamped base36 ID with 96 bits of entropy."""
     now = datetime.now(UTC)
@@ -363,122 +332,11 @@ def _parse_token_timestamp_utc(token: str) -> float | None:
 
 
 #
-# ---- Strict Record Validation (`xflock/v1.x`) ----
-
-
-def _is_int(raw: object) -> bool:
-    return isinstance(raw, int) and not isinstance(raw, bool)
-
-
-def _is_text_field(raw: object, *, allow_empty: bool) -> bool:
-    """Bounded text: at most 255 code points with no forbidden control/surrogate/bidi chars."""
-    return (
-        isinstance(raw, str)
-        and (allow_empty or bool(raw))
-        and len(raw) <= _MAX_TEXT_FIELD_CHARS
-        and _FORBIDDEN_TEXT_RE.search(raw) is None
-    )
-
-
-def _is_optional_text_field(raw: object) -> bool:
-    return raw is None or _is_text_field(raw, allow_empty=False)
-
-
-def _optional_text_or_none(raw: str | None) -> str | None:
-    return raw if raw is not None and _is_text_field(raw, allow_empty=False) else None
-
-
-@final
-class _JsonBigInt:
-    """Syntax-validated RFC 8259 integer exceeding `_MAX_JSON_INT_CHARS` characters."""
-
-    __slots__ = ("raw",)
-    raw: str
-
-    def __init__(self, raw: str) -> None:
-        self.raw = raw
-
-
-def _parse_json_int(raw: str) -> int | _JsonBigInt:
-    """Parse short integers as `int` and keep long unknown integers syntax-checked only."""
-    if len(raw) <= _MAX_JSON_INT_CHARS:
-        return int(raw)
-    return _JsonBigInt(raw)
-
-
-def _within_json_depth(root: object, max_depth: int = _MAX_JSON_DEPTH) -> bool:
-    """Return `True` iff JSON container nesting depth does not exceed `max_depth`."""
-    stack: list[tuple[object, int]] = [(root, 1)]
-    while stack:
-        node, depth = stack.pop()
-        if depth > max_depth:
-            return False
-        if isinstance(node, dict):
-            for v in cast("dict[object, object]", node).values():
-                if isinstance(v, (dict, list)):
-                    stack.append((cast(object, v), depth + 1))
-        elif isinstance(node, list):
-            for v in cast("list[object]", node):
-                if isinstance(v, (dict, list)):
-                    stack.append((cast(object, v), depth + 1))
-    return True
-
-
-def _is_valid_create_time(raw: object) -> bool:
-    """Process start time: finite number of Unix seconds `> 0` (bools excluded)."""
-    if isinstance(raw, _JsonBigInt):
-        raw = float(raw.raw)
-    if not (_is_int(raw) or isinstance(raw, float)):
-        return False
-    try:
-        value = float(cast(float, raw))
-    except OverflowError:
-        return False
-    return math.isfinite(value) and value > 0
+# ---- Record Validation ----
 
 
 def _is_valid_token(raw: object) -> bool:
     return isinstance(raw, str) and _GENERATED_TOKEN_RE.fullmatch(raw) is not None
-
-
-def _validate_owner(raw_owner: object) -> dict[str, object] | None:
-    """
-    Validate an `xflock/v1.x` `"owner"` object, returning a normalized copy or `None`.
-
-    Required keys: `host` (non-empty text) and `pid` (`int` in `[1, 2**32 - 1]`).
-    Optional nullable keys default to `None` when omitted (`machine_id`, `boot_id`,
-    `pidns`, `timens`, `start_ticks`, `create_time`) and are strictly type/format-checked
-    whenever present and non-null. Unknown extra keys are ignored for `v1.x` compatibility.
-    """
-    if not isinstance(raw_owner, dict):
-        return None
-    owner = {str(k): v for k, v in cast("dict[object, object]", raw_owner).items()}
-    if not _REQUIRED_OWNER_KEYS <= owner.keys():
-        return None
-    pid = owner["pid"]
-    if not _is_int(pid) or not 1 <= cast(int, pid) <= _MAX_WIN_PID:
-        return None
-    if not _is_text_field(owner["host"], allow_empty=False):
-        return None
-    for key in _OPTIONAL_OWNER_TEXT_KEYS:
-        val = owner.get(key)
-        if not _is_optional_text_field(val):
-            return None
-        owner.setdefault(key, None)
-    create_time = owner.get("create_time")
-    if create_time is not None:
-        if not _is_valid_create_time(create_time):
-            return None
-        if isinstance(create_time, _JsonBigInt):
-            owner["create_time"] = float(create_time.raw)
-    owner.setdefault("create_time", None)
-    start_ticks = owner.get("start_ticks")
-    if start_ticks is not None and not (
-        _is_int(start_ticks) and 0 <= cast(int, start_ticks) <= _MAX_START_TICKS
-    ):
-        return None
-    owner.setdefault("start_ticks", None)
-    return owner
 
 
 def _is_valid_lock_name(raw: str) -> bool:
@@ -516,8 +374,7 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
     Check the lock name in `raw` and anchor a relative path to `cwd()`, by the path rules of
     Windows if `win`, else of POSIX. Either set of rules can be evaluated on any host.
 
-    `cwd` is not called for an absolute path, so that works in a deleted working directory. The
-    result is not absolute only for a Windows path relative to another drive (`D:app.lock`).
+    `cwd` is not called for an absolute path, so that works in a deleted working directory.
     """
     text = raw.replace("/", "\\").rstrip("\\") if win else raw.rstrip("/")
     drive, root, rest = _win_split_root(text) if win else ("", "", text)
@@ -527,27 +384,22 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
     if not win:
         return text if text.startswith("/") else f"{cwd().rstrip('/')}/{text}"
 
-    # A path without a drive is checked as one on `C:`.
-    if not _WIN_PATH_RE.fullmatch(f"{drive or 'C:'}\\{rest}"):
+    if bool(drive) != bool(root):
+        # Such a path depends on the current drive, or on a working directory that Windows keeps
+        # for each drive.
         raise ValueError(
-            f"unsupported lock path: {raw!r} (it names a device, or has a ':' that does not follow "
+            f"unsupported lock path: {raw!r} (it is relative to a drive: pass an absolute path "
+            f"with a drive, or a path relative to the working directory)"
+        )
+    if not drive:
+        base = cwd().replace("/", "\\").rstrip("\\")
+        text = base + "\\" + re.sub(r"^(\.\\+)+", "", rest)
+    if not _WIN_PATH_RE.fullmatch(text):
+        raise ValueError(
+            f"unsupported lock path: {text!r} (it names a device, or has a ':' that does not follow "
             f"a drive letter from A to Z)"
         )
-    if drive and root:
-        return text
-    base = cwd().replace("/", "\\")
-    if not _WIN_PATH_RE.fullmatch(base):
-        raise ValueError(
-            f"unsupported lock path: {raw!r} (the working directory {base!r} is not an absolute "
-            f"path on a share or on a drive with a letter from A to Z)"
-        )
-    cwd_drive, _, cwd_rest = _win_split_root(base.rstrip("\\"))
-    if root:
-        return f"{cwd_drive}\\{rest}"
-    if drive.upper() not in {"", cwd_drive.upper()}:
-        return text
-    rest = re.sub(r"^(\.\\+)+", "", rest)
-    return "\\".join(part for part in (cwd_drive, cwd_rest, rest) if part)
+    return text
 
 
 def _validate_lock_path(lock_path: str | os.PathLike[str]) -> Path:
@@ -559,9 +411,6 @@ def _validate_lock_path(lock_path: str | os.PathLike[str]) -> Path:
         # the share it keeps them, or, in Python 3.11, loses the server.
         text = "\\\\" + re.sub(r"\\+", r"\\", text[2:].lstrip("\\"))
     path = Path(text)
-    if not path.is_absolute():
-        # Only Windows knows the working directory of another drive.
-        path = Path(os.path.abspath(raw))
     if not path.name:
         raise _invalid_lock_name(raw)
     return path
@@ -590,108 +439,75 @@ def _validate_timing(timeout: float, poll_interval: float) -> None:
         )
 
 
-def _reject_json_constant(token: str) -> object:
-    """Reject non-standard JSON constants (`NaN`, `Infinity`, `-Infinity`) per RFC 8259."""
-    raise ValueError(f"Non-standard JSON constant: {token!r}")
-
-
-def _unique_json_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """
-    Build a JSON object, rejecting a repeated member name.
-
-    Keeping one of the values would let two readers see different owners in one record, and
-    would hide the nesting of the dropped value from `_within_json_depth()`.
-    """
-    members = dict(pairs)
-    if len(members) != len(pairs):
-        raise ValueError("Duplicate JSON member name")
-    return members
-
-
 def _parse_owner_record_with_detail(
     raw: bytes,
     *,
     filename: str = "owner record",
     filename_token: str | None = None,
-) -> tuple[dict[str, object] | None, str]:
+) -> tuple[dict[str, Any] | None, str]:
     """
-    Parse and validate an `xflock/v1.x` owner JSON record.
+    Read an owner record: the grammar of every version, the standard JSON parser, and then one
+    check per member.
 
-    `lock_name` is informational and optional on read (emitted by writers for human
-    readability, never a reason to reject a record if missing or renamed).
+    Return the record, or `None` and the reason. Anything but a record of a known version is
+    unreadable, and its lock counts as held.
     """
-    if len(raw) > _MAX_OWNER_BYTES:
-        return None, f"{filename} exceeds max size"
-    try:
-        decoded = cast(
-            object,
-            json.loads(
-                raw.decode("utf-8"),
-                parse_constant=_reject_json_constant,
-                parse_int=_parse_json_int,
-                object_pairs_hook=_unique_json_members,
-            ),
-        )
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        return None, f"invalid {filename}"
-    if not isinstance(decoded, dict) or not _within_json_depth(
-        cast(object, decoded), _MAX_JSON_DEPTH
+    unreadable = None, f"unreadable {filename}"
+    if len(raw) > _MAX_OWNER_BYTES or not _RECORD_RE.fullmatch(raw):
+        return unreadable
+    rec: dict[str, Any] = json.loads(raw)
+    if any(type(value) is int and value > _MAX_RECORD_INT for value in rec.values()):
+        return unreadable
+    version = rec.get("xflock")
+    if type(version) is not int or version < 1:
+        return unreadable
+    if version > _RECORD_VERSION:
+        return None, f"{_UNSUPPORTED_FORMAT_DETAIL}: record version {version}"
+    token, pid, start = rec.get("token"), rec.get("pid"), rec.get("start", False)
+    if (
+        not _is_valid_token(token)
+        or filename_token not in {None, token}
+        or not (type(pid) is int and 1 <= pid <= _MAX_WIN_PID)
+        or not (start is None or type(start) is int)
     ):
-        return None, f"invalid {filename}"
-    info = {str(k): v for k, v in cast("dict[object, object]", decoded).items()}
-    raw_fmt = info.get("format")
-    parsed_fmt = _parse_format_version(raw_fmt)
-    if parsed_fmt is None:
-        if isinstance(raw_fmt, str) and raw_fmt:
-            shown = raw_fmt if len(raw_fmt) <= 64 else f"{raw_fmt[:61]}..."
-            return None, f"{_UNSUPPORTED_FORMAT_DETAIL} {shown!r}"
-        return None, f"missing or invalid lock format in {filename}"
-    if parsed_fmt[0] != _LOCK_FORMAT_MAJOR:
-        return None, f"{_UNSUPPORTED_FORMAT_DETAIL} {raw_fmt!r}"
-    tok = info.get("token")
-    if not _is_valid_token(tok):
-        return None, f"invalid token in {filename}"
-    if filename_token is not None and tok != filename_token:
-        return None, f"token mismatch in {filename}"
-    validated_owner = _validate_owner(info.get("owner"))
-    if validated_owner is None:
-        return None, f"invalid owner in {filename}"
-    info["owner"] = validated_owner
-    return info, ""
+        return unreadable
+    for key, pattern in _RECORD_TEXT_FIELDS.items():
+        value = rec.get(key, False)
+        if not (value is None or isinstance(value, str) and pattern.fullmatch(value)):
+            return unreadable
+    return rec, ""
 
 
-def _parse_owner_record(
-    raw: bytes, *, filename_token: str | None = None
-) -> dict[str, object] | None:
+def _parse_owner_record(raw: bytes, *, filename_token: str | None = None) -> dict[str, Any] | None:
     info, _detail = _parse_owner_record_with_detail(raw, filename_token=filename_token)
     return info
 
 
-def _serialize_owner_record(lock_name: str, token: str, owner: Mapping[str, object]) -> bytes:
-    record = {"format": LOCK_FORMAT_VERSION, "lock_name": lock_name, "token": token, "owner": owner}
-    return json.dumps(record, sort_keys=True).encode("utf-8")
+def _serialize_owner_record(token: str, owner: Mapping[str, object]) -> bytes:
+    """Write an owner record. Text that does not fit its member is written as `null`."""
+    rec: dict[str, object] = {"xflock": _RECORD_VERSION, "token": token, **owner}
+    for key, pattern in _RECORD_TEXT_FIELDS.items():
+        value = rec[key]
+        rec[key] = value if isinstance(value, str) and pattern.fullmatch(value) else None
+    start = rec["start"]
+    rec["start"] = start if type(start) is int and 0 <= start <= _MAX_RECORD_INT else None
+    return json.dumps(rec, separators=(",", ":")).encode("ascii") + b"\n"
 
 
 @dataclass(frozen=True)
 class _LockInspection:
-    kind: Literal["absent", "empty", "valid", "unread", "not_a_dir", "unexpected", "io_error"]
-    dev: int = 0
-    ino: int = 0
+    # "unlisted": a directory on a Linux SMB mount, whose content is not known.
+    kind: Literal["absent", "empty", "valid", "unlisted", "not_a_dir", "unexpected", "io_error"]
     mtime: float = 0.0
-    info: dict[str, object] | None = None
+    info: dict[str, Any] | None = None
     owner_file: str | None = None
     detail: str = ""
-    uid: int = -1
-    gid: int = -1
 
     @property
     def token(self) -> str | None:
-        raw = self.info.get("token") if self.info is not None else None
-        return raw if isinstance(raw, str) else None
-
-    @property
-    def owner(self) -> dict[str, object] | None:
-        return _validate_owner(self.info.get("owner")) if self.info is not None else None
+        """The token in the name of the record that was found."""
+        m = _OWNER_FILE_RE.fullmatch(self.owner_file or "")
+        return None if m is None else m.group(1)
 
 
 #
@@ -732,39 +548,10 @@ def _normalize_windows_machine_id(raw: str) -> bytes | None:
         return None
 
 
-def _is_exact_boot_id_for_os(value: str, platform: _PlatformOS) -> bool:
-    """Return `True` iff `value` is a case-insensitive RFC 4122 boot UUID on Linux or macOS."""
-    if platform in {"linux", "darwin"}:
-        return _EXACT_BOOT_ID_RE.fullmatch(value) is not None
-    return False
-
-
-def _parse_boot_seconds(digits: str) -> int | None:
-    return int(digits) if _BOOT_SECONDS_RE.fullmatch(digits) else None
-
-
-def _boot_fallback_seconds(boot_id: str) -> int | None:
-    """Return `<seconds>` of a grammatical `boot:<seconds>` value, else `None`."""
-    if not boot_id.startswith(_BOOT_PREFIX):
-        return None
-    return _parse_boot_seconds(boot_id[len(_BOOT_PREFIX) :])
-
-
-def _boot_ids_match(recorded: str | None, current: str | None) -> bool:
-    """
-    Compare two boot IDs: identical strings, exact UUIDs ignoring case, or two
-    `boot:<seconds>` values within ±5 s.
-    """
-    if recorded is None or current is None:
-        return False
-    if recorded == current:
-        return True
-    if _EXACT_BOOT_ID_RE.fullmatch(recorded) and _EXACT_BOOT_ID_RE.fullmatch(current):
-        return recorded.lower() == current.lower()
-    recorded_s, current_s = _boot_fallback_seconds(recorded), _boot_fallback_seconds(current)
-    if recorded_s is None or current_s is None:
-        return False
-    return abs(recorded_s - current_s) <= _BOOT_FALLBACK_TOLERANCE_S
+def _normalize_boot_id(raw: str) -> str | None:
+    """Return a boot UUID in the form of a record, or `None` for anything else."""
+    value = raw.strip().lower()
+    return value if _RECORD_TEXT_FIELDS["boot_id"].fullmatch(value) else None
 
 
 def _proc_fields(text: str) -> list[str]:
@@ -775,7 +562,7 @@ def _proc_fields(text: str) -> list[str]:
 def _proc_number(field: str) -> int | None:
     """Return the number that `field` spells as the kernel would, else `None`."""
     value = int(field) if _PROC_NUMBER_RE.fullmatch(field) else None
-    return None if value is None or value > _MAX_START_TICKS else value
+    return None if value is None or value > _MAX_RECORD_INT else value
 
 
 def _nstgid_names_only(status: str, pid: int) -> bool | None:
@@ -791,32 +578,26 @@ def _parse_linux_btime(proc_stat: str) -> int | None:
     for line in proc_stat.split("\n"):
         if line.startswith("btime "):
             fields = _proc_fields(line)
-            return _parse_boot_seconds(fields[1]) if len(fields) > 1 else None
+            return _proc_number(fields[1]) if len(fields) > 1 else None
     return None
 
 
-def _parse_linux_proc_stat(
-    raw: str, *, clk_tck: int, boot_time_s: int | None
-) -> tuple[bool, float | None, int | None] | None:
-    """Parse `/proc/<pid>/stat` into `(alive, create_time_s, start_ticks)`."""
+def _parse_linux_proc_stat(raw: str) -> tuple[bool, int | None] | None:
+    """Parse `/proc/<pid>/stat` into `(alive, start)`, with the start in clock ticks."""
     rparen = raw.rfind(")")
     fields = _proc_fields(raw[rparen + 1 :])
     if rparen < 0 or len(fields) < 20:
         return None
     if fields[0] in {"X", "x"}:
-        return False, None, None
+        return False, None
     if fields[0] == "Z":
         # State `Z` describes the thread-group leader only; `num_threads > 1` is still alive.
         num_threads = _proc_number(fields[17])
         if num_threads is None:
             return None
         if num_threads <= 1:
-            return False, None, None
-    ticks = _proc_number(fields[19])
-    if ticks is None or boot_time_s is None or clk_tck <= 0:
-        return True, None, ticks
-    # `ticks / clk_tck` would be exact for integers, but the other languages divide floats.
-    return True, boot_time_s + float(ticks) / clk_tck, ticks
+            return False, None
+    return True, _proc_number(fields[19])
 
 
 def _unescape_mountinfo_path(raw: str) -> str:
@@ -872,22 +653,6 @@ def _is_macos_local_fs(f_flags: int, raw_fstype: bytes) -> bool:
     return fstype in _MACOS_LOCAL_FS_TYPES
 
 
-def _owner_pid_probe_args(owner: Mapping[str, object]) -> dict[str, Any]:
-    """Return `_pid_identity()` / `_probe_local_pid()` keyword arguments for a validated owner."""
-    raw_ticks = owner.get("start_ticks")
-    raw_ct = owner.get("create_time")
-    expected_ct: float | None = None
-    if isinstance(raw_ct, (int, float)) and not isinstance(raw_ct, bool):
-        with contextlib.suppress(OverflowError):
-            expected_ct = float(raw_ct)
-    return {
-        "expected_create_time": expected_ct,
-        "expected_start_ticks": (
-            raw_ticks if isinstance(raw_ticks, int) and not isinstance(raw_ticks, bool) else None
-        ),
-    }
-
-
 #
 # ---- Two-Stage Lazy Pure Rule 6 Liveness Evaluator ----
 
@@ -905,139 +670,44 @@ class _LocalLivenessScope:
     timens: str | None = None
 
 
-@dataclass(frozen=True)
-class _LivenessScopeDecision:
-    """Stage 1 Rule 6 output instructing Layer 2 which OS probe (if any) to run."""
-
-    action: Literal["unknown", "need_earlier_boot_check", "need_pid_probe"]
-    need_create_time: bool = False
-
-
-@dataclass(frozen=True)
-class _PidProbeOutcome:
-    """Pure OS PID probe result passed to Stage 2b `_evaluate_pid_probe`."""
-
-    state: Literal["alive", "dead", "unknown"]
-    actual_create_time: float | None = None
-    actual_start_ticks: int | None = None
-
-
-def _is_valid_pid_for_os(pid: object, platform: _PlatformOS) -> bool:
-    """Validate that `pid` is a non-bool integer within the platform's legal PID range."""
-    if isinstance(pid, bool) or not isinstance(pid, int):
-        return False
-    max_pid = _MAX_WIN_PID if platform == "win32" else _MAX_POSIX_PID
-    return 0 < pid <= max_pid
-
-
-def _need_create_time_for_probe(
-    platform: _PlatformOS,
-    *,
-    expected_start_ticks: int | None,
-    expected_create_time: float | None,
-) -> bool:
-    """Return whether Layer 2 must compute wall-clock `create_time` (lazy `/proc/stat` btime)."""
-    return platform != "linux" or (
-        expected_start_ticks is None and expected_create_time is not None
-    )
-
-
-def _earlier_boot_preconditions_met(
-    *,
-    platform: _PlatformOS,
-    host: str,
-    machine_id: str | None,
-    pidns: str | None,
-    recorded_boot_id: str,
-    current_boot_id: str,
-    token_utc: float | None,
-) -> bool:
-    """Pure Rule 6.2 preconditions checked before any filesystem or boot-time OS probe."""
-    if (
-        not _is_text_field(host, allow_empty=False)
-        or machine_id is None
-        or host.lower() in _GENERIC_HOST_NAMES
-    ):
-        return False
-    if platform == "linux" and pidns != _INITIAL_PIDNS:
-        return False
-    if not (
-        _is_exact_boot_id_for_os(recorded_boot_id, platform)
-        and _is_exact_boot_id_for_os(current_boot_id, platform)
-    ):
-        return False
-    if recorded_boot_id.lower() == current_boot_id.lower():
-        return False
-    return token_utc is not None and math.isfinite(token_utc)
-
-
 def _evaluate_liveness_scope(
-    owner: Mapping[str, object],
+    owner: Mapping[str, Any],
     local: _LocalLivenessScope,
     *,
     token_utc: float | None = None,
-) -> _LivenessScopeDecision:
+) -> Literal["unknown", "need_earlier_boot_check", "need_pid_probe"]:
     """
-    Stage 1 pure Rule 6 scope evaluator (zero OS syscalls).
+    Stage 1 pure Rule 6 scope evaluator (zero OS syscalls) for a record that a reader accepted.
 
     Decides whether `owner` fails closed (`"unknown"`), requires the verified-local-FS +
     boot-time check (`"need_earlier_boot_check"`), or qualifies for a local PID probe
-    (`"need_pid_probe"` with `need_create_time` indicating lazy `btime` requirement).
+    (`"need_pid_probe"`).
     """
-    if not _is_text_field(local.host, allow_empty=False):
-        return _LivenessScopeDecision("unknown")
-    rec_host = owner.get("host")
-    if not (
-        isinstance(rec_host, str)
-        and rec_host == local.host
-        and owner.get("machine_id") == local.machine_id
+    linux, windows = local.platform == "linux", local.platform == "win32"
+    if (
+        owner["host"] is None
+        or owner["host"] != local.host
+        or owner["machine_id"] != local.machine_id
+        or owner["pidns"] != local.pidns
+        or (linux and local.pidns is None)
+        or (windows and local.machine_id is None)
     ):
-        return _LivenessScopeDecision("unknown")
-    linux = local.platform == "linux"
-    raw_pidns = owner.get("pidns")
-    if raw_pidns is not None and not isinstance(raw_pidns, str):
-        return _LivenessScopeDecision("unknown")
-    rec_pidns = raw_pidns
-    if linux:
-        if rec_pidns is None or local.pidns is None or rec_pidns != local.pidns:
-            return _LivenessScopeDecision("unknown")
-    elif rec_pidns != local.pidns:
-        return _LivenessScopeDecision("unknown")
-    if local.platform == "win32":
-        if local.machine_id is None:
-            return _LivenessScopeDecision("unknown")
-        if not _is_valid_pid_for_os(owner.get("pid"), local.platform):
-            return _LivenessScopeDecision("unknown")
-        return _LivenessScopeDecision("need_pid_probe", need_create_time=True)
-    raw_boot = owner.get("boot_id")
-    rec_boot = raw_boot if isinstance(raw_boot, str) else None
-    if local.boot_id is None or rec_boot is None:
-        return _LivenessScopeDecision("unknown")
-    if not _boot_ids_match(rec_boot, local.boot_id):
-        if _earlier_boot_preconditions_met(
-            platform=local.platform,
-            host=rec_host,
-            machine_id=local.machine_id,
-            pidns=local.pidns,
-            recorded_boot_id=rec_boot,
-            current_boot_id=local.boot_id,
-            token_utc=token_utc,
-        ):
-            return _LivenessScopeDecision("need_earlier_boot_check")
-        return _LivenessScopeDecision("unknown")
-    if linux:
-        if local.timens is None:
-            return _LivenessScopeDecision("unknown")
-        expected_timens = None if local.timens == _TIMENS_UNSUPPORTED else local.timens
-        if owner.get("timens") != expected_timens:
-            return _LivenessScopeDecision("unknown")
-    if not _is_valid_pid_for_os(owner.get("pid"), local.platform):
-        return _LivenessScopeDecision("unknown")
-    args = _owner_pid_probe_args(owner)
-    return _LivenessScopeDecision(
-        "need_pid_probe",
-        need_create_time=_need_create_time_for_probe(local.platform, **args),
-    )
+        return "unknown"
+    if windows:
+        return "need_pid_probe"
+    if owner["boot_id"] is None or local.boot_id is None:
+        return "unknown"
+    if owner["boot_id"] != local.boot_id:
+        proof_is_possible = (
+            local.machine_id is not None
+            and local.host.lower() not in _GENERIC_HOST_NAMES
+            and (not linux or local.pidns == _INITIAL_PIDNS)
+            and token_utc is not None
+        )
+        return "need_earlier_boot_check" if proof_is_possible else "unknown"
+    if linux and (local.timens is None or owner["timens"] != (local.timens or None)):
+        return "unknown"
+    return "need_pid_probe" if owner["pid"] <= _MAX_POSIX_PID else "unknown"
 
 
 def _evaluate_earlier_boot(
@@ -1047,48 +717,30 @@ def _evaluate_earlier_boot(
     token_utc: float | None,
 ) -> Literal["dead", "unknown"]:
     """Stage 2a pure Rule 6.2 decision after checking local FS and current boot time."""
-    if (
-        not is_verified_local_fs
-        or boot_time_utc is None
-        or token_utc is None
-        or not (math.isfinite(boot_time_utc) and math.isfinite(token_utc))
-    ):
+    if not is_verified_local_fs or boot_time_utc is None or token_utc is None:
         return "unknown"
     return "dead" if token_utc < (boot_time_utc - _EARLIER_BOOT_MARGIN_S) else "unknown"
 
 
 def _evaluate_pid_probe(
     platform: _PlatformOS,
-    outcome: _PidProbeOutcome,
+    state: Literal["alive", "dead", "unknown"],
     *,
-    expected_create_time: float | None = None,
-    expected_start_ticks: int | None = None,
+    actual_start: int | None,
+    expected_start: int | None,
 ) -> _PidIdentityVerdict:
     """
     Stage 2b pure Rule 6.3 / 6.4 PID-identity classifier.
 
-    Returns `"verified"` (alive and start identity matched), `"unverified"` (alive without
-    comparable start identity), `"dead"` (proven dead or PID reused), or `None` (`unknown`).
+    Returns `"verified"` (alive and start time matched), `"unverified"` (alive without two start
+    times to compare), `"dead"` (proven dead or PID reused), or `None` (`unknown`).
     """
-    if outcome.state == "unknown":
+    if state == "unknown":
         return None
-    if outcome.state == "dead":
+    if state == "dead":
         return "dead"
-    if expected_start_ticks is not None and outcome.actual_start_ticks is not None:
-        if expected_start_ticks == outcome.actual_start_ticks:
-            return "verified"
-        return "dead" if expected_start_ticks < outcome.actual_start_ticks else None
-    if expected_create_time is not None and outcome.actual_create_time is not None:
-        if not (math.isfinite(expected_create_time) and math.isfinite(outcome.actual_create_time)):
-            return None
-        if abs(expected_create_time - outcome.actual_create_time) <= _CREATE_TIME_TOLERANCE_S:
-            return "verified"
-        if platform == "linux":
-            # On Linux `actual_ct = btime + start_ticks / CLK_TCK`, and `/proc/stat` `btime`
-            # shifts with forward NTP/wall-clock steps. Without `start_ticks`, a `create_time`
-            # mismatch can never prove a live Linux process dead; fail closed (`None` / unknown).
-            return None
-        if expected_create_time < outcome.actual_create_time - _CREATE_TIME_TOLERANCE_S:
-            return "dead"
-        return None
-    return "unverified"
+    if expected_start is None or actual_start is None:
+        return "unverified"
+    if abs(expected_start - actual_start) <= (0 if platform == "linux" else _START_TOLERANCE_MS):
+        return "verified"
+    return "dead" if expected_start < actual_start else None

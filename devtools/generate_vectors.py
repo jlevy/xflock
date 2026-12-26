@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import sys
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -51,7 +52,6 @@ _TIMENS_B = "time:[4026532201]"
 
 # Limits and flags are written out here and never read from `proto`. An input computed from the
 # reference would follow a wrong value there, and its expectation would still look right.
-_MAX_OWNER_BYTES = 65_536
 _MAX_POSIX_PID = 2_147_483_647
 _MNT_LOCAL = 0x1000
 _NO_TIMENS_SUPPORT = ""
@@ -201,18 +201,6 @@ def _build_tokens_vectors() -> dict[str, Any]:
 # `(id, input, working directory, expected)`. `expected` is the anchored path, or None for a path
 # without a lock name. Written by hand: `_win_lock_path_cases` compares each one with the reference.
 _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
-    # Rooted: only the drive or share comes from the working directory.
-    ("rooted-in-unc-dir", r"\app.lock", r"\\server\share\dir", r"\\server\share\app.lock"),
-    ("rooted-nested-in-share", r"\sub\app.lock", r"\\server\share", r"\\server\share\sub\app.lock"),
-    ("rooted-in-drive", r"\app.lock", r"C:\work", r"C:\app.lock"),
-    ("rooted-slash-in-drive", "/app.lock", r"C:\work", r"C:\app.lock"),
-    ("rooted-in-verbatim-drive", r"\app.lock", r"\\?\C:\work", r"\\?\C:\app.lock"),
-    (
-        "rooted-in-verbatim-unc-dir",
-        r"\app.lock",
-        r"\\?\UNC\server\share\dir",
-        r"\\?\UNC\server\share\app.lock",
-    ),
     # Relative.
     ("relative-in-drive-dir", "app.lock", r"C:\work", r"C:\work\app.lock"),
     ("relative-in-drive-root", "app.lock", "C:\\", r"C:\app.lock"),
@@ -224,10 +212,6 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     ("relative-nested-slash", "sub/app.lock", r"C:\work", r"C:\work\sub\app.lock"),
     ("relative-leading-dot", r".\app.lock", r"C:\work", r"C:\work\app.lock"),
     ("relative-dotdot-is-kept", r"..\app.lock", r"C:\work\x", r"C:\work\x\..\app.lock"),
-    # Relative to the working directory of the same drive.
-    ("drive-relative", "C:app.lock", r"C:\work", r"C:\work\app.lock"),
-    ("drive-relative-nested", r"C:sub\app.lock", r"C:\work", r"C:\work\sub\app.lock"),
-    ("drive-relative-other-case", "c:app.lock", r"C:\work", r"C:\work\app.lock"),
     # Absolute: the working directory plays no part.
     ("absolute-drive", r"C:\app.lock", r"D:\work", r"C:\app.lock"),
     ("absolute-drive-slash", "C:/app.lock", r"D:\work", r"C:\app.lock"),
@@ -282,6 +266,12 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
 
 # `(id, input, working directory)` of paths that have a lock name, but whose form is not supported.
 _WIN_UNSUPPORTED_SPECS: tuple[tuple[str, str, str], ...] = (
+    # Relative to a drive.
+    ("invalid-drive-relative", "C:app.lock", r"C:\work"),
+    ("invalid-drive-relative-nested", r"C:sub\app.lock", r"C:\work"),
+    ("invalid-rooted", r"\app.lock", r"C:\work"),
+    ("invalid-rooted-slash", "/app.lock", r"C:\work"),
+    ("invalid-rooted-in-unc-dir", r"\app.lock", r"\\server\share\dir"),
     # The drive is not a letter.
     ("invalid-drive-digit", r"1:\app.lock", r"C:\work"),
     ("invalid-drive-digit-relative", "1:app.lock", r"C:\work"),
@@ -292,7 +282,6 @@ _WIN_UNSUPPORTED_SPECS: tuple[tuple[str, str, str], ...] = (
     ("invalid-drive-verbatim-digit", r"\\?\1:\app.lock", r"C:\work"),
     ("invalid-device-drive", r"\\.\C:\app.lock", r"C:\work"),
     ("relative-in-digit-drive", "app.lock", r"1:\work"),
-    ("rooted-in-digit-drive", r"\app.lock", r"1:\work"),
     # A `:` that does not end the drive.
     ("invalid-colon-in-dir", r"C:\dir:x\app.lock", r"C:\work"),
     ("invalid-colon-in-relative-dir", r"dir\c:\app.lock", r"C:\work"),
@@ -310,11 +299,9 @@ _WIN_UNSUPPORTED_SPECS: tuple[tuple[str, str, str], ...] = (
     ("invalid-device-volume", r"//./Volume{0}/app.lock", r"C:\work"),
     ("relative-in-device-share", "app.lock", r"\\.\UNC\server\share"),
     # The working directory is not absolute.
-    ("relative-in-bare-drive", "app.lock", "C:"),
     ("relative-in-drive-relative-dir", "app.lock", "C:work"),
     ("relative-in-rooted-dir", "app.lock", r"\work"),
     ("relative-in-relative-dir", "app.lock", "work"),
-    ("rooted-in-drive-relative-dir", r"\app.lock", "C:work"),
 )
 
 
@@ -350,89 +337,6 @@ def _win_lock_path_cases() -> list[dict[str, Any]]:
 
 
 def _build_names_and_paths_vectors() -> dict[str, Any]:
-    raw_text_specs: list[tuple[str, list[str], str]] = [
-        ("text-empty", ["XF-NAM-01"], ""),
-        ("text-typical-ascii", ["XF-NAM-01"], "worker-01.example"),
-        ("text-single-space", ["XF-NAM-01"], " "),
-        ("text-255-ascii-max", ["XF-NAM-01"], "a" * 255),
-        ("text-256-ascii-too-long", ["XF-NAM-01"], "a" * 256),
-        ("text-255-2byte-utf8", ["XF-NAM-01"], "\u00e9" * 255),
-        ("text-256-2byte-utf8-too-long", ["XF-NAM-01"], "\u00e9" * 256),
-        # Non-BMP emoji: 255 code points = 1020 UTF-8 bytes = 510 UTF-16 code units -> VALID!
-        ("text-255-nonbmp-emoji-valid", ["XF-NAM-01"], "\U0001f512" * 255),
-        ("text-256-nonbmp-emoji-too-long", ["XF-NAM-01"], "\U0001f512" * 256),
-        # C0 controls (U+0000..U+001F) and adjacent allowed U+0020.
-        ("text-forbid-c0-nul", ["XF-NAM-01"], "a\x00b"),
-        ("text-forbid-c0-soh", ["XF-NAM-01"], "a\x01b"),
-        ("text-forbid-c0-tab", ["XF-NAM-01"], "a\tb"),
-        ("text-forbid-c0-lf", ["XF-NAM-01"], "a\nb"),
-        ("text-forbid-c0-cr", ["XF-NAM-01"], "a\rb"),
-        ("text-forbid-c0-esc", ["XF-NAM-01"], "a\x1bb"),
-        ("text-forbid-c0-us", ["XF-NAM-01"], "a\x1fb"),
-        ("text-allow-tilde-007e", ["XF-NAM-01"], "a~b"),
-        # DEL & C1 controls (U+007F..U+009F) and adjacent allowed U+00A0.
-        ("text-forbid-del-007f", ["XF-NAM-01"], "a\x7fb"),
-        ("text-forbid-c1-0080", ["XF-NAM-01"], "a\u0080b"),
-        ("text-forbid-c1-nel-0085", ["XF-NAM-01"], "a\u0085b"),
-        ("text-forbid-c1-009f", ["XF-NAM-01"], "a\u009fb"),
-        ("text-allow-nbsp-00a0", ["XF-NAM-01"], "a\u00a0b"),
-        # Bidi and line/paragraph separators.
-        ("text-forbid-alm-061c", ["XF-NAM-01"], "a\u061cb"),
-        ("text-forbid-lrm-200e", ["XF-NAM-01"], "a\u200eb"),
-        ("text-forbid-rlm-200f", ["XF-NAM-01"], "a\u200fb"),
-        ("text-forbid-ls-2028", ["XF-NAM-01"], "a\u2028b"),
-        ("text-forbid-ps-2029", ["XF-NAM-01"], "a\u2029b"),
-        ("text-forbid-lre-202a", ["XF-NAM-01"], "a\u202ab"),
-        ("text-forbid-rle-202b", ["XF-NAM-01"], "a\u202bb"),
-        ("text-forbid-pdf-202c", ["XF-NAM-01"], "a\u202cb"),
-        ("text-forbid-lro-202d", ["XF-NAM-01"], "a\u202db"),
-        ("text-forbid-rlo-202e", ["XF-NAM-01"], "a\u202eb"),
-        ("text-forbid-lri-2066", ["XF-NAM-01"], "a\u2066b"),
-        ("text-forbid-rli-2067", ["XF-NAM-01"], "a\u2067b"),
-        ("text-forbid-fsi-2068", ["XF-NAM-01"], "a\u2068b"),
-        ("text-forbid-pdi-2069", ["XF-NAM-01"], "a\u2069b"),
-        # Adjacent non-banned characters proving exact fixed codepoint set (not Unicode Cf).
-        ("text-allow-zwj-200d", ["XF-NAM-01"], "a\u200db"),
-        ("text-allow-2027", ["XF-NAM-01"], "a\u2027b"),
-        ("text-allow-nnbsp-202f", ["XF-NAM-01"], "a\u202fb"),
-        ("text-allow-2065", ["XF-NAM-01"], "a\u2065b"),
-        ("text-allow-206a", ["XF-NAM-01"], "a\u206ab"),
-    ]
-
-    text_field_cases: list[dict[str, Any]] = []
-    for case_id, spec_ids, value in raw_text_specs:
-        text_field_cases.append(
-            {
-                "id": case_id,
-                "spec_ids": spec_ids,
-                "input": value,
-                "expected": {
-                    "valid_non_empty": proto._is_text_field(value, allow_empty=False),
-                    "valid_allow_empty": proto._is_text_field(value, allow_empty=True),
-                },
-            }
-        )
-
-    surrogate_codepoint_cases: list[dict[str, Any]] = []
-    for case_id, cp in (
-        ("surrogate-high-start-d800", 0xD800),
-        ("surrogate-high-end-dbff", 0xDBFF),
-        ("surrogate-low-start-dc00", 0xDC00),
-        ("surrogate-low-end-dfff", 0xDFFF),
-    ):
-        s = f"a{chr(cp)}b"
-        surrogate_codepoint_cases.append(
-            {
-                "id": case_id,
-                "spec_ids": ["XF-NAM-01"],
-                "codepoint": cp,
-                "expected": {
-                    "valid_non_empty": proto._is_text_field(s, allow_empty=False),
-                    "valid_allow_empty": proto._is_text_field(s, allow_empty=True),
-                },
-            }
-        )
-
     raw_lock_name_specs: list[tuple[str, str]] = [
         ("name-valid-typical", "index.lock"),
         ("name-valid-each-class", "My-app_2..lock"),
@@ -470,10 +374,9 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         )
 
     raw_lock_path_specs: list[tuple[str, list[str], str]] = [
-        ("path-valid-abs", ["XF-NAM-04"], "/tmp/app.lock"),
-        ("path-valid-abs-trailing-slash", ["XF-NAM-04"], "/tmp/nested/app.lock/"),
         ("path-valid-relative-simple", ["XF-NAM-04"], "app.lock"),
         ("path-valid-relative-nested", ["XF-NAM-04"], "nested/app.lock"),
+        ("path-valid-trailing-slash", ["XF-NAM-04"], "nested/app.lock/"),
         ("path-invalid-empty", ["XF-NAM-04"], ""),
         ("path-invalid-root", ["XF-NAM-04"], "/"),
         ("path-invalid-multi-slash", ["XF-NAM-04"], "///"),
@@ -484,7 +387,7 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("path-invalid-trailing-dot-slash", ["XF-NAM-04"], "/tmp/./"),
         ("path-invalid-trailing-dotdot-slash", ["XF-NAM-04"], "dir/../"),
         ("path-invalid-dos-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/CON.lock"),
-        ("path-valid-odd-parents", ["XF-NAM-04"], "/srv/host, port/.\u00e9 /app.lock"),
+        ("path-valid-odd-parents", ["XF-NAM-04"], "srv/host, port/.\u00e9 /app.lock"),
     ]
 
     lock_path_cases: list[dict[str, Any]] = []
@@ -505,10 +408,8 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
 
     return _envelope(
         "names_and_paths",
-        "Bounded text grammar (255 code points, fixed forbidden codepoint set), cross-platform lock name rules, and raw path validation.",
+        "Lock name rules that are the same on every system, and raw path validation.",
         {
-            "text_field_cases": text_field_cases,
-            "surrogate_codepoint_cases": surrogate_codepoint_cases,
             "lock_name_cases": lock_name_cases,
             "lock_path_cases": lock_path_cases,
             "win_lock_path_cases": _win_lock_path_cases(),
@@ -516,837 +417,137 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
     )
 
 
-def _eval_owner_record_bytes(raw: bytes, *, filename_token: str | None) -> dict[str, Any]:
-    info, detail = proto._parse_owner_record_with_detail(raw, filename_token=filename_token)
-    if info is None:
-        return {
-            "valid": False,
-            "unsupported_format": detail.startswith(proto._UNSUPPORTED_FORMAT_DETAIL),
-        }
-    owner = cast("dict[str, object]", info["owner"])
-    raw_ticks = owner["start_ticks"]
-    assert raw_ticks is None or isinstance(raw_ticks, int)
-    return {
-        "valid": True,
-        "format": info["format"],
-        "token": info["token"],
-        "owner": {
-            "host": owner["host"],
-            "pid": owner["pid"],
-            "machine_id": owner["machine_id"],
-            "boot_id": owner["boot_id"],
-            "pidns": owner["pidns"],
-            "timens": owner["timens"],
-            "start_ticks_str": str(raw_ticks) if raw_ticks is not None else None,
-            "create_time": owner["create_time"],
-        },
-    }
-
-
-def _make_record_json(
-    *,
-    fmt: str = '"xflock/v1.0"',
-    token: str = f'"{_SAMPLE_TOKEN}"',
-    owner_body: str = (
-        f'"host":"worker-01.example","pid":12345,'
-        f'"machine_id":"{_MACHINE_A}","boot_id":"{_UUID_A}",'
-        f'"pidns":"{_INIT_PIDNS}","timens":"{_TIMENS_A}",'
-        f'"start_ticks":987654,"create_time":1766154600.125'
+# The example record of each version. A later version must still read every one of them, so an
+# entry of this table is never changed or removed (`XF-JSN-01`).
+_EXAMPLE_RECORDS: dict[int, str] = {
+    1: (
+        f'{{"xflock":1,"token":"{_SAMPLE_TOKEN}","host":"worker-01.example","pid":12345,'
+        f'"machine_id":"{_MACHINE_A}","boot_id":"{_UUID_A}","pidns":"{_INIT_PIDNS}",'
+        f'"timens":"{_TIMENS_A}","start":987654}}\n'
     ),
-    extra_top: str = ',"lock_name":"index.lock"',
-) -> str:
-    return f'{{"format":{fmt},"token":{token}{extra_top},"owner":{{{owner_body}}}}}'
+}
 
 
-def _make_ext_record_json(ext: str) -> str:
-    """A valid record with the JSON text `ext` under an unknown key."""
-    return _make_record_json(fmt='"xflock/v1.1"', extra_top=f',"ext":{ext}')
+def _record(**changes: object) -> str:
+    """The version 1 example with some members replaced, or removed if the value is `...`."""
+    rec = json.loads(_EXAMPLE_RECORDS[1]) | changes
+    return json.dumps({k: v for k, v in rec.items() if v is not ...}, separators=(",", ":"))
 
 
-def _duplicate_name_specs() -> list[tuple[str, list[str], str]]:
-    """`(case_id, spec_ids, raw_utf8)`. An escape such as `\\ud800` is part of the JSON text."""
-    owner = '"host":"worker-01","pid":42'
-    jsn, ext = ["XF-JSN-01"], ["XF-JSN-01", "XF-JSN-02"]
-    return [
-        (
-            "rec-invalid-dup-top-level-key",
-            jsn,
-            _make_record_json(extra_top=f',"token":"{_SAMPLE_TOKEN}"'),
-        ),
-        (
-            "rec-invalid-dup-format-v2-then-v1",
-            jsn,
-            _make_record_json(fmt='"xflock/v2.0","format":"xflock/v1.0"'),
-        ),
-        (
-            "rec-invalid-dup-key-in-owner",
-            jsn,
-            _make_record_json(owner_body=f'{owner},"pid":43'),
-        ),
-        (
-            "rec-invalid-dup-key-escaped-equal",
-            jsn,
-            _make_record_json(owner_body=owner + r',"p\u0069d":43'),
-        ),
-        ("rec-invalid-dup-key-in-unknown-object", ext, _make_ext_record_json('{"a":1,"a":2}')),
-        ("rec-invalid-dup-key-in-array-element", ext, _make_ext_record_json('[{"a":1,"a":2}]')),
-        (
-            "rec-invalid-dup-key-unpaired-surrogate",
-            ext,
-            _make_ext_record_json(r'{"\ud800":1,"\ud800":2}'),
-        ),
-        (
-            "rec-invalid-dup-key-escaped-surrogate-pair",
-            ext,
-            _make_ext_record_json('{"\U0001f600":1,' + r'"\ud83d\ude00":2}'),
-        ),
-        (
-            "rec-invalid-dup-key-hides-depth-129",
-            ext,
-            _make_ext_record_json("[" * 128 + "]" * 128 + ',"ext":0'),
-        ),
-        (
-            "rec-valid-distinct-unpaired-surrogate-keys",
-            ext,
-            _make_ext_record_json(r'{"\ud800":1,"\ud801":2}'),
-        ),
-        (
-            "rec-valid-keys-differ-only-by-normalization",
-            ext,
-            _make_ext_record_json(r'{"\u00e9":1,"e\u0301":2}'),
-        ),
-    ]
+def _example_with(old: str, new: str) -> str:
+    """The text of the version 1 example with `old` replaced by `new`."""
+    assert old in _EXAMPLE_RECORDS[1]
+    return _EXAMPLE_RECORDS[1].replace(old, new)
+
+
+def _member_added(text: str) -> str:
+    """The text of the version 1 example with one more member, written as `text`."""
+    return _example_with("}\n", f",{text}}}\n")
 
 
 def _build_owner_records_vectors() -> dict[str, Any]:
-    # Each spec: (id, spec_ids, filename_token, raw_utf8_or_none, raw_hex_or_none, pad_trailing_spaces)
-    # Note: start_ticks in expected output is serialized as `start_ticks_str` (decimal string or null)
-    # so JavaScript JSON.parse loading this vector file never corrupts u64 integers > 2^53 - 1.
-    size_base_json = _make_record_json()
-    exact_max_pad = _MAX_OWNER_BYTES - len(size_base_json.encode("utf-8"))
-
-    raw_specs: list[tuple[str, list[str], str | None, str | None, str | None, int]] = [
-        # Valid v1.0 / v1.x records.
-        (
-            "rec-valid-v1.0-full",
-            ["XF-JSN-01", "XF-JSN-02", "XF-JSN-03", "XF-JSN-06"],
-            _SAMPLE_TOKEN,
-            _make_record_json(),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-v1.1-unknown-keys",
-            ["XF-JSN-02", "XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(
-                fmt='"xflock/v1.1"',
-                extra_top=',"lock_name":"index.lock","future_top":{"nested":[1,true,null,"ok"]}',
-                owner_body=(
-                    f'"host":"worker-01.example","pid":42,"machine_id":"{_MACHINE_A}",'
-                    f'"future_owner_key":[1,2,3],"future_owner_obj":{{"a":"b"}}'
-                ),
-            ),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-v1.999999999-max-minor",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v1.999999999"'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-minimal-omitted-optionals",
-            ["XF-JSN-03", "XF-JSN-06"],
-            _SAMPLE_TOKEN,
-            _make_record_json(extra_top="", owner_body='"host":"worker-01","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-macos-win-null-ticks-with-create-time",
-            ["XF-JSN-03", "XF-JSN-04"],
-            _SAMPLE_TOKEN,
-            _make_record_json(
-                owner_body=(
-                    f'"host":"mac-mini","pid":501,"machine_id":"{_MACHINE_B}",'
-                    f'"boot_id":"{_UUID_A}","pidns":null,"timens":null,'
-                    f'"start_ticks":null,"create_time":1766154600.5'
-                )
-            ),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-informational-lock-name-mismatched",
-            ["XF-JSN-06"],
-            _SAMPLE_TOKEN,
-            _make_record_json(extra_top=',"lock_name":"COMPLETELY-DIFFERENT.LOCK"'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-informational-lock-name-non-string",
-            ["XF-JSN-06"],
-            _SAMPLE_TOKEN,
-            _make_record_json(extra_top=',"lock_name":12345'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-no-filename-token-check",
-            ["XF-JSN-06"],
-            None,
-            _make_record_json(),
-            None,
-            0,
-        ),
-        # Exact 64 KiB boundary vs 64 KiB + 1 byte.
-        (
-            "rec-valid-exact-65536-bytes",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            size_base_json,
-            None,
-            exact_max_pad,
-        ),
-        (
-            "rec-invalid-65537-bytes-oversized",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            size_base_json,
-            None,
-            exact_max_pad + 1,
-        ),
-        # Strict RFC 8259: NaN / Infinity / -Infinity rejected everywhere including unknown v1.1 keys.
-        (
-            "rec-invalid-rfc8259-nan-create-time",
-            ["XF-JSN-01", "XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":NaN'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-rfc8259-inf-create-time",
-            ["XF-JSN-01", "XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":Infinity'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-rfc8259-neginf-create-time",
-            ["XF-JSN-01", "XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":-Infinity'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-rfc8259-nan-in-v1.1-unknown-top",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v1.1"', extra_top=',"unknown_ext":NaN'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-rfc8259-inf-in-v1.1-unknown-owner",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(
-                fmt='"xflock/v1.1"',
-                owner_body='"host":"h","pid":1,"unknown_owner_ext":Infinity',
-            ),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-rfc8259-neginf-in-v1.1-nested",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v1.1"', extra_top=',"nested":[1,{"x":-Infinity}]'),
-            None,
-            0,
-        ),
-        # Invalid UTF-8 / BOM / malformed JSON / non-object JSON.
-        ("rec-invalid-utf8-ff-fe", ["XF-JSN-01"], _SAMPLE_TOKEN, None, "7b22fffe227d", 0),
-        (
-            "rec-invalid-utf8-truncated-seq",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            None,
-            "7b2261223a22c3227d",
-            0,
-        ),
-        # Otherwise valid: a decoder that replaces or skips bad bytes would accept it.
-        (
-            "rec-invalid-utf8-in-lock-name",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            None,
-            _make_record_json().encode("utf-8").replace(b"index.lock", b"index\xff.lock").hex(),
-            0,
-        ),
-        (
-            "rec-invalid-utf8-bom-prefix",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            None,
-            ("efbbbf" + _make_record_json().encode("utf-8").hex()),
-            0,
-        ),
-        ("rec-invalid-empty-bytes", ["XF-JSN-01"], _SAMPLE_TOKEN, "", None, 0),
-        (
-            "rec-invalid-malformed-json",
-            ["XF-JSN-01"],
-            _SAMPLE_TOKEN,
-            '{"format": "xflock/v1.0",',
-            None,
-            0,
-        ),
-        ("rec-invalid-non-object-array", ["XF-JSN-01"], _SAMPLE_TOKEN, "[]", None, 0),
-        ("rec-invalid-non-object-string", ["XF-JSN-01"], _SAMPLE_TOKEN, '"xflock/v1.0"', None, 0),
-        ("rec-invalid-non-object-number", ["XF-JSN-01"], _SAMPLE_TOKEN, "123", None, 0),
-        ("rec-invalid-non-object-null", ["XF-JSN-01"], _SAMPLE_TOKEN, "null", None, 0),
-        ("rec-invalid-non-object-bool", ["XF-JSN-01"], _SAMPLE_TOKEN, "true", None, 0),
-        # Duplicate member names, at any depth and after resolving escapes. A reader that keeps
-        # one of the two values would accept each invalid record here.
+    all_unknown = dict.fromkeys(("host", "machine_id", "boot_id", "pidns", "timens", "start"))
+    specs: list[tuple[str, list[str], str]] = [
         *(
-            (case_id, spec_ids, _SAMPLE_TOKEN, raw, None, 0)
-            for case_id, spec_ids, raw in _duplicate_name_specs()
+            (f"rec-example-v{n}", ["XF-JSN-01", "XF-JSN-03"], raw)
+            for n, raw in _EXAMPLE_RECORDS.items()
         ),
-        # Portable XF-JSN-01 reader budget: depth <= 128 accepted, depth 129 rejected,
-        # and arbitrary-length RFC 8259 integers in ignored unknown fields accepted.
+        ("rec-all-unknown", ["XF-JSN-03"], _record(**all_unknown)),
         (
-            "rec-valid-v1.1-depth-128-arrays",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(
-                fmt='"xflock/v1.1"',
-                extra_top=',"ext":' + ("[" * 127) + "1" + ("]" * 127),
-            ),
-            None,
-            0,
+            "rec-spaced-other-order",
+            ["XF-JSN-01"],
+            json.dumps(dict(reversed(json.loads(_EXAMPLE_RECORDS[1]).items())), indent=1),
         ),
+        ("rec-max-values", ["XF-JSN-03"], _record(pid=2**32 - 1, start=2**53 - 1, host="a" * 255)),
+        ("rec-newer-version", ["XF-JSN-01"], '{"xflock":2,"token":"a newer form"}'),
+        ("rec-newer-version-only", ["XF-JSN-01"], '{"xflock":9007199254740991}'),
+        ("rec-version-2-pow-53", ["XF-JSN-01"], '{"xflock":9007199254740992}'),
+        ("rec-empty-file", ["XF-JSN-01"], ""),
+        ("rec-truncated", ["XF-JSN-01"], _EXAMPLE_RECORDS[1][:120]),
+        ("rec-not-an-object", ["XF-JSN-01"], f"[{_EXAMPLE_RECORDS[1].strip()}]"),
+        ("rec-no-version", ["XF-JSN-01"], _record(xflock=...)),
+        ("rec-version-zero", ["XF-JSN-01"], _record(xflock=0)),
+        ("rec-version-text", ["XF-JSN-01"], _record(xflock="1")),
+        ("rec-version-null", ["XF-JSN-01"], _record(xflock=None)),
+        ("rec-token-of-other-file", ["XF-JSN-03"], _record(token=_SAMPLE_TOKEN_MIN)),
+        ("rec-token-not-a-token", ["XF-JSN-03"], _record(token="abc")),
+        ("rec-host-missing", ["XF-JSN-03"], _record(host=...)),
+        ("rec-host-empty", ["XF-JSN-03"], _record(host="")),
+        ("rec-host-space", ["XF-JSN-03"], _record(host="worker 01")),
+        ("rec-host-256", ["XF-JSN-03"], _record(host="a" * 256)),
+        ("rec-host-number", ["XF-JSN-03"], _record(host=1)),
+        ("rec-machine-id-uppercase", ["XF-JSN-03"], _record(machine_id=_MACHINE_A.upper())),
+        ("rec-machine-id-short", ["XF-JSN-03"], _record(machine_id=_MACHINE_A[:31])),
+        ("rec-boot-id-uppercase", ["XF-JSN-03"], _record(boot_id=_UUID_A_UPPER)),
+        ("rec-boot-id-seconds", ["XF-JSN-03"], _record(boot_id="boot:1766150796")),
+        ("rec-pidns-no-brackets", ["XF-JSN-03"], _record(pidns="pid:4026531836")),
+        ("rec-timens-is-pidns", ["XF-JSN-03"], _record(timens=_INIT_PIDNS)),
+        ("rec-pid-missing", ["XF-JSN-03"], _record(pid=...)),
+        ("rec-pid-null", ["XF-JSN-03"], _record(pid=None)),
+        ("rec-pid-zero", ["XF-JSN-03"], _record(pid=0)),
+        ("rec-pid-2-pow-32", ["XF-JSN-03"], _record(pid=2**32)),
+        ("rec-pid-text", ["XF-JSN-03"], _record(pid="12345")),
+        ("rec-start-missing", ["XF-JSN-03"], _record(start=...)),
+        ("rec-start-negative", ["XF-JSN-03"], _record(start=-1)),
+        ("rec-start-2-pow-53", ["XF-JSN-03"], _record(start=2**53)),
+        ("rec-start-fraction", ["XF-JSN-03"], _record(start=987654.5)),
+        ("rec-start-text", ["XF-JSN-03"], _record(start="987654")),
+        # The grammar that every version keeps. A JSON parser alone reads each of these
+        # differently in some language.
+        ("rec-size-4096", ["XF-JSN-01"], _EXAMPLE_RECORDS[1].ljust(4096)),
+        ("rec-size-4097", ["XF-JSN-01"], _EXAMPLE_RECORDS[1].ljust(4097)),
+        ("rec-byte-order-mark", ["XF-JSN-01"], "\u00ef\u00bb\u00bf" + _EXAMPLE_RECORDS[1]),
+        ("rec-utf-16", ["XF-JSN-01"], _EXAMPLE_RECORDS[1].encode("utf-16").decode("latin-1")),
+        ("rec-text-utf-8", ["XF-JSN-01"], _member_added('"note":"\u00c3\u00a9"')),
+        ("rec-text-invalid-utf-8", ["XF-JSN-01"], _member_added('"note":"\u00ff"')),
+        ("rec-text-control", ["XF-JSN-01"], _member_added('"note":"\t"')),
+        ("rec-text-escape", ["XF-JSN-01"], _example_with("worker-01", r"worker\u002d01")),
+        ("rec-name-escape", ["XF-JSN-01"], _example_with('"pid"', r'"\u0070id"')),
+        ("rec-number-leading-zero", ["XF-JSN-01"], _example_with(":12345", ":012345")),
+        ("rec-number-float", ["XF-JSN-01"], _example_with(":987654", ":987654.0")),
+        ("rec-number-exponent", ["XF-JSN-01"], _example_with(":12345", ":1.2345e4")),
+        ("rec-number-negative", ["XF-JSN-01"], _member_added('"note":-1')),
+        ("rec-number-2-pow-53", ["XF-JSN-01"], _member_added('"note":9007199254740992')),
+        ("rec-number-huge", ["XF-JSN-01"], _member_added('"note":' + "9" * 3700)),
+        ("rec-number-nan", ["XF-JSN-01"], _member_added('"note":NaN')),
+        ("rec-number-infinity", ["XF-JSN-01"], _member_added('"note":-Infinity')),
+        ("rec-true", ["XF-JSN-01"], _member_added('"note":true')),
+        ("rec-nested", ["XF-JSN-01"], _member_added('"note":{"a":[1,"b",null]}')),
         (
-            "rec-invalid-v1.1-depth-129-arrays",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(
-                fmt='"xflock/v1.1"',
-                extra_top=',"ext":' + ("[" * 128) + "1" + ("]" * 128),
-            ),
-            None,
-            0,
+            "rec-nested-deep",
+            ["XF-JSN-01"],
+            _member_added('"note":' + '{"a":' * 600 + "1" + "}" * 600),
         ),
+        ("rec-array-deep", ["XF-JSN-01"], "[" * 2048 + "]" * 2048),
+        ("rec-trailing-comma", ["XF-JSN-01"], _example_with("}\n", ",}\n")),
+        ("rec-trailing-text", ["XF-JSN-01"], _EXAMPLE_RECORDS[1] + "x"),
+        ("rec-newer-version-not-flat", ["XF-JSN-01"], '{"xflock":2,"fenced":true}'),
+        ("rec-repeated-member", ["XF-JSN-01"], '{"xflock":2,' + _EXAMPLE_RECORDS[1][1:]),
+        ("rec-repeated-member-newer", ["XF-JSN-01"], _member_added('"xflock":2')),
         (
-            "rec-valid-depth-128-objects",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_ext_record_json(('{"a":' * 127) + "1" + ("}" * 127)),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-depth-129-objects",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_ext_record_json(('{"a":' * 128) + "1" + ("}" * 128)),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-v1.1-unknown-4301-digit-int",
-            ["XF-JSN-01", "XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(
-                fmt='"xflock/v1.1"',
-                extra_top=',"big":' + ("9" * 4301),
-            ),
-            None,
-            0,
-        ),
-        # Format version rejections.
-        (
-            "rec-invalid-format-v2.0",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v2.0"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-v0.1",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v0.1"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-v01.0-leading-zero",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v01.0"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-three-parts",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='"xflock/v1.0.0"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-5000-digit-major",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt=f'"xflock/v{"9" * 5000}.0"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-5000-digit-minor",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt=f'"xflock/v1.{"9" * 5000}"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-empty",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt='""'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-null",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt="null"),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-missing",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            f'{{"token":"{_SAMPLE_TOKEN}","owner":{{"host":"h","pid":1}}}}',
-            None,
-            0,
-        ),
-        # Token validation & filename mismatch.
-        (
-            "rec-invalid-token-mismatch",
-            ["XF-JSN-06"],
-            _SAMPLE_TOKEN_MIN,
-            _make_record_json(),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-token-bad-grammar",
-            ["XF-TOK-01", "XF-JSN-06"],
-            None,
-            _make_record_json(token='"not-a-valid-token"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-token-non-string",
-            ["XF-JSN-06"],
-            None,
-            _make_record_json(token="12345"),
-            None,
-            0,
-        ),
-        # pid bounds & strict integer typing.
-        (
-            "rec-valid-pid-min-1",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-pid-posix-max",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":2147483647'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-pid-u32-max",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":4294967295'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-0",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":0'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-neg1",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":-1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-u32-overflow",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":4294967296'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-bool-true",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":true'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-bool-false",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":false'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-float-1.0",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1.0'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-exp-1e2",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1e2'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-pid-string",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":"1"'),
-            None,
-            0,
-        ),
-        # start_ticks bounds (including >2^53 - 1 and exact u64::MAX!) & strict integer typing.
-        (
-            "rec-valid-ticks-0",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":0'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-ticks-2pow53-plus-1",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":9007199254740993'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-ticks-u64-max",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":18446744073709551615'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-neg1",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":-1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-u64-overflow",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":18446744073709551616'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-bool-true",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":true'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-bool-false",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":false'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-float-1.0",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":1.0'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-exp-1e5",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":1e5'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-ticks-string",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"start_ticks":"42"'),
-            None,
-            0,
-        ),
-        # create_time bounds & strict numeric typing.
-        (
-            "rec-valid-create-time-small-pos",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":0.001'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-create-time-int",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":1700000000'),
-            None,
-            0,
-        ),
-        (
-            "rec-valid-create-time-null",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":null'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-create-time-0",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":0'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-create-time-neg1",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":-1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-create-time-bool-true",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":true'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-create-time-huge-overflow",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body=f'"host":"h","pid":1,"create_time":1{"0" * 400}'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-create-time-string",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":"1700000000"'),
-            None,
-            0,
-        ),
-        # host and optional text field checks.
-        (
-            "rec-invalid-owner-missing",
-            ["XF-JSN-06"],
-            _SAMPLE_TOKEN,
-            f'{{"format":"xflock/v1.0","token":"{_SAMPLE_TOKEN}"}}',
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-owner-non-object",
-            ["XF-JSN-06"],
-            _SAMPLE_TOKEN,
-            f'{{"format":"xflock/v1.0","token":"{_SAMPLE_TOKEN}","owner":[]}}',
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-host-missing",
-            ["XF-JSN-03", "XF-JSN-07"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-host-empty",
-            ["XF-JSN-03", "XF-JSN-07"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-host-control-char",
-            ["XF-NAM-01", "XF-JSN-07"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"bad\\nhost","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-host-bidi-rlo",
-            ["XF-NAM-01", "XF-JSN-07"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"bad\\u202ehost","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-host-lone-surrogate",
-            ["XF-NAM-01", "XF-JSN-07"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"bad\\ud800host","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-host-256-chars",
-            ["XF-NAM-01", "XF-JSN-07"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body=f'"host":"{"h" * 256}","pid":1'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-optional-machine-id-empty",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"machine_id":""'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-optional-boot-id-int",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"boot_id":123'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-optional-pidns-control",
-            ["XF-JSN-03", "XF-NAM-01"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"pidns":"pid:[1]\\u0000"'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-optional-timens-empty",
-            ["XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"timens":""'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-create-time-overflow-1e400",
-            ["XF-JSN-01", "XF-JSN-03"],
-            _SAMPLE_TOKEN,
-            _make_record_json(owner_body='"host":"h","pid":1,"create_time":1e400'),
-            None,
-            0,
-        ),
-        (
-            "rec-invalid-format-trailing-newline",
-            ["XF-JSN-02"],
-            _SAMPLE_TOKEN,
-            _make_record_json(fmt="xflock/v1.0\\n"),
-            None,
-            0,
+            "rec-repeated-member-2-pow-53",
+            ["XF-JSN-01"],
+            '{"xflock":9007199254740992,' + _EXAMPLE_RECORDS[1][1:],
         ),
     ]
-
     cases: list[dict[str, Any]] = []
-    for case_id, spec_ids, filename_token, raw_utf8, raw_hex, pad_spaces in raw_specs:
-        if raw_utf8 is not None:
-            raw_bytes = raw_utf8.encode("utf-8") + (b" " * pad_spaces)
+    for case_id, spec_ids, raw in specs:
+        info, detail = proto._parse_owner_record_with_detail(
+            raw.encode("latin-1"), filename_token=_SAMPLE_TOKEN
+        )
+        expected: dict[str, Any] = {"valid": info is not None}
+        if info is None:
+            expected["newer_version"] = detail.startswith(proto._UNSUPPORTED_FORMAT_DETAIL)
         else:
-            assert raw_hex is not None
-            raw_bytes = bytes.fromhex(raw_hex)
-        entry: dict[str, Any] = {
-            "id": case_id,
-            "spec_ids": spec_ids,
-            "filename_token": filename_token,
-        }
-        if raw_utf8 is not None:
-            entry["raw_utf8"] = raw_utf8
-            if pad_spaces:
-                entry["pad_trailing_spaces"] = pad_spaces
-        else:
-            entry["raw_hex"] = raw_hex
-        entry["expected"] = _eval_owner_record_bytes(raw_bytes, filename_token=filename_token)
-        cases.append(entry)
-
+            rec = json.loads(raw)
+            expected |= {key: rec[key] for key in rec if key not in ("xflock", "token")}
+        cases.append({"id": case_id, "spec_ids": spec_ids, "raw": raw, "expected": expected})
     return _envelope(
         "owner_records",
-        "Strict RFC 8259 UTF-8 JSON owner record parsing, 64 KiB cap, v1.x/v2.x versioning, exact integer bounds (>2^53-1 and u64), and schema validation.",
-        {
-            "max_owner_bytes": _MAX_OWNER_BYTES,
-            "cases": cases,
-        },
+        "Owner records: the example record of each version, and records that no reader accepts. "
+        "Every case is read as the file owner-<filename_token>.json, which has one byte for each "
+        "character of raw.",
+        {"filename_token": _SAMPLE_TOKEN, "cases": cases},
     )
 
 
@@ -1567,10 +768,9 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             ["XF-LIV-03"],
             "intr 0\rbtime 999\nbtime 1700000123\n",
         ),
-        # The grammar of `<seconds>` in a `boot:<seconds>` value: `0|[1-9][0-9]{0,14}`.
         ("btime-space-and-tab-separators", ["XF-LIV-01"], "btime \t1700000000 \t\n"),
-        ("btime-15-digits", ["XF-LIV-01"], "btime 999999999999999\n"),
-        ("btime-16-digits", ["XF-LIV-01"], "btime 1000000000000000\n"),
+        ("btime-largest", ["XF-LIV-01"], "btime 9007199254740991\n"),
+        ("btime-2-pow-53", ["XF-LIV-01"], "btime 9007199254740992\n"),
         # A clock that was before 1970 at boot, as an unsigned 64-bit number.
         ("btime-before-1970", ["XF-LIV-01"], "btime 18446744073709551000\n"),
         ("btime-zero", ["XF-LIV-01"], "btime 0\n"),
@@ -1594,119 +794,67 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
         for cid, sids, text in btime_specs
     ]
 
-    proc_stat_specs: list[tuple[str, list[str], str, int, int | None]] = [
+    proc_stat_specs: list[tuple[str, list[str], str]] = [
         (
             "stat-running-normal",
             ["XF-LIV-04", "XF-LIV-06"],
             _make_proc_stat(1234, "python3", "S", "1", "12345"),
-            100,
-            1700000000,
         ),
         (
             "stat-comm-spaces-and-nested-parens",
             ["XF-LIV-04", "XF-LIV-06"],
             _make_proc_stat(42, "my (app) v2) final", "R", "4", "500"),
-            100,
-            1700000000,
         ),
         (
             "stat-comm-with-cr",
             ["XF-LIV-06"],
             _make_proc_stat(42, "evil\rname", "S", "1", "250"),
-            100,
-            1700000000,
         ),
         (
             "stat-dead-state-X",
             ["XF-LIV-06"],
             _make_proc_stat(42, "proc", "X", "1", "100"),
-            100,
-            1700000000,
         ),
         (
             "stat-dead-state-x",
             ["XF-LIV-06"],
             _make_proc_stat(42, "proc", "x", "1", "100"),
-            100,
-            1700000000,
         ),
         (
             "stat-zombie-single-thread-dead",
             ["XF-LIV-04", "XF-LIV-06"],
             _make_proc_stat(42, "proc", "Z", "1", "100"),
-            100,
-            1700000000,
         ),
         (
             "stat-zombie-zero-threads-dead",
             ["XF-LIV-04", "XF-LIV-06"],
             _make_proc_stat(42, "proc", "Z", "0", "100"),
-            100,
-            1700000000,
         ),
         (
             "stat-zombie-multi-thread-alive",
             ["XF-LIV-04", "XF-LIV-06"],
             _make_proc_stat(42, "proc", "Z", "2", "100"),
-            100,
-            1700000000,
         ),
         (
             "stat-zombie-malformed-threads",
             ["XF-LIV-04", "XF-LIV-05"],
             _make_proc_stat(42, "proc", "Z", "bad", "100"),
-            100,
-            1700000000,
         ),
         (
-            "stat-clk-tck-zero-no-create-time",
-            ["XF-LIV-04"],
-            _make_proc_stat(42, "proc", "S", "1", "12345"),
-            0,
-            1700000000,
-        ),
-        (
-            "stat-btime-none-no-create-time",
-            ["XF-LIV-04"],
-            _make_proc_stat(42, "proc", "S", "1", "12345"),
-            100,
-            None,
-        ),
-        (
-            "stat-ticks-above-2pow53",
+            "stat-ticks-largest",
             ["XF-JSN-03", "XF-LIV-04"],
-            _make_proc_stat(42, "proc", "S", "1", "9007199254740993"),
-            100,
-            None,
+            _make_proc_stat(42, "proc", "S", "1", "9007199254740991"),
         ),
         (
-            "stat-ticks-above-2pow53-with-create-time",
-            ["XF-LIV-04"],
-            _make_proc_stat(42, "proc", "S", "1", "9007199254740993"),
-            100,
-            1700000000,
-        ),
-        (
-            "stat-ticks-u64-max",
+            "stat-ticks-2-pow-53",
             ["XF-JSN-03", "XF-LIV-04"],
-            _make_proc_stat(42, "proc", "S", "1", "18446744073709551615"),
-            100,
-            None,
-        ),
-        (
-            "stat-ticks-above-u64-max",
-            ["XF-JSN-03", "XF-LIV-04"],
-            _make_proc_stat(42, "proc", "S", "1", "18446744073709551616"),
-            100,
-            None,
+            _make_proc_stat(42, "proc", "S", "1", "9007199254740992"),
         ),
         *(
             (
                 f"stat-ticks-{cid}",
                 ["XF-LIV-04"],
                 _make_proc_stat(42, "proc", "S", "1", ticks),
-                100,
-                1700000000,
             )
             for cid, ticks in (
                 ("400-digits", "9" * 400),
@@ -1722,8 +870,6 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
                 f"stat-zombie-threads-{cid}",
                 ["XF-LIV-04", "XF-LIV-06"],
                 _make_proc_stat(42, "proc", "Z", threads, "100"),
-                100,
-                1700000000,
             )
             for cid, threads in (
                 ("plus-sign", "+1"),
@@ -1736,15 +882,11 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             "stat-tab-and-repeated-separators",
             ["XF-LIV-04"],
             _make_proc_stat(42, "proc", "S", "1", "500").replace(") S 0 0", ") \t S\t0  0"),
-            100,
-            1700000000,
         ),
         (
             "stat-no-separator-after-comm",
             ["XF-LIV-04"],
             _make_proc_stat(42, "proc", "S", "1", "500").replace(") S", ")S"),
-            100,
-            1700000000,
         ),
         *(
             (
@@ -1752,8 +894,6 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
                 ["XF-LIV-05"],
                 # 20 fields if `other` separates two of them, else 19.
                 f"42 (proc) S {'0 ' * 17}1{other}500",
-                100,
-                1700000000,
             )
             for cid, other in (
                 ("cr", "\r"),
@@ -1764,39 +904,19 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
                 ("bom", "\ufeff"),
             )
         ),
-        ("stat-missing-rparen", ["XF-LIV-05"], "42 (broken S 1 2 3", 100, 1700000000),
-        ("stat-too-few-fields", ["XF-LIV-05"], "42 (proc) S 1 2 3\n", 100, 1700000000),
+        ("stat-missing-rparen", ["XF-LIV-05"], "42 (broken S 1 2 3"),
+        ("stat-too-few-fields", ["XF-LIV-05"], "42 (proc) S 1 2 3\n"),
         (
             "stat-malformed-ticks",
             ["XF-LIV-05"],
             _make_proc_stat(42, "proc", "S", "1", "notint"),
-            100,
-            1700000000,
         ),
     ]
     proc_stat_cases: list[dict[str, Any]] = []
-    for cid, sids, raw, clk_tck, btime in proc_stat_specs:
-        parsed = proto._parse_linux_proc_stat(raw, clk_tck=clk_tck, boot_time_s=btime)
-        exp: dict[str, Any] | None
-        if parsed is None:
-            exp = None
-        else:
-            alive, ct, ticks = parsed
-            exp = {
-                "alive": alive,
-                "create_time": ct,
-                "start_ticks_str": str(ticks) if ticks is not None else None,
-            }
-        proc_stat_cases.append(
-            {
-                "id": cid,
-                "spec_ids": sids,
-                "raw": raw,
-                "clk_tck": clk_tck,
-                "boot_time_s": btime,
-                "expected": exp,
-            }
-        )
+    for cid, sids, raw in proc_stat_specs:
+        parsed = proto._parse_linux_proc_stat(raw)
+        exp = None if parsed is None else {"alive": parsed[0], "start": parsed[1]}
+        proc_stat_cases.append({"id": cid, "spec_ids": sids, "raw": raw, "expected": exp})
 
     unescape_specs: list[tuple[str, list[str], str]] = [
         ("unescape-plain", ["XF-LIV-03"], "/proc/sys/kernel/random/boot_id"),
@@ -1983,123 +1103,41 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
     )
 
 
-def _owner_dict(
-    *,
-    host: str = "worker-01",
-    pid: object = 1234,
-    machine_id: str | None = _MACHINE_A,
-    boot_id: str | None = _UUID_A,
-    pidns: str | None = _INIT_PIDNS,
-    timens: str | None = _TIMENS_A,
-    start_ticks: int | None = 5000,
-    create_time: float | None = 1700000000.0,
-) -> dict[str, object]:
-    return {
-        "host": host,
-        "pid": pid,
-        "machine_id": machine_id,
-        "boot_id": boot_id,
-        "pidns": pidns,
-        "timens": timens,
-        "start_ticks": start_ticks,
-        "create_time": create_time,
-    }
-
-
-def _serialize_owner_for_vector(owner: dict[str, object]) -> dict[str, Any]:
-    out = dict(owner)
-    raw_ticks = out.pop("start_ticks", None)
-    assert raw_ticks is None or isinstance(raw_ticks, int)
-    out["start_ticks_str"] = str(raw_ticks) if raw_ticks is not None else None
-    return out
+_LINUX_OWNER: dict[str, object] = {
+    "host": "worker-01",
+    "pid": 1234,
+    "machine_id": _MACHINE_A,
+    "boot_id": _UUID_A,
+    "pidns": _INIT_PIDNS,
+    "timens": _TIMENS_A,
+    "start": 5000,
+}
+_MAC_OWNER = _LINUX_OWNER | {
+    "host": "mac-01",
+    "machine_id": _MACHINE_B,
+    "pidns": None,
+    "timens": None,
+    "start": 1_700_000_000_000,
+}
+_WIN_OWNER = _MAC_OWNER | {"host": "win-01", "boot_id": None}
 
 
 def _build_liveness_rule6_vectors() -> dict[str, Any]:
-    boot_match_specs: list[tuple[str, list[str], str | None, str | None]] = [
-        ("boot-match-exact-same-case", ["XF-JSN-08", "XF-LIV-01"], _UUID_A, _UUID_A),
-        ("boot-match-exact-mixed-case", ["XF-JSN-08", "XF-LIV-01"], _UUID_A, _UUID_A_UPPER),
-        ("boot-match-different-uuid", ["XF-JSN-08", "XF-LIV-01"], _UUID_A, _UUID_B),
-        (
-            "boot-match-fallback-exact",
-            ["XF-JSN-08", "XF-LIV-01"],
-            "boot:1700000000",
-            "boot:1700000000",
-        ),
-        (
-            "boot-match-fallback-plus-5s",
-            ["XF-JSN-08", "XF-LIV-01"],
-            "boot:1700000000",
-            "boot:1700000005",
-        ),
-        (
-            "boot-match-fallback-minus-5s",
-            ["XF-JSN-08", "XF-LIV-01"],
-            "boot:1700000000",
-            "boot:1699999995",
-        ),
-        (
-            "boot-match-fallback-plus-6s-false",
-            ["XF-JSN-08", "XF-LIV-01"],
-            "boot:1700000000",
-            "boot:1700000006",
-        ),
-        (
-            "boot-match-fallback-minus-6s-false",
-            ["XF-JSN-08", "XF-LIV-01"],
-            "boot:1700000000",
-            "boot:1699999994",
-        ),
-        ("boot-match-fallback-invalid-int", ["XF-JSN-08"], "boot:abc", "boot:1700000000"),
-        ("boot-match-uuid-vs-fallback", ["XF-JSN-08"], _UUID_A, "boot:1700000000"),
-        # `<seconds>` is `0|[1-9][0-9]{0,14}`. Lenient integer parsers accept several of these.
-        *(
-            (f"boot-match-seconds-{name}", ["XF-JSN-08", "XF-LIV-01"], recorded, current)
-            for name, recorded, current in (
-                ("minus-5", "boot:95", "boot:100"),
-                ("minus-6-false", "boot:94", "boot:100"),
-                ("plus-sign-false", "boot:+100", "boot:100"),
-                ("leading-space-false", "boot: 100", "boot:100"),
-                ("underscore-false", "boot:1_00", "boot:100"),
-                ("leading-zero-false", "boot:0100", "boot:100"),
-                ("arabic-indic-digits-false", "boot:\u0661\u0660\u0660", "boot:100"),
-                ("trailing-newline-false", "boot:100\n", "boot:100"),
-                ("15-digits-plus-5", "boot:999999999999994", "boot:999999999999999"),
-                ("16-digits-false", "boot:1000000000000000", "boot:999999999999999"),
-                ("outside-grammar-identical", "boot:+100", "boot:+100"),
-            )
-        ),
-        ("boot-match-none-left", ["XF-JSN-08"], None, _UUID_A),
-        ("boot-match-none-both", ["XF-JSN-08"], None, None),
+    local_boot_specs = [
+        ("local-boot-linux", f"{_UUID_A}\n"),
+        ("local-boot-macos-uppercase", _UUID_A_UPPER),
+        ("local-boot-empty", ""),
+        ("local-boot-not-a-uuid", "not-a-uuid"),
+        ("local-boot-seconds", "boot:1700000000"),
     ]
-    boot_id_cases = [
+    local_boot_id_cases = [
         {
             "id": cid,
-            "spec_ids": sids,
-            "recorded": rec,
-            "current": cur,
-            "expected": proto._boot_ids_match(rec, cur),
+            "spec_ids": ["XF-LIV-01", "XF-LIV-02"],
+            "raw": raw,
+            "expected": proto._normalize_boot_id(raw),
         }
-        for cid, sids, rec, cur in boot_match_specs
-    ]
-
-    exact_boot_specs: list[tuple[str, list[str], str, proto._PlatformOS]] = [
-        ("exact-boot-linux-lower-uuid", ["XF-JSN-08", "XF-LIV-02"], _UUID_A, "linux"),
-        ("exact-boot-linux-upper-uuid", ["XF-JSN-08", "XF-LIV-02"], _UUID_A_UPPER, "linux"),
-        ("exact-boot-darwin-uuid", ["XF-JSN-08", "XF-LIV-02"], _UUID_A, "darwin"),
-        ("exact-boot-win32-uuid-false", ["XF-JSN-08", "XF-LIV-02"], _UUID_A, "win32"),
-        ("exact-boot-other-uuid-false", ["XF-JSN-08", "XF-LIV-02"], _UUID_A, "other"),
-        ("exact-boot-linux-fallback-false", ["XF-JSN-08", "XF-LIV-02"], "boot:1700000000", "linux"),
-        ("exact-boot-linux-non-uuid-false", ["XF-JSN-08", "XF-LIV-02"], "not-a-uuid", "linux"),
-    ]
-    exact_boot_id_cases = [
-        {
-            "id": cid,
-            "spec_ids": sids,
-            "value": val,
-            "platform": plat,
-            "expected": proto._is_exact_boot_id_for_os(val, plat),
-        }
-        for cid, sids, val, plat in exact_boot_specs
+        for cid, raw in local_boot_specs
     ]
 
     linux_local = proto._LocalLivenessScope(
@@ -2110,314 +1148,186 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         boot_id=_UUID_A,
         timens=_TIMENS_A,
     )
-    darwin_local = proto._LocalLivenessScope(
-        platform="darwin",
-        host="mac-01",
-        machine_id=_MACHINE_B,
-        pidns=None,
-        boot_id=_UUID_A,
-        timens=None,
-    )
-    win_local = proto._LocalLivenessScope(
-        platform="win32",
-        host="win-01",
-        machine_id=_MACHINE_B,
-        pidns=None,
-        boot_id="boot:1700000000",
-        timens=None,
-    )
+    mac_local = proto._LocalLivenessScope("darwin", "mac-01", _MACHINE_B, boot_id=_UUID_A)
+    win_local = proto._LocalLivenessScope("win32", "win-01", _MACHINE_B)
+    now, before = 1700000000.0, 1699990000.0
 
-    stage1_specs: list[
-        tuple[str, list[str], dict[str, object], proto._LocalLivenessScope, float | None]
-    ] = [
-        # Linux happy paths + lazy need_create_time flag.
-        (
-            "s1-linux-same-boot-with-ticks-lazy-ct-false",
-            ["XF-LIV-01", "XF-LIV-04"],
-            _owner_dict(),
-            linux_local,
-            1700000000.0,
-        ),
-        (
-            "s1-linux-same-boot-uuid-case-insensitive",
-            ["XF-JSN-08", "XF-LIV-01"],
-            _owner_dict(boot_id=_UUID_A_UPPER),
-            linux_local,
-            1700000000.0,
-        ),
-        (
-            "s1-linux-same-boot-no-ticks-with-ct-needs-ct",
-            ["XF-LIV-01", "XF-LIV-04"],
-            _owner_dict(start_ticks=None, create_time=1700000000.0),
-            linux_local,
-            1700000000.0,
-        ),
-        (
-            "s1-linux-same-boot-no-ticks-no-ct-lazy-false",
-            ["XF-LIV-01"],
-            _owner_dict(start_ticks=None, create_time=None),
-            linux_local,
-            1700000000.0,
-        ),
+    # `(id, spec IDs, changes of the owner, changes of the local scope, token time)`.
+    linux_specs: list[tuple[str, list[str], dict[str, object], dict[str, Any], float | None]] = [
+        ("s1-linux-same-boot", ["XF-LIV-01", "XF-LIV-04"], {}, {}, now),
+        ("s1-linux-same-boot-no-start", ["XF-LIV-01"], {"start": None}, {}, now),
         (
             "s1-linux-non-init-pidns-same-boot-probes",
             ["XF-LIV-01"],
-            _owner_dict(pidns=_OTHER_PIDNS),
-            proto._LocalLivenessScope(
-                "linux", "worker-01", _MACHINE_A, _OTHER_PIDNS, _UUID_A, _TIMENS_A
-            ),
-            1700000000.0,
+            {"pidns": _OTHER_PIDNS},
+            {"pidns": _OTHER_PIDNS},
+            now,
         ),
         # Linux timens handling: unsupported ("") vs unreadable (None) vs mismatch.
         (
             "s1-linux-timens-unsupported-matches-null",
             ["XF-LIV-01", "XF-JSN-09"],
-            _owner_dict(timens=None),
-            proto._LocalLivenessScope(
-                "linux", "worker-01", _MACHINE_A, _INIT_PIDNS, _UUID_A, _NO_TIMENS_SUPPORT
-            ),
-            1700000000.0,
+            {"timens": None},
+            {"timens": _NO_TIMENS_SUPPORT},
+            now,
         ),
         (
             "s1-linux-timens-unsupported-rejects-non-null",
             ["XF-LIV-01", "XF-JSN-09"],
-            _owner_dict(timens=_TIMENS_A),
-            proto._LocalLivenessScope(
-                "linux", "worker-01", _MACHINE_A, _INIT_PIDNS, _UUID_A, _NO_TIMENS_SUPPORT
-            ),
-            1700000000.0,
+            {},
+            {"timens": _NO_TIMENS_SUPPORT},
+            now,
         ),
         (
             "s1-linux-timens-eacces-none-fails-closed",
             ["XF-LIV-01", "XF-LIV-05", "XF-JSN-09"],
-            _owner_dict(timens=None),
-            proto._LocalLivenessScope("linux", "worker-01", _MACHINE_A, _INIT_PIDNS, _UUID_A, None),
-            1700000000.0,
+            {"timens": None},
+            {"timens": None},
+            now,
         ),
         (
             "s1-linux-timens-mismatch-fails-closed",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(timens=_TIMENS_B),
-            linux_local,
-            1700000000.0,
+            {"timens": _TIMENS_B},
+            {},
+            now,
         ),
         # Linux pidns & scope rejections.
         (
             "s1-linux-both-pidns-none-fails-closed",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(pidns=None),
-            proto._LocalLivenessScope("linux", "worker-01", _MACHINE_A, None, _UUID_A, _TIMENS_A),
-            1700000000.0,
+            {"pidns": None},
+            {"pidns": None},
+            now,
         ),
         (
             "s1-linux-pidns-mismatch-fails-closed",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(pidns=_OTHER_PIDNS),
-            linux_local,
-            1700000000.0,
+            {"pidns": _OTHER_PIDNS},
+            {},
+            now,
+        ),
+        *(
+            (
+                f"s1-linux-both-{name.replace('_', '-')}-none-fails-closed",
+                ["XF-LIV-01", "XF-LIV-05"],
+                {name: None},
+                {name: None},
+                now,
+            )
+            for name in ("host", "boot_id")
         ),
         (
             "s1-host-mismatch-unknown",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(host="worker-02"),
-            linux_local,
-            1700000000.0,
+            {"host": "worker-02"},
+            {},
+            now,
         ),
-        (
-            "s1-local-host-invalid-unknown",
-            ["XF-JSN-07", "XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(host="worker-01"),
-            proto._LocalLivenessScope("linux", "", _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A),
-            1700000000.0,
-        ),
+        ("s1-local-host-empty-unknown", ["XF-LIV-01", "XF-LIV-05"], {}, {"host": ""}, now),
         (
             "s1-machine-id-mismatch-unknown",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(machine_id=_MACHINE_B),
-            linux_local,
-            1700000000.0,
+            {"machine_id": _MACHINE_B},
+            {},
+            now,
         ),
         (
             "s1-posix-pid-out-of-range-unknown",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(pid=_MAX_POSIX_PID + 1),
-            linux_local,
-            1700000000.0,
+            {"pid": _MAX_POSIX_PID + 1},
+            {},
+            now,
         ),
         # Earlier-boot check routing (Rule 6.2).
-        (
-            "s1-linux-earlier-boot-eligible",
-            ["XF-LIV-02", "XF-JSN-08"],
-            _owner_dict(boot_id=_UUID_B),
-            linux_local,
-            1699990000.0,
-        ),
-        (
-            "s1-darwin-earlier-boot-eligible",
-            ["XF-LIV-02", "XF-JSN-08"],
-            _owner_dict(
-                host="mac-01",
-                machine_id=_MACHINE_B,
-                boot_id=_UUID_B,
-                pidns=None,
-                timens=None,
-                start_ticks=None,
-            ),
-            darwin_local,
-            1699990000.0,
-        ),
+        ("s1-linux-earlier-boot-eligible", ["XF-LIV-02"], {"boot_id": _UUID_B}, {}, before),
         (
             "s1-linux-earlier-boot-rejected-non-init-pidns",
             ["XF-LIV-02", "XF-LIV-05"],
-            _owner_dict(boot_id=_UUID_B, pidns=_OTHER_PIDNS),
-            proto._LocalLivenessScope(
-                "linux", "worker-01", _MACHINE_A, _OTHER_PIDNS, _UUID_A, _TIMENS_A
-            ),
-            1699990000.0,
+            {"boot_id": _UUID_B, "pidns": _OTHER_PIDNS},
+            {"pidns": _OTHER_PIDNS},
+            before,
         ),
-        (
-            "s1-earlier-boot-rejected-generic-localhost",
-            ["XF-LIV-02", "XF-JSN-07"],
-            _owner_dict(host="localhost", boot_id=_UUID_B),
-            proto._LocalLivenessScope(
-                "linux", "localhost", _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
-            ),
-            1699990000.0,
-        ),
-        (
-            "s1-earlier-boot-rejected-generic-LOCALHOST-upper",
-            ["XF-LIV-02", "XF-JSN-07"],
-            _owner_dict(host="LOCALHOST", boot_id=_UUID_B),
-            proto._LocalLivenessScope(
-                "linux", "LOCALHOST", _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
-            ),
-            1699990000.0,
-        ),
-        *[
+        *(
             (
-                f"s1-earlier-boot-rejected-generic-{host.replace('.', '-')}",
-                ["XF-LIV-02", "XF-JSN-07"],
-                _owner_dict(host=host, boot_id=_UUID_B),
-                proto._LocalLivenessScope(
-                    "linux", host, _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
-                ),
-                1699990000.0,
+                f"s1-earlier-boot-rejected-generic-{name}",
+                ["XF-LIV-02"],
+                {"host": host, "boot_id": _UUID_B},
+                {"host": host},
+                before,
             )
-            for host in ("localhost.localdomain", "localhost6", "localhost6.localdomain6")
-        ],
-        (
-            "s1-earlier-boot-rejected-generic-none-fallback",
-            ["XF-LIV-02", "XF-JSN-07"],
-            _owner_dict(host="(none)", boot_id=_UUID_B),
-            proto._LocalLivenessScope(
-                "linux", "(none)", _MACHINE_A, _INIT_PIDNS, _UUID_A, _TIMENS_A
-            ),
-            1699990000.0,
+            for name, host in (
+                ("localhost", "localhost"),
+                ("LOCALHOST-upper", "LOCALHOST"),
+                ("localhost-localdomain", "localhost.localdomain"),
+                ("localhost6", "localhost6"),
+                ("localhost6-localdomain6", "localhost6.localdomain6"),
+            )
         ),
         (
             "s1-earlier-boot-rejected-null-machine-id",
             ["XF-LIV-02", "XF-LIV-05"],
-            _owner_dict(machine_id=None, boot_id=_UUID_B),
-            proto._LocalLivenessScope("linux", "worker-01", None, _INIT_PIDNS, _UUID_A, _TIMENS_A),
-            1699990000.0,
-        ),
-        (
-            "s1-earlier-boot-rejected-non-uuid-boot-fallback",
-            ["XF-LIV-02", "XF-JSN-08"],
-            _owner_dict(boot_id="boot:1600000000"),
-            linux_local,
-            1699990000.0,
+            {"machine_id": None, "boot_id": _UUID_B},
+            {"machine_id": None},
+            before,
         ),
         (
             "s1-earlier-boot-rejected-null-token-utc",
             ["XF-TOK-02", "XF-LIV-02", "XF-LIV-05"],
-            _owner_dict(boot_id=_UUID_B),
-            linux_local,
+            {"boot_id": _UUID_B},
+            {},
             None,
         ),
+    ]
+    stage1_specs: list[
+        tuple[str, list[str], dict[str, object], proto._LocalLivenessScope, float | None]
+    ] = [
+        *(
+            (cid, sids, _LINUX_OWNER | owner, replace(linux_local, **local), token_utc)
+            for cid, sids, owner, local, token_utc in linux_specs
+        ),
         # macOS & Windows Stage 1 cases.
+        ("s1-darwin-same-boot-probes", ["XF-LIV-01", "XF-LIV-07"], _MAC_OWNER, mac_local, now),
         (
-            "s1-darwin-same-boot-probes-needs-ct",
-            ["XF-LIV-01", "XF-LIV-07"],
-            _owner_dict(
-                host="mac-01",
-                machine_id=_MACHINE_B,
-                boot_id=_UUID_A,
-                pidns=None,
-                timens=None,
-                start_ticks=None,
-            ),
-            darwin_local,
-            1700000000.0,
+            "s1-darwin-earlier-boot-eligible",
+            ["XF-LIV-02"],
+            _MAC_OWNER | {"boot_id": _UUID_B},
+            mac_local,
+            before,
         ),
         (
             "s1-darwin-non-null-pidns-unknown",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(
-                host="mac-01",
-                machine_id=_MACHINE_B,
-                boot_id=_UUID_A,
-                pidns=_INIT_PIDNS,
-                timens=None,
-                start_ticks=None,
-            ),
-            darwin_local,
-            1700000000.0,
+            _MAC_OWNER | {"pidns": _INIT_PIDNS},
+            mac_local,
+            now,
         ),
         (
-            "s1-win32-same-machine-different-boot-probes",
+            "s1-win32-same-machine-probes-without-a-boot-id",
             ["XF-LIV-01", "XF-LIV-07"],
-            _owner_dict(
-                host="win-01",
-                pid=3_000_000_000,
-                machine_id=_MACHINE_B,
-                boot_id="boot:1600000000",
-                pidns=None,
-                timens=None,
-                start_ticks=None,
-            ),
+            _WIN_OWNER | {"pid": 3_000_000_000},
             win_local,
-            1700000000.0,
+            now,
         ),
         (
             "s1-win32-null-machine-id-fails-closed",
             ["XF-LIV-01", "XF-LIV-05"],
-            _owner_dict(
-                host="win-01",
-                machine_id=None,
-                boot_id="boot:1700000000",
-                pidns=None,
-                timens=None,
-                start_ticks=None,
-            ),
-            proto._LocalLivenessScope("win32", "win-01", None, None, "boot:1700000000", None),
-            1700000000.0,
+            _WIN_OWNER | {"machine_id": None},
+            replace(win_local, machine_id=None),
+            now,
         ),
     ]
-
-    stage1_scope_cases: list[dict[str, Any]] = []
-    for cid, sids, owner, local, token_utc in stage1_specs:
-        decision = proto._evaluate_liveness_scope(owner, local, token_utc=token_utc)
-        stage1_scope_cases.append(
-            {
-                "id": cid,
-                "spec_ids": sids,
-                "owner": _serialize_owner_for_vector(owner),
-                "local": {
-                    "platform": local.platform,
-                    "host": local.host,
-                    "machine_id": local.machine_id,
-                    "pidns": local.pidns,
-                    "boot_id": local.boot_id,
-                    "timens": local.timens,
-                },
-                "token_utc": token_utc,
-                "expected": {
-                    "action": decision.action,
-                    "need_create_time": decision.need_create_time,
-                },
-            }
-        )
+    stage1_scope_cases = [
+        {
+            "id": cid,
+            "spec_ids": sids,
+            "owner": owner,
+            "local": asdict(local),
+            "token_utc": token_utc,
+            "expected": proto._evaluate_liveness_scope(owner, local, token_utc=token_utc),
+        }
+        for cid, sids, owner, local, token_utc in stage1_specs
+    ]
 
     boot_t = 1700000000.0
     stage2a_specs: list[tuple[str, list[str], bool, float | None, float | None]] = [
@@ -2469,307 +1379,80 @@ def _build_liveness_rule6_vectors() -> dict[str, Any]:
         for cid, sids, local_fs, btime, tutc in stage2a_specs
     ]
 
+    linux, mac, win = ["XF-LIV-04"], ["XF-LIV-07"], ["XF-LIV-07"]
+    no_proof = ["XF-LIV-05", "XF-LIV-06"]
+    # `(id, spec IDs, platform, state of the PID, its start time, recorded start time)`.
     stage2b_specs: list[
         tuple[
             str,
             list[str],
             proto._PlatformOS,
             Literal["alive", "dead", "unknown"],
-            float | None,
             int | None,
-            float | None,
             int | None,
         ]
     ] = [
         # Dead / unknown probe states.
-        ("s2b-linux-probe-dead", ["XF-LIV-06"], "linux", "dead", None, None, 1000.0, 500),
-        ("s2b-darwin-probe-dead", ["XF-LIV-06"], "darwin", "dead", None, None, 1000.0, None),
-        ("s2b-win32-probe-dead", ["XF-LIV-06"], "win32", "dead", None, None, 1000.0, None),
+        ("s2b-linux-probe-dead", ["XF-LIV-06"], "linux", "dead", None, 500),
+        ("s2b-darwin-probe-dead", ["XF-LIV-06"], "darwin", "dead", None, 1_000_000),
+        ("s2b-win32-probe-dead", ["XF-LIV-06"], "win32", "dead", None, 1_000_000),
+        ("s2b-linux-probe-unknown", no_proof, "linux", "unknown", None, 500),
+        # Linux counts exact clock ticks.
+        ("s2b-linux-equal-verified", linux, "linux", "alive", 500, 500),
+        ("s2b-linux-zero-equal-verified", linux, "linux", "alive", 0, 0),
+        ("s2b-linux-older-recycled-dead", linux, "linux", "alive", 501, 500),
+        ("s2b-linux-newer-future-unknown", [*linux, "XF-LIV-05"], "linux", "alive", 499, 500),
+        ("s2b-linux-largest-recycled-dead", linux, "linux", "alive", 2**53 - 1, 2**53 - 2),
+        # macOS and Windows compare milliseconds with a tolerance of 1 s.
+        ("s2b-darwin-equal-verified", mac, "darwin", "alive", 1_000_000, 1_000_000),
+        ("s2b-darwin-1000ms-earlier-verified", mac, "darwin", "alive", 1_000_000, 999_000),
+        ("s2b-darwin-1000ms-later-verified", mac, "darwin", "alive", 1_000_000, 1_001_000),
+        ("s2b-darwin-1001ms-earlier-dead", mac, "darwin", "alive", 1_000_000, 998_999),
         (
-            "s2b-linux-probe-unknown",
-            ["XF-LIV-05", "XF-LIV-06"],
-            "linux",
-            "unknown",
-            None,
-            None,
-            1000.0,
-            500,
-        ),
-        # Linux start_ticks exact comparison (including 0 and u64 > 2^53).
-        ("s2b-linux-ticks-equal-verified", ["XF-LIV-04"], "linux", "alive", None, 500, None, 500),
-        ("s2b-linux-ticks-zero-equal-verified", ["XF-LIV-04"], "linux", "alive", None, 0, None, 0),
-        (
-            "s2b-linux-ticks-older-recycled-dead",
-            ["XF-LIV-04"],
-            "linux",
-            "alive",
-            None,
-            501,
-            None,
-            500,
-        ),
-        (
-            "s2b-linux-ticks-newer-future-unknown",
-            ["XF-LIV-04", "XF-LIV-05"],
-            "linux",
-            "alive",
-            None,
-            499,
-            None,
-            500,
-        ),
-        (
-            "s2b-linux-ticks-u64-max-equal-verified",
-            ["XF-JSN-03", "XF-LIV-04"],
-            "linux",
-            "alive",
-            None,
-            18446744073709551615,
-            None,
-            18446744073709551615,
-        ),
-        (
-            "s2b-linux-ticks-u64-max-recycled-dead",
-            ["XF-JSN-03", "XF-LIV-04"],
-            "linux",
-            "alive",
-            None,
-            18446744073709551615,
-            None,
-            18446744073709551614,
-        ),
-        # Linux reader rule: start_ticks=None + create_time NEVER returns "dead"!
-        (
-            "s2b-linux-ct-only-within-1s-verified",
-            ["XF-LIV-04"],
-            "linux",
-            "alive",
-            1000.0,
-            500,
-            1000.5,
-            None,
-        ),
-        (
-            "s2b-linux-ct-only-exact-1s-verified",
-            ["XF-LIV-04"],
-            "linux",
-            "alive",
-            1000.0,
-            500,
-            999.0,
-            None,
-        ),
-        (
-            "s2b-linux-ct-only-older-never-dead",
-            ["XF-LIV-04", "XF-LIV-05"],
-            "linux",
-            "alive",
-            2000.0,
-            500,
-            1000.0,
-            None,
-        ),
-        (
-            "s2b-linux-ct-only-newer-unknown",
-            ["XF-LIV-04", "XF-LIV-05"],
-            "linux",
-            "alive",
-            1000.0,
-            500,
-            2000.0,
-            None,
-        ),
-        # macOS create_time ±1.0s boundary.
-        (
-            "s2b-darwin-ct-exact-verified",
-            ["XF-LIV-07"],
+            "s2b-darwin-1001ms-later-unknown",
+            [*mac, "XF-LIV-05"],
             "darwin",
             "alive",
-            1000.0,
-            None,
-            1000.0,
-            None,
+            1_000_000,
+            1_001_001,
         ),
+        ("s2b-win32-1000ms-earlier-verified", win, "win32", "alive", 1_000_000, 999_000),
+        ("s2b-win32-1001ms-earlier-dead", win, "win32", "alive", 1_000_000, 998_999),
         (
-            "s2b-darwin-ct-minus-1s-boundary-verified",
-            ["XF-LIV-07"],
-            "darwin",
-            "alive",
-            1000.0,
-            None,
-            999.0,
-            None,
-        ),
-        (
-            "s2b-darwin-ct-plus-1s-boundary-verified",
-            ["XF-LIV-07"],
-            "darwin",
-            "alive",
-            1000.0,
-            None,
-            1001.0,
-            None,
-        ),
-        (
-            "s2b-darwin-ct-earlier-1.001s-dead",
-            ["XF-LIV-07"],
-            "darwin",
-            "alive",
-            1000.0,
-            None,
-            998.999,
-            None,
-        ),
-        (
-            "s2b-darwin-ct-later-1.001s-unknown",
-            ["XF-LIV-07", "XF-LIV-05"],
-            "darwin",
-            "alive",
-            1000.0,
-            None,
-            1001.001,
-            None,
-        ),
-        # Windows create_time ±1.0s boundary.
-        (
-            "s2b-win32-ct-within-1s-verified",
-            ["XF-LIV-07"],
+            "s2b-win32-1001ms-later-unknown",
+            [*win, "XF-LIV-05"],
             "win32",
             "alive",
-            1000.0,
-            None,
-            1000.9,
-            None,
-        ),
-        (
-            "s2b-win32-ct-earlier-1.001s-dead",
-            ["XF-LIV-07"],
-            "win32",
-            "alive",
-            1000.0,
-            None,
-            998.999,
-            None,
-        ),
-        (
-            "s2b-win32-ct-later-1.001s-unknown",
-            ["XF-LIV-07", "XF-LIV-05"],
-            "win32",
-            "alive",
-            1000.0,
-            None,
-            1001.001,
-            None,
+            1_000_000,
+            1_001_001,
         ),
         # Alive but uninspectable (EPERM / hidepid=2 / ERROR_ACCESS_DENIED) -> unverified.
-        (
-            "s2b-linux-eperm-alive-unverified",
-            ["XF-LIV-05", "XF-LIV-06"],
-            "linux",
-            "alive",
-            None,
-            None,
-            1000.0,
-            500,
-        ),
-        (
-            "s2b-darwin-eperm-alive-unverified",
-            ["XF-LIV-05", "XF-LIV-06"],
-            "darwin",
-            "alive",
-            None,
-            None,
-            1000.0,
-            None,
-        ),
-        (
-            "s2b-win32-access-denied-unverified",
-            ["XF-LIV-05", "XF-LIV-06"],
-            "win32",
-            "alive",
-            None,
-            None,
-            1000.0,
-            None,
-        ),
-        (
-            "s2b-linux-record-lacks-start-unverified",
-            ["XF-LIV-05"],
-            "linux",
-            "alive",
-            1000.0,
-            500,
-            None,
-            None,
-        ),
-        (
-            "s2b-other-platform-dead-pid",
-            ["XF-LIV-05"],
-            "other",
-            "dead",
-            None,
-            None,
-            None,
-            None,
-        ),
-        (
-            "s2b-other-platform-alive-unverified",
-            ["XF-LIV-05"],
-            "other",
-            "alive",
-            None,
-            None,
-            1000.0,
-            None,
-        ),
+        ("s2b-linux-eperm-alive-unverified", no_proof, "linux", "alive", None, 500),
+        ("s2b-darwin-eperm-alive-unverified", no_proof, "darwin", "alive", None, 1_000_000),
+        ("s2b-win32-access-denied-unverified", no_proof, "win32", "alive", None, 1_000_000),
+        ("s2b-linux-record-lacks-start-unverified", no_proof, "linux", "alive", 500, None),
+        ("s2b-darwin-record-lacks-start-unverified", no_proof, "darwin", "alive", 500, None),
     ]
-
-    stage2b_pid_probe_cases: list[dict[str, Any]] = []
-    for (
-        cid,
-        sids,
-        plat,
-        state,
-        actual_ct,
-        actual_ticks,
-        exp_ct,
-        exp_ticks,
-    ) in stage2b_specs:
-        outcome = proto._PidProbeOutcome(
-            state=state,
-            actual_create_time=actual_ct,
-            actual_start_ticks=actual_ticks,
-        )
-        verdict = proto._evaluate_pid_probe(
-            plat,
-            outcome,
-            expected_create_time=exp_ct,
-            expected_start_ticks=exp_ticks,
-        )
-        stage2b_pid_probe_cases.append(
-            {
-                "id": cid,
-                "spec_ids": sids,
-                "platform": plat,
-                "outcome": {
-                    "state": state,
-                    "actual_create_time": actual_ct,
-                    "actual_start_ticks_str": str(actual_ticks)
-                    if actual_ticks is not None
-                    else None,
-                },
-                "expected_create_time": exp_ct,
-                "expected_start_ticks_str": str(exp_ticks) if exp_ticks is not None else None,
-                "expected_verdict": verdict,
-            }
-        )
+    stage2b_pid_probe_cases = [
+        {
+            "id": cid,
+            "spec_ids": sids,
+            "platform": plat,
+            "state": state,
+            "actual_start": actual,
+            "expected_start": expected,
+            "expected_verdict": proto._evaluate_pid_probe(
+                plat, state, actual_start=actual, expected_start=expected
+            ),
+        }
+        for cid, sids, plat, state, actual, expected in stage2b_specs
+    ]
 
     return _envelope(
         "liveness_rule6",
-        "Two-stage lazy pure Rule 6 liveness truth table: boot IDs, Stage 1 scope/routing, Stage 2a earlier-boot 60s margin, and Stage 2b PID-reuse verdicts.",
+        "Two-stage lazy pure Rule 6 liveness truth table: the local boot ID, Stage 1 scope/routing, Stage 2a earlier-boot 60s margin, and Stage 2b PID-reuse verdicts.",
         {
-            "boot_id_cases": boot_id_cases,
-            "exact_boot_id_cases": exact_boot_id_cases,
+            "local_boot_id_cases": local_boot_id_cases,
             "stage1_scope_cases": stage1_scope_cases,
             "stage2a_earlier_boot_cases": stage2a_earlier_boot_cases,
             "stage2b_pid_probe_cases": stage2b_pid_probe_cases,

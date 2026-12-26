@@ -103,6 +103,57 @@ def test_sigkill_stress_recovers_cleanly_with_zero_overlaps(tmp_path: Path):
     assert result.kills > 0
 
 
+@pytest.mark.skipif(os.name == "nt", reason="SIGKILL stress requires POSIX")
+def test_sigkill_stress_releases_dead_holders_as_an_operator(tmp_path: Path):
+    """With --server-dir, the lock of a killed holder stays held until its release by token."""
+    # Not every kill hits a holder, and on a busy machine few do, so repeat until one did.
+    for _ in range(20):
+        result = verify_network_fs.run_sigkill_stress(
+            [tmp_path],
+            workers=2,
+            duration_seconds=2.0,
+            kill_interval_min=0.2,
+            kill_interval_max=0.6,
+            server_dir=tmp_path,
+            reclaim_dead=False,
+        )
+        assert result.error is None
+        assert result.overlaps == 0
+        if result.completed_holds > 0 and result.operator_releases > 0:
+            return
+    pytest.fail("no kill hit a holder")
+
+
+def test_sigkill_logs_show_a_wrong_takeover_from_a_dead_holder(tmp_path: Path):
+    (tmp_path / "worker-1.log").write_text("E 1 1.0 dead\n", encoding="utf-8")
+    (tmp_path / "worker-2.log").write_text("E 2 3.0 live\nL 2 3.0 4.0\n", encoding="utf-8")
+    parse = verify_network_fs._parse_sigkill_logs  # pyright: ignore[reportPrivateUsage]
+    assert parse(tmp_path, {1: 2.0}) == (1, 0, None)
+    assert parse(tmp_path, {1: 2.0}, {"dead": 2.5}) == (1, 0, None)
+    assert parse(tmp_path, {1: 2.0}, {"dead": 5.0}) == (1, 1, None)
+    # The record was gone when the operator looked for it.
+    assert parse(tmp_path, {1: 2.0}, {})[2] is not None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux SMB rule; the harness kills nothing on Windows")
+def test_dead_holder_check_for_linux_smb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Without the rule a waiter takes over the lock of a dead holder, and the check must fail.
+    with pytest.raises(RuntimeError, match="was taken over"):
+        verify_network_fs.check_dead_holder_keeps_lock([tmp_path])
+
+    def on_linux_smb(_path: Path) -> bool:
+        return True
+
+    def may_look_into(_path: Path) -> bool:
+        return False
+
+    monkeypatch.setattr("xflock._fs._is_linux_smb_filesystem", on_linux_smb)
+    monkeypatch.setattr("xflock._fs._may_look_into", may_look_into)
+    verify_network_fs.check_dead_holder_keeps_lock([tmp_path, tmp_path])
+    with pytest.raises(SystemExit):
+        verify_network_fs.main([str(tmp_path), "--sigkill-seconds", "1"])
+
+
 def test_resolve_driver_cmds_handles_flags_with_equals():
     driver_script = REPO_ROOT / "python" / "tests" / "conformance_driver.py"
     flag_cmd = f"{sys.executable} -W ignore::DeprecationWarning -X utf8=1 {driver_script}"

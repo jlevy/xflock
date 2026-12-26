@@ -1,5 +1,5 @@
 """
-Trigger two known bugs of the Linux SMB client on purpose, and check that locks survive them.
+Trigger a known bug of the Linux SMB client on purpose, and check that locks survive it.
 
     uv run --project python --locked python devtools/netfs/smb_client_bugs.py --server-dir DIR --smb-conf FILE DIR_A DIR_B
 
@@ -7,23 +7,19 @@ DIR_A and DIR_B are one share, mounted twice with separate sessions. DIR is the 
 directory on the server, and FILE the configuration of its Samba server. Both must be on this
 machine; `sudo smbstatus` lists the open files. `loopback.sh smb` runs this.
 
-- leaked handle: if a process is killed while it opens a file, the client can leave the file
-  open on the server until the share is unmounted. If that file is the record of a lock that
-  others wait for, an in-place delete never finishes, and the lock is unusable for good.
-- phantom directory: if the client looks up a directory while another client deletes it, it
-  can show that directory for good. A phantom `.<name>.locktmp` blocks the lock on that mount.
+The bug is a leaked handle: if a process is killed while it opens a file, the client can leave
+the file open on the server until the share is unmounted. If that file is the record of a lock
+that others wait for, an in-place delete never finishes, and the lock is unusable for good.
 
-Each bug needs a lucky race. If none happens within the time limit, the result is
-"NOT TESTED", which is not a failure; raise --seconds.
+The bug needs a lucky race. If none happens within the time limit, the result is "NOT TESTED",
+which is not a failure; raise --seconds.
 """
 
 from __future__ import annotations
 
 import argparse
-import contextlib
 import functools
 import os
-import random
 import signal
 import subprocess
 import sys
@@ -117,7 +113,7 @@ def check_leaked_handle(args: argparse.Namespace) -> bool | None:
         fork(functools.partial(wait_for_lock, directory))
         for directory in [args.dir_a, args.dir_b] * (WAITERS // 2)
     ]
-    time.sleep(4)  # Long enough for each waiter to have read the record.
+    time.sleep(1)  # Long enough for each waiter to have started to wait.
     began = time.monotonic()
     released = lock.release()
     took = time.monotonic() - began
@@ -132,59 +128,6 @@ def check_leaked_handle(args: argparse.Namespace) -> bool | None:
     return ok
 
 
-def churn(path: Path, end: float) -> None:
-    """Create, look up, use, and delete one directory as fast as possible."""
-    rng = random.Random(os.getpid())
-    child = path / str(os.getpid())
-    while time.monotonic() < end:
-        steps: list[Callable[[], object]] = [
-            path.mkdir,
-            path.lstat,
-            child.mkdir,
-            child.rmdir,
-            path.lstat,
-            path.rmdir,
-        ]
-        if rng.random() < 0.3:
-            steps.append(lambda: os.listdir(path.parent))
-        for step in steps:
-            with contextlib.suppress(OSError):
-                step()
-
-
-def check_phantom_directory(args: argparse.Namespace) -> bool | None:
-    end = time.monotonic() + args.seconds
-    rounds = 0
-    while time.monotonic() < end:
-        name = f"phantom{rounds}.lock"
-        rounds += 1
-        stop = time.monotonic() + 3
-        mounts = [args.dir_a, args.dir_b]
-        pids = [
-            fork(functools.partial(churn, mount / f".{name}.locktmp", stop)) for mount in mounts * 4
-        ]
-        for pid in pids:
-            exited_cleanly(pid)
-        time.sleep(2.5)  # Ordinary cached attributes expire after 1 s.
-        for mount in mounts:
-            locktmp = f".{name}.locktmp"
-            if not os.path.lexists(mount / locktmp) or os.path.lexists(args.server_dir / locktmp):
-                continue
-            began = time.monotonic()
-            try:
-                released = xflock.acquire_xflock(mount / name, timeout=15).release()
-                detail = f"released={released} after {time.monotonic() - began:.1f} s"
-            except (OSError, RuntimeError) as exc:
-                released, detail = False, f"{type(exc).__name__}: {exc}"
-            print(
-                f"phantom directory: {'PASS' if released else 'FAIL'} "
-                f"(made one in round {rounds}; {detail})"
-            )
-            return released
-    print(f"phantom directory: NOT TESTED (none appeared in {rounds} rounds)")
-    return None
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -193,11 +136,9 @@ def main() -> int:
     parser.add_argument("dir_b", type=Path)
     parser.add_argument("--server-dir", type=Path, required=True)
     parser.add_argument("--smb-conf", type=Path, required=True)
-    parser.add_argument("--seconds", type=float, default=90, help="time limit to trigger each bug")
+    parser.add_argument("--seconds", type=float, default=90, help="time limit to trigger the bug")
     args = parser.parse_args()
-    # The leak goes last: the leaked handle stays until the share is unmounted.
-    results = [check_phantom_directory(args), check_leaked_handle(args)]
-    return 1 if False in results else 0
+    return 1 if check_leaked_handle(args) is False else 0
 
 
 if __name__ == "__main__":

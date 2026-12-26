@@ -307,9 +307,9 @@ fn cmd_identity(args: &[String]) -> ExitCode {
     };
     let _ = lease.release();
     let record: Value = serde_json::from_str(&raw).expect("valid owner JSON");
-    let owner = record["owner"].clone();
+    let owner = record;
 
-    // Behavioral local-FS probe using ONLY public acquire_xflock(timeout=0, reclaim_dead=true).
+    // Behavioral local-FS probe using ONLY public acquire_xflock(reclaim_dead=true).
     let synth_lock = target_dir.join(format!("xflock-localprobe-{probe_id}.lock"));
     let synth_locktmp = target_dir.join(format!(
         ".{}.locktmp",
@@ -322,21 +322,11 @@ fn cmd_identity(args: &[String]) -> ExitCode {
     } else {
         "00000000-0000-4000-8000-000000000001"
     };
-    let synth_record = json!({
-        "format": "xflock/v1.0",
-        "lock_name": synth_lock.file_name().unwrap().to_string_lossy(),
-        "token": synth_token,
-        "owner": {
-            "host": owner["host"],
-            "pid": process::id(),
-            "machine_id": owner["machine_id"],
-            "boot_id": synth_boot,
-            "pidns": owner["pidns"],
-            "timens": owner["timens"],
-            "start_ticks": Value::Null,
-            "create_time": Value::Null,
-        }
-    });
+    let mut synth_record = owner.clone();
+    synth_record["token"] = json!(synth_token);
+    synth_record["pid"] = json!(process::id());
+    synth_record["boot_id"] = json!(synth_boot);
+    synth_record["start"] = Value::Null;
 
     let mut is_verified_local_fs = false;
     if fs::create_dir(&synth_lock).is_ok() {
@@ -352,7 +342,8 @@ fn cmd_identity(args: &[String]) -> ExitCode {
                     let _ = reclaimed.release();
                 }
                 Err(LockError::Timeout {
-                    holder_state: LockHolderState::Unknown,
+                    // On a Linux SMB mount, nobody looks at the holder: "contended".
+                    holder_state: LockHolderState::Unknown | LockHolderState::Contended,
                     ..
                 }) => {
                     is_verified_local_fs = false;

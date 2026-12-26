@@ -16,10 +16,10 @@ import socket
 import stat
 import struct
 import sys
-import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import xflock._fs as _fs
 import xflock._protocol as _protocol
@@ -27,9 +27,7 @@ import xflock._protocol as _protocol
 __all__ = (
     "_build_owner_identity",
     "_fork_generation",
-    "_is_exact_boot_id",
     "_on_fork_in_child",
-    "_owner_pid_probe_args",
     "_pid_identity",
     "_probe_owner_liveness",
 )
@@ -41,14 +39,11 @@ _fork_generation: object = object()
 
 # Scoped process-liveness constants and pure parsers live in `xflock._protocol`;
 # re-exported here for backwards-compatible test and caller access.
-_BOOT_PREFIX = _protocol._BOOT_PREFIX
 _INITIAL_PIDNS = _protocol._INITIAL_PIDNS
 _TIMENS_UNSUPPORTED = _protocol._TIMENS_UNSUPPORTED
 _hash_machine_id = _protocol._hash_machine_id
-_boot_ids_match = _protocol._boot_ids_match
 _nstgid_names_only = _protocol._nstgid_names_only
 _parse_linux_proc_stat = _protocol._parse_linux_proc_stat
-_owner_pid_probe_args = _protocol._owner_pid_probe_args
 
 _LINUX_BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 _LINUX_PROC_PATH = Path("/proc")
@@ -67,8 +62,8 @@ _WIN_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _WIN_SYNCHRONIZE = 0x0010_0000
 _WIN_WAIT_OBJECT_0 = 0x0000_0000
 _WIN_STILL_ACTIVE = 259
-_WIN_FILETIME_TICKS_PER_S = 10_000_000.0
-_WIN_EPOCH_OFFSET_S = 11644473600.0
+_WIN_FILETIME_TICKS_PER_MS = 10_000
+_WIN_EPOCH_OFFSET_MS = 11_644_473_600_000
 
 
 def _clear_identity_cache() -> None:
@@ -122,12 +117,12 @@ def _linux_boot_id_is_authentic(boot_id_path: Path) -> bool:
 
 @functools.lru_cache(maxsize=1)
 def _local_boot_id() -> str | None:
-    """Return an identifier for the current OS boot session, or `None` if unavailable."""
+    """Return the UUID of the current OS boot, or `None` if unavailable, as on Windows."""
     if sys.platform.startswith("linux"):
         if not _linux_boot_id_is_authentic(_LINUX_BOOT_ID_PATH):
             return None
         with contextlib.suppress(OSError):
-            return _LINUX_BOOT_ID_PATH.read_text(encoding="utf-8").strip() or None
+            return _protocol._normalize_boot_id(_LINUX_BOOT_ID_PATH.read_text(encoding="utf-8"))
         return None
     if sys.platform == "darwin":
         ct = _fs._import_ctypes()
@@ -141,20 +136,7 @@ def _local_boot_id() -> str | None:
         ):
             buf = ct.create_string_buffer(sz.value)
             if libc.sysctlbyname(b"kern.bootsessionuuid", buf, ct.byref(sz), None, 0) == 0:
-                if val := buf.value.decode("utf-8", errors="replace").strip():
-                    return val
-        tv, tv_sz = ct.create_string_buffer(16), ct.c_size_t(16)
-        if (
-            libc.sysctlbyname(b"kern.boottime", tv, ct.byref(tv_sz), None, 0) == 0
-            and tv_sz.value >= 8
-        ):
-            return f"{_BOOT_PREFIX}{struct.unpack_from('@q', tv, 0)[0]}"
-        return None
-    if sys.platform == "win32":
-        k32 = _fs._win_kernel32()
-        if k32 is not None:
-            with contextlib.suppress(OSError, AttributeError):
-                return f"{_BOOT_PREFIX}{int(time.time() - float(k32.GetTickCount64()) / 1000.0)}"
+                return _protocol._normalize_boot_id(buf.value.decode("utf-8", errors="replace"))
     return None
 
 
@@ -206,16 +188,8 @@ def _local_machine_id() -> str | None:
     return _hash_machine_id(platform_id) if platform_id else None
 
 
-def _is_exact_boot_id(value: str) -> bool:
-    """
-    Return `True` if `value` is a case-insensitive hyphenated RFC 4122 boot UUID on Linux
-    or macOS. `boot:<seconds>` fallbacks, non-UUID strings, and Windows never qualify.
-    """
-    return _protocol._is_exact_boot_id_for_os(value, _current_platform_os())
-
-
 def _get_current_boot_time_utc() -> float | None:
-    """Return this host's current boot time as UTC Unix seconds, or `None` if unavailable."""
+    """Return when this Linux or macOS host booted, as UTC Unix seconds, or `None`."""
     if sys.platform.startswith("linux"):
         btime = _linux_boot_time_s()
         return float(btime) if btime is not None else None
@@ -236,14 +210,6 @@ def _get_current_boot_time_utc() -> float | None:
             sec, usec = struct.unpack_from("@li", tv, 0)
             if sec > 0 and 0 <= usec < 1_000_000:
                 return float(sec) + float(usec) / 1_000_000.0
-        return None
-
-    if sys.platform == "win32":
-        k32 = _fs._win_kernel32()
-        if k32 is not None:
-            with contextlib.suppress(OSError, AttributeError):
-                return time.time() - float(k32.GetTickCount64()) / 1000.0
-
     return None
 
 
@@ -301,28 +267,25 @@ def _linux_boot_time_s() -> int | None:
     return None
 
 
-def _platform_pid_info(
-    pid: int, *, procfs_known_own: bool = False, need_create_time: bool = True
-) -> tuple[bool, float | None, int | None] | None:
-    """Query platform process state as `(alive, create_time_s, start_ticks)`, or `None`."""
+def _start_ms(ms: int) -> int | None:
+    """Return a start time in milliseconds since 1970, or `None` if a record cannot hold it."""
+    return ms if 0 <= ms <= _protocol._MAX_RECORD_INT else None
+
+
+def _platform_pid_info(pid: int) -> tuple[bool, int | None] | None:
+    """
+    Query platform process state as `(alive, start)`, or `None`.
+
+    The unit of `start` is that of an owner record: clock ticks since boot on Linux, milliseconds
+    since 1970 elsewhere. On Linux, call this only if `/proc` is ours.
+    """
     if sys.platform.startswith("linux"):
-        if not procfs_known_own and not _get_local_process_identity().procfs_own:
-            return None
         try:
             raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
-        except (FileNotFoundError, ProcessLookupError):
-            # Fall through to os.kill(pid, 0) for /proc hidepid=2 safety.
-            return None
         except OSError:
+            # With `hidepid=2` a live process of another user has no entry: ask `os.kill(pid, 0)`.
             return None
-        if not need_create_time:
-            return _parse_linux_proc_stat(raw, clk_tck=0, boot_time_s=None)
-        sysconf = getattr(os, "sysconf", None)
-        try:
-            clk = int(sysconf("SC_CLK_TCK")) if sysconf is not None else 0
-        except (ValueError, OSError, AttributeError):
-            clk = 0
-        return _parse_linux_proc_stat(raw, clk_tck=clk, boot_time_s=_linux_boot_time_s())
+        return _parse_linux_proc_stat(raw)
 
     if sys.platform == "darwin":
         ct = _fs._import_ctypes()
@@ -336,14 +299,14 @@ def _platform_pid_info(
             >= _MACOS_PROC_BSDINFO_SIZE
         ):
             if struct.unpack_from("@I", buf, 4)[0] == _MACOS_SZOMB:
-                return False, None, None
+                return False, None
             sec, usec = struct.unpack_from("@QQ", buf, 120)
-            return True, float(sec) + float(usec) / 1_000_000.0, None
+            return True, _start_ms(sec * 1000 + usec // 1000)
         err = ct.get_errno()
         if err == errno.ESRCH:
-            return False, None, None
+            return False, None
         if err == errno.EPERM:
-            return True, None, None
+            return True, None
         return None
 
     if sys.platform == "win32":
@@ -365,23 +328,23 @@ def _platform_pid_info(
                 if not handle:
                     err = int(get_last_error())
                     if err == _fs._WIN_ERROR_ACCESS_DENIED:
-                        return True, None, None
+                        return True, None
                     if err == _fs._WIN_ERROR_INVALID_PARAMETER:
-                        return False, None, None
+                        return False, None
                     return None
             elif err == _fs._WIN_ERROR_INVALID_PARAMETER:
-                return False, None, None
+                return False, None
             else:
                 return None
         try:
             # A signaled process handle proves exit even if the literal exit code is 259 (STILL_ACTIVE).
             if has_sync and int(k32.WaitForSingleObject(handle, 0)) == _WIN_WAIT_OBJECT_0:
-                return False, None, None
+                return False, None
             code = ct.c_uint32(0)
             if not k32.GetExitCodeProcess(handle, ct.byref(code)):
-                return True, None, None
+                return True, None
             if code.value != _WIN_STILL_ACTIVE:
-                return False, None, None
+                return False, None
             c_ft, e_ft, k_ft, u_ft = (ct.c_uint64(0) for _ in range(4))
             if k32.GetProcessTimes(
                 handle,
@@ -390,87 +353,38 @@ def _platform_pid_info(
                 ct.byref(k_ft),
                 ct.byref(u_ft),
             ):
-                return (
-                    True,
-                    c_ft.value / _WIN_FILETIME_TICKS_PER_S - _WIN_EPOCH_OFFSET_S,
-                    None,
-                )
-            return True, None, None
+                ms = c_ft.value // _WIN_FILETIME_TICKS_PER_MS - _WIN_EPOCH_OFFSET_MS
+                return True, _start_ms(ms)
+            return True, None
         finally:
             k32.CloseHandle(handle)
 
     return None
 
 
-def _process_identity_times(
-    pid: int, *, procfs_known_own: bool = False
-) -> tuple[float | None, int | None]:
-    """Return `(create_time_s, start_ticks)` for a live local PID, or `(None, None)`."""
-    info = _platform_pid_info(pid, procfs_known_own=procfs_known_own)
-    return (info[1], info[2]) if (info is not None and info[0]) else (None, None)
-
-
-def _pid_identity(
-    pid: object,
-    *,
-    expected_create_time: float | None = None,
-    expected_start_ticks: int | None = None,
-) -> Literal["verified", "unverified", "dead"] | None:
-    """Classify `pid` against recorded start times (Rules 6.3 and 6.4)."""
+def _pid_identity(pid: int, expected_start: int | None) -> _protocol._PidIdentityVerdict:
+    """Classify `pid` against a recorded start time (Rules 6.3 and 6.4)."""
     plat = _current_platform_os()
-    if not _protocol._is_valid_pid_for_os(pid, plat):
-        return None
-    assert isinstance(pid, int)
-    need_ct = _protocol._need_create_time_for_probe(
-        plat,
-        expected_start_ticks=expected_start_ticks,
-        expected_create_time=expected_create_time,
-    )
-    info = _platform_pid_info(pid, need_create_time=need_ct)
-    if info is None:
-        if plat in {"linux", "darwin"}:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                outcome = _protocol._PidProbeOutcome("dead")
-            except PermissionError:
-                outcome = _protocol._PidProbeOutcome("alive")
-            except OSError:
-                outcome = _protocol._PidProbeOutcome("unknown")
-            else:
-                outcome = _protocol._PidProbeOutcome("alive")
-        else:
-            outcome = _protocol._PidProbeOutcome("unknown")
-    else:
-        alive, actual_ct, actual_ticks = info
-        outcome = (
-            _protocol._PidProbeOutcome(
-                "alive",
-                actual_create_time=actual_ct,
-                actual_start_ticks=actual_ticks,
-            )
-            if alive
-            else _protocol._PidProbeOutcome("dead")
-        )
+    info = _platform_pid_info(pid)
+    state: Literal["alive", "dead", "unknown"] = "unknown"
+    if info is not None:
+        state = "alive" if info[0] else "dead"
+    elif plat in {"linux", "darwin"}:
+        try:
+            os.kill(pid, 0)
+            state = "alive"
+        except ProcessLookupError:
+            state = "dead"
+        except PermissionError:
+            state = "alive"
+        except OSError:
+            pass
     return _protocol._evaluate_pid_probe(
         plat,
-        outcome,
-        expected_create_time=expected_create_time,
-        expected_start_ticks=expected_start_ticks,
+        state,
+        actual_start=None if info is None else info[1],
+        expected_start=expected_start,
     )
-
-
-def _probe_local_pid(
-    pid: object,
-    *,
-    expected_create_time: float | None = None,
-    expected_start_ticks: int | None = None,
-) -> bool | None:
-    """Return `True` if alive/not proven reused, `False` if strictly dead/reused, `None` if unknown."""
-    identity = _pid_identity(
-        pid, expected_create_time=expected_create_time, expected_start_ticks=expected_start_ticks
-    )
-    return None if identity is None else identity != "dead"
 
 
 #
@@ -489,14 +403,9 @@ class _LocalProcessIdentity:
 
     pid: int
     boot_id: str | None
-    boot_id_field: str | None
-    procfs_own: bool
     pidns: str | None
-    pidns_field: str | None
     timens: str | None
-    timens_field: str | None
-    start_ticks: int | None
-    create_time: float | None
+    start: int | None
 
 
 _self_identity_cache: tuple[tuple[object, int, str], _LocalProcessIdentity] | None = None
@@ -519,31 +428,15 @@ def _local_host() -> str:
 
 def _compute_local_process_identity(pid: int) -> _LocalProcessIdentity:
     """Read this process's constant identity fields once for the current `(fork_gen, pid)`."""
-    linux = sys.platform.startswith("linux")
-    procfs_own = _procfs_is_own_pidns() if linux else True
-    if linux and not procfs_own:
-        create_time, start_ticks, pidns = None, None, None
-    else:
-        create_time, start_ticks = _process_identity_times(pid, procfs_known_own=True)
-        pidns = _local_pidns()
-    boot_id = _local_boot_id()
-    timens = _local_timens()
-    valid_ticks = start_ticks if start_ticks is not None and start_ticks >= 0 else None
-    valid_ct = create_time if _protocol._is_valid_create_time(create_time) else None
-    if linux and valid_ticks is None:
-        # Never emit `create_time` alone on Linux; readers require `start_ticks` for reuse proof.
-        valid_ct = None
+    # `/proc` of another PID namespace shows other processes under our PIDs.
+    foreign_procfs = sys.platform.startswith("linux") and not _procfs_is_own_pidns()
+    info = None if foreign_procfs else _platform_pid_info(pid)
     return _LocalProcessIdentity(
         pid=pid,
-        boot_id=boot_id,
-        boot_id_field=_protocol._optional_text_or_none(boot_id),
-        procfs_own=procfs_own,
-        pidns=pidns,
-        pidns_field=_protocol._optional_text_or_none(pidns),
-        timens=timens,
-        timens_field=_protocol._optional_text_or_none(timens),
-        start_ticks=valid_ticks,
-        create_time=valid_ct,
+        boot_id=_local_boot_id(),
+        pidns=None if foreign_procfs else _local_pidns(),
+        timens=_local_timens(),
+        start=None if info is None else info[1],
     )
 
 
@@ -562,42 +455,32 @@ def _get_local_process_identity() -> _LocalProcessIdentity:
 
 def _build_owner_identity() -> dict[str, object]:
     """
-    Build the current process's `owner` object with all eight `xflock/v1.0` keys.
+    Build the members of an owner record that describe the current process.
 
-    Process-constant fields (`boot_id`, `pidns`, `timens`, `start_ticks`, `create_time`)
-    are cached per `(_fork_generation, os.getpid())`, while `host` and `machine_id` are
-    read live so processes running across a VM snapshot restore or hostname change pick up
-    rotated identities immediately. If the OS returns an empty or text-invalid node name,
-    `host` is recorded as `"(none)"`, and any invalid optional field becomes `None` so every
-    written record passes validation.
+    `boot_id`, `pidns`, `timens`, and `start` are constant and cached per
+    `(_fork_generation, os.getpid())`, while `host` and `machine_id` are read live, so a process
+    that runs across a VM snapshot restore or a change of host name picks up the new ones.
     """
     ident = _get_local_process_identity()
-    host = _local_host()
-    machine_id = _local_machine_id()
     return {
-        "host": (
-            host
-            if _protocol._is_text_field(host, allow_empty=False)
-            else _protocol._UNKNOWN_HOST_FALLBACK
-        ),
+        "host": _local_host(),
         "pid": ident.pid,
-        "machine_id": _protocol._optional_text_or_none(machine_id),
-        "boot_id": ident.boot_id_field,
-        "pidns": ident.pidns_field,
-        "timens": ident.timens_field,
-        "start_ticks": ident.start_ticks,
-        "create_time": ident.create_time,
+        "machine_id": _local_machine_id(),
+        "boot_id": ident.boot_id,
+        "pidns": ident.pidns,
+        "timens": ident.timens or None,
+        "start": ident.start,
     }
 
 
 def _probe_owner_liveness(
-    owner: dict[str, object],
+    owner: Mapping[str, Any],
     *,
     lock_path: Path | None = None,
     token: str | None = None,
 ) -> bool | None:
     """
-    Evaluate scoped local process liveness (Rule 6) for a validated `"owner"` object.
+    Evaluate scoped local process liveness (Rule 6) for a record that a reader accepted.
 
     Returns `True` (alive/unverified), `False` (strictly proven dead), or `None` (unknown /
     out of scope). Any missing, remote, generic, or mismatched scope fails closed (`None`).
@@ -616,9 +499,9 @@ def _probe_owner_liveness(
         ),
         token_utc=token_utc,
     )
-    if decision.action == "unknown":
+    if decision == "unknown":
         return None
-    if decision.action == "need_earlier_boot_check":
+    if decision == "need_earlier_boot_check":
         if lock_path is None or not _fs._is_verified_local_filesystem(lock_path):
             return None
         verdict = _protocol._evaluate_earlier_boot(
@@ -627,4 +510,5 @@ def _probe_owner_liveness(
             token_utc=token_utc,
         )
         return False if verdict == "dead" else None
-    return _probe_local_pid(owner.get("pid"), **_owner_pid_probe_args(owner))
+    identity = _pid_identity(owner["pid"], owner["start"])
+    return None if identity is None else identity != "dead"

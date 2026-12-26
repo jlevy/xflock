@@ -15,7 +15,7 @@ import subprocess
 import sys
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import pytest
 
@@ -41,10 +41,6 @@ def _load_vector_file(name: str) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return cast("dict[str, Any]", data)
-
-
-def _parse_optional_u64_str(raw: str | None) -> int | None:
-    return int(raw) if raw is not None else None
 
 
 def test_vector_files_metadata_and_global_id_uniqueness() -> None:
@@ -142,26 +138,10 @@ def test_vectors_names_and_paths() -> None:
     doc = _load_vector_file("names_and_paths.json")
     # A new family must be wired here, and in the same test of each port.
     assert {key for key, value in doc.items() if isinstance(value, list)} == {
-        "text_field_cases",
-        "surrogate_codepoint_cases",
         "lock_name_cases",
         "lock_path_cases",
         "win_lock_path_cases",
     }
-
-    for case in doc["text_field_cases"]:
-        cid = case["id"]
-        inp: str = case["input"]
-        exp = case["expected"]
-        assert proto._is_text_field(inp, allow_empty=False) is exp["valid_non_empty"], cid
-        assert proto._is_text_field(inp, allow_empty=True) is exp["valid_allow_empty"], cid
-
-    for case in doc["surrogate_codepoint_cases"]:
-        cid = case["id"]
-        s = f"a{chr(case['codepoint'])}b"
-        exp = case["expected"]
-        assert proto._is_text_field(s, allow_empty=False) is exp["valid_non_empty"], cid
-        assert proto._is_text_field(s, allow_empty=True) is exp["valid_allow_empty"], cid
 
     for case in doc["lock_name_cases"]:
         cid = case["id"]
@@ -216,40 +196,22 @@ def test_validated_windows_path_does_not_depend_on_the_python_version(
 
 def test_vectors_owner_records() -> None:
     doc = _load_vector_file("owner_records.json")
-    assert doc["max_owner_bytes"] == proto._MAX_OWNER_BYTES == 65_536
-
     for case in doc["cases"]:
         cid = case["id"]
-        if "raw_utf8" in case:
-            pad = int(case.get("pad_trailing_spaces", 0))
-            raw = case["raw_utf8"].encode("utf-8") + (b" " * pad)
-        else:
-            raw = bytes.fromhex(case["raw_hex"])
-        filename_token: str | None = case["filename_token"]
-        exp = case["expected"]
-
-        info, detail = proto._parse_owner_record_with_detail(raw, filename_token=filename_token)
-        if not exp["valid"]:
+        exp = dict(case["expected"])
+        info, detail = proto._parse_owner_record_with_detail(
+            case["raw"].encode("latin-1"), filename_token=doc["filename_token"]
+        )
+        if not exp.pop("valid"):
             assert info is None, cid
-            assert (
-                detail.startswith(proto._UNSUPPORTED_FORMAT_DETAIL) is exp["unsupported_format"]
-            ), cid
-        else:
-            assert info is not None, f"{cid}: unexpected rejection detail={detail!r}"
-            assert info["format"] == exp["format"], cid
-            assert info["token"] == exp["token"], cid
-            owner = cast("dict[str, object]", info["owner"])
-            exp_owner = exp["owner"]
-            assert owner["host"] == exp_owner["host"], cid
-            assert owner["pid"] == exp_owner["pid"], cid
-            assert owner["machine_id"] == exp_owner["machine_id"], cid
-            assert owner["boot_id"] == exp_owner["boot_id"], cid
-            assert owner["pidns"] == exp_owner["pidns"], cid
-            assert owner["timens"] == exp_owner["timens"], cid
-            assert owner["start_ticks"] == _parse_optional_u64_str(exp_owner["start_ticks_str"]), (
-                cid
-            )
-            assert owner["create_time"] == exp_owner["create_time"], cid
+            assert detail.startswith(proto._UNSUPPORTED_FORMAT_DETAIL) is exp["newer_version"], cid
+            continue
+        assert info is not None, f"{cid}: {detail!r}"
+        assert {name: info[name] for name in exp} == exp, cid
+        # What a writer writes, every reader reads as the same record.
+        written = proto._serialize_owner_record(info["token"], info)
+        read = proto._parse_owner_record(written)
+        assert read is not None and {name: read[name] for name in exp} == exp, cid
 
 
 def test_vectors_hmac_machine_id() -> None:
@@ -314,23 +276,9 @@ def test_vectors_proc_and_mountinfo() -> None:
 
     for case in doc["proc_stat_cases"]:
         cid = case["id"]
-        actual = proto._parse_linux_proc_stat(
-            case["raw"],
-            clk_tck=case["clk_tck"],
-            boot_time_s=case["boot_time_s"],
-        )
+        actual = proto._parse_linux_proc_stat(case["raw"])
         exp = case["expected"]
-        if exp is None:
-            assert actual is None, cid
-        else:
-            assert actual is not None, cid
-            alive, ct, ticks = actual
-            assert alive is exp["alive"], cid
-            if exp["create_time"] is None:
-                assert ct is None, cid
-            else:
-                assert ct == pytest.approx(exp["create_time"], rel=0.0, abs=1e-9), cid
-            assert ticks == _parse_optional_u64_str(exp["start_ticks_str"]), cid
+        assert actual == (None if exp is None else (exp["alive"], exp["start"])), cid
 
     for case in doc["mountinfo_unescape_cases"]:
         assert proto._unescape_mountinfo_path(case["raw"]) == case["expected"], case["id"]
@@ -365,34 +313,13 @@ def test_vectors_proc_and_mountinfo() -> None:
 def test_vectors_liveness_rule6() -> None:
     doc = _load_vector_file("liveness_rule6.json")
 
-    for case in doc["boot_id_cases"]:
-        assert proto._boot_ids_match(case["recorded"], case["current"]) is case["expected"], case[
-            "id"
-        ]
-
-    for case in doc["exact_boot_id_cases"]:
-        platform = cast("proto._PlatformOS", case["platform"])
-        assert proto._is_exact_boot_id_for_os(case["value"], platform) is case["expected"], case[
-            "id"
-        ]
+    for case in doc["local_boot_id_cases"]:
+        assert proto._normalize_boot_id(case["raw"]) == case["expected"], case["id"]
 
     for case in doc["stage1_scope_cases"]:
-        cid = case["id"]
-        raw_owner = dict(case["owner"])
-        ticks_str = cast("str | None", raw_owner.pop("start_ticks_str"))
-        raw_owner["start_ticks"] = _parse_optional_u64_str(ticks_str)
-        loc = case["local"]
-        local = proto._LocalLivenessScope(
-            platform=cast("proto._PlatformOS", loc["platform"]),
-            host=loc["host"],
-            machine_id=loc["machine_id"],
-            pidns=loc["pidns"],
-            boot_id=loc["boot_id"],
-            timens=loc["timens"],
-        )
-        decision = proto._evaluate_liveness_scope(raw_owner, local, token_utc=case["token_utc"])
-        assert decision.action == case["expected"]["action"], cid
-        assert decision.need_create_time is case["expected"]["need_create_time"], cid
+        local = proto._LocalLivenessScope(**case["local"])
+        decision = proto._evaluate_liveness_scope(case["owner"], local, token_utc=case["token_utc"])
+        assert decision == case["expected"], case["id"]
 
     for case in doc["stage2a_earlier_boot_cases"]:
         cid = case["id"]
@@ -405,16 +332,10 @@ def test_vectors_liveness_rule6() -> None:
 
     for case in doc["stage2b_pid_probe_cases"]:
         cid = case["id"]
-        out = case["outcome"]
-        outcome = proto._PidProbeOutcome(
-            state=cast('Literal["alive", "dead", "unknown"]', out["state"]),
-            actual_create_time=out["actual_create_time"],
-            actual_start_ticks=_parse_optional_u64_str(out["actual_start_ticks_str"]),
-        )
         verdict = proto._evaluate_pid_probe(
-            cast("proto._PlatformOS", case["platform"]),
-            outcome,
-            expected_create_time=case["expected_create_time"],
-            expected_start_ticks=_parse_optional_u64_str(case["expected_start_ticks_str"]),
+            case["platform"],
+            case["state"],
+            actual_start=case["actual_start"],
+            expected_start=case["expected_start"],
         )
         assert verdict == case["expected_verdict"], cid

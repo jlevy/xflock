@@ -37,21 +37,6 @@
         "scenario:refuse-symlink-file-and-foreign-dir"
       ]
     },
-    "test_malformed_owner_json_huge_ints_and_deep_nesting_fail_closed": {
-      "covered_by": [
-        "vector:owner_records:rec-invalid-depth-129-objects",
-        "vector:owner_records:rec-invalid-create-time-huge-overflow",
-        "vector:owner_records:rec-invalid-malformed-json"
-      ],
-      "native": {
-        "typescript": [
-          "typescript/tests/owner_records.test.ts::malformed_owner_json_huge_ints_and_deep_nesting_fail_closed"
-        ],
-        "rust": [
-          "rust/src/locking/fault_tests.rs::malformed_owner_records_are_kept_and_reported"
-        ]
-      }
-    },
     "test_reclaim_dead_policy_and_live_host_stdlib_liveness": {
       "covered_by": [
         "scenario:live-process-reclaim-zombie-recycled-scope"
@@ -75,9 +60,9 @@
         ]
       }
     },
-    "test_sidecar_retention_and_scaled_flat_sidecar_pruning": {
+    "test_sidecar_retention_and_flat_sidecar_pruning": {
       "covered_by": [
-        "scenario:sidecar-retention-and-scaled-pruning"
+        "scenario:sidecar-retention-and-pruning"
       ]
     },
     "test_xflock_threaded_and_multiprocess_mutual_exclusion_counter_oracle": {
@@ -158,58 +143,18 @@
         "scenario:mixed-case-volume-alias-interop"
       ]
     },
-    "test_pruner_preserves_unrelated_entries_and_accepts_optional_lock_name": {
+    "test_pruner_preserves_unrelated_entries": {
       "covered_by": [
-        "scenario:pruner-foreign-json-and-optional-lock-name"
+        "scenario:pruner-preserves-foreign-json"
       ]
     },
     "test_readme_read_modify_write_example_preserves_state_on_read_io_error": {
       "excluded": "Runs a code example of the Python README. Each port tests its own README."
     },
-    "test_format_version_minor_compatibility_and_major_fail_closed": {
+    "test_locktmp_stays_and_must_be_a_directory": {
       "covered_by": [
-        "scenario:v1x-minor-forward-compat-and-v2-fail-closed"
+        "scenario:locktmp-stays-and-symlink-refusal"
       ]
-    },
-    "test_locktmp_ephemeral_lifecycle_symlink_refusal_and_timestamped_base36_tokens": {
-      "covered_by": [
-        "scenario:locktmp-ephemeral-and-symlink-refusal"
-      ]
-    },
-    "test_huge_digit_format_version_fails_closed_in_owner_and_retire": {
-      "covered_by": [
-        "vector:owner_records:rec-invalid-format-5000-digit-major",
-        "vector:owner_records:rec-invalid-format-5000-digit-minor"
-      ],
-      "native": {
-        "typescript": [
-          "typescript/tests/owner_records.test.ts::huge_digit_format_version_fails_closed_in_owner_and_retire"
-        ],
-        "rust": [
-          "rust/src/locking/fault_tests.rs::malformed_owner_records_are_kept_and_reported"
-        ]
-      }
-    },
-    "test_malformed_retire_nul_and_unrepresentable_lock_name_do_not_crash": {
-      "covered_by": [
-        "scenario:prune-retire-with-nul-and-surrogate-lock-name"
-      ]
-    },
-    "test_nested_owner_schema_structure_and_malformed_owner_fail_closed": {
-      "covered_by": [
-        "vector:owner_records:rec-valid-v1.0-full",
-        "vector:owner_records:rec-invalid-owner-missing",
-        "vector:owner_records:rec-invalid-owner-non-object"
-      ],
-      "native": {
-        "typescript": [
-          "typescript/tests/owner_records.test.ts::nested_owner_schema_structure_and_malformed_owner_fail_closed"
-        ],
-        "rust": [
-          "rust/src/locking/fault_tests.rs::written_record_has_exactly_the_schema_members",
-          "rust/src/locking/fault_tests.rs::malformed_owner_records_are_kept_and_reported"
-        ]
-      }
     },
     "test_forked_child_never_releases_parents_lock": {
       "native": {
@@ -241,29 +186,10 @@
         "scenario:lost-lock-normal-exit-vs-body-exception"
       ]
     },
-    "test_malformed_or_impossible_start_time_never_evicts_live_owner": {
-      "covered_by": [
-        "scenario:start-time-malformed-future-and-recycled"
-      ]
-    },
-    "test_record_lock_name_is_informational_and_never_rejects_on_read": {
-      "covered_by": [
-        "vector:owner_records:rec-valid-informational-lock-name-mismatched",
-        "vector:owner_records:rec-valid-informational-lock-name-non-string"
-      ],
-      "native": {
-        "typescript": [
-          "typescript/tests/owner_records.test.ts::record_lock_name_is_informational_and_never_rejects_on_read"
-        ],
-        "rust": [
-          "rust/src/locking/fault_tests.rs::recorded_lock_name_never_rejects_a_record"
-        ]
-      }
-    },
     "test_non_generated_token_is_unexpected_and_fails_closed": {
       "covered_by": [
         "vector:tokens",
-        "vector:owner_records:rec-invalid-token-bad-grammar"
+        "vector:owner_records:rec-token-not-a-token"
       ],
       "native": {
         "typescript": [
@@ -274,11 +200,6 @@
           "rust/src/locking/fault_tests.rs::malformed_owner_records_are_kept_and_reported"
         ]
       }
-    },
-    "test_timeout_message_neutralizes_hostile_owner_host": {
-      "covered_by": [
-        "scenario:hostile-owner-host-rejected-or-neutralized"
-      ]
     },
     "test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition": {
       "covered_by": [
@@ -401,50 +322,6 @@
         ]
       }
     },
-    "test_earlier_boot_rule_takes_only_rfc4122_boot_uuids": {
-      "covered_by": [
-        "vector:liveness_rule6:exact-boot-linux-lower-uuid",
-        "vector:liveness_rule6:exact-boot-linux-fallback-false",
-        "vector:liveness_rule6:s1-earlier-boot-rejected-non-uuid-boot-fallback"
-      ],
-      "native": {
-        "typescript": [
-          "typescript/tests/liveness_rules.test.ts::earlier_boot_rule_takes_only_rfc4122_boot_uuids"
-        ],
-        "rust": [
-          "rust/src/liveness.rs::earlier_boot_takes_only_rfc4122_boot_uuids"
-        ]
-      }
-    },
-    "test_this_boot_written_another_way_never_proves_a_live_owner_dead": {
-      "covered_by": [
-        "vector:liveness_rule6:boot-match-exact-mixed-case",
-        "vector:liveness_rule6:s1-linux-same-boot-uuid-case-insensitive"
-      ],
-      "native": {
-        "typescript": [
-          "typescript/tests/liveness_rules.test.ts::this_boot_written_another_way_never_proves_a_live_owner_dead"
-        ],
-        "rust": [
-          "rust/src/liveness.rs::this_boot_written_another_way_never_proves_a_live_owner_dead"
-        ]
-      }
-    },
-    "test_boot_seconds_grammar_is_exact_ascii_digits": {
-      "covered_by": [
-        "vector:liveness_rule6:boot-match-seconds-minus-5",
-        "vector:liveness_rule6:boot-match-seconds-minus-6-false",
-        "vector:liveness_rule6:boot-match-seconds-plus-sign-false",
-        "vector:liveness_rule6:boot-match-seconds-leading-space-false",
-        "vector:liveness_rule6:boot-match-seconds-underscore-false",
-        "vector:liveness_rule6:boot-match-seconds-leading-zero-false",
-        "vector:liveness_rule6:boot-match-seconds-arabic-indic-digits-false",
-        "vector:liveness_rule6:boot-match-seconds-trailing-newline-false",
-        "vector:liveness_rule6:boot-match-seconds-15-digits-plus-5",
-        "vector:liveness_rule6:boot-match-seconds-16-digits-false",
-        "vector:liveness_rule6:boot-match-seconds-outside-grammar-identical"
-      ]
-    },
     "test_local_boot_id_is_in_the_canonical_form_rule_6_2_takes": {
       "native": {
         "typescript": [
@@ -458,8 +335,7 @@
     "test_earlier_boot_rule_needs_a_specific_host_name": {
       "covered_by": [
         "vector:liveness_rule6:s1-earlier-boot-rejected-generic-localhost",
-        "vector:liveness_rule6:s1-earlier-boot-rejected-generic-LOCALHOST-upper",
-        "vector:liveness_rule6:s1-earlier-boot-rejected-generic-none-fallback"
+        "vector:liveness_rule6:s1-earlier-boot-rejected-generic-LOCALHOST-upper"
       ],
       "native": {
         "typescript": [
@@ -510,7 +386,7 @@
     },
     "test_windows_scopes_pid_probes_by_machine_id_not_by_boot": {
       "covered_by": [
-        "vector:liveness_rule6:s1-win32-same-machine-different-boot-probes",
+        "vector:liveness_rule6:s1-win32-same-machine-probes-without-a-boot-id",
         "vector:liveness_rule6:s1-win32-null-machine-id-fails-closed"
       ],
       "native": {
@@ -522,9 +398,9 @@
         ]
       }
     },
-    "test_windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate": {
+    "test_windows_reclaims_a_dead_owner_without_a_boot_id": {
       "covered_by": [
-        "vector:liveness_rule6:s1-win32-same-machine-different-boot-probes",
+        "vector:liveness_rule6:s1-win32-same-machine-probes-without-a-boot-id",
         "vector:liveness_rule6:s2b-win32-probe-dead"
       ],
       "native": {
@@ -532,7 +408,7 @@
           "excluded": "Pure Node cannot open a process or read its creation time on Windows, so the TypeScript package judges no holder dead there and reclaims no lock."
         },
         "rust": [
-          "rust/src/locking/fault_tests.rs::windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate"
+          "rust/src/locking/fault_tests.rs::windows_reclaims_a_dead_owner_without_a_boot_id"
         ]
       }
     },
@@ -561,13 +437,6 @@
           "rust/src/liveness.rs::machine_guid_that_is_not_unicode_text_is_unavailable"
         ]
       }
-    },
-    "test_text_grammar_is_a_fixed_list_of_code_points": {
-      "covered_by": [
-        "vector:names_and_paths:text-forbid-rlo-202e",
-        "vector:names_and_paths:text-allow-zwj-200d",
-        "vector:names_and_paths:text-255-nonbmp-emoji-valid"
-      ]
     },
     "test_windows_flushes_a_real_file_through_flush_file_buffers": {
       "native": {
@@ -612,33 +481,18 @@
         "scenario:two-operators-racing-release-at-most-one-wins"
       ]
     },
-    "test_guard_7_release_on_same_inode_empty_lock_returns_false_not_oserror": {
+    "test_guard_7_release_on_an_empty_lock_returns_false_not_oserror": {
       "covered_by": [
-        "scenario:release-same-inode-empty-vs-corrupt-owner"
+        "scenario:release-empty-vs-unreadable-record"
       ]
     },
-    "test_audit_a_timeout_zero_no_disk_probe_acl_xattrs_and_macos_gethostuuid": {
+    "test_audit_a_timeout_zero_no_disk_probe_and_macos_gethostuuid": {
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::timeout_zero_skips_fs_clock_probe_and_macos_machine_id"
         ],
         "rust": [
-          "rust/src/locking/fault_tests.rs::native_timeout_zero_no_disk_probe_and_acl_xattrs"
-        ]
-      }
-    },
-    "test_wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys": {
-      "covered_by": [
-        "vector:owner_records:rec-valid-minimal-omitted-optionals",
-        "vector:owner_records:rec-valid-v1.1-unknown-keys"
-      ],
-      "native": {
-        "typescript": [
-          "typescript/tests/owner_records.test.ts::wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys"
-        ],
-        "rust": [
-          "rust/src/locking/fault_tests.rs::minimal_and_newer_v1_records_are_valid",
-          "rust/src/locking/fault_tests.rs::malformed_owner_records_are_kept_and_reported"
+          "rust/src/locking/fault_tests.rs::native_timeout_zero_no_disk_probe"
         ]
       }
     },
@@ -713,20 +567,6 @@
         ]
       }
     },
-    "test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_step": {
-      "covered_by": [
-        "vector:liveness_rule6:s2b-linux-ct-only-older-never-dead",
-        "vector:liveness_rule6:s2b-linux-ct-only-within-1s-verified"
-      ],
-      "native": {
-        "typescript": [
-          "typescript/tests/liveness_rules.test.ts::q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_step"
-        ],
-        "rust": [
-          "rust/src/liveness.rs::linux_create_time_alone_never_proves_a_live_owner_dead"
-        ]
-      }
-    },
     "test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time": {
       "covered_by": [
         "vector:proc_and_mountinfo:linux-fs-9p-spoofing-ext4-rejected",
@@ -758,18 +598,8 @@
         "scenario:release-handles-appledouble-sibling"
       ]
     },
-    "test_q6_preexisting_unwritable_locktmp_falls_back_to_direct_unlink": {
-      "covered_by": [
-        "scenario:release-unwritable-locktmp-direct-unlink-fallback"
-      ]
-    },
     "test_q10_xflock_public_surface_is_minimal": {
       "excluded": "Python dir() surface of XfLock. Each port checks its own public API."
-    },
-    "test_q11_lock_name_is_informational_on_read_and_renamed_lock_stays_valid": {
-      "covered_by": [
-        "scenario:lock-name-informational-renamed-lock-valid"
-      ]
     },
     "test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol_starvation": {
       "native": {
@@ -781,14 +611,13 @@
         ]
       }
     },
-    "test_q16_process_identity_cached_per_fork_generation_and_ticks_skip_btime": {
+    "test_q16_process_identity_cached_per_fork_generation": {
       "native": {
         "typescript": [
-          "typescript/tests/xflock.test.ts::process_identity_cached_and_start_ticks_skips_btime"
+          "typescript/tests/xflock.test.ts::process_identity_is_cached"
         ],
         "rust": [
-          "rust/src/liveness.rs::identity_cache_invalidates_on_fork_generation_bump",
-          "rust/src/locking/fault_tests.rs::native_process_identity_cached_and_ticks_skip_btime"
+          "rust/src/liveness.rs::identity_cache_invalidates_on_fork_generation_bump"
         ]
       }
     },
@@ -805,6 +634,9 @@
     "test_linux_statfs_type_is_read_at_the_width_of_the_machine": {
       "excluded": "Python decodes the raw struct statfs bytes itself. Rust uses the struct of the libc crate, and Node.js uses fs.statfsSync()."
     },
+    "test_linux_statfs_is_repeated_after_eintr": {
+      "excluded": "Python calls statfs through ctypes, which does not repeat a call after EINTR. Rust repeats it in raw_call, and libuv repeats it for fs.statfsSync()."
+    },
     "test_mountinfo_carriage_return_cannot_forge_a_mount": {
       "covered_by": [
         "vector:proc_and_mountinfo:covers-cr-forged-line-false",
@@ -816,16 +648,6 @@
         ],
         "rust": [
           "rust/src/fs.rs::mountinfo_carriage_return_cannot_forge_a_mount"
-        ]
-      }
-    },
-    "test_an_unknown_file_id_does_not_make_a_lock_look_replaced": {
-      "native": {
-        "typescript": [
-          "typescript/tests/xflock.test.ts::an_unknown_file_id_does_not_make_a_lock_look_replaced"
-        ],
-        "rust": [
-          "rust/src/locking/fault_tests.rs::an_unknown_file_id_does_not_make_a_lock_look_replaced"
         ]
       }
     },
@@ -848,41 +670,6 @@
           "rust/src/locking/fault_tests.rs::native_live_host_and_machine_id_reflect_snapshot_rotation"
         ]
       }
-    },
-    "test_ka9m_strict_rfc8259_json_and_u64_start_ticks": {
-      "covered_by": [
-        "vector:owner_records:rec-invalid-rfc8259-nan-in-v1.1-unknown-top",
-        "vector:owner_records:rec-valid-ticks-2pow53-plus-1",
-        "vector:owner_records:rec-valid-ticks-u64-max",
-        "vector:owner_records:rec-invalid-ticks-u64-overflow",
-        "vector:owner_records:rec-invalid-ticks-float-1.0"
-      ]
-    },
-    "test_parse_owner_record_portable_json_depth_and_unknown_bigint_budget": {
-      "covered_by": [
-        "vector:owner_records:rec-valid-v1.1-depth-128-arrays",
-        "vector:owner_records:rec-invalid-v1.1-depth-129-arrays",
-        "vector:owner_records:rec-valid-v1.1-unknown-4301-digit-int"
-      ]
-    },
-    "test_parse_owner_record_rejects_duplicate_member_names": {
-      "covered_by": [
-        "vector:owner_records:rec-invalid-dup-key-in-unknown-object",
-        "vector:owner_records:rec-invalid-dup-key-in-array-element",
-        "vector:owner_records:rec-invalid-dup-key-escaped-equal",
-        "vector:owner_records:rec-invalid-dup-key-unpaired-surrogate",
-        "vector:owner_records:rec-valid-distinct-unpaired-surrogate-keys",
-        "vector:owner_records:rec-invalid-dup-key-escaped-surrogate-pair",
-        "vector:owner_records:rec-valid-keys-differ-only-by-normalization"
-      ]
-    },
-    "test_duplicate_member_name_in_a_known_field_is_malformed_json": {
-      "covered_by": [
-        "vector:owner_records:rec-invalid-dup-top-level-key",
-        "vector:owner_records:rec-invalid-dup-format-v2-then-v1",
-        "vector:owner_records:rec-invalid-dup-key-in-owner",
-        "vector:owner_records:rec-invalid-dup-key-hides-depth-129"
-      ]
     },
     "test_path_predicates_repeat_on_eintr_and_raise_what_they_cannot_decide": {
       "excluded": "Pins which errors the Python path helpers raise, because pathlib differs between Python versions. Fault eintr-calls-reissued covers the repeat after EINTR."

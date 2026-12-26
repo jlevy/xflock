@@ -8,7 +8,6 @@ import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
-  LOCK_FORMAT_VERSION,
   LockTimeoutError,
   acquireXflock,
   acquireXflockSync,
@@ -33,18 +32,14 @@ import {
   INITIAL_PIDNS,
   type LocalLivenessScope,
   type OwnerIdentity,
-  type OwnerRecord,
-  type PidProbeOutcome,
   evaluateEarlierBoot,
   evaluateLivenessScope,
   evaluatePidProbe,
   isValidToken,
   locktmpDir,
   newLockToken,
-  parseOwnerRecord,
   parseTokenTimestampUtc,
   reprString,
-  serializeOwnerRecord,
   validateLockPath,
 } from "../src/protocol.js";
 import {
@@ -53,6 +48,7 @@ import {
   TEST_TIMENS,
   createFaultRuntime,
   writeOwnerFile,
+  entriesOf,
 } from "./fault_helpers.js";
 
 const TS_ROOT = path.resolve(import.meta.dirname, "..");
@@ -128,7 +124,7 @@ describe("Async AbortSignal cancellation torture", () => {
       await expect(acquireXflock(lockPath, { timeoutMs: 5000, signal: ctrl.signal })).rejects.toBe(
         reason,
       );
-      expect(fs.readdirSync(tmpDir)).toEqual([]);
+      expect(entriesOf(tmpDir)).toEqual([]);
 
       let callbackRan = false;
       await expect(
@@ -137,7 +133,7 @@ describe("Async AbortSignal cancellation torture", () => {
         }),
       ).rejects.toBe(reason);
       expect(callbackRan).toBe(false);
-      expect(fs.readdirSync(tmpDir)).toEqual([]);
+      expect(entriesOf(tmpDir)).toEqual([]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -213,7 +209,7 @@ describe("Async AbortSignal cancellation torture", () => {
       expect(abortedReasons.length).toBe(10);
       expect(succeededTokens.length).toBe(10);
       expect(new Set(succeededTokens).size).toBe(10);
-      expect(fs.readdirSync(tmpDir)).toEqual([]);
+      expect(entriesOf(tmpDir)).toEqual([]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -265,12 +261,20 @@ describe("an abort while an acquisition cleans up", () => {
       try {
         const lockPath = path.join(rt.rootDir, "rollback.lock");
         let failedRetires = 0;
+        let listings = 0;
         const ctrl = new AbortController();
         const ops = abortDuringSleep(
           {
             ...rt.ops,
             fs: {
               ...rt.ops.fs,
+              readdir(p) {
+                if (p === lockPath && listings === 0) {
+                  listings += 1;
+                  throw makeErrnoError("EIO", "listing failed", p);
+                }
+                return rt.baseFs.readdir(p);
+              },
               rename(src, dst) {
                 if (path.basename(dst).startsWith("retire-") && failedRetires === 0) {
                   failedRetires += 1;
@@ -289,16 +293,15 @@ describe("an abort while an acquisition cleans up", () => {
         );
         const err: unknown = await acquire(
           lockPath,
-          { timeoutMs: 5000, fsync: false, signal: ctrl.signal },
+          { timeoutMs: 0, fsync: false, signal: ctrl.signal },
           ops,
         ).catch((e: unknown) => e);
         expect(ctrl.signal.aborted).toBe(true);
-        expect(err).toBeInstanceOf(Error);
-        expect(err).toMatchObject({ code: "EIO" });
+        expect(err).toBeInstanceOf(LockTimeoutError);
         expect(fs.existsSync(lockPath)).toBe(false);
         const next = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
         expect(next.releaseSync()).toBe(true);
-        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {
         rt.cleanup();
       }
@@ -390,7 +393,7 @@ describe("an abort while an acquisition cleans up", () => {
         const err: unknown = await acquire(lockPath, options, ops).catch((e: unknown) => e);
         expect(ctrl.signal.aborted).toBe(true);
         expect(err).toBeInstanceOf(LockTimeoutError);
-        expect(fs.readdirSync(rt.rootDir)).toEqual(["held.lock"]);
+        expect(entriesOf(rt.rootDir)).toEqual(["held.lock"]);
         expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
       } finally {
         rt.cleanup();
@@ -405,7 +408,7 @@ describe("an abort while an acquisition cleans up", () => {
         const options = { timeoutMs: 5000, fsync: false, signal };
         const err: unknown = await acquire(lockPath, options, rt.ops).catch((e: unknown) => e);
         expect(err).toBe(signal.reason);
-        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {
         rt.cleanup();
       }
@@ -454,7 +457,7 @@ describe("an abort while an acquisition cleans up", () => {
         expect(ctrl.signal.aborted).toBe(true);
         expect(outcome).toBe(reason);
         expect(stageRmdirs).toBeGreaterThan(1);
-        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {
         rt.cleanup();
       }
@@ -588,7 +591,7 @@ describe("Event-loop non-starvation & worker_threads contention", () => {
       expect(parsed.readCount).toBe(8);
       // 120ms window with 10ms interval should deliver >= 5 ticks cleanly without starvation!
       expect(parsed.ticks).toBeGreaterThanOrEqual(5);
-      expect(fs.readdirSync(tmpDir)).toEqual(["probe.txt"]);
+      expect(entriesOf(tmpDir)).toEqual(["probe.txt"]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -710,61 +713,6 @@ describe("Seeded deterministic property tests", () => {
     }
   });
 
-  it("strict RFC 8259 bigint owner-record serializer/parser round-trips & rejects mutations", () => {
-    const rng = makeRng(0x5eed1234);
-    const highU64Values: bigint[] = [
-      0n,
-      1n,
-      9007199254740991n, // 2^53 - 1
-      9007199254740992n, // 2^53
-      9007199254740993n, // 2^53 + 1 (corrupted by IEEE 754 float!)
-      18446744073709551615n, // u64::MAX
-    ];
-
-    for (let i = 0; i < 200; i += 1) {
-      const tok = newLockToken();
-      const pid = 1 + Math.floor(rng() * 4_000_000_000);
-      const ticks =
-        i < highU64Values.length
-          ? highU64Values[i]!
-          : (BigInt(Math.floor(rng() * 0xffffffff)) << 32n) |
-            BigInt(Math.floor(rng() * 0xffffffff));
-      const createTime = Math.floor(rng() * 2_000_000_000) + Math.round(rng() * 1000) / 1000;
-      const rec: OwnerRecord = {
-        format: LOCK_FORMAT_VERSION,
-        token: tok,
-        lock_name: `prop-${i}.lock`,
-        owner: {
-          host: `host-${i % 17}.local`,
-          pid,
-          machine_id: TEST_MACHINE_ID_HASH,
-          boot_id: TEST_BOOT_UUID,
-          pidns: INITIAL_PIDNS,
-          timens: TEST_TIMENS,
-          start_ticks: ticks,
-          create_time: createTime,
-        },
-      };
-      const bytes = serializeOwnerRecord(rec);
-      const parsed = parseOwnerRecord(bytes, tok);
-      expect(parsed).not.toBeNull();
-      expect(parsed!.token).toBe(tok);
-      expect(parsed!.owner.pid).toBe(pid);
-      expect(parsed!.owner.start_ticks).toBe(ticks);
-      expect(parsed!.owner.create_time).toBe(createTime);
-
-      // Mutating a byte into float syntax or u64 overflow must reject cleanly!
-      const rawStr = Buffer.from(bytes).toString("utf8");
-      const floatPid = rawStr.replace(`"pid":${pid}`, `"pid":${pid}.0`);
-      expect(parseOwnerRecord(Buffer.from(floatPid, "utf8"), tok)).toBeNull();
-      const overflowTicks = rawStr.replace(
-        `"start_ticks":${ticks.toString()}`,
-        `"start_ticks":18446744073709551616`,
-      );
-      expect(parseOwnerRecord(Buffer.from(overflowTicks, "utf8"), tok)).toBeNull();
-    }
-  });
-
   it("Rule 6 pure evaluator preserves fail-closed safety invariants across 500 random tuples", () => {
     const rng = makeRng(0xc0ffee42);
     const platforms = ["linux", "darwin", "win32", "other"] as const;
@@ -773,7 +721,7 @@ describe("Seeded deterministic property tests", () => {
     const boots = [TEST_BOOT_UUID, "11111111-1111-4111-8111-111111111111", null];
     const pidnss = [INITIAL_PIDNS, "pid:[4026539999]", null];
     const timenss = [TEST_TIMENS, "time:[4026539999]", "", null];
-    const probeStates: readonly PidProbeOutcome["state"][] = ["dead", "alive", "unknown"];
+    const probeStates: readonly ("alive" | "dead" | "unknown")[] = ["dead", "alive", "unknown"];
     const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rng() * arr.length)]!;
 
     for (let i = 0; i < 500; i += 1) {
@@ -793,28 +741,27 @@ describe("Seeded deterministic property tests", () => {
         boot_id: pick(boots),
         pidns: pick(pidnss),
         timens: pick(timenss),
-        start_ticks: rng() > 0.5 ? 500n : null,
-        create_time: rng() > 0.5 ? 1_700_001_000 : null,
+        start: rng() > 0.5 ? 500 : null,
       };
       const verifiedLocal = rng() > 0.5;
       const bootTimeUtc = 1_700_000_000;
       const tokenEpochS = rng() > 0.5 ? 1_600_000_000 : 1_750_000_000;
 
-      const decision = evaluateLivenessScope(owner, local, tokenEpochS);
+      const action = evaluateLivenessScope(owner, local, tokenEpochS);
 
       // Invariant 1: mismatched machine_id NEVER passes scope.
       if (owner.machine_id !== local.machineId) {
-        expect(decision.action).toBe("unknown");
+        expect(action).toBe("unknown");
       }
       // Invariant 2: on Linux, missing or mismatched pidns NEVER passes scope.
       if (
         platform === "linux" &&
         (owner.pidns === null || local.pidns === null || owner.pidns !== local.pidns)
       ) {
-        expect(decision.action).toBe("unknown");
+        expect(action).toBe("unknown");
       }
       // Invariant 3: earlier-boot NEVER proves dead unless verifiedLocal && token pre-boot margin!
-      if (decision.action === "need_earlier_boot_check") {
+      if (action === "need_earlier_boot_check") {
         expect(platform !== "linux" || local.pidns === INITIAL_PIDNS).toBe(true);
         const eb = evaluateEarlierBoot({
           isVerifiedLocalFs: verifiedLocal,
@@ -827,14 +774,10 @@ describe("Seeded deterministic property tests", () => {
           expect(eb).toBe("dead");
         }
       }
-      // Invariant 4: PID probe NEVER proves dead on "unknown" state or matching ticks.
-      if (decision.action === "need_pid_probe") {
+      // Invariant 4: PID probe NEVER proves dead on "unknown" state or a matching start time.
+      if (action === "need_pid_probe") {
         const st = pick(probeStates);
-        const verdict = evaluatePidProbe(
-          platform,
-          { state: st, actualStartTicks: 500n, actualCreateTime: 1_700_001_000 },
-          { expectedStartTicks: owner.start_ticks, expectedCreateTime: owner.create_time },
-        );
+        const verdict = evaluatePidProbe(platform, st, 500, owner.start);
         if (st === "dead") {
           expect(verdict).toBe("dead");
         } else if (st === "unknown") {
@@ -853,7 +796,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     interface Actor {
       readonly id: number;
       readonly pid: number;
-      startTicks: bigint;
+      start: number;
       alive: boolean;
       holding: boolean;
       token: string | null;
@@ -863,7 +806,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     const actors: Actor[] = Array.from({ length: 5 }, (_, idx) => ({
       id: idx,
       pid: 10_000 + idx,
-      startTicks: BigInt(100 + idx),
+      start: 100 + idx,
       alive: true,
       holding: false,
       token: null,
@@ -877,9 +820,9 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     const rt = createFaultRuntime({
       verifiedLocal: true,
       pid: () => current.pid,
-      startTicksOf(pid) {
+      startOf(pid) {
         const target = actors.find((a) => a.pid === pid);
-        return target?.alive ? target.startTicks : null;
+        return target?.alive ? target.start : null;
       },
     });
     try {
@@ -898,7 +841,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
         if (!actor.alive) {
           // Respawn actor (new process without old hold; orphaned token may remain on disk).
           actor.alive = true;
-          actor.startTicks += 1000n;
+          actor.start += 1000;
           clearIdentityCache(rt.ops);
           if (actor.token !== null) {
             actor.staleTokens.push(actor.token);
@@ -963,7 +906,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
         } else {
           // Periodic sidecar pruning pass.
           rt.clock.sleepSync(1000);
-          pruneExpiredSidecarsSync(lockPath, 300, {
+          pruneExpiredSidecarsSync(lockPath, {
             nowS: rt.clock.nowMs() / 1000.0,
             ops: rt.ops,
           });
@@ -1039,7 +982,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     }
 
     // 2. Abort mid-probeFsNowGen during post-commit pruning rolls back acquired lock.
-    const rt2 = createFaultRuntime();
+    const rt2 = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
     try {
       const lockPath = path.join(rt2.rootDir, "abort-prune.lock");
       const locktmp = path.join(rt2.rootDir, ".abort-prune.lock.locktmp");
@@ -1048,7 +991,6 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
       });
       const ac = new AbortController();
       const abortErr = new Error("abort-during-prune");
-      let openAttempts = 0;
       let postCommitLstats = 0;
       const ops = {
         ...rt2.ops,
@@ -1063,13 +1005,8 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
           },
           open(targetPath: string, flags: number, mode?: number) {
             if (path.basename(targetPath).startsWith("retire-")) {
-              openAttempts += 1;
-              if (openAttempts <= 5) {
-                if (openAttempts === 5) {
-                  ac.abort(abortErr);
-                }
-                throw makeErrnoError("ENOENT", "locktmp vanished", targetPath);
-              }
+              ac.abort(abortErr);
+              throw makeErrnoError("EBUSY", "somebody has the probe open", targetPath);
             }
             return rt2.ops.fs.open(targetPath, flags, mode);
           },
@@ -1100,12 +1037,11 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     }
   });
 
-  it("handles year 0001-0099 token UTC, Windows drive-relative and non-collapsing paths, and frozen errors", () => {
+  it("handles year 0001-0099 token UTC, non-collapsing paths, and frozen errors", () => {
     // H1: Year 0050 must match Python (`0050-01-01T00:00:00Z`), not 1950!
     expect(parseTokenTimestampUtc("00500101T000000Z-000000-a")).toBe(-60_589_296_000);
 
-    // H2: Windows drive-relative path anchors onto cwd drive; relative `sym/..` does not lexically collapse.
-    expect(validateLockPath("\\foo.lock", "C:\\work", "win32")).toBe("C:\\foo.lock");
+    // H2: Relative `sym/..` does not lexically collapse.
     expect(validateLockPath("sym/../foo.lock", "/base/dir", "linux")).toBe(
       "/base/dir/sym/../foo.lock",
     );

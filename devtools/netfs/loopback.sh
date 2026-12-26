@@ -14,9 +14,6 @@
 #   DIR_DELEGATIONS=N devtools/netfs/loopback.sh nfs # turn off NFSv4 directory delegations
 #                                                     (Linux 7.0; lasts until reboot)
 #   NFS_LAYOUT=one-client devtools/netfs/loopback.sh nfs  # both NFS mounts from one client
-#   SMB_DIR_LEASES=no devtools/netfs/loopback.sh smb # turn off SMB3 directory leases on the
-#                                                    # server (Samba 4.22 and later)
-#   SMB_MOUNT_OPTS=nohandlecache devtools/netfs/loopback.sh smb  # more client mount options
 #
 # NFS and SMB are mounted twice with separate client caches. Both mounts are on one
 # host; use multihost_lab.py for tests that need separate hosts.
@@ -260,7 +257,6 @@ smb_up() {
    pid directory = $smb/state
    log file = $smb/log.%m
    log level = 1
-${SMB_DIR_LEASES:+   smb3 directory leases = $SMB_DIR_LEASES}
 [xflocktest]
    path = $smb/share
    writable = yes
@@ -273,14 +269,9 @@ CONF
         if (exec 3<>/dev/tcp/127.0.0.1/1445) 2>/dev/null; then break; fi
         sleep 0.2
     done
-    # From Samba 4.22 on the default is `auto`: on, unless the server is clustered. The Linux
-    # client then keeps each directory that it lists open, with a lease on the handle.
     sudo smbd --version
-    echo "smb3 directory leases = $(testparm -s --parameter-name='smb3 directory leases' "$smb/smb.conf" 2>/dev/null ||
-        echo 'unknown to this server')"
     local opts
     opts="guest,port=1445,uid=$(id -u),gid=$(id -g),file_mode=0777,dir_mode=0777,vers=3.0"
-    opts+=${SMB_MOUNT_OPTS:+,$SMB_MOUNT_OPTS}
     # nosharesock gives each further mount its own connection, session, and client cache.
     # noserverino makes the client invent inode numbers.
     sudo mount -t cifs //127.0.0.1/xflocktest "$base/smba" -o "$opts"
@@ -302,9 +293,9 @@ smb_test() {
     mkdir -p "$base/smba/$run" "$base/smb_noserverino/$run-ino"
     harness --self-test-broken-lock "$base/smba/$run" "$base/smbb/$run"
     harness --expect-non-local --processes "$procs" --holds "$holds" --sigkill-seconds 6 \
-        "$base/smba/$run" "$base/smbb/$run"
+        --server-dir "$smb/share/$run" "$base/smba/$run" "$base/smbb/$run"
     harness --expect-non-local --processes "$procs" --holds "$noserverino_holds" --sigkill-seconds 4 \
-        "$base/smb_noserverino/$run-ino"
+        --server-dir "$smb/share/$run-ino" "$base/smb_noserverino/$run-ino"
     if [ "$impl" = python ]; then
         uv run --project python --locked python devtools/netfs/smb_client_bugs.py --seconds "${SMB_BUG_SECONDS:-90}" \
             --server-dir "$smb/share/$run" --smb-conf "$smb/smb.conf" "$base/smba/$run" "$base/smbb/$run"

@@ -60,8 +60,6 @@ _OWNER_FILE_RE = re.compile(rf"^owner-({_TOKEN_PAT})\.json$")
 _STAGE_DIR_RE = re.compile(rf"^stage-({_TOKEN_PAT})$")
 _CLEAN_DIR_RE = re.compile(rf"^clean-({_TOKEN_PAT})$")
 _RETIRE_FILE_RE = re.compile(rf"^retire-({_TOKEN_PAT})\.json$")
-# The grammar of `XF-LIV-01`.
-_BOOT_SECONDS_RE = re.compile(r"boot:(0|[1-9][0-9]{0,14})")
 _VAR_RE = re.compile(r"\{\{([A-Za-z0-9_]+)\}\}")
 _BASE36_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
@@ -89,8 +87,6 @@ CAPABILITIES = frozenset(
         "case_insensitive_fs",
         "fifo",
         "fork",
-        "non_root",
-        "posix_boot_id",
         "posix_mode",
         "symlink",
         "verified_local_fs",
@@ -134,6 +130,10 @@ def _make_token(prefix: str = "now") -> str:
     return f"{now:%Y%m%dT%H%M%SZ}-{now.microsecond:06d}-{_random_base36(64)}"
 
 
+# Windows gives the PID of an ended process to the next one, unless a handle to it is open.
+_ended_processes: list[subprocess.Popen[bytes]] = []
+
+
 def _spawn_guaranteed_dead_pid() -> int:
     proc = subprocess.Popen(
         [sys.executable, "-c", "pass"],
@@ -142,6 +142,7 @@ def _spawn_guaranteed_dead_pid() -> int:
     )
     proc.wait(timeout=15.0)
     assert proc.pid > 0
+    _ended_processes.append(proc)
     return proc.pid
 
 
@@ -626,11 +627,6 @@ def _probe_host_capabilities(driver_caps: dict[str, Any], is_verified_local_fs: 
     caps = {name for name in _known_capabilities(driver_caps, "the driver") if driver_caps[name]}
     if is_verified_local_fs:
         caps.add("verified_local_fs")
-    if os.name != "nt":
-        caps.add("posix_boot_id")
-    geteuid = getattr(os, "geteuid", None)
-    if geteuid is None or geteuid() != 0:
-        caps.add("non_root")
     with tempfile.TemporaryDirectory(prefix="xflock-cap-probe-") as tmp_str:
         tmp = Path(tmp_str)
         probe_lo = tmp / "case_probe_lo"
@@ -652,13 +648,6 @@ def _probe_host_capabilities(driver_caps: dict[str, Any], is_verified_local_fs: 
             if os.listdir(tmp) == ["back\\slash"]:
                 caps.add("backslash_in_names")
     return caps
-
-
-def _norm_boot_id(boot_id: Any) -> Any:
-    """Hide the seconds of `boot:<seconds>`, which every process computes from its own clock."""
-    if isinstance(boot_id, str) and _BOOT_SECONDS_RE.fullmatch(boot_id):
-        return "boot:<SECONDS>"
-    return boot_id
 
 
 class _Normalizer:
@@ -710,28 +699,22 @@ class _Normalizer:
         for k, v in sorted(obj_map.items()):
             if k == "token" and isinstance(v, str) and _TOKEN_RE.fullmatch(v):
                 out[k] = self.norm_token(v)
-            elif k == "owner" and isinstance(v, dict):
-                owner_map = cast("dict[str, Any]", v)
-                owner_out: dict[str, Any] = {}
-                for ok, ov in sorted(owner_map.items()):
-                    if ok == "pid" and isinstance(ov, int) and not isinstance(ov, bool):
-                        owner_out[ok] = self.norm_pid(ov)
-                    elif (
-                        ok == "create_time"
-                        and isinstance(ov, (int, float))
-                        and not isinstance(ov, bool)
-                    ):
-                        owner_out[ok] = "<CREATE_TIME>"
-                    elif ok == "start_ticks" and isinstance(ov, int) and not isinstance(ov, bool):
-                        owner_out[ok] = "<START_TICKS>"
-                    elif ok == "boot_id":
-                        owner_out[ok] = _norm_boot_id(ov)
-                    else:
-                        owner_out[ok] = ov
-                out[k] = owner_out
+            elif k == "pid" and type(v) is int:
+                out[k] = self.norm_pid(v)
+            elif k == "start" and type(v) is int:
+                out[k] = "<START>"
             else:
                 out[k] = v
         return out
+
+
+def leftovers(directory: Path) -> list[str]:
+    """What is in `directory`, but for the empty `.<name>.locktmp` that every used lock keeps."""
+    return sorted(
+        name
+        for name in os.listdir(directory)
+        if not (name.endswith(".locktmp") and not os.listdir(directory / name))
+    )
 
 
 def capture_normalized_tree(root: Path, normalizer: _Normalizer) -> dict[str, Any]:
@@ -832,11 +815,7 @@ class _ForeignProcess:
         pid = int(_readline_with_timeout(self._sudo, timeout=30.0))
         # `comm`, field 2, is in parentheses and may itself contain any character.
         fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()
-        start_ticks = int(fields[22 - 3])
-        btime = re.search(r"^btime (\d+)$", Path("/proc/stat").read_text(encoding="utf-8"), re.M)
-        assert btime is not None
-        create_time = int(btime[1]) + start_ticks / os.sysconf("SC_CLK_TCK")
-        return {"pid": pid, "start_ticks": start_ticks, "create_time": create_time}
+        return {"pid": pid, "start": int(fields[22 - 3])}
 
     def end(self) -> None:
         # `sudo` ends after its command, whose PID is free by then.
@@ -919,28 +898,26 @@ def apply_fs_op(ctx: _ScenarioContext, op_spec: dict[str, Any]) -> None:
         else:
             preset = str(op_spec.get("owner_preset", "local_dead"))
             if preset == "local_dead":
-                owner: dict[str, Any] = {
+                rec: dict[str, Any] = {
                     **ctx.local_owner,
                     "pid": ctx.dead_pid,
-                    "create_time": 1.0 if ctx.local_owner.get("create_time") is not None else None,
-                    "start_ticks": 1 if ctx.local_owner.get("start_ticks") is not None else None,
+                    "start": 1 if ctx.local_owner["start"] is not None else None,
                 }
             elif preset == "foreign_live":
-                owner = dict(ctx.local_owner)
-                for key, val in ctx.foreign[str(op_spec["foreign_handle"])].owner_fields.items():
-                    # A field the driver does not record on this host stays null.
-                    if owner.get(key) is not None:
-                        owner[key] = val
+                rec = {
+                    **ctx.local_owner,
+                    **ctx.foreign[str(op_spec["foreign_handle"])].owner_fields,
+                }
             elif preset == "remote":
-                owner = {
+                rec = {
+                    "xflock": 1,
                     "host": "elsewhere.example",
                     "pid": 4242,
                     "machine_id": None,
                     "boot_id": None,
                     "pidns": None,
                     "timens": None,
-                    "start_ticks": None,
-                    "create_time": None,
+                    "start": None,
                 }
             elif preset == "earlier_boot":
                 own_boot = str(ctx.local_owner.get("boot_id") or "").lower()
@@ -949,47 +926,22 @@ def apply_fs_op(ctx: _ScenarioContext, op_spec: dict[str, Any]) -> None:
                     if own_boot != _DETERMINISTIC_EARLIER_BOOT_UUIDS[0]
                     else _DETERMINISTIC_EARLIER_BOOT_UUIDS[1]
                 )
-                owner = {
-                    "host": ctx.local_owner.get("host"),
+                rec = {
+                    **ctx.local_owner,
                     "pid": os.getpid(),
-                    "machine_id": ctx.local_owner.get("machine_id"),
                     "boot_id": synth_boot,
-                    "pidns": ctx.local_owner.get("pidns"),
-                    "timens": ctx.local_owner.get("timens"),
-                    "start_ticks": None,
-                    "create_time": None,
+                    "start": None,
                 }
             elif preset == "live_from_var":
-                var_name = str(op_spec["live_owner_var"])
-                owner = dict(ctx.owners[var_name])
-                if "create_time_delta" in op_spec and isinstance(
-                    owner.get("create_time"), (int, float)
-                ):
-                    owner["create_time"] = float(owner["create_time"]) + float(
-                        op_spec["create_time_delta"]
-                    )
-                if (
-                    "start_ticks_delta" in op_spec
-                    and isinstance(owner.get("start_ticks"), int)
-                    and not isinstance(owner.get("start_ticks"), bool)
-                ):
-                    owner["start_ticks"] = max(
-                        0, int(owner["start_ticks"]) + int(op_spec["start_ticks_delta"])
-                    )
+                rec = dict(ctx.owners[str(op_spec["live_owner_var"])])
+                if rec["start"] is not None:
+                    rec["start"] = max(0, rec["start"] + int(op_spec.get("start_delta", 0)))
             else:
-                owner = {}
+                raise ValueError(f"unknown owner_preset: {preset!r}")
 
-            for k, v in dict(op_spec.get("owner_overrides", {})).items():
-                owner[k] = v
-
-            rec: dict[str, Any] = {"token": tok, "owner": owner}
-            if not op_spec.get("omit_format", False):
-                rec["format"] = str(op_spec.get("format", "xflock/v1.0"))
-            if not op_spec.get("omit_lock_name", False):
-                rec["lock_name"] = str(op_spec.get("lock_name", d.name))
-            for k, v in dict(op_spec.get("extra_top", {})).items():
-                rec[k] = v
-            target.write_text(json.dumps(rec, sort_keys=True), encoding="utf-8")
+            rec |= {"token": tok, **op_spec.get("record_overrides", {})}
+            rec.pop(str(op_spec.get("omit_member")), None)
+            target.write_text(json.dumps(rec), encoding="utf-8")
 
         if "age_seconds" in op_spec:
             t = time.time() - float(op_spec["age_seconds"])
@@ -1229,41 +1181,20 @@ def _build_lock_cli_args(
 def _assert_owner_schema(lock_path: Path, token: str) -> None:
     owner_file = lock_path / f"owner-{token}.json"
     raw = owner_file.read_bytes()
-    if len(raw) > 65_536:
-        raise AssertionError(f"owner record exceeds 64 KiB: {len(raw)}")
+    if len(raw) > 4096:
+        raise AssertionError(f"owner record exceeds 4096 bytes: {len(raw)}")
     rec: dict[str, Any] = json.loads(raw.decode("utf-8"))
-    expected_top = {"format", "lock_name", "token", "owner"}
-    if set(rec.keys()) != expected_top:
-        raise AssertionError(f"unexpected top keys: {set(rec.keys())} != {expected_top}")
-    if rec["format"] != "xflock/v1.0":
-        raise AssertionError(f"unexpected format: {rec['format']!r}")
-    if rec["lock_name"] != lock_path.name:
-        raise AssertionError(f"unexpected lock_name: {rec['lock_name']!r} != {lock_path.name!r}")
+    expected = "xflock token host pid machine_id boot_id pidns timens start"
+    if set(rec) != set(expected.split()):
+        raise AssertionError(f"unexpected members: {rec!r}")
+    if rec["xflock"] != 1:
+        raise AssertionError(f"unexpected version: {rec['xflock']!r}")
     if rec["token"] != token or not _TOKEN_RE.fullmatch(token):
         raise AssertionError(f"invalid or mismatched token: {rec['token']!r}")
-    raw_owner = rec["owner"]
-    expected_owner = {
-        "host",
-        "pid",
-        "machine_id",
-        "boot_id",
-        "pidns",
-        "timens",
-        "start_ticks",
-        "create_time",
-    }
-    if not isinstance(raw_owner, dict):
-        raise AssertionError(f"unexpected owner type: {raw_owner!r}")
-    owner = cast("dict[str, Any]", raw_owner)
-    if set(owner.keys()) != expected_owner:
-        raise AssertionError(f"unexpected owner keys: {owner!r}")
-    if not isinstance(owner["host"], str) or not owner["host"]:
-        raise AssertionError(f"invalid owner.host: {owner['host']!r}")
-    if not isinstance(owner["pid"], int) or isinstance(owner["pid"], bool) or owner["pid"] < 1:
-        raise AssertionError(f"invalid owner.pid: {owner['pid']!r}")
-    if sys.platform.startswith("linux") and owner["create_time"] is not None:
-        if owner["start_ticks"] is None:
-            raise AssertionError("Linux writer emitted create_time without start_ticks (XF-JSN-04)")
+    if not isinstance(rec["host"], str) or not rec["host"]:
+        raise AssertionError(f"invalid host: {rec['host']!r}")
+    if type(rec["pid"]) is not int or rec["pid"] < 1:
+        raise AssertionError(f"invalid pid: {rec['pid']!r}")
 
 
 def _step_without_process_times(step: dict[str, Any], *, refused: bool) -> dict[str, Any]:
@@ -1473,7 +1404,7 @@ def run_scenario(
                         rec = json.loads(
                             (lock_path / f"owner-{tok}.json").read_text(encoding="utf-8")
                         )
-                        ctx.owners[str(step["save_owner_as"])] = dict(rec["owner"])
+                        ctx.owners[str(step["save_owner_as"])] = rec
                     tree = capture_normalized_tree(root, ctx.normalizer)
                     records.append(
                         {
@@ -1636,13 +1567,11 @@ def run_scenario(
                             raise AssertionError(
                                 f"[{driver.name}] {scenario_id}#{idx}: expected {rel!r} to be absent"
                             )
-                    if "empty_dir" in step:
-                        target = root / ctx.subst(str(step["empty_dir"]))
-                        remaining = sorted(os.listdir(target))
-                        if remaining:
+                    if "clean_dir" in step:
+                        target = root / ctx.subst(str(step["clean_dir"]))
+                        if left := leftovers(target):
                             raise AssertionError(
-                                f"[{driver.name}] {scenario_id}#{idx}: expected {target} to be "
-                                f"empty, found {remaining}"
+                                f"[{driver.name}] {scenario_id}#{idx}: left in {target}: {left}"
                             )
                     continue
 
@@ -1657,20 +1586,11 @@ def _stable_identity_fields(identity: dict[str, Any]) -> dict[str, Any]:
     return {
         "host": owner.get("host"),
         "machine_id": owner.get("machine_id"),
-        "boot_id": _norm_boot_id(owner.get("boot_id")),
+        "boot_id": owner.get("boot_id"),
         "pidns": owner.get("pidns"),
         "timens": owner.get("timens"),
         "is_verified_local_fs": bool(identity.get("is_verified_local_fs")),
     }
-
-
-def _boot_seconds_agree(identity_a: dict[str, Any], identity_b: dict[str, Any]) -> bool:
-    """Whether two `boot:<seconds>` values, if both are, name the same boot (`XF-LIV-01`)."""
-    a, b = (
-        _BOOT_SECONDS_RE.fullmatch(str(identity["owner"].get("boot_id")))
-        for identity in (identity_a, identity_b)
-    )
-    return a is None or b is None or abs(int(a[1]) - int(b[1])) <= 5
 
 
 def run_driver_suite(
@@ -1702,7 +1622,7 @@ def run_driver_suite(
             f"it has {sorted(caps)}"
         )
     judges_holders = parity_classes.reads_process_times(surface)
-    if not judges_holders and identity["owner"]["create_time"]:
+    if not judges_holders and identity["owner"]["start"] is not None:
         raise RuntimeError(
             f"driver {driver.name!r} records when its process started, so {surface}@{sys.platform} "
             "no longer belongs in `parity_classes`"
@@ -1901,9 +1821,7 @@ def main(argv: list[str] | None = None) -> int:
                 leg_a, leg_b = legs[i], legs[j]
                 id_a = _stable_identity_fields(leg_a["identity"])
                 id_b = _stable_identity_fields(leg_b["identity"])
-                if not parity_classes.json_equal_strict(id_a, id_b) or not _boot_seconds_agree(
-                    leg_a["identity"], leg_b["identity"]
-                ):
+                if not parity_classes.json_equal_strict(id_a, id_b):
                     raise parity_classes.ParityError(
                         f"live identity mismatch between {leg_a['meta']['surface']!r} and "
                         f"{leg_b['meta']['surface']!r}: {leg_a['identity']!r} != {leg_b['identity']!r}"

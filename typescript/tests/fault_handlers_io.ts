@@ -23,6 +23,7 @@ import {
 import {
   LockLostError,
   LockTimeoutError,
+  OWNER_FILE_RE,
   locktmpDir,
   newLockToken,
   ownerFilename,
@@ -31,10 +32,13 @@ import type { FaultHandler } from "./fault_handlers_core.js";
 import {
   type FaultRuntime,
   type FaultRuntimeConfig,
-  TEST_SELF_START_TICKS,
+  TEST_SELF_START,
+  createFailingPublishRuntime,
   createFaultRuntime,
   patchStat,
   writeOwnerFile,
+  entriesOf,
+  thrownBy,
 } from "./fault_helpers.js";
 
 const STAGE_NAME = /^stage-/;
@@ -145,7 +149,7 @@ export async function expectRefusedPublishRollsBack(
       err = e;
     }
     expect(seen.token).not.toBe("");
-    expect(seen.listingsLeft).toBe(0);
+    expect(seen.listingsLeft).toBe(config.linuxSmb === true ? 1 : 0); // SMB never lists it.
     if (ending === "timeout") {
       expect(err).toBeInstanceOf(LockTimeoutError);
       expect((err as Error).message).not.toContain(MAY_HOLD_NOTE);
@@ -153,7 +157,7 @@ export async function expectRefusedPublishRollsBack(
       expect(err).toBe(reason);
       expect(reason.message).toBe("cancelled");
     }
-    expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+    expect(entriesOf(rt.rootDir)).toEqual([]);
   } finally {
     rt.cleanup();
   }
@@ -252,7 +256,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       // Never double-closed, and stage dir & .locktmp cleaned up.
       expect(closedFds.get(targetFd)).toBe(1);
       expect(fs.existsSync(lockPath)).toBe(false);
-      expect(fs.existsSync(locktmpDir(lockPath))).toBe(false);
+      expect(fs.readdirSync(locktmpDir(lockPath))).toEqual([]);
     } finally {
       rt.cleanup();
     }
@@ -280,6 +284,93 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       expect(injected).toBe(true);
       expect(fs.existsSync(path.join(lockPath, ownerFilename(lease.token)))).toBe(true);
       expect(lease.releaseSync()).toBe(true);
+    } finally {
+      rt.cleanup();
+    }
+  },
+
+  "publish-ok-but-lock-empty": () => {
+    const rt = createFaultRuntime({ verifiedLocal: false });
+    try {
+      const lockPath = path.join(rt.rootDir, "emptied.lock");
+      let lost: string[] = [];
+      const ops = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          rename(src: string, dst: string) {
+            rt.baseFs.rename(src, dst);
+            if (dst === lockPath && lost.length === 0) {
+              lost = fs.readdirSync(lockPath);
+              fs.unlinkSync(path.join(lockPath, lost[0]!));
+            }
+          },
+        },
+      };
+      expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, ops)).toThrow(
+        LockTimeoutError,
+      );
+      expect(lost).toHaveLength(1);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
+
+      lost = [];
+      const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 10_000 }, ops);
+      expect(lost).toHaveLength(1);
+      expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(lease.token)]);
+      expect(lease.releaseSync()).toBe(true);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
+    } finally {
+      rt.cleanup();
+    }
+  },
+
+  "publish-ok-but-record-unreachable": () => {
+    const rt = createFaultRuntime({ verifiedLocal: false });
+    try {
+      const lockPath = path.join(rt.rootDir, "unreachable.lock");
+      const replaced = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          rename(src: string, dst: string) {
+            rt.baseFs.rename(src, dst);
+            if (dst === lockPath) {
+              fs.rmSync(lockPath, { recursive: true });
+              fs.writeFileSync(lockPath, "not a lock");
+            }
+          },
+        },
+      };
+      expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, replaced)).toThrow(
+        /lock path is not a directory/,
+      );
+      expect(fs.readFileSync(lockPath, "utf8")).toBe("not a lock");
+      fs.unlinkSync(lockPath);
+
+      for (const [code, timeoutMs] of ["ENOTDIR", "ELOOP", "ESTALE"].flatMap((code) => [
+        [code, 0] as const,
+        [code, 10_000] as const,
+      ])) {
+        let touched: string | undefined;
+        const ops = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            lutimes(p: string, a: number, m: number) {
+              if (path.dirname(p) === lockPath && touched === undefined) {
+                touched = path.basename(p);
+                throw makeErrnoError(code, "record not reachable", p);
+              }
+              rt.baseFs.lutimes(p, a, m);
+            },
+          },
+        };
+        const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs }, ops);
+        expect(touched).toBe(ownerFilename(lease.token));
+        expect(fs.readdirSync(lockPath)).toEqual([touched]);
+        expect(lease.releaseSync()).toBe(true);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
+      }
     } finally {
       rt.cleanup();
     }
@@ -325,7 +416,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
         acquireXflockSyncWithOps(lock2, { timeoutMs: 0, fsync: false }, opsThrow),
       ).toThrow(/post-commit boom/);
       expect(fs.existsSync(lock2)).toBe(false);
-      expect(fs.existsSync(locktmpDir(lock2))).toBe(false);
+      expect(fs.readdirSync(locktmpDir(lock2))).toEqual([]);
     } finally {
       rt.cleanup();
     }
@@ -356,7 +447,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       // 2. Pre-commit interrupt preserves existing holder's lock.
       const lock2 = path.join(rt.rootDir, "preint.lock");
       const existingTok = writeOwnerFile(lock2, {
-        owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+        owner: { pid: 4242, start: TEST_SELF_START },
       });
       const opsPre = {
         ...rt.ops,
@@ -376,87 +467,79 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
-  "ambiguous-post-rename-eio-reconciles": () => {
-    const rt = createFaultRuntime();
-    try {
-      // 1. Commit rename succeeds on disk then throws EIO -> outer rollback retires orphan!
-      const lock1 = path.join(rt.rootDir, "ambig1.lock");
-      let fired = false;
-      const opsCommitted = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          rename(src: string, dst: string) {
-            if (!fired && dst === lock1) {
-              fired = true;
-              rt.baseFs.rename(src, dst);
-              throw makeErrnoError("EIO", "ambiguous post-rename EIO", dst);
-            }
-            rt.baseFs.rename(src, dst);
-          },
-        },
-      };
-      expect(() =>
-        acquireXflockSyncWithOps(lock1, { timeoutMs: 0, fsync: false }, opsCommitted),
-      ).toThrow(/ambiguous post-rename EIO/);
-      expect(fs.existsSync(lock1)).toBe(false);
+  "publish-that-ran-and-reported-eio-is-adopted": () => {
+    for (const code of ["EIO", "ETIMEDOUT"]) {
+      const { rt, lockPath } = createFailingPublishRuntime(code, 1, true);
+      try {
+        const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 500 }, rt.ops);
+        expect(entriesOf(lockPath)).toEqual([ownerFilename(lease.token)]);
 
-      // 2. Commit rename throws EIO BEFORE mutating existing holder -> existing holder preserved!
-      const lock2 = path.join(rt.rootDir, "ambig2.lock");
-      const otherTok = writeOwnerFile(lock2, {
-        owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
-      });
-      const opsUncommitted = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          rename(src: string, dst: string) {
-            if (dst === lock2) {
-              throw makeErrnoError("EIO", "pre-rename EIO", dst);
-            }
-            rt.baseFs.rename(src, dst);
-          },
-        },
-      };
-      expect(() =>
-        acquireXflockSyncWithOps(lock2, { timeoutMs: 0, fsync: false }, opsUncommitted),
-      ).toThrow(/pre-rename EIO/);
-      expect(fs.existsSync(path.join(lock2, ownerFilename(otherTok)))).toBe(true);
-    } finally {
-      rt.cleanup();
+        expect(lease.releaseSync()).toBe(true);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
+      } finally {
+        rt.cleanup();
+      }
+
+      // It did not run, because another process holds the lock.
+      const held = createFailingPublishRuntime(code, Infinity);
+      try {
+        const token = writeOwnerFile(held.lockPath, {
+          owner: { pid: 4242, start: TEST_SELF_START },
+        });
+        const err = thrownBy(() =>
+          acquireXflockSyncWithOps(held.lockPath, { timeoutMs: 50 }, held.rt.ops),
+        );
+        expect(err).toBeInstanceOf(LockTimeoutError);
+        expect((err as LockTimeoutError).holderToken).toBe(token);
+        expect((err as Error).message).toContain(`publish refused with ${code}`);
+        expect(entriesOf(held.lockPath)).toEqual([ownerFilename(token)]);
+      } finally {
+        held.rt.cleanup();
+      }
     }
   },
 
-  "locktmp-concurrent-rmdir-race": () => {
-    let vanishCount = 0;
-    const rt = createFaultRuntime({ verifiedLocal: false });
+  "locktmp-deleted-by-hand": () => {
+    const rt = createFaultRuntime();
     try {
-      const lockPath = path.join(rt.rootDir, "race_lt.lock");
-      const lt = locktmpDir(lockPath);
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      const locktmp = locktmpDir(lockPath);
+      // Someone deletes `.locktmp` just before the first `left` uses of it.
+      let left = 1;
+      const deleteBefore = (used: string): void => {
+        if (path.dirname(used) === locktmp && left > 0) {
+          left -= 1;
+          fs.rmdirSync(locktmp);
+        }
+      };
       const ops = {
         ...rt.ops,
         fs: {
           ...rt.ops.fs,
-          mkdir(p: string, mode: number, recursive?: boolean) {
-            if (path.basename(p).startsWith("stage-") && vanishCount < 3) {
-              vanishCount += 1;
-              try {
-                fs.rmdirSync(lt);
-              } catch {
-                // ignore
-              }
-              const errCode =
-                vanishCount === 1 ? "ENOENT" : vanishCount === 2 ? "ESTALE" : "EINVAL";
-              throw makeErrnoError(errCode, `locktmp vanished (${errCode})`, p);
-            }
-            rt.baseFs.mkdir(p, mode, recursive);
+          mkdir(p: string, mode: number) {
+            deleteBefore(p);
+            rt.baseFs.mkdir(p, mode);
+          },
+          rename(src: string, dst: string) {
+            deleteBefore(dst);
+            rt.baseFs.rename(src, dst);
           },
         },
       };
-      const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 500, fsync: false }, ops);
-      expect(vanishCount).toBe(3);
-      expect(lease.releaseSync()).toBe(true);
-      expect(fs.existsSync(lt)).toBe(false);
+      const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, ops);
+      expect(left).toBe(0);
+      left = 1;
+      expect(held.releaseSync()).toBe(true);
+      expect(left).toBe(0);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
+
+      // Every time: release fails, and the lock stays held.
+      const token = writeOwnerFile(lockPath);
+      left = Infinity;
+      expect(() => releaseXflockSyncWithOps(lockPath, { token }, ops)).toThrow(
+        expect.objectContaining({ code: "ENOENT" }),
+      );
+      expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(token)]);
     } finally {
       rt.cleanup();
     }
@@ -486,19 +569,50 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
               },
             },
           };
+          let released: boolean | null = null;
           try {
             const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, ops);
-            // If returned a lease, lock MUST be held by our token and cleanly releasable.
-            expect(fs.existsSync(path.join(lockPath, ownerFilename(lease.token)))).toBe(true);
-            expect(lease.releaseSync()).toBe(true);
-          } catch {
-            // If failed, MUST NOT leave an orphan lock behind!
-            expect(fs.existsSync(lockPath)).toBe(false);
+            released = lease.releaseSync();
+          } catch (err) {
+            expect(err).toBeInstanceOf(LockTimeoutError);
           }
+          // The lock is held only if the rename ran, and nothing stays behind.
+          expect([null, true]).toContain(released);
+          expect(released === true && !committed).toBe(false);
+          expect(fs.existsSync(lockPath)).toBe(false);
         } finally {
           rt.cleanup();
         }
       }
+    }
+    // A pruner takes the stage of the first commit while another process holds the lock. The
+    // waiter then looks for that token too, and still sees the holder.
+    const rt = createFaultRuntime({ verifiedLocal: false });
+    try {
+      const lockPath = path.join(rt.rootDir, "held.lock");
+      const holder = writeOwnerFile(lockPath, { owner: { pid: 4242, start: TEST_SELF_START } });
+      let pruned = false;
+      const ops = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          rename(src: string, dst: string) {
+            if (!pruned && dst === lockPath) {
+              pruned = true;
+              fs.rmSync(src, { recursive: true });
+            }
+            rt.baseFs.rename(src, dst);
+          },
+        },
+      };
+      const options = { timeoutMs: 500, fsync: false };
+      const err = thrownBy(() => acquireXflockSyncWithOps(lockPath, options, ops));
+      expect(err).toBeInstanceOf(LockTimeoutError);
+      expect((err as LockTimeoutError).holderToken).toBe(holder);
+      expect(pruned).toBe(true);
+      expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(holder)]);
+    } finally {
+      rt.cleanup();
     }
   },
 
@@ -609,34 +723,33 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
   },
 
   "failed-acquire-unreconciled-names-token": () => {
-    const rt = createFaultRuntime();
+    // The acquirer cannot see that it has the lock, and cannot release it.
+    const { rt, lockPath } = createFailingPublishRuntime("EIO", 1, true, {
+      fsOverrides: {
+        readdir(p) {
+          throw makeErrnoError("EIO", "listing failed", p);
+        },
+      },
+    });
     try {
-      const lockPath = path.join(rt.rootDir, "unreconciled.lock");
-      let committed = false;
       const ops = {
         ...rt.ops,
         fs: {
           ...rt.ops.fs,
           rename(src: string, dst: string) {
-            if (!committed && dst === lockPath) {
-              committed = true;
-              rt.baseFs.rename(src, dst);
-              throw makeErrnoError("EIO", "commit error", dst);
+            if (path.basename(dst).startsWith("retire-")) {
+              throw makeErrnoError("EIO", "rollback also failed", dst);
             }
-            // Fail all rollback release renames too!
-            throw makeErrnoError("EIO", "rollback also failed", dst);
+            rt.ops.fs.rename(src, dst);
           },
         },
       };
-      try {
-        acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, ops);
-        expect.unreachable();
-      } catch (err) {
-        expect(err).toBeInstanceOf(Error);
-        const msg = (err as Error).message;
-        expect(msg).toContain("token=");
-        expect(msg).toContain("releaseXflock(");
-      }
+      const err = thrownBy(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, ops));
+      const token = OWNER_FILE_RE.exec(fs.readdirSync(lockPath)[0]!)![1]!;
+      expect((err as Error).message).toContain(`${MAY_HOLD_NOTE} (token=${token})`);
+      expect((err as Error).message).toContain("releaseXflock(");
+      expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
     } finally {
       rt.cleanup();
     }
@@ -793,12 +906,12 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
         sleeps: [10, 10],
       });
       expect(inspectDeniedLock("win32", call, 2, 1), call).toMatchObject({ kind: "absent" });
-      // A lasting one ends after a fixed number of calls, and does not say that the lock is free.
+      // A lasting one ends after 50 ms, and does not say that the lock is free.
       expect(inspectDeniedLock("win32", call, Infinity), call).toEqual({
         kind: "io_error",
         raised: "EPERM",
-        calls: 5,
-        sleeps: [10, 10, 10, 10],
+        calls: 6,
+        sleeps: [10, 10, 10, 10, 10],
       });
       // Elsewhere a denial does not end by itself.
       expect(inspectDeniedLock("linux", call, Infinity), call).toEqual({
@@ -846,7 +959,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
         const slept = rtPending.clock.sleeps.reduce((sum, ms) => sum + ms, 0);
         expect(slept).toBeGreaterThan(0);
         expect(slept).toBeLessThan(300);
-        expect(fs.readdirSync(rtPending.rootDir)).toEqual([]);
+        expect(entriesOf(rtPending.rootDir)).toEqual([]);
       } finally {
         rtPending.cleanup();
       }
@@ -880,31 +993,6 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
         expect(err).toBeInstanceOf(LockTimeoutError);
       }
       expect(rt.clock.sleeps.length).toBeGreaterThanOrEqual(2);
-
-      // Contrast: persistent EACCES onto absent raises EACCES with hint after 1 retry!
-      const lock2 = path.join(rt.rootDir, "eacces2.lock");
-      const opsEacces = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          rename(src: string, dst: string) {
-            if (dst === lock2) {
-              throw makeErrnoError("EACCES", "denied", dst);
-            }
-            rt.baseFs.rename(src, dst);
-          },
-        },
-      };
-      try {
-        acquireXflockSyncWithOps(
-          lock2,
-          { timeoutMs: 500, pollIntervalMs: 10, fsync: false },
-          opsEacces,
-        );
-        expect.unreachable();
-      } catch (err) {
-        expect(getErrnoCode(err)).toBe("EACCES");
-      }
     } finally {
       rt.cleanup();
     }
@@ -997,7 +1085,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       expect(fails).toBe(0);
       expect(lease.releaseSync()).toBe(true);
 
-      // Persistent ENOENT past 3 retries propagates FileNotFound (ENOENT).
+      // A lasting refusal ends at the deadline.
       const lock2 = path.join(rt.rootDir, "p9perm.lock");
       const opsPerm = {
         ...rt.ops,
@@ -1011,12 +1099,9 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
           },
         },
       };
-      try {
-        acquireXflockSyncWithOps(lock2, { timeoutMs: 500, fsync: false }, opsPerm);
-        expect.unreachable();
-      } catch (err) {
-        expect(getErrnoCode(err)).toBe("ENOENT");
-      }
+      expect(() =>
+        acquireXflockSyncWithOps(lock2, { timeoutMs: 500, fsync: false }, opsPerm),
+      ).toThrow(LockTimeoutError);
     } finally {
       rt.cleanup();
     }
@@ -1098,7 +1183,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
     let committed = false;
     const rt = createFaultRuntime();
     try {
-      // 1. NotADirectoryError after commit rename succeeded -> rolls back committed lock!
+      // 1. NotADirectoryError after commit rename succeeded -> the next attempt finds the lock.
       const lockPath = path.join(rt.rootDir, "enotdir_post.lock");
       const ops = {
         ...rt.ops,
@@ -1114,12 +1199,8 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
           },
         },
       };
-      try {
-        acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, ops);
-        expect.unreachable();
-      } catch (err) {
-        expect(getErrnoCode(err)).toBe("ENOTDIR");
-      }
+      const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, ops);
+      expect(lease.releaseSync()).toBe(true);
       expect(fs.existsSync(lockPath)).toBe(false);
 
       // 2. Repeated restaging sleeps rather than spinning!
@@ -1204,7 +1285,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
               expect(refusals).toBeGreaterThan(0);
             }
             expect(seen.listingsLeft).toBe(0);
-            expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+            expect(entriesOf(rt.rootDir)).toEqual([]);
           } finally {
             rt.cleanup();
           }
@@ -1213,22 +1294,15 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
-  "applied-publish-refused-unreadable-names-token": () => {
+  "applied-publish-refused-unreadable-rolls-back": () => {
     for (const code of ["ENOTEMPTY", "EACCES"]) {
       const { rt, lockPath, seen } = createRefusedPublishRuntime(code, Infinity);
       try {
-        let err: unknown;
-        try {
-          acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops);
-        } catch (e) {
-          err = e;
-        }
+        const err = thrownBy(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops));
+        expect(seen.token).not.toBe("");
         expect(err).toBeInstanceOf(LockTimeoutError);
-        expect((err as Error).message).toContain(`${MAY_HOLD_NOTE} (token=${seen.token})`);
-        expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(seen.token)]);
-        seen.listingsLeft = 0;
-        expect(releaseXflockSyncWithOps(lockPath, { token: seen.token }, rt.ops)).toBe(true);
-        expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+        expect((err as Error).message).not.toContain(MAY_HOLD_NOTE);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {
         rt.cleanup();
       }
@@ -1285,11 +1359,11 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
           expect((err as Error).message).not.toContain(MAY_HOLD_NOTE);
           expect(renames).toEqual(["x.lock"]);
           // On Windows, the one inspection repeats a refused listing: a deletion may be pending.
-          const repeats = holderState === "unreadable" && config.platform === "win32" ? 4 : 0;
+          const repeats = holderState === "unreadable" && config.platform === "win32" ? 5 : 0;
           expect(listings).toBe(1 + repeats);
           expect(rt.clock.sleeps).toHaveLength(repeats);
           expect([fs.readFileSync(record), fs.lstatSync(lockPath).mtimeMs]).toEqual(before);
-          expect(fs.readdirSync(rt.rootDir)).toEqual(["x.lock"]);
+          expect(entriesOf(rt.rootDir)).toEqual(["x.lock"]);
         } finally {
           rt.cleanup();
         }
@@ -1299,30 +1373,59 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
 
   // ==== release_retire (23) ====
 
-  "release-unreadable-lock-or-owner-raises-oserror": () => {
-    const rt = createFaultRuntime();
-    try {
-      const lockPath = path.join(rt.rootDir, "unreadable.lock");
-      const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
-      const opsBadDir = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          readdir(p: string) {
-            if (p === lockPath) {
-              throw makeErrnoError("EACCES", "unreadable dir", p);
-            }
-            return rt.baseFs.readdir(p);
-          },
+  "release-neither-lists-the-lock-nor-reads-the-record": () => {
+    const denied: string[] = [];
+    const rt = createFaultRuntime({
+      fsOverrides: (inner) => ({
+        readdir(p) {
+          if (path.basename(p) === "x.lock") {
+            denied.push(p);
+            throw makeErrnoError("EACCES", "unreadable directory", p);
+          }
+          return inner.readdir(p);
         },
-      };
-      expect(() => releaseXflockSyncWithOps(lockPath, { token: lease.token }, opsBadDir)).toThrow(
-        /unreadable dir/,
-      );
-      // Lock still held and releasable once readable again!
-      expect(lease.releaseSync()).toBe(true);
+        open(p, flags, mode) {
+          if (path.basename(path.dirname(p)) === "x.lock") {
+            denied.push(p);
+            throw makeErrnoError("EACCES", "unreadable record", p);
+          }
+          return inner.open(p, flags, mode);
+        },
+      }),
+    });
+    try {
+      const lockPath = path.join(rt.rootDir, "x.lock");
+      const token = writeOwnerFile(lockPath);
+      fs.writeFileSync(path.join(lockPath, ownerFilename(token)), "{corrupt");
+      const err = thrownBy(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops));
+      expect(err).toBeInstanceOf(LockTimeoutError);
+      expect((err as LockTimeoutError).holderState).toBe("unknown");
+      expect(denied).toEqual([lockPath]);
+      expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
+      expect(denied).toEqual([lockPath]);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
     } finally {
       rt.cleanup();
+    }
+  },
+
+  "release-lists-a-nonempty-lock-only-off-smb": () => {
+    for (const linuxSmb of [true, false]) {
+      const { rt, lockPath, state } = createFailingPublishRuntime("", 0, false, { linuxSmb });
+      try {
+        const token = writeOwnerFile(lockPath);
+        fs.writeFileSync(path.join(lockPath, "notes.txt"), "keep");
+        const release = () => releaseXflockSyncWithOps(lockPath, { token }, rt.ops);
+        if (linuxSmb) {
+          expect(release()).toBe(true);
+        } else {
+          expect(release).toThrow(/unexpected foreign entries remain: 'notes.txt'/);
+        }
+        expect(state.lists).toBe(linuxSmb ? 0 : 1);
+        expect(entriesOf(lockPath)).toEqual(["notes.txt"]);
+      } finally {
+        rt.cleanup();
+      }
     }
   },
 
@@ -1385,7 +1488,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
               // Another process reclaims tok1 and installs successor tok2 right before retire rename!
               fs.unlinkSync(src);
               tok2 = writeOwnerFile(lockPath, {
-                owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+                owner: { pid: 4242, start: TEST_SELF_START },
               });
             }
             rt.baseFs.rename(src, dst);
@@ -1395,34 +1498,6 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       expect(releaseXflockSyncWithOps(lockPath, { token: tok1 }, ops)).toBe(false);
       expect(swapped).toBe(true);
       expect(fs.existsSync(path.join(lockPath, ownerFilename(tok2)))).toBe(true);
-    } finally {
-      rt.cleanup();
-    }
-  },
-
-  "release-live-path-lstat-eio-propagates-and-retries": () => {
-    const rt = createFaultRuntime();
-    try {
-      const lockPath = path.join(rt.rootDir, "lstateio.lock");
-      const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
-      let failOnce = true;
-      const ops = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          lstat(p: string) {
-            if (p === lockPath && failOnce) {
-              failOnce = false;
-              throw makeErrnoError("EIO", "transient lstat EIO", p);
-            }
-            return rt.baseFs.lstat(p);
-          },
-        },
-      };
-      expect(() => releaseXflockSyncWithOps(lockPath, { token: lease.token }, ops)).toThrow(
-        /transient lstat EIO/,
-      );
-      expect(releaseXflockSyncWithOps(lockPath, { token: lease.token }, ops)).toBe(true);
     } finally {
       rt.cleanup();
     }
@@ -1488,62 +1563,6 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
     }
   },
 
-  "release-vanished-locktmp-recovery-and-exhaustion": () => {
-    const rt = createFaultRuntime({ verifiedLocal: false });
-    try {
-      // 1. Transient vanish recovers and returns true.
-      const lock1 = path.join(rt.rootDir, "vanish1.lock");
-      const tok1 = writeOwnerFile(lock1);
-      let vanished = 0;
-      const opsOnce = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          rename(src: string, dst: string) {
-            if (src.includes("owner-") && vanished < 1) {
-              vanished += 1;
-              fs.rmdirSync(locktmpDir(lock1));
-              throw makeErrnoError("ENOENT", "locktmp vanished", dst);
-            }
-            rt.baseFs.rename(src, dst);
-          },
-        },
-      };
-      expect(releaseXflockSyncWithOps(lock1, { token: tok1 }, opsOnce)).toBe(true);
-
-      // 2. Persistent vanish raises ENOENT and keeps lock intact (never returns false!).
-      const lock2 = path.join(rt.rootDir, "vanish2.lock");
-      const tok2 = writeOwnerFile(lock2);
-      const opsForever = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          rename(src: string, dst: string) {
-            if (src.includes("owner-")) {
-              try {
-                fs.rmdirSync(locktmpDir(lock2));
-              } catch {
-                // ignore
-              }
-              throw makeErrnoError("ENOENT", "always vanished", dst);
-            }
-            rt.baseFs.rename(src, dst);
-          },
-        },
-      };
-      try {
-        releaseXflockSyncWithOps(lock2, { token: tok2 }, opsForever);
-        expect.unreachable();
-      } catch (err) {
-        expect(getErrnoCode(err)).toBe("ENOENT");
-        expect((err as Error).message).toContain("still held");
-      }
-      expect(fs.existsSync(path.join(lock2, ownerFilename(tok2)))).toBe(true);
-    } finally {
-      rt.cleanup();
-    }
-  },
-
   "lost-nfs3-retire-rename": () => {
     let injected = false;
     const rt = createFaultRuntime({ verifiedLocal: false });
@@ -1566,7 +1585,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toBe(true);
       expect(injected).toBe(true);
       expect(fs.existsSync(lockPath)).toBe(false);
-      expect(fs.existsSync(locktmpDir(lockPath))).toBe(false);
+      expect(fs.readdirSync(locktmpDir(lockPath))).toEqual([]);
     } finally {
       rt.cleanup();
     }
@@ -1676,10 +1695,9 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toBe(true);
       const rmdirLock = trace.indexOf("rmdir:orderrel.lock");
       const unlinkRetire = trace.findIndex((e) => e.startsWith("unlink:retire-"));
-      const rmdirLt = trace.indexOf(`rmdir:${path.basename(lt)}`);
       expect(rmdirLock).toBeGreaterThanOrEqual(0);
       expect(unlinkRetire).toBeGreaterThan(rmdirLock);
-      expect(rmdirLt).toBeGreaterThan(unlinkRetire);
+      expect(trace).not.toContain(`rmdir:${path.basename(lt)}`);
       // .nfs* silly-rename file completely untouched!
       expect(fs.existsSync(silly)).toBe(true);
     } finally {
@@ -1732,7 +1750,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
             if (p === lockPath && tok2 === "") {
               // Successor acquires lock right before rmdir!
               tok2 = writeOwnerFile(lockPath, {
-                owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
+                owner: { pid: 4242, start: TEST_SELF_START },
               });
             }
             rt.baseFs.rmdir(p);
@@ -1741,29 +1759,29 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       };
       expect(releaseXflockSyncWithOps(lockPath, { token: tok1 }, ops)).toBe(true);
       expect(fs.existsSync(path.join(lockPath, ownerFilename(tok2)))).toBe(true);
-      expect(fs.existsSync(locktmpDir(lockPath))).toBe(false);
+      expect(fs.readdirSync(locktmpDir(lockPath))).toEqual([]);
     } finally {
       rt.cleanup();
     }
   },
 
   "release-full-disk-direct-unlink-fallback": () => {
-    for (const code of ["ENOSPC", "EDQUOT", "EACCES", "EPERM"]) {
+    for (const code of ["ENOSPC", "EDQUOT"]) {
       const rt = createFaultRuntime();
       try {
-        const lockPath = path.join(rt.rootDir, `full_${code}.lock`);
-        const tok = writeOwnerFile(lockPath);
+        const lockPath = path.join(rt.rootDir, "x.lock");
+        const token = writeOwnerFile(lockPath);
         const ops = {
           ...rt.ops,
           fs: {
             ...rt.ops.fs,
-            mkdir(p: string) {
-              throw makeErrnoError(code, `cannot create .locktmp (${code})`, p);
+            rename(_src: string, dst: string) {
+              throw makeErrnoError(code, "the disk is full", dst);
             },
           },
         };
-        expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toBe(true);
-        expect(fs.existsSync(lockPath)).toBe(false);
+        expect(releaseXflockSyncWithOps(lockPath, { token }, ops)).toBe(true);
+        expect(entriesOf(rt.rootDir)).toEqual([]);
       } finally {
         rt.cleanup();
       }
@@ -1837,30 +1855,19 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
   },
 
   "release-succeeds-across-remount-dev-ino": () => {
-    let devOffset = 0;
     const rt = createFaultRuntime();
     try {
       const lockPath = path.join(rt.rootDir, "remount.lock");
-      const ops = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          lstat(p: string) {
-            const st = rt.baseFs.lstat(p);
-            return p === lockPath
-              ? patchStat(st, { dev: st.dev + devOffset, ino: st.ino + BigInt(devOffset) })
-              : st;
-          },
-        },
-      };
       withXflockSyncWithOps(
         lockPath,
         { timeoutMs: 0, fsync: false },
         () => {
-          // Simulate automount / NFS remount changing (st_dev, st_ino).
-          devOffset = 9999;
+          // After a remount, the same lock has another file ID.
+          fs.cpSync(lockPath, `${lockPath}.copy`, { recursive: true });
+          fs.rmSync(lockPath, { recursive: true });
+          fs.renameSync(`${lockPath}.copy`, lockPath);
         },
-        ops,
+        rt.ops,
       );
       expect(fs.existsSync(lockPath)).toBe(false);
     } finally {
@@ -1966,46 +1973,19 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
         expect(retireRenames, label).toBe(1);
         expect(receiptOpens, label).toBe(firstReceiptReadFails ? 2 : 1);
         // Neither the lock nor the receipt nor `.locktmp` is left.
-        expect(fs.readdirSync(rt.rootDir), label).toEqual([]);
+        expect(entriesOf(rt.rootDir), label).toEqual([]);
       } finally {
         rt.cleanup();
       }
     }
   },
 
-  "full-disk-release-survives-one-wrong-enoent": () => {
-    let wrongUnlink = true;
-    const rt = createFaultRuntime({ verifiedLocal: false });
-    try {
-      const lockPath = path.join(rt.rootDir, "fulldisk_enoent.lock");
-      const tok = writeOwnerFile(lockPath);
-      const ops = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          mkdir(p: string) {
-            throw makeErrnoError("ENOSPC", "full disk", p);
-          },
-          unlink(p: string) {
-            if (wrongUnlink && p.includes("owner-")) {
-              wrongUnlink = false;
-              throw makeErrnoError("ENOENT", "one spurious ENOENT", p);
-            }
-            rt.baseFs.unlink(p);
-          },
-        },
-      };
-      expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toBe(true);
-      expect(wrongUnlink).toBe(false);
-      expect(fs.existsSync(lockPath)).toBe(false);
-    } finally {
-      rt.cleanup();
-    }
-  },
-
   "release-survives-two-wrong-enoent-answers": () => {
+    // On a full disk the wrong answers come after the retire rename failed, and the unlink of
+    // the record in place gives one more.
     for (const fullDisk of [false, true]) {
-      let wrongCount = 2;
+      const wrong = { lstat: 0, unlink: 0 };
+      let armed = !fullDisk;
       const rt = createFaultRuntime({ verifiedLocal: false });
       try {
         const lockPath = path.join(rt.rootDir, `two_enoent_${String(fullDisk)}.lock`);
@@ -2014,23 +1994,31 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
           ...rt.ops,
           fs: {
             ...rt.ops.fs,
-            mkdir(p: string, mode: number, recursive?: boolean) {
+            rename(src: string, dst: string) {
               if (fullDisk) {
-                throw makeErrnoError("ENOSPC", "full disk", p);
+                armed = true;
+                throw makeErrnoError("ENOSPC", "full disk", dst);
               }
-              rt.baseFs.mkdir(p, mode, recursive);
+              rt.baseFs.rename(src, dst);
             },
             lstat(p: string) {
-              if (p === lockPath && wrongCount > 0) {
-                wrongCount -= 1;
+              if (armed && p === lockPath && wrong.lstat < 2) {
+                wrong.lstat += 1;
                 throw makeErrnoError("ENOENT", "spurious ENOENT", p);
               }
               return rt.baseFs.lstat(p);
             },
+            unlink(p: string) {
+              if (fullDisk && path.dirname(p) === lockPath && wrong.unlink < 1) {
+                wrong.unlink += 1;
+                throw makeErrnoError("ENOENT", "spurious ENOENT", p);
+              }
+              rt.baseFs.unlink(p);
+            },
           },
         };
         expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toBe(true);
-        expect(wrongCount).toBe(0);
+        expect(wrong).toEqual({ lstat: 2, unlink: fullDisk ? 1 : 0 });
         expect(fs.existsSync(lockPath)).toBe(false);
       } finally {
         rt.cleanup();
@@ -2060,49 +2048,41 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       };
       expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toBe(true);
       expect(fs.existsSync(lockPath)).toBe(false);
-      expect(fs.existsSync(locktmpDir(lockPath))).toBe(false);
+      expect(fs.readdirSync(locktmpDir(lockPath))).toEqual([]);
     } finally {
       rt.cleanup();
     }
   },
 
-  "release-survives-one-wrong-lstat-or-listdir": () => {
-    // Inject one wrong ENOENT/empty answer at each lstat or readdir call site in turn!
-    for (const faultKind of ["lstat_enoent", "readdir_empty"] as const) {
-      for (const targetCall of [1, 2]) {
-        const rt = createFaultRuntime({ verifiedLocal: false });
-        try {
-          const lockPath = path.join(rt.rootDir, `one_${faultKind}_${targetCall}.lock`);
-          const tok = writeOwnerFile(lockPath);
-          let calls = 0;
-          const ops = {
-            ...rt.ops,
-            fs: {
-              ...rt.ops.fs,
-              lstat(p: string) {
-                if (faultKind === "lstat_enoent" && p === lockPath) {
-                  calls += 1;
-                  if (calls === targetCall) {
-                    throw makeErrnoError("ENOENT", "single wrong lstat", p);
-                  }
+  "release-survives-one-wrong-lstat": () => {
+    for (const code of ["ENOENT", "ENOTDIR"]) {
+      for (let wrong = 1; ; wrong += 1) {
+        let calls = 0;
+        const rt = createFaultRuntime({
+          verifiedLocal: false,
+          fsOverrides: (inner) => ({
+            lstat(p) {
+              if (path.basename(p) === "x.lock") {
+                calls += 1;
+                if (calls === wrong) {
+                  throw makeErrnoError(code, "single wrong lstat", p);
                 }
-                return rt.baseFs.lstat(p);
-              },
-              readdir(p: string) {
-                if (faultKind === "readdir_empty" && p === lockPath) {
-                  calls += 1;
-                  if (calls === targetCall) {
-                    return [];
-                  }
-                }
-                return rt.baseFs.readdir(p);
-              },
+              }
+              return inner.lstat(p);
             },
-          };
-          expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toBe(true);
-          expect(fs.existsSync(lockPath)).toBe(false);
+          }),
+        });
+        try {
+          const lockPath = path.join(rt.rootDir, "x.lock");
+          const token = writeOwnerFile(lockPath);
+          expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
+          expect(entriesOf(rt.rootDir)).toEqual([]);
         } finally {
           rt.cleanup();
+        }
+        if (calls < wrong) {
+          expect(wrong).toBeGreaterThan(1);
+          break;
         }
       }
     }
@@ -2134,7 +2114,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       expect(fs.existsSync(path.join(lockPath, ownerFilename(held.token)))).toBe(true);
       failing = false;
       expect(held.releaseSync()).toBe(true);
-      expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
     } finally {
       rt.cleanup();
     }
@@ -2142,7 +2122,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
 
   "eintr-calls-reissued": () => {
     // The phase, the `FsOps` member, and the entry name of the one call that is interrupted.
-    const cases: readonly (readonly ["acquire" | "release", keyof FsOps, RegExp?])[] = [
+    const cases: readonly (readonly ["acquire" | "wait" | "release", keyof FsOps, RegExp?])[] = [
       ["acquire", "rename", STAGE_NAME],
       ["acquire", "mkdir", STAGE_NAME],
       ["acquire", "open", OWNER_NAME],
@@ -2152,10 +2132,10 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       ["release", "rmdir", /^x\.lock$/],
       ["release", "unlink", /^retire-/],
       ["release", "lstat", /^x\.lock$/],
-      ["release", "readdir", /^x\.lock$/],
       ["release", "lutimes", OWNER_NAME],
-      ["release", "fstat"],
-      ["release", "read"],
+      ["wait", "readdir", /^x\.lock$/],
+      ["wait", "fstat"],
+      ["wait", "read"],
     ];
     for (const [phase, name, entry] of cases) {
       const label = `${phase} ${name}`;
@@ -2178,12 +2158,16 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       try {
         const lockPath = path.join(rt.rootDir, "x.lock");
         const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops);
+        armed ||= phase === "wait";
+        expect(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops), label).toThrow(
+          LockTimeoutError,
+        );
         armed ||= phase === "release";
         expect(held.releaseSync(), label).toBe(true);
         expect(interruptedAt, label).toBeGreaterThanOrEqual(0);
         expect(calls[interruptedAt + 1], label).toEqual(calls[interruptedAt]);
         expect(rt.clock.sleeps, label).toEqual([]);
-        expect(fs.readdirSync(rt.rootDir), label).toEqual([]);
+        expect(entriesOf(rt.rootDir), label).toEqual([]);
       } finally {
         rt.cleanup();
       }
@@ -2211,7 +2195,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       expect(stages).toEqual([`stage-${held.token}`]);
       expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(held.token)]);
       expect(held.releaseSync()).toBe(true);
-      expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
     } finally {
       rt.cleanup();
     }
@@ -2225,7 +2209,7 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops);
       expect(held.releaseSync()).toBe(true);
       expect(errors).toEqual(["EINTR", "ENOENT"]);
-      expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
     } finally {
       rt.cleanup();
     }
@@ -2257,9 +2241,531 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       expect(closes).toBeGreaterThan(0);
       expect(held.releaseSync()).toBe(true);
       expect(openFds.size).toBe(0);
-      expect(fs.readdirSync(rt.rootDir)).toEqual([]);
+      expect(entriesOf(rt.rootDir)).toEqual([]);
     } finally {
       rt.cleanup();
+    }
+  },
+
+  "release-skips-successor-read-and-damaged-own-read": () => {
+    // 1. Sole successor (healthy and corrupt): release(T1) returns false with 0 record opens.
+    for (const corrupt of [false, true]) {
+      const rt = createFaultRuntime();
+      try {
+        const lockPath = path.join(rt.rootDir, `succ_${String(corrupt)}.lock`);
+        const tok2 = writeOwnerFile(lockPath);
+        if (corrupt) {
+          fs.writeFileSync(path.join(lockPath, ownerFilename(tok2)), "{corrupt");
+        }
+        const tok1 = "20261219T143012Z-111111-aaaaaaaaaaaa";
+        let ownerOpens = 0;
+        const ops = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            open(p: string, flags: number, mode?: number) {
+              if (p.startsWith(lockPath + path.sep)) {
+                ownerOpens += 1;
+              }
+              return rt.baseFs.open(p, flags, mode);
+            },
+          },
+        };
+        expect(releaseXflockSyncWithOps(lockPath, { token: tok1 }, ops)).toBe(false);
+        expect(ownerOpens).toBe(0);
+        expect(releaseXflockSyncWithOps(lockPath, { token: tok2 }, rt.ops)).toBe(true);
+      } finally {
+        rt.cleanup();
+      }
+    }
+
+    // 2. Damaged own record + transient EINVAL / ENOENT on first retire rename.
+    for (const code of ["EINVAL", "ENOENT"] as const) {
+      const rt = createFaultRuntime();
+      try {
+        const lockPath = path.join(rt.rootDir, `damaged_${code}.lock`);
+        const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
+        const ownerPath = path.join(lockPath, ownerFilename(lease.token));
+        fs.writeFileSync(ownerPath, "{corrupt");
+        let failedOnce = false;
+        let ownerOpens = 0;
+        const ops = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            open(p: string, flags: number, mode?: number) {
+              if (p === ownerPath) {
+                ownerOpens += 1;
+              }
+              return rt.baseFs.open(p, flags, mode);
+            },
+            rename(src: string, dst: string) {
+              if (src === ownerPath && !failedOnce) {
+                failedOnce = true;
+                throw makeErrnoError(code, `transient ${code}`, src);
+              }
+              rt.baseFs.rename(src, dst);
+            },
+          },
+        };
+        expect(releaseXflockSyncWithOps(lockPath, { token: lease.token }, ops)).toBe(true);
+        expect(failedOnce).toBe(true);
+        expect(ownerOpens).toBe(0);
+        expect(fs.existsSync(lockPath)).toBe(false);
+      } finally {
+        rt.cleanup();
+      }
+    }
+
+    // 3. Planted symlink at own owner-<T1>.json fails closed per XF-PUB-03.
+    const rtSym = createFaultRuntime();
+    try {
+      const lockPath = path.join(rtSym.rootDir, "sym_own.lock");
+      const tok = writeOwnerFile(lockPath);
+      const ownerPath = path.join(lockPath, ownerFilename(tok));
+      const ops = {
+        ...rtSym.ops,
+        fs: {
+          ...rtSym.ops.fs,
+          lstat(p: string) {
+            const st = rtSym.baseFs.lstat(p);
+            if (p === ownerPath) {
+              return patchStat(st, { isSymbolicLink: true, isFile: false });
+            }
+            return st;
+          },
+        },
+      };
+      expect(() => releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toThrow(/unreadable/);
+    } finally {
+      rtSym.cleanup();
+    }
+  },
+
+  "unsettled-tokens-rollback-checks-lstat-with-foreign-sibling": () => {
+    for (const mode of ["foreign_sibling", "listdir_eio"] as const) {
+      const rt = createFaultRuntime({ verifiedLocal: false });
+      try {
+        const lockPath = path.join(rt.rootDir, `unset_${mode}.lock`);
+        let renameCount = 0;
+        let readdirCalls = 0;
+        const ops = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            rename(src: string, dst: string) {
+              if (dst === lockPath) {
+                renameCount += 1;
+                if (renameCount === 1) {
+                  rt.baseFs.rename(src, dst);
+                  if (mode === "foreign_sibling") {
+                    fs.writeFileSync(path.join(lockPath, "junk.txt"), "foreign");
+                  }
+                  throw makeErrnoError("ENOENT", "lost reply T1", src);
+                }
+                if (renameCount === 2) {
+                  fs.rmSync(src, { recursive: true, force: true });
+                  throw makeErrnoError("ENOENT", "vanished stage T2", src);
+                }
+                throw makeErrnoError("ENOSPC", "no space for stage 3", dst);
+              }
+              rt.baseFs.rename(src, dst);
+            },
+            lstat(p: string) {
+              if (renameCount === 1 && p === lockPath) {
+                throw makeErrnoError("ENOENT", "stale negative cache after T1", p);
+              }
+              return rt.baseFs.lstat(p);
+            },
+            readdir(p: string) {
+              if (p === lockPath) {
+                readdirCalls += 1;
+                if (mode === "listdir_eio") {
+                  throw makeErrnoError("EIO", "readdir EIO", p);
+                }
+              }
+              return rt.baseFs.readdir(p);
+            },
+          },
+        };
+        const err = thrownBy(() =>
+          acquireXflockSyncWithOps(lockPath, { timeoutMs: 1000, fsync: false }, ops),
+        );
+        expect(getErrnoCode(err)).toBe("ENOSPC");
+        expect(renameCount).toBe(3);
+        expect(String(err)).not.toContain("may still hold");
+        const leftover = "unexpected foreign entries remain: 'junk.txt'";
+        expect(String(err).includes(leftover)).toBe(mode === "foreign_sibling");
+        if (mode === "foreign_sibling") {
+          expect(fs.readdirSync(lockPath)).toEqual(["junk.txt"]);
+        } else {
+          expect(readdirCalls).toBe(0);
+          expect(fs.existsSync(lockPath)).toBe(false);
+        }
+      } finally {
+        rt.cleanup();
+      }
+    }
+  },
+
+  "release-lock-lstat-eio-propagates-and-retries": () => {
+    const rt = createFaultRuntime();
+    try {
+      const lockPath = path.join(rt.rootDir, "lstateio.lock");
+      const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
+      let failLstat = true;
+      const ops = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          lstat(p: string) {
+            if (failLstat && p === lockPath) {
+              throw makeErrnoError("EIO", "transient lstat EIO", p);
+            }
+            return rt.baseFs.lstat(p);
+          },
+        },
+      };
+      expect(() => releaseXflockSyncWithOps(lockPath, { token: lease.token }, ops)).toThrow(
+        /transient lstat EIO/,
+      );
+      failLstat = false;
+      expect(fs.existsSync(path.join(lockPath, ownerFilename(lease.token)))).toBe(true);
+      expect(releaseXflockSyncWithOps(lockPath, { token: lease.token }, ops)).toBe(true);
+      expect(fs.existsSync(lockPath)).toBe(false);
+    } finally {
+      rt.cleanup();
+    }
+  },
+
+  "restage-adopted-unsettled-token-rolls-back-on-finish-abort": async () => {
+    // 1. Sync: error inside finishAcquisitionGen's touchDirNofollow(lock) after restage adopts T1.
+    const rtSync = createFaultRuntime({ verifiedLocal: false });
+    try {
+      const lockPath = path.join(rtSync.rootDir, "restage_adopt_sync.lock");
+      let renameCount = 0;
+      let estaleOwner: string | undefined;
+      let armed = false;
+      let abortFired = false;
+      const ops: RuntimeOps = {
+        ...rtSync.ops,
+        fs: {
+          ...rtSync.ops.fs,
+          rename(src: string, dst: string) {
+            if (dst === lockPath) {
+              renameCount += 1;
+              if (renameCount === 1) {
+                rtSync.baseFs.rename(src, dst);
+                return;
+              }
+              if (renameCount === 2) {
+                fs.rmSync(src, { recursive: true, force: true });
+                rtSync.clock.advance(2_000);
+                throw makeErrnoError("ENOENT", "vanished stage T2", src);
+              }
+            }
+            rtSync.baseFs.rename(src, dst);
+          },
+          readdir(p: string) {
+            if (p === lockPath && renameCount === 2) {
+              armed = true;
+            }
+            return rtSync.baseFs.readdir(p);
+          },
+          lutimes(p: string, a: number, m: number) {
+            if (path.dirname(p) === lockPath && estaleOwner === undefined) {
+              estaleOwner = path.basename(p);
+              throw makeErrnoError("ESTALE", "stale record handle", p);
+            }
+            if (p === lockPath && armed) {
+              armed = false;
+              abortFired = true;
+              throw new Error("SimulatedFinishAbort");
+            }
+            rtSync.baseFs.lutimes(p, a, m);
+          },
+        },
+      };
+      const err = thrownBy(() =>
+        acquireXflockSyncWithOps(lockPath, { timeoutMs: 1_000, fsync: false }, ops),
+      );
+      expect(String(err)).toMatch(/SimulatedFinishAbort/);
+      expect(String(err)).not.toContain(MAY_HOLD_NOTE);
+      expect(renameCount).toBe(2);
+      expect(estaleOwner).toMatch(OWNER_FILE_RE);
+      expect(abortFired).toBe(true);
+      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(entriesOf(rtSync.rootDir)).toEqual([]);
+    } finally {
+      rtSync.cleanup();
+    }
+
+    // 2. Async: AbortSignal aborts inside maybePruneExpiredSidecarsGen after restage adopts T1.
+    const rtAsync = createFaultRuntime({
+      platform: "win32",
+      pidns: null,
+      timens: null,
+      verifiedLocal: false,
+    });
+    try {
+      const lockPath = path.join(rtAsync.rootDir, "restage_adopt_async.lock");
+      const locktmp = locktmpDir(lockPath);
+      fs.mkdirSync(locktmp, { recursive: true });
+      const expiredName = `retire-${newLockToken()}.json`;
+      const expiredPath = path.join(locktmp, expiredName);
+      fs.writeFileSync(expiredPath, "");
+      const oldS = rtAsync.clock.nowMs() / 1000.0 - 7_200;
+      fs.utimesSync(expiredPath, oldS, oldS);
+
+      const ctrl = new AbortController();
+      const reason = new Error("FinishPruneAborted");
+      let renameCount = 0;
+      let estaleOwner: string | undefined;
+      let pruneAbortFired = false;
+      const ops: RuntimeOps = {
+        ...rtAsync.ops,
+        fs: {
+          ...rtAsync.ops.fs,
+          rename(src: string, dst: string) {
+            if (dst === lockPath) {
+              renameCount += 1;
+              if (renameCount === 1) {
+                rtAsync.baseFs.rename(src, dst);
+                return;
+              }
+              if (renameCount === 2) {
+                fs.rmSync(src, { recursive: true, force: true });
+                rtAsync.clock.advance(2_000);
+                throw makeErrnoError("ENOENT", "vanished stage T2", src);
+              }
+            }
+            rtAsync.baseFs.rename(src, dst);
+          },
+          lutimes(p: string, a: number, m: number) {
+            if (path.dirname(p) === lockPath && estaleOwner === undefined) {
+              estaleOwner = path.basename(p);
+              throw makeErrnoError("ESTALE", "stale record handle", p);
+            }
+            rtAsync.baseFs.lutimes(p, a, m);
+          },
+          unlink(p: string) {
+            if (p === expiredPath && !pruneAbortFired) {
+              pruneAbortFired = true;
+              ctrl.abort(reason);
+              throw makeErrnoError("EACCES", "win32 sharing violation during prune", p);
+            }
+            rtAsync.baseFs.unlink(p);
+          },
+        },
+      };
+      let caught: unknown;
+      try {
+        await acquireXflockWithOps(
+          lockPath,
+          { timeoutMs: 1_000, fsync: false, signal: ctrl.signal },
+          ops,
+        );
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBe(reason);
+      expect(renameCount).toBe(2);
+      expect(estaleOwner).toMatch(OWNER_FILE_RE);
+      expect(pruneAbortFired).toBe(true);
+      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.readdirSync(locktmp)).toEqual([expiredName]);
+    } finally {
+      rtAsync.cleanup();
+    }
+  },
+
+  "unsettled-tokens-rollback-skips-inspect-when-lstat-confirms-absent": () => {
+    // (a) Non-SMB foreign/corrupt <lock> (junk.txt) with unsettled T1: zero readdir, no false note.
+    const rtA = createFaultRuntime({ verifiedLocal: false });
+    try {
+      const lockPath = path.join(rtA.rootDir, "foreign_unsettled.lock");
+      let renameCount = 0;
+      let readdirCalls = 0;
+      const ops: RuntimeOps = {
+        ...rtA.ops,
+        fs: {
+          ...rtA.ops.fs,
+          rename(src: string, dst: string) {
+            if (dst === lockPath) {
+              renameCount += 1;
+              if (renameCount === 1) {
+                fs.rmSync(src, { recursive: true, force: true });
+                fs.mkdirSync(lockPath);
+                fs.writeFileSync(path.join(lockPath, "junk.txt"), "foreign");
+                throw makeErrnoError("ENOENT", "vanished stage T1", src);
+              }
+              throw makeErrnoError("ENOSPC", "no space for stage 2", dst);
+            }
+            rtA.baseFs.rename(src, dst);
+          },
+          readdir(p: string) {
+            if (p === lockPath) {
+              readdirCalls += 1;
+            }
+            return rtA.baseFs.readdir(p);
+          },
+        },
+      };
+      const err = thrownBy(() =>
+        acquireXflockSyncWithOps(lockPath, { timeoutMs: 1_000, fsync: false }, ops),
+      );
+      expect(getErrnoCode(err)).toBe("ENOSPC");
+      expect(renameCount).toBe(2);
+      expect(readdirCalls).toBe(0);
+      expect(String(err)).not.toContain(MAY_HOLD_NOTE);
+      expect(fs.readdirSync(lockPath)).toEqual(["junk.txt"]);
+    } finally {
+      rtA.cleanup();
+    }
+
+    // (b1) Linux SMB regular file at <lock> after expired deadline: settles once (~2 s, not 6 s),
+    // zero readdir, no false note.
+    const rtB1 = createFaultRuntime({ linuxSmb: true, verifiedLocal: false });
+    try {
+      const lockPath = path.join(rtB1.rootDir, "smb_file_unsettled.lock");
+      let readdirCalls = 0;
+      const ops: RuntimeOps = {
+        ...rtB1.ops,
+        fs: {
+          ...rtB1.ops.fs,
+          rename(src: string, dst: string) {
+            if (dst === lockPath) {
+              fs.rmSync(src, { recursive: true, force: true });
+              fs.writeFileSync(lockPath, "not a dir");
+              rtB1.clock.advance(2_000);
+              throw makeErrnoError("ENOENT", "vanished stage T1", src);
+            }
+            rtB1.baseFs.rename(src, dst);
+          },
+          readdir(p: string) {
+            if (p === lockPath) {
+              readdirCalls += 1;
+            }
+            return rtB1.baseFs.readdir(p);
+          },
+        },
+      };
+      const err = thrownBy(() =>
+        acquireXflockSyncWithOps(lockPath, { timeoutMs: 1_000, fsync: false }, ops),
+      );
+      expect(err).toBeInstanceOf(LockTimeoutError);
+      expect(readdirCalls).toBe(0);
+      expect(String(err)).not.toContain(MAY_HOLD_NOTE);
+      const totalSleptMs = rtB1.clock.sleeps.reduce((a, b) => a + b, 0);
+      expect(totalSleptMs).toBeGreaterThanOrEqual(1_500);
+      expect(totalSleptMs).toBeLessThan(3_000);
+      expect(fs.lstatSync(lockPath).isFile()).toBe(true);
+    } finally {
+      rtB1.cleanup();
+    }
+
+    // (b2) Linux SMB transient cached non-dir hiding committed T1 after expired deadline:
+    // fallback resolves once cache clears and retires T1 cleanly without listing <lock>.
+    const rtB2 = createFaultRuntime({ linuxSmb: true, verifiedLocal: false });
+    try {
+      const lockPath = path.join(rtB2.rootDir, "smb_cached_nondir.lock");
+      const dummyFile = path.join(rtB2.rootDir, "smb_dummy_regular.txt");
+      fs.writeFileSync(dummyFile, "dummy");
+      const dummySt = rtB2.baseFs.lstat(dummyFile);
+      let spoofUntilMs: number | null = null;
+      let readdirCalls = 0;
+      const ops: RuntimeOps = {
+        ...rtB2.ops,
+        fs: {
+          ...rtB2.ops.fs,
+          rename(src: string, dst: string) {
+            if (dst === lockPath) {
+              rtB2.baseFs.rename(src, dst);
+              rtB2.clock.advance(2_000);
+              spoofUntilMs = rtB2.clock.monotonicMs() + 500;
+              throw makeErrnoError("ENOENT", "lost reply T1 under cached non-dir", src);
+            }
+            rtB2.baseFs.rename(src, dst);
+          },
+          lstat(p: string) {
+            if (
+              p === lockPath &&
+              spoofUntilMs !== null &&
+              rtB2.clock.monotonicMs() < spoofUntilMs
+            ) {
+              return dummySt;
+            }
+            return rtB2.baseFs.lstat(p);
+          },
+          readdir(p: string) {
+            if (p === lockPath) {
+              readdirCalls += 1;
+            }
+            return rtB2.baseFs.readdir(p);
+          },
+        },
+      };
+      const err = thrownBy(() =>
+        acquireXflockSyncWithOps(lockPath, { timeoutMs: 1_000, fsync: false }, ops),
+      );
+      expect(err).toBeInstanceOf(LockTimeoutError);
+      expect(readdirCalls).toBe(0);
+      expect(String(err)).not.toContain(MAY_HOLD_NOTE);
+      expect(fs.existsSync(lockPath)).toBe(false);
+    } finally {
+      rtB2.cleanup();
+    }
+
+    // (c) Non-SMB healthy successor T2 with unsettled T1: zero readdir and zero open of owner-T2.
+    const rtC = createFaultRuntime({ verifiedLocal: false });
+    try {
+      const lockPath = path.join(rtC.rootDir, "successor_unsettled.lock");
+      const lease2 = acquireXflockSyncWithOps(lockPath, { timeoutMs: 100, fsync: false }, rtC.ops);
+      const ownerT2 = path.join(lockPath, ownerFilename(lease2.token));
+      let renameCount = 0;
+      let readdirCalls = 0;
+      let openCalls = 0;
+      const ops: RuntimeOps = {
+        ...rtC.ops,
+        fs: {
+          ...rtC.ops.fs,
+          rename(src: string, dst: string) {
+            if (dst === lockPath) {
+              renameCount += 1;
+              if (renameCount === 1) {
+                fs.rmSync(src, { recursive: true, force: true });
+                throw makeErrnoError("ENOENT", "vanished stage T1", src);
+              }
+              throw makeErrnoError("ENOSPC", "no space for stage 2", dst);
+            }
+            rtC.baseFs.rename(src, dst);
+          },
+          readdir(p: string) {
+            if (p === lockPath) {
+              readdirCalls += 1;
+            }
+            return rtC.baseFs.readdir(p);
+          },
+          open(p: string, flags: number, mode?: number) {
+            if (p === ownerT2) {
+              openCalls += 1;
+            }
+            return rtC.baseFs.open(p, flags, mode);
+          },
+        },
+      };
+      const err = thrownBy(() =>
+        acquireXflockSyncWithOps(lockPath, { timeoutMs: 1_000, fsync: false }, ops),
+      );
+      expect(getErrnoCode(err)).toBe("ENOSPC");
+      expect(renameCount).toBe(2);
+      expect(readdirCalls).toBe(0);
+      expect(openCalls).toBe(0);
+      expect(String(err)).not.toContain(MAY_HOLD_NOTE);
+      expect(lease2.releaseSync()).toBe(true);
+      expect(entriesOf(rtC.rootDir)).toEqual([]);
+    } finally {
+      rtC.cleanup();
     }
   },
 };

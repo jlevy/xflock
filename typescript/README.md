@@ -113,8 +113,7 @@ Top-level `xflock` exports:
   The last one means that the lock is released, but that nobody can acquire it until you
   remove the listed entries, which `xflock` did not create.
 - **Types and constants:** `LockOptions`, `ReleaseOptions`, `LockHolderState`,
-  `DEFAULT_LOCK_TIMEOUT_MS`, `DEFAULT_LOCK_POLL_INTERVAL_MS`, `LOCK_FORMAT_VERSION`,
-  `LOCK_OWNER_FILE_PREFIX`
+  `DEFAULT_LOCK_TIMEOUT_MS`, `DEFAULT_LOCK_POLL_INTERVAL_MS`, `LOCK_OWNER_FILE_PREFIX`
 
 ### Options
 
@@ -122,7 +121,7 @@ Top-level `xflock` exports:
 | --- | --- | --- | --- |
 | `timeoutMs` | `number` | `30_000` | Maximum wait time in milliseconds before `LockTimeoutError`. |
 | `pollIntervalMs` | `number` | `50` | Mean polling interval in milliseconds (jittered 0.5x to 1.5x). |
-| `reclaimDead` | `boolean` | `true` | Automatically reclaim proven-dead local holders under Rule 6. |
+| `reclaimDead` | `boolean` | `true` | Automatically reclaim proven-dead local holders under Rule 6 (not on a Linux SMB mount). |
 | `makeParents` | `boolean` | `false` | Create missing parent directories before staging. |
 | `fsync` | `boolean` | `true` | Flush staged owner file and directory before atomic commit rename. |
 | `signal` | `AbortSignal` | `undefined` | Cancel waiting cleanly, removing staged files without touching any active holder. |
@@ -132,10 +131,6 @@ Top-level `xflock` exports:
 - **Pure Node.js with zero native addons:** Runs out of the box without binary downloads or
   install scripts. Conforms fully to `xflock/v1.0` on **Linux and macOS**, and passes the
   same vectors, scenarios, and fault tests as the Python and Rust packages there.
-- **Strict RFC 8259 `bigint` JSON parser:** Owner records decode `start_ticks` as exact
-  64-bit unsigned `bigint` values above `Number.MAX_SAFE_INTEGER`, rejecting floats and
-  non-JSON literals (`NaN`, `Infinity`), and enforce the shared 64 KiB / 128-depth
-  reader budget.
 - **What blocks the thread:** The synchronous API blocks the thread until it returns.
   The asynchronous API yields to the event loop between polls, also when `pollIntervalMs`
   is `0`, but each file-system call runs synchronously.
@@ -157,8 +152,6 @@ Top-level `xflock` exports:
   - Reparse points that Node.js does not report as symbolic links are not detected, and
     owner records are not opened through a no-follow handle.
   - Each acquire runs `reg.exe` once to read the machine ID.
-  - A path like `D:name` is refused while the working directory is on another drive, and so
-    is any path on a drive that is not a letter, such as `1:\name`.
 
   These are limits of this pure-Node package.
   If Windows users come to need reclaim or single-winner release, that will be a separate
@@ -167,11 +160,20 @@ Top-level `xflock` exports:
   See
   [conformance/fs-policy-matrix.md](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md)
   for the differences per system.
+- **One hidden directory stays:** `.<name>.locktmp/` stays, empty, next to an unlocked lock.
+  Use a fixed set of lock names, not a new one for each job.
+- **FUSE mounts are not supported:** That includes `sshfs`, `gcsfuse`, and host folders
+  shared through virtiofs. On Linux, an acquire there fails with `ENOTSUP`.
+- **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
+  the holder. An operator finds the token and releases the lock with `releaseXflock`, see
+  [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
+- **Paths on Windows:** A path relative to a drive (`C:name`, `\name`) or on a drive that is
+  not a letter from A to Z (`1:\name`) is refused.
 - **Paths that are not UTF-8:** Node.js has only text for paths, so you cannot lock a path
   below a directory whose name is not valid UTF-8. A relative lock path is refused if the
   working directory has such a name, and so is a path with an unpaired surrogate.
 - **Clocks on network file systems:** On a network file system, keep the clock of the client
-  within 300 seconds of the clock of the server.
+  within 45 minutes of the clock of the server.
   Otherwise clients remove each other’s staged directories too early.
   Waiting then takes longer, but the lock stays exclusive.
 - **Terminated workers:** If you terminate a worker thread that holds a lock, the lock stays
