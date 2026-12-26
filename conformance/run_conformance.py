@@ -28,6 +28,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from collections.abc import Generator, Iterable, Mapping, Sequence
@@ -425,6 +426,82 @@ def build_packaged_ts_driver(repo_root: Path = REPO_ROOT) -> Generator[DriverSpe
         if not artifact.is_relative_to(install_dir):
             raise RuntimeError(
                 f"packaged typescript driver imported xflock outside isolated install: {artifact}"
+            )
+        yield spec
+
+
+@contextlib.contextmanager
+def build_packaged_rust_driver(repo_root: Path = REPO_ROOT) -> Generator[DriverSpec, None, None]:
+    """Package the Rust `.crate`, unpack outside the checkout, and build its conformance driver."""
+    rust_dir = repo_root / "rust"
+    cargo_exe = shutil.which("cargo")
+    if cargo_exe is None:
+        raise FileNotFoundError("cargo executable is required for --build-rust-crate")
+    env = _scrubbed_env()
+    with tempfile.TemporaryDirectory(prefix="xflock-rust-driver-") as tmp_str:
+        tmp_dir = Path(tmp_str).resolve()
+        pkg_target = tmp_dir / "pkg-target"
+        pkg_env = dict(env)
+        pkg_env["CARGO_TARGET_DIR"] = str(pkg_target)
+        subprocess.run(
+            [cargo_exe, "package", "--locked", "--offline", "--no-verify", "--allow-dirty"],
+            cwd=rust_dir,
+            env=pkg_env,
+            check=True,
+        )
+        crates = sorted((pkg_target / "package").glob("xflock-*.crate"))
+        if len(crates) != 1:
+            raise RuntimeError(
+                f"expected 1 xflock-*.crate in {pkg_target / 'package'}, found {crates}"
+            )
+        crate_path = crates[0].resolve()
+
+        unpack_dir = tmp_dir / "unpacked"
+        unpack_dir.mkdir()
+        with tarfile.open(crate_path, "r:gz") as tf:
+            tf.extractall(unpack_dir, filter="data")
+        roots = [p for p in unpack_dir.iterdir() if p.is_dir()]
+        if len(roots) != 1:
+            raise RuntimeError(f"expected 1 unpacked crate dir in {unpack_dir}, found {roots}")
+        crate_root = roots[0].resolve()
+        unpacked_lock = crate_root / "Cargo.lock"
+        if not unpacked_lock.is_file():
+            shutil.copy2(rust_dir / "Cargo.lock", unpacked_lock)
+
+        subprocess.run(
+            [
+                cargo_exe,
+                "build",
+                "--locked",
+                "--offline",
+                "--example",
+                "xflock-conformance-driver",
+            ],
+            cwd=crate_root,
+            env=env,
+            check=True,
+        )
+        exe_name = (
+            "xflock-conformance-driver.exe" if os.name == "nt" else "xflock-conformance-driver"
+        )
+        driver_bin = (crate_root / "target" / "debug" / "examples" / exe_name).resolve()
+        if not driver_bin.is_file():
+            raise FileNotFoundError(f"packaged rust conformance driver missing: {driver_bin}")
+        spec = DriverSpec(
+            name="rust",
+            argv=(str(driver_bin),),
+            raw=str(driver_bin),
+        )
+        meta = run_driver_json(spec, ["meta"])[1]
+        raw_artifact = str(meta["artifact"])
+        if raw_artifact.startswith("\\\\?\\UNC\\"):
+            raw_artifact = "\\\\" + raw_artifact[len("\\\\?\\UNC\\") :]
+        elif raw_artifact.startswith("\\\\?\\"):
+            raw_artifact = raw_artifact[len("\\\\?\\") :]
+        artifact = Path(raw_artifact).resolve()
+        if not artifact.is_relative_to(tmp_dir):
+            raise RuntimeError(
+                f"packaged rust driver resolved artifact outside isolated unpack: {artifact}"
             )
         yield spec
 
@@ -1653,6 +1730,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Build Python wheel offline into an isolated venv and add it as the `python` driver.",
     )
     parser.add_argument(
+        "--build-rust-crate",
+        action="store_true",
+        help="Package Rust .crate, unpack outside checkout, build example driver, and add `rust`.",
+    )
+    parser.add_argument(
         "--build-ts-package",
         action="store_true",
         help="Pack TypeScript npm tarball offline into an isolated dir and add it as the `typescript` driver.",
@@ -1723,6 +1805,8 @@ def main(argv: list[str] | None = None) -> int:
         extra: list[DriverSpec] = []
         if args.build_python_wheel:
             extra.append(stack.enter_context(build_packaged_python_driver()))
+        if args.build_rust_crate:
+            extra.append(stack.enter_context(build_packaged_rust_driver()))
         if args.build_ts_package:
             extra.append(stack.enter_context(build_packaged_ts_driver()))
         drivers = resolve_drivers(args.driver, extra_drivers=extra)

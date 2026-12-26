@@ -1,32 +1,108 @@
-# `xflock` (Rust)—Planned Port
+# `xflock` (Rust)
 
-This directory will hold the wire-compatible Rust implementation of `xflock`.
+Cross-platform, `flock`-free advisory directory mutex implementing the
+[`xflock/v1.0`](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md) wire
+specification. Safe across local disks,
+VM and container volumes, SMB, FAT/exFAT, and default-option NFSv3/v4, and
+wire-interoperable with the Python and TypeScript implementations.
 
-## Design and Implementation References
+## Requirements and Dependencies
 
-- **Normative wire specification:** [docs/xflock-spec.md](../docs/xflock-spec.md)
-  (`xflock/v1.0` Wire and Interoperability Specification)
-- **Rust syscall and platform notes:**
-  [Implementing `xflock/v1.0` in Rust](../docs/xflock-notes.md#implementing-xflockv10-in-rust)
-  (covering Win32 `MoveFileExW(..., 0)`, direct `libc::fsync` on macOS, explicit
-  `close(2)` error checks on Unix NFS, and `\\?\` long-path handling)
-- **Design rationale and boundaries:** [docs/xflock-reference.md](../docs/xflock-reference.md)
-- **Repository layout and roadmap:** [docs/development.md](../docs/development.md#repository-layout)
-- **Tracking bead:** `xf-t1q8` (plus cross-language interoperability suite `xf-obj2`)
+- **MSRV:** Rust `1.85` (`edition = "2024"`).
+- **Runtime dependencies:** Only `libc` on Unix targets and narrow `windows-sys`
+  features on Windows targets. Zero other runtime crates (SHA-256, HMAC-SHA256,
+  OS CSPRNG, and strict RFC 8259 JSON parsing/serialization are implemented
+  directly in `xflock`).
 
-## Target Quality Floor
+## Usage
 
-When scaffolding `rust/`, follow `tbd guidelines rust-project-setup`,
-`rust-lint-format-rules`, and `supply-chain-hardening` (modeled on `fdu`):
+```rust
+use std::time::Duration;
+use xflock::{LockOptions, acquire_xflock, with_xflock};
 
-- Single library crate (`rust/Cargo.toml`, `edition = "2024"`, pinned `rust-toolchain.toml`,
-  explicit MSRV `rust-version = "1.85"`, `rustfmt.toml`, `deny.toml`).
-- Minimal OS bindings only (`libc` on Unix, narrow `windows-sys` features on Windows).
-- `[lints.rust]`: `warnings = "deny"`, `missing_docs = "deny"`, `unsafe_code = "deny"`
-  (with narrow, audited `#[allow(unsafe_code)]` only at syscall boundaries).
-- `[lints.clippy]`: `pedantic = { level = "deny", priority = -1 }`, `unwrap_used = "deny"`.
-- Wired into root `Makefile` (`rust-check`, `rust-lint`, `rust-test`, `rust-audit`) and
-  `.github/workflows/ci.yml`.
+fn example() -> Result<(), Box<dyn std::error::Error>> {
+    let opts = LockOptions::new()
+        .timeout(Duration::from_secs(15))
+        .make_parents(true);
+
+    // Scoped critical section with automatic release and lock-loss detection:
+    with_xflock("state/index.lock", &opts, |held| -> std::io::Result<()> {
+        assert!(!held.is_released());
+        Ok(())
+    })?;
+
+    // Split acquire/release with a bound XfLock handle (operator-only mode):
+    let operator_opts = LockOptions::new()
+        .timeout(Duration::from_secs(15))
+        .reclaim_dead(false);
+    let lock = acquire_xflock("state/index.lock", &operator_opts)?;
+    let released = lock.release()?;
+    assert!(released);
+    Ok(())
+}
+```
+
+## Public API
+
+Top-level `xflock` exports:
+
+- `acquire_xflock(lock_path, &options) -> Result<XfLock, LockError>`
+- `release_xflock(lock_path, token) -> Result<bool, LockError>`
+- `with_xflock(lock_path, &options, f) -> Result<T, WithLockError<E>>`
+- `XfLock` (`lock_path()`, `token()`, `is_released()`, `release()`, panic-safe `Drop`)
+- `LockOptions` (built with `LockOptions::new()` and the methods `timeout`,
+  `poll_interval`, `reclaim_dead`, `make_parents`, `fsync`)
+- `LockHolderState` (`Running`, `Contended`, `Unknown`, `Dead`, `Invalid`)
+- `LockError` (`Timeout`, `Lost`, `InvalidInput`, `ParentNotFound`, `NotADirectory`,
+  `WrongProcess`, `ForeignEntriesLeftover`, `Io`; methods `lock_path()` and `token()`)
+- `WithLockError<E>` (`Acquire(LockError)`, `Body { error, release }`,
+  `Release(LockError)`)
+
+The enums and their struct variants are `#[non_exhaustive]`: match them with a `_` arm and
+`..`.
+
+## When a Release Fails
+
+A handle counts as released only when its own release retired the owner record.
+After `Ok(false)` or an error, `release()` can be called again.
+The exception is `LockError::ForeignEntriesLeftover`: the lock is released, but entries
+that `xflock` did not create still occupy the lock path, and the next acquirer waits until
+someone removes them.
+
+`with_xflock` makes one release attempt when the closure returns.
+If it fails, the `lock_path()` and `token()` of the error are the arguments for
+`release_xflock`.
+
+Dropping a handle that still holds its lock is a best-effort release that reports nothing.
+Use `release()` or `with_xflock` when the result matters.
+
+## Architecture and References
+
+`xflock` uses a four-layer acyclic module layout mirroring the Python reference
+implementation:
+
+1. `protocol` (`#![forbid(unsafe_code)]`): wire constants, token/name/path validation,
+   strict RFC 8259 JSON parser and deterministic serializer, HMAC-SHA256 `machine_id`,
+   `/proc` and `mountinfo` parsers, and the two-stage pure Rule 6 liveness evaluator.
+2. `fs`: narrow OS/filesystem primitives (`MoveFileExW(..., 0)` directory commit and
+   `CreateFileW` without `FILE_SHARE_DELETE` + `SetFileInformationByHandle(FileRenameInfo)`
+   exclusive Rule 4 retirement on Windows, checked `libc::fsync` + single `libc::close`
+   on Unix, `O_NOFOLLOW` / `FILE_FLAG_OPEN_REPARSE_POINT` bounded reads, verified
+   local-only filesystem gates, and Linux SMB anomaly handling).
+3. `liveness`: fork-safe per-process identity cache (`pthread_atfork` generation counter)
+   and lazy OS process/boot probes.
+4. `locking` (`#![forbid(unsafe_code)]`): platform-neutral Rules 1–6 state machine.
+
+See also:
+
+- **Normative wire specification:**
+  [docs/xflock-spec.md](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md)
+- **Design rationale and boundaries:**
+  [docs/xflock-reference.md](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md)
+- **Implementation notes:**
+  [docs/xflock-notes.md](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md)
+- **OS syscall policy matrix:**
+  [conformance/fs-policy-matrix.md](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md)
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

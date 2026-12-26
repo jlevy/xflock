@@ -296,10 +296,153 @@ jobs:
       - name: Verify packed TypeScript tarball
         run: uv run --project python --locked python devtools/verify_ts_package.py
 
+  rust-lint:
+    name: Rust fmt, clippy, rustdoc, cargo-deny, and cross-target lint
+    runs-on: ubuntu-latest
+    # Provisional bound covering 4 cross-target clippy checks + cargo-deny (~3-4 min cold).
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install uv (official Astral action)
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          checksum: "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
+          require-checksums: true
+          enable-cache: true
+          save-cache: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          prune-cache: false
+          python-version: "3.14"
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Install Python dependencies
+        run: uv sync --project python --locked --all-extras --all-groups
+
+      - name: Set up Rust toolchain and cross-lint targets
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.0"
+          components: clippy, rustfmt
+          targets: aarch64-unknown-linux-gnu, x86_64-unknown-linux-musl, i686-unknown-linux-gnu, x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          save-if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Install pinned cargo-deny
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19 (released 2026-12-10)
+        with:
+          tool: cargo-deny@0.22.0
+          checksum: true
+          fallback: none
+
+      - name: Run rustfmt, clippy, rustdoc, cargo-deny, and strict cross-target lint
+        run: |
+          cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+          cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path rust/Cargo.toml --locked --no-deps
+          cargo deny --manifest-path rust/Cargo.toml --locked check
+          uv run --project python --locked python devtools/check_rust_cross_lint.py --strict
+
+  rust-test:
+    name: Rust test (${{ matrix.os }}, Rust ${{ matrix.toolchain }})
+    runs-on: ${{ matrix.os }}
+    # Provisional bound covering cold compile + full unit/proptest/fault/integration suite (~3 min cold).
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            toolchain: "1.100.0"
+          - os: ubuntu-latest
+            toolchain: "1.85.0"
+          - os: macos-latest
+            toolchain: "1.100.0"
+          - os: windows-latest
+            toolchain: "1.100.0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ matrix.toolchain }}
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          key: ${{ matrix.os }}-${{ matrix.toolchain }}
+          save-if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Enable unprivileged user namespaces (Linux)
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Run Rust test suite
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+          XFLOCK_CONFORMANCE_DIR: ${{ github.workspace }}/conformance
+          XFLOCK_REQUIRE_NAMESPACE_TESTS: ${{ runner.os == 'Linux' && '1' || '' }}
+        run: cargo test --manifest-path rust/Cargo.toml --locked
+
+  rust-package:
+    name: Build and smoke-test Rust crate
+    runs-on: ubuntu-latest
+    # Provisional bound covering cargo package + isolated offline unpack/test/driver build (~3 min cold).
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install uv (official Astral action)
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          checksum: "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
+          require-checksums: true
+          enable-cache: false
+          python-version: "3.14"
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Install Python dependencies
+        run: uv sync --project python --locked --all-extras --all-groups
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.0"
+
+      - name: Fetch locked Cargo crates for offline verification
+        run: cargo fetch --manifest-path rust/Cargo.toml --locked
+
+      - name: Verify packaged Rust .crate artifact
+        run: uv run --project python --locked python devtools/verify_rust_package.py
+
   conformance:
     name: Conformance suite (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Provisional bound covering vector/mapping checks + packaged-artifact Tier 2 parity and interop (~3 min healthy).
+    # Provisional bound covering vector/mapping checks + 3-way packaged parity and interop (~5 min cold).
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -342,6 +485,21 @@ jobs:
       - name: Install Python dependencies
         run: uv sync --project python --locked --all-extras --all-groups
 
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.100.0"
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          key: conformance-${{ matrix.os }}
+          save-if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Fetch locked Cargo crates for offline packaged driver build
+        run: cargo fetch --manifest-path rust/Cargo.toml --locked
+
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -368,21 +526,21 @@ jobs:
       - name: Run conformance meta-tests
         run: uv run --project python --locked pytest -rs conformance/tests
 
-      - name: Run packaged Tier 2 parity and cross-language interop (Linux and macOS)
+      - name: Run 3-way packaged Tier 2 parity and interop (Linux and macOS)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          uv run --project python --locked python conformance/run_conformance.py --build-python-wheel --build-ts-package \
+          uv run --project python --locked python conformance/run_conformance.py --build-python-wheel --build-rust-crate --build-ts-package \
             --require-capabilities "${{ matrix.capabilities }}"
-          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-ts-package
-          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-ts-package --self-test-broken-lock
+          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-rust-crate --build-ts-package
+          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-rust-crate --build-ts-package --self-test-broken-lock
 
-      - name: Run packaged Tier 2 conformance and TypeScript smoke test (Windows)
+      - name: Run 2-way Python+Rust Tier 2 parity/interop and TypeScript smoke test (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          uv run --project python --locked python conformance/run_conformance.py --build-python-wheel \
+          uv run --project python --locked python conformance/run_conformance.py --build-python-wheel --build-rust-crate \
             --require-capabilities "${{ matrix.capabilities }}"
-          uv run --project python --locked python conformance/interop.py --build-python-wheel
-          uv run --project python --locked python conformance/interop.py --build-python-wheel --self-test-broken-lock
+          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-rust-crate
+          uv run --project python --locked python conformance/interop.py --build-python-wheel --build-rust-crate --self-test-broken-lock
           uv run --project python --locked python devtools/verify_ts_package.py
