@@ -1,8 +1,8 @@
 # `xflock`
 
-Cross-platform, `flock`-free advisory file locking safe across local disks, VM/container
-volumes, SMB, FAT/exFAT, and default-option NFSv3/v4—designed for interoperable
-implementations in **Python**, **Rust**, and **TypeScript**.
+Cross-platform, `flock`-free advisory file locking safe across local disks (also in
+VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4—designed for
+interoperable implementations in **Python**, **Rust**, and **TypeScript**.
 
 ## Why `xflock`
 
@@ -13,9 +13,10 @@ Simple, portable file locking has been a messy systems problem for decades:
 2. **OS advisory locks (`flock` / `fcntl` / `LockFileEx`) fail silently on shared
    mounts:** They degrade to host-local locks, wedge on crashed clients, or break across
    mounts.
-3. **Ad-hoc FUSE mounts over object stores or SFTP (`gcsfuse`, `s3fs`, `rclone mount`,
-   `sshfs`) are unsupported:** They lack atomic directory semantics and POSIX cache
-   guarantees under concurrent workloads.
+3. **FUSE mounts are unsupported, whatever is behind them** (`gcsfuse`, `s3fs`,
+   `rclone mount`, `sshfs`, and host folders shared through virtiofs or gRPC FUSE): They
+   are almost always unreliable for locks, because they lack atomic directory semantics
+   or POSIX cache guarantees under concurrent workloads.
 4. **`xflock` uses standard atomic directory operations instead:** Acquirers stage
    `.<name>.locktmp/stage-<token>/owner-<token>.json`, flush it by default
    (`fsync=True`), publish it to `<lock>` in one atomic rename, and retire only
@@ -109,7 +110,7 @@ Recommended `.gitignore` entries (for locks named `*.lock`):
   a single-writer daemon; for dedicated host-local regular files, kernel advisory locks
   (`filelock.FileLock`) are faster.
 - **Everyday CLI, dev-tool, and agent-app locking:** Use `xflock` whenever user-chosen
-  paths may span local disks, VM/container volumes, SMB, FAT/exFAT, or NFSv3/v4.
+  paths may span local disks (also in VMs and containers), SMB, FAT/exFAT, or NFSv3/v4.
 
 ## Documentation
 

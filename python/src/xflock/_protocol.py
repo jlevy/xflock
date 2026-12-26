@@ -19,7 +19,7 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from typing import Any, Literal, cast, final
 
 __all__ = (
@@ -65,7 +65,6 @@ __all__ = (
     "_TIMENS_UNSUPPORTED",
     "_UNKNOWN_HOST_FALLBACK",
     "_UNSUPPORTED_FORMAT_DETAIL",
-    "_WIN_DRIVE_FIXED",
     "_anchor_lock_path",
     "_boot_ids_match",
     "_earlier_boot_preconditions_met",
@@ -82,7 +81,6 @@ __all__ = (
     "_is_valid_lock_name",
     "_is_valid_pid_for_os",
     "_is_valid_token",
-    "_is_windows_local_fs",
     "_locktmp_dir",
     "_mountinfo_covers_path",
     "_need_create_time_for_probe",
@@ -100,10 +98,11 @@ __all__ = (
     "_parse_owner_record",
     "_parse_owner_record_with_detail",
     "_parse_token_timestamp_utc",
+    "_serialize_owner_record",
     "_unescape_mountinfo_path",
     "_validate_lock_path",
     "_validate_timing",
-    "_win_drive_root",
+    "_win_split_root",
 )
 
 DEFAULT_LOCK_TIMEOUT_S: float = 30.0
@@ -129,20 +128,13 @@ _MAX_TEXT_FIELD_CHARS = 255
 _FORBIDDEN_TEXT_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
 )
-_WINDOWS_RESERVED_NAME_RE = re.compile(
-    r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)",
-    re.IGNORECASE,
-)
+_LOCK_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}(?<!\.)")
+_WINDOWS_DEVICE_RE = re.compile(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)")
 _REQUIRED_OWNER_KEYS = frozenset({"host", "pid"})
 _OPTIONAL_OWNER_TEXT_KEYS = ("machine_id", "boot_id", "pidns", "timens")
 _UNKNOWN_HOST_FALLBACK = "(none)"
 
 _LOCKTMP_SUFFIX = ".locktmp"
-# Case-insensitive volumes treat `.x.LOCKTMP` as `.x.locktmp`, so the reserved suffix is
-# matched after folding case: ASCII letters plus U+212A KELVIN SIGN.
-_LOCKTMP_CASE_FOLD = str.maketrans(
-    {**{chr(cp): chr(cp + 32) for cp in range(ord("A"), ord("Z") + 1)}, "\u212a": "k"}
-)
 _UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format"
 _MAX_OWNER_BYTES = 65_536
 _MAX_JSON_DEPTH = 128
@@ -174,6 +166,9 @@ _EARLIER_BOOT_MARGIN_S = 60.0
 _BOOT_PREFIX = "boot:"
 # At most 15 digits, so that every implementation can hold the value exactly in its native number.
 _BOOT_SECONDS_RE = re.compile(r"0|[1-9][0-9]{0,14}")
+# The grammar of `/proc` text is in "Text from `/proc`" in `conformance/fs-policy-matrix.md`.
+_PROC_FIELD_RE = re.compile(r"[^ \t\n]+")
+_PROC_NUMBER_RE = re.compile(r"0|[1-9][0-9]{0,19}")
 # Case-insensitive hyphenated RFC 4122 UUID for exact kernel boot IDs (Linux / macOS).
 _EXACT_BOOT_ID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -236,7 +231,9 @@ _MACOS_MNT_LOCAL = 0x0000_1000
 _MACOS_LOCAL_FS_TYPES: frozenset[bytes] = frozenset(
     {b"apfs", b"hfs", b"ufs", b"msdos", b"exfat", b"tmpfs"}
 )
-_WIN_DRIVE_FIXED = 3
+# An absolute Windows path, written with `\`. A `:` may only follow the letter of the drive, and a
+# path that starts with `\\.\` names a device.
+_WIN_PATH_RE = re.compile(r"(?:(?:\\\\\?\\)?[A-Za-z]:\\|\\\\(?!\\*\.\\))[^:]*")
 _MOUNTINFO_OCTAL_RE = re.compile(r"\\([0-7]{3})")
 
 _PlatformOS = Literal["linux", "darwin", "win32", "other"]
@@ -484,28 +481,37 @@ def _validate_owner(raw_owner: object) -> dict[str, object] | None:
     return owner
 
 
-def _is_valid_lock_name(raw: object) -> bool:
-    """
-    Normative lock basename grammar shared across POSIX, macOS, and Windows:
-    non-empty text (`<= 255` code points), not `.` or `..`, no `/` or `\\`, no trailing
-    `.` or `' '` (ASCII space), no Windows DOS reserved device names (`CON`, `PRN`, `AUX`,
-    `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, bare or followed by optional ASCII spaces before
-    the first `.`), and not shaped like `.<name>.locktmp` under ASCII case folding plus
-    U+212A.
-    """
-    if not _is_text_field(raw, allow_empty=False):
-        return False
-    assert isinstance(raw, str)
-    if raw in {".", ".."} or "/" in raw or "\\" in raw:
-        return False
-    if raw.endswith((".", " ")):
-        return False
-    if _WINDOWS_RESERVED_NAME_RE.match(raw) is not None:
-        return False
-    return not (raw.startswith(".") and raw.translate(_LOCKTMP_CASE_FOLD).endswith(_LOCKTMP_SUFFIX))
+def _is_valid_lock_name(raw: str) -> bool:
+    """A small alphabet that means the same name on every system and server (`XF-NAM-02`)."""
+    return _LOCK_NAME_RE.fullmatch(raw) is not None and _WINDOWS_DEVICE_RE.match(raw) is None
 
 
-def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePath:
+def _win_split_root(path: str) -> tuple[str, str, str]:
+    r"""
+    Split a Windows path written with `\` into its drive or share, its root and the rest.
+
+    A share without a name after it is all drive. The versions of Python do not agree on this in
+    `ntpath` and `pathlib`.
+    """
+    if path.startswith("\\\\"):
+        server = 8 if path[:8].upper() == "\\\\?\\UNC\\" else 2
+        share = path.find("\\", server) + 1
+        end = path.find("\\", share) if share else -1
+        return (path, "", "") if end < 0 else (path[:end], "\\", path[end + 1 :])
+    drive = path[:2] if path[1:2] == ":" and path[0] != "\\" else ""
+    root = "\\" if path.startswith("\\", len(drive)) else ""
+    return drive, root, path[len(drive + root) :]
+
+
+def _invalid_lock_name(raw: str) -> ValueError:
+    return ValueError(
+        f"invalid lock path name: {raw!r} (the final component must be 1 to 128 ASCII letters, "
+        f"digits, '_', '-' or '.', not start with '-' or '.', not end with '.', and not be a "
+        f"Windows device name such as NUL)"
+    )
+
+
+def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
     """
     Check the lock name in `raw` and anchor a relative path to `cwd()`, by the path rules of
     Windows if `win`, else of POSIX. Either set of rules can be evaluated on any host.
@@ -513,42 +519,52 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePat
     `cwd` is not called for an absolute path, so that works in a deleted working directory. The
     result is not absolute only for a Windows path relative to another drive (`D:app.lock`).
     """
-    if not raw:
-        raise ValueError(f"invalid lock path name: {raw!r}")
-    seps = "\\/" if win else "/"
-    trimmed = raw.rstrip(seps)
-    if not trimmed:
-        raise ValueError(f"invalid lock path name: {raw!r}")
-    last_sep = max((trimmed.rfind(sep) for sep in seps), default=-1)
-    raw_tail = trimmed[last_sep + 1 :]
-    if raw_tail in {".", ".."}:
-        raise ValueError(f"invalid lock path name: {raw!r}")
-    flavour = PureWindowsPath if win else PurePosixPath
-    path = flavour(raw)
-    if win:
-        # Python 3.11 takes these for names below the working directory, later versions do not.
-        if raw[1:2] == ":" and not (raw[0].isascii() and raw[0].isalpha()):
-            raise ValueError(
-                f"unsupported lock path: {raw!r} (its drive is not a letter from A to Z)"
-            )
-        if raw[0] in seps and raw[1] in seps and not path.drive:
-            raise ValueError(f"invalid lock path name: {raw!r} (it names a server but no share)")
-    if not _is_valid_lock_name(path.name):
+    text = raw.replace("/", "\\").rstrip("\\") if win else raw.rstrip("/")
+    drive, root, rest = _win_split_root(text) if win else ("", "", text)
+    name = rest[rest.rfind("\\" if win else "/") + 1 :]
+    if not _is_valid_lock_name(name):
+        raise _invalid_lock_name(raw)
+    if not win:
+        return text if text.startswith("/") else f"{cwd().rstrip('/')}/{text}"
+
+    # A path without a drive is checked as one on `C:`.
+    if not _WIN_PATH_RE.fullmatch(f"{drive or 'C:'}\\{rest}"):
         raise ValueError(
-            f"invalid lock path name: {raw!r} (the final component must be at most "
-            f"{_MAX_TEXT_FIELD_CHARS} characters with no control, line or paragraph "
-            f"separator, bidirectional formatting, '/', or '\\' characters, no trailing '.' "
-            f"or ' ', no Windows reserved device name, and must not match the reserved "
-            f"'.<name>{_LOCKTMP_SUFFIX}' administration-directory pattern in any letter case)"
+            f"unsupported lock path: {raw!r} (it names a device, or has a ':' that does not follow "
+            f"a drive letter from A to Z)"
         )
-    return path if path.is_absolute() else flavour(cwd()) / path
+    if drive and root:
+        return text
+    base = cwd().replace("/", "\\")
+    if not _WIN_PATH_RE.fullmatch(base):
+        raise ValueError(
+            f"unsupported lock path: {raw!r} (the working directory {base!r} is not an absolute "
+            f"path on a share or on a drive with a letter from A to Z)"
+        )
+    cwd_drive, _, cwd_rest = _win_split_root(base.rstrip("\\"))
+    if root:
+        return f"{cwd_drive}\\{rest}"
+    if drive.upper() not in {"", cwd_drive.upper()}:
+        return text
+    rest = re.sub(r"^(\.\\+)+", "", rest)
+    return "\\".join(part for part in (cwd_drive, cwd_rest, rest) if part)
 
 
 def _validate_lock_path(lock_path: str | os.PathLike[str]) -> Path:
     raw = os.fspath(lock_path)
-    path = Path(_anchor_lock_path(raw, cwd=os.getcwd, win=os.name == "nt"))
-    # Only Windows knows the working directory of another drive.
-    return path if path.is_absolute() else Path(os.path.abspath(raw))
+    win = os.name == "nt"
+    text = _anchor_lock_path(raw, cwd=os.getcwd, win=win)
+    if win and text.startswith("\\\\"):
+        # A repeated separator counts as one. `Path` does that only below the share. Before and in
+        # the share it keeps them, or, in Python 3.11, loses the server.
+        text = "\\\\" + re.sub(r"\\+", r"\\", text[2:].lstrip("\\"))
+    path = Path(text)
+    if not path.is_absolute():
+        # Only Windows knows the working directory of another drive.
+        path = Path(os.path.abspath(raw))
+    if not path.name:
+        raise _invalid_lock_name(raw)
+    return path
 
 
 def _validate_timing(timeout: float, poll_interval: float) -> None:
@@ -651,6 +667,11 @@ def _parse_owner_record(
     return info
 
 
+def _serialize_owner_record(lock_name: str, token: str, owner: Mapping[str, object]) -> bytes:
+    record = {"format": LOCK_FORMAT_VERSION, "lock_name": lock_name, "token": token, "owner": owner}
+    return json.dumps(record, sort_keys=True).encode("utf-8")
+
+
 @dataclass(frozen=True)
 class _LockInspection:
     kind: Literal["absent", "empty", "valid", "unread", "not_a_dir", "unexpected", "io_error"]
@@ -718,12 +739,15 @@ def _is_exact_boot_id_for_os(value: str, platform: _PlatformOS) -> bool:
     return False
 
 
+def _parse_boot_seconds(digits: str) -> int | None:
+    return int(digits) if _BOOT_SECONDS_RE.fullmatch(digits) else None
+
+
 def _boot_fallback_seconds(boot_id: str) -> int | None:
     """Return `<seconds>` of a grammatical `boot:<seconds>` value, else `None`."""
     if not boot_id.startswith(_BOOT_PREFIX):
         return None
-    digits = boot_id[len(_BOOT_PREFIX) :]
-    return int(digits) if _BOOT_SECONDS_RE.fullmatch(digits) else None
+    return _parse_boot_seconds(boot_id[len(_BOOT_PREFIX) :])
 
 
 def _boot_ids_match(recorded: str | None, current: str | None) -> bool:
@@ -743,20 +767,31 @@ def _boot_ids_match(recorded: str | None, current: str | None) -> bool:
     return abs(recorded_s - current_s) <= _BOOT_FALLBACK_TOLERANCE_S
 
 
+def _proc_fields(text: str) -> list[str]:
+    """Split `/proc` text at spaces, tabs and LF only (`str.split()` has other separators too)."""
+    return _PROC_FIELD_RE.findall(text)
+
+
+def _proc_number(field: str) -> int | None:
+    """Return the number that `field` spells as the kernel would, else `None`."""
+    value = int(field) if _PROC_NUMBER_RE.fullmatch(field) else None
+    return None if value is None or value > _MAX_START_TICKS else value
+
+
 def _nstgid_names_only(status: str, pid: int) -> bool | None:
     """Return whether `NStgid:` in `/proc/self/status` lists exactly `[str(pid)]`, else `None`."""
     for line in status.split("\n"):
         if line.startswith("NStgid:"):
-            return line.split()[1:] == [str(pid)]
+            return _proc_fields(line) == ["NStgid:", str(pid)]
     return None
 
 
 def _parse_linux_btime(proc_stat: str) -> int | None:
     """Extract `btime` Unix seconds from `/proc/stat` text (strict LF-only split)."""
-    with contextlib.suppress(ValueError, IndexError):
-        for line in proc_stat.split("\n"):
-            if line.startswith("btime "):
-                return int(line.split()[1])
+    for line in proc_stat.split("\n"):
+        if line.startswith("btime "):
+            fields = _proc_fields(line)
+            return _parse_boot_seconds(fields[1]) if len(fields) > 1 else None
     return None
 
 
@@ -765,26 +800,23 @@ def _parse_linux_proc_stat(
 ) -> tuple[bool, float | None, int | None] | None:
     """Parse `/proc/<pid>/stat` into `(alive, create_time_s, start_ticks)`."""
     rparen = raw.rfind(")")
-    if rparen < 0:
-        return None
-    fields = raw[rparen + 2 :].split()
-    if len(fields) < 20:
+    fields = _proc_fields(raw[rparen + 1 :])
+    if rparen < 0 or len(fields) < 20:
         return None
     if fields[0] in {"X", "x"}:
         return False, None, None
     if fields[0] == "Z":
         # State `Z` describes the thread-group leader only; `num_threads > 1` is still alive.
-        try:
-            if int(fields[17]) <= 1:
-                return False, None, None
-        except ValueError:
+        num_threads = _proc_number(fields[17])
+        if num_threads is None:
             return None
-    try:
-        ticks = int(fields[19])
-        ct = (boot_time_s + ticks / clk_tck) if (boot_time_s is not None and clk_tck > 0) else None
-    except (ValueError, OverflowError):
-        return True, None, None
-    return True, ct, ticks
+        if num_threads <= 1:
+            return False, None, None
+    ticks = _proc_number(fields[19])
+    if ticks is None or boot_time_s is None or clk_tck <= 0:
+        return True, None, ticks
+    # `ticks / clk_tck` would be exact for integers, but the other languages divide floats.
+    return True, boot_time_s + float(ticks) / clk_tck, ticks
 
 
 def _unescape_mountinfo_path(raw: str) -> str:
@@ -809,9 +841,9 @@ def _mountinfo_covers_path(mountinfo: str, target_posix: str) -> bool:
 def _parse_linux_fdinfo_mnt_id(fdinfo: str) -> str | None:
     """Extract `mnt_id` from `/proc/self/fdinfo/<fd>` text (strict LF-only split)."""
     for line in fdinfo.split("\n"):
-        key, _, value = line.partition(":")
-        if key == "mnt_id":
-            return value.strip() or None
+        key, colon, value = line.partition(":")
+        if colon and key == "mnt_id":
+            return value.strip(" \t") or None
     return None
 
 
@@ -827,22 +859,6 @@ def _parse_linux_mountinfo_fstype(mountinfo: str, mount_id: str) -> str | None:
     return None
 
 
-def _win_drive_root(path: str | os.PathLike[str]) -> str | None:
-    """Return `'<DRIVE>:\\'` for a local Windows drive path, rejecting UNC/network paths."""
-    raw = os.fspath(path)
-    upper = raw.upper()
-    if upper.startswith(("\\\\?\\UNC\\", "\\\\.\\UNC\\", "//?/UNC/", "//./UNC/")):
-        return None
-    if raw.startswith(("\\\\?\\", "\\\\.\\", "//?/", "//./")):
-        raw = raw[4:]
-    if raw.startswith(("\\\\", "//")):
-        return None
-    if len(raw) >= 2 and raw[0].isascii() and raw[0].isalpha() and raw[1] == ":":
-        if len(raw) == 2 or raw[2] in {"\\", "/"}:
-            return f"{raw[0].upper()}:\\"
-    return None
-
-
 def _is_linux_local_fs(fs_magic: int | None, fstype: str | None) -> bool:
     """Return `True` iff both Linux `statfs` magic and `mountinfo` fstype are local-only."""
     return fs_magic in _LINUX_LOCAL_FS_MAGICS and fstype in _LINUX_LOCAL_FSTYPES
@@ -854,11 +870,6 @@ def _is_macos_local_fs(f_flags: int, raw_fstype: bytes) -> bool:
         return False
     fstype = raw_fstype.split(b"\x00", 1)[0].lower()
     return fstype in _MACOS_LOCAL_FS_TYPES
-
-
-def _is_windows_local_fs(drive_root: str | None, drive_type: int | None) -> bool:
-    """Return `True` iff Windows drive root is local and `GetDriveTypeW == DRIVE_FIXED`."""
-    return drive_root is not None and drive_type == _WIN_DRIVE_FIXED
 
 
 def _owner_pid_probe_args(owner: Mapping[str, object]) -> dict[str, Any]:

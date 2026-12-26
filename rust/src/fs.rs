@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::protocol::{self, LINUX_SMB_FS_MAGICS, PlatformOs};
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+use crate::protocol;
+use crate::protocol::{LINUX_SMB_FS_MAGICS, PlatformOs};
 
 pub(crate) const WIN_RETRY_S: f64 = 1.0;
 pub(crate) const WIN_RETRY_POLL_S: f64 = 0.01;
@@ -853,28 +855,14 @@ pub(crate) fn require_real_dir(
     Ok(())
 }
 
+/// Sets the timestamp of the directory `path`, and returns whether that worked.
+///
+/// After an error, whatever it is, `lstat` could still show the directory from the cache of a
+/// network client, so it is not asked.
 pub(crate) fn touch_dir_nofollow(fs: &dyn FsOps, path: &Path) -> bool {
-    let Ok(st) = fs.lstat(path) else {
-        return false;
-    };
-    if st.is_symlink_or_reparse || !st.is_dir {
-        return false;
-    }
-    match fs.utime_now(path, false) {
-        Ok(()) => true,
-        Err(err) => {
-            if err.kind() == ErrorKind::NotFound
-                || is_enotdir_error(&err)
-                || is_nofollow_errno(&err)
-            {
-                return false;
-            }
-            match fs.lstat(path) {
-                Ok(cur) => cur.is_dir && !cur.is_symlink_or_reparse,
-                Err(_) => false,
-            }
-        }
-    }
+    fs.lstat(path)
+        .is_ok_and(|st| st.is_dir && !st.is_symlink_or_reparse)
+        && fs.utime_now(path, false).is_ok()
 }
 
 pub(crate) fn touch_owner_file_best_effort(fs: &dyn FsOps, lock_path: &Path, owner_name: &str) {
@@ -1000,6 +988,76 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         gid: None,
         mode: 0,
     }
+}
+
+/// `symlink_metadata` with the file ID, which std keeps to itself.
+///
+/// This opens the path as std does: for no access, sharing all, and not following a reparse point.
+/// Type, times and ID come from this one handle, so they describe one object. A handle without
+/// access does not count in sharing checks, and it is closed on return, so it can get in the way
+/// of another process no more than `symlink_metadata` does.
+#[cfg(windows)]
+fn win_lstat(path: &Path) -> io::Result<StatInfo> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let path = to_win_verbatim_path(path);
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path);
+    match opened {
+        Ok(file) => {
+            let mut st = metadata_to_stat_info(&file.metadata()?);
+            if let Ok(info) = win_handle_info(file.as_raw_handle()) {
+                let id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+                // A file system without IDs reports zeros, and all ones for one that does not fit.
+                if id != u64::MAX {
+                    (st.dev, st.ino) = (u64::from(info.dwVolumeSerialNumber), id);
+                }
+            }
+            Ok(st)
+        }
+        // Here std goes on to read the entry in the parent directory, which has no ID.
+        Err(err) if is_permission_error(&err) => {
+            Ok(metadata_to_stat_info(&std::fs::symlink_metadata(&path)?))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(windows)]
+fn win_handle_info(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let mut info: BY_HANDLE_FILE_INFORMATION = {
+        #[expect(
+            unsafe_code,
+            reason = "Zero-initializing POD BY_HANDLE_FILE_INFORMATION"
+        )]
+        // SAFETY: `BY_HANDLE_FILE_INFORMATION` is a POD C struct.
+        unsafe {
+            std::mem::zeroed()
+        }
+    };
+    #[expect(
+        unsafe_code,
+        reason = "Querying GetFileInformationByHandle on open handle"
+    )]
+    // SAFETY: `handle` is an open handle owned by the caller and `info` is valid mutable memory.
+    if unsafe { GetFileInformationByHandle(handle, &raw mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info)
 }
 
 #[cfg(target_os = "linux")]
@@ -1138,10 +1196,13 @@ impl FsOps for RealFs {
 
     fn lstat(&self, path: &Path) -> io::Result<StatInfo> {
         #[cfg(windows)]
-        let meta = std::fs::symlink_metadata(to_win_verbatim_path(path))?;
+        {
+            win_lstat(path)
+        }
         #[cfg(not(windows))]
-        let meta = std::fs::symlink_metadata(path)?;
-        Ok(metadata_to_stat_info(&meta))
+        {
+            Ok(metadata_to_stat_info(&std::fs::symlink_metadata(path)?))
+        }
     }
 
     fn stat(&self, path: &Path) -> io::Result<StatInfo> {
@@ -1444,10 +1505,9 @@ impl FsOps for RealFs {
                 GENERIC_READ, GetLastError, INVALID_HANDLE_VALUE,
             };
             use windows_sys::Win32::Storage::FileSystem::{
-                BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
-                FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-                FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-                GetFileInformationByHandle, OPEN_EXISTING, ReadFile,
+                CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+                FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile,
             };
 
             let path_w = to_win_verbatim_wide(path)?;
@@ -1478,30 +1538,7 @@ impl FsOps for RealFs {
             }
             let guard = WinHandle { handle };
 
-            let mut info: BY_HANDLE_FILE_INFORMATION = {
-                #[expect(
-                    unsafe_code,
-                    reason = "Zero-initializing POD BY_HANDLE_FILE_INFORMATION"
-                )]
-                // SAFETY: `BY_HANDLE_FILE_INFORMATION` is a POD C struct.
-                unsafe {
-                    std::mem::zeroed()
-                }
-            };
-            #[expect(
-                unsafe_code,
-                reason = "Querying GetFileInformationByHandle on open handle"
-            )]
-            // SAFETY: `guard.handle` is a valid open handle and `info` is valid mutable memory.
-            if unsafe { GetFileInformationByHandle(guard.handle, &raw mut info) } == 0 {
-                #[expect(
-                    unsafe_code,
-                    reason = "Reading GetLastError() after GetFileInformationByHandle"
-                )]
-                // SAFETY: `GetLastError` has no preconditions.
-                let err = unsafe { GetLastError() };
-                return Err(win_error_to_io(err, path));
-            }
+            let info = win_handle_info(guard.handle)?;
             if (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
                 != 0
             {
@@ -1816,28 +1853,9 @@ impl FsOps for RealFs {
             let fstype_bytes: [u8; 16] = std::array::from_fn(|i| st.f_fstypename[i] as u8);
             protocol::is_macos_local_fs(st.f_flags, &fstype_bytes)
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStrExt;
-            use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-
-            let Some(raw) = path.to_str() else {
-                return false;
-            };
-            let Some(root) = protocol::win_drive_root(raw) else {
-                return false;
-            };
-            let mut wide: Vec<u16> = std::ffi::OsStr::new(&root).encode_wide().collect();
-            wide.push(0);
-            #[expect(
-                unsafe_code,
-                reason = "Checking Win32 GetDriveTypeW == DRIVE_FIXED for local-FS gate"
-            )]
-            // SAFETY: `wide` is a valid NUL-terminated UTF-16 drive root string.
-            let drive_type = unsafe { GetDriveTypeW(wide.as_ptr()) };
-            protocol::is_windows_local_fs(Some(&root), Some(drive_type))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        // Windows has no boot ID and so no earlier-boot reclaim, and `revalidate_parent_dir` may
+        // list a local directory there.
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = path;
             false
@@ -2069,14 +2087,16 @@ mod tests {
 
         assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
         assert_eq!(close_calls, 1);
-        // Descriptor must stay closed (no leak) and FdGuard::drop must not have double-closed it.
-        #[expect(
-            unsafe_code,
-            reason = "Verifying closed test fd returns EBADF via fcntl"
-        )]
-        let fcntl_rc = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-        assert_eq!(fcntl_rc, -1);
-        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
+        // The descriptor must not be leaked. Another test can have opened a file since and got the
+        // same number, so ask whether the number still stands for this file.
+        #[expect(unsafe_code, reason = "Asking which file a closed test fd stands for")]
+        let (is_open, now, ours) = unsafe {
+            let (mut now, mut ours): (libc::stat, libc::stat) = std::mem::zeroed();
+            let is_open = libc::fstat(fd, &raw mut now) == 0;
+            assert_eq!(libc::stat(c_path.as_ptr(), &raw mut ours), 0);
+            (is_open, now, ours)
+        };
+        assert!(!is_open || (now.st_dev, now.st_ino) != (ours.st_dev, ours.st_ino));
     }
 
     /// The kernel does not escape `\r` in mount paths, so it must not start a new line.
@@ -2314,6 +2334,95 @@ mod tests {
             ReadRegularResult::Oversized
         );
         assert!(fs.fsync_dir_if_supported(dir.path()).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_lstat_identifies_the_object_at_a_path() {
+        let id = |path: &Path| {
+            let st = RealFs.lstat(path).unwrap();
+            assert_ne!(st.ino, 0, "{}", path.display());
+            (st.dev, st.ino)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second, moved, link] =
+            ["first", "second", "moved", "link"].map(|name| dir.path().join(name));
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let of_first = id(&first);
+        assert_ne!(of_first, id(&second));
+        assert_eq!(of_first, id(&first));
+        std::fs::write(first.join("file"), "").unwrap();
+        assert_ne!(id(&first.join("file")), of_first);
+
+        RealFs.rename(&first, &moved).unwrap();
+        assert_eq!(of_first, id(&moved));
+        std::fs::create_dir(&first).unwrap();
+        assert_ne!(of_first, id(&first));
+
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &moved])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert_ne!(of_first, id(&link));
+        assert!(RealFs.lstat(&link).unwrap().is_symlink_or_reparse);
+    }
+
+    /// Apart from the ID, `lstat` answers as `symlink_metadata` does, whether or not it can open the
+    /// path.
+    #[cfg(windows)]
+    #[test]
+    fn windows_lstat_answers_as_std_does() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE};
+
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["file", "exclusive", "pending"] {
+            std::fs::write(at(name), name).unwrap();
+        }
+        let exclusive = std::fs::OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .open(at("exclusive"))
+            .unwrap();
+        // The deletion waits for `reader`.
+        let reader = std::fs::File::open(at("pending")).unwrap();
+        drop(
+            std::fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(at("pending"))
+                .unwrap(),
+        );
+        let below_a_file = at("file").join("child");
+        for path in [
+            dir.path().to_path_buf(),
+            at("file"),
+            at("exclusive"),
+            at("pending"),
+            at("missing"),
+            at("missing").join("child"),
+            below_a_file,
+            at("not*a:name"),
+        ] {
+            let ours = RealFs.lstat(&path).map(|st| StatInfo {
+                dev: 0,
+                ino: 0,
+                ..st
+            });
+            let std = std::fs::symlink_metadata(to_win_verbatim_path(&path));
+            let std = std.map(|meta| metadata_to_stat_info(&meta));
+            assert_eq!(
+                ours.map_err(|err| err.raw_os_error()),
+                std.map_err(|err| err.raw_os_error()),
+                "{}",
+                path.display()
+            );
+        }
+        drop((exclusive, reader));
     }
 
     #[cfg(windows)]

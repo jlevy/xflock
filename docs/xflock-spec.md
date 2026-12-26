@@ -88,24 +88,17 @@ Before performing filesystem mutations, implementations MUST validate the lock p
 2. [`XF-NAM-04`] Anchor relative paths against the working directory at call time
    without dereferencing a final symlink, so later working-directory changes cannot
    strand release and a symlink at `<lock>` fails as not a directory.
-3. Validate `<name>`:
-   - [`XF-NAM-01`] Non-empty valid **text** (non-UTF-8 POSIX byte sequences and unpaired
-     Windows UTF-16 surrogates MUST be rejected), not `.` or `..`, containing neither
-     `/` nor `\`.
-   - **No trailing `.` or `' '` (ASCII space) [`XF-NAM-02`]:** Rejected cross-platform
-     to avoid POSIX/Win32/SMB alias divergence.
-   - **No Windows DOS reserved device names [`XF-NAM-02`]:** Reject `CON`, `PRN`, `AUX`,
-     `NUL`, `COM1`–`COM9`, and `LPT1`–`LPT9` (case-insensitive), bare or followed by
-     optional ASCII spaces before the first `.` (such as `nul.lock` or `CON .lock`),
-     enforced cross-platform.
-   - **No reserved sidecar names [`XF-NAM-03`]:** Reject names starting with `.` and
-     ending with `.locktmp` under ASCII case folding plus U+212A KELVIN SIGN
-     (`\u212a` → `k`).
-   - **Filesystem length limit [`XF-NAM-03`]:** Reject `<name>` whose UTF-8 byte length
-     exceeds the target filesystem’s `NAME_MAX - 9` (246 bytes on `NAME_MAX = 255`; 134
-     bytes on eCryptfs `143`) with a name-too-long error (`ENAMETOOLONG`);
-     implementations MAY enforce this either up front (via `pathconf`) or by propagating
-     `ENAMETOOLONG` when creating `.<name>.locktmp`.
+   On Windows, reject a path or a working directory with a `:` anywhere but after the
+   ASCII letter of its drive (`C:\dir`, `\\?\C:\dir`), one that starts with `\\.\` (the
+   name of a device), and a working directory that is not absolute.
+3. [`XF-NAM-02`] On every system, reject a `<name>` that does not match
+   `^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`, that ends with `.`, or whose part before the
+   first `.` is, in any letter case, a Windows device name: `CON`, `PRN`, `AUX`, `NUL`,
+   `COM1`–`COM9`, or `LPT1`–`LPT9`.
+   This small alphabet means the same thing on every system and file server, and no such
+   name is that of a sidecar directory.
+   A hidden lock goes into a hidden directory, such as `.mytool/app.lock`.
+   No other rule applies to parent components.
 
 ## 2. Owner Record JSON Schema and Versioning
 
@@ -243,9 +236,12 @@ verify regular-file type without blocking before reading `owner-<token>.json` or
      An error from the commit does not prove that the rename was not applied, and that
      inspection can itself fail. An acquirer that gives up (timeout, error, or
      interruption) MUST NOT assume that an attempted commit failed unless
-     `stage-<token>` is still present in `.<name>.locktmp/` after it refreshed any
-     cached view of that directory; otherwise [`XF-PUB-05`] applies to `<token>` as if
-     the commit had succeeded.
+     `stage-<token>` is still present in `.<name>.locktmp/`; otherwise [`XF-PUB-05`]
+     applies to `<token>` as if the commit had succeeded.
+     To check this, it first refreshes any cached view of `.<name>.locktmp/`, and then
+     uses an operation on `stage-<token>` that a client does not answer from cached
+     attributes, such as setting its timestamp.
+     If either of the two fails, with whatever error, `stage-<token>` counts as gone.
    - **Empty `<lock>/` [`XF-PUB-06`]:** An empty non-symlink `<lock>/` is
      unlocked/in-transition.
      On POSIX, `rename(stage-<token>, <lock>)` atomically replaces it; on filesystems

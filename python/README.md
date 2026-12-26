@@ -1,7 +1,7 @@
 # `xflock` (Python)
 
 Zero-dependency, cross-platform, `flock`-free advisory directory mutex safe across local
-disks, VM/container volumes, SMB, FAT/exFAT, and default-option NFSv3/v4.
+disks (also in VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4.
 
 ## Installation
 
@@ -41,6 +41,10 @@ try:
 finally:
     lock.release()
 ```
+
+The last component of a lock path is its name: up to 128 ASCII letters, digits, `_`, `-`,
+and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device name
+such as `NUL`.
 
 ## Public API
 

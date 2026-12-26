@@ -69,7 +69,8 @@ export interface StatInfo {
   readonly mode: number;
   readonly size: number;
   readonly dev: number;
-  readonly ino: number;
+  /** Exact, because the file ID on NTFS can exceed 2^53. 0 is unknown. */
+  readonly ino: bigint;
   readonly mtimeMs: number;
   readonly ctimeMs: number;
   readonly uid: number;
@@ -123,9 +124,6 @@ export interface FsOps {
   access(targetPath: string, mode: number): void;
   readFileBytes(targetPath: string): Uint8Array;
   statfsMagic(targetPath: string): number | null;
-  readRegularFile?(targetPath: string, maxBytes: number): ReadRegularFileResult;
-  flushFileBuffers?(fd: number): boolean;
-  listxattr?(targetPath: string): string[];
   getCwd(): string;
   /** `<dev>:<ino>`, exact. Two paths with the same value name the same directory. */
   statIdentity(targetPath: string): string;
@@ -308,7 +306,12 @@ function detectPlatformOs(rawPlatform: NodeJS.Platform = process.platform): Plat
   return "other";
 }
 
-function statsToStatInfo(st: fs.Stats): StatInfo {
+/** The same value as `mtimeMs` of `fs.Stats`; that of `fs.BigIntStats` has whole milliseconds. */
+function nsToMs(ns: bigint): number {
+  return Number(ns / 1_000_000_000n) * 1000 + Number(ns % 1_000_000_000n) / 1e6;
+}
+
+function statsToStatInfo(st: fs.BigIntStats): StatInfo {
   // HACK(conformance/fs-policy-matrix.md #4): Pure Node.js `fs.Stats` exposes `isSymbolicLink()`
   // but omits Win32 `dwFileAttributes` / `st_reparse_tag`, so this pure-Node package does not see
   // Windows reparse points that are not symbolic links.
@@ -317,14 +320,14 @@ function statsToStatInfo(st: fs.Stats): StatInfo {
     isFile: st.isFile(),
     isSymbolicLink: st.isSymbolicLink(),
     isReparsePoint: false,
-    mode: st.mode,
-    size: st.size,
-    dev: st.dev,
+    mode: Number(st.mode),
+    size: Number(st.size),
+    dev: Number(st.dev),
     ino: st.ino,
-    mtimeMs: st.mtimeMs,
-    ctimeMs: st.ctimeMs,
-    uid: st.uid,
-    gid: st.gid,
+    mtimeMs: nsToMs(st.mtimeNs),
+    ctimeMs: nsToMs(st.ctimeNs),
+    uid: Number(st.uid),
+    gid: Number(st.gid),
   };
 }
 
@@ -352,13 +355,13 @@ export function createDefaultFsOps(): FsOps {
     platform,
     osConstants,
     lstat(targetPath: string): StatInfo {
-      return statsToStatInfo(fs.lstatSync(targetPath));
+      return statsToStatInfo(fs.lstatSync(targetPath, { bigint: true }));
     },
     stat(targetPath: string): StatInfo {
-      return statsToStatInfo(fs.statSync(targetPath));
+      return statsToStatInfo(fs.statSync(targetPath, { bigint: true }));
     },
     fstat(fd: number): StatInfo {
-      return statsToStatInfo(fs.fstatSync(fd));
+      return statsToStatInfo(fs.fstatSync(fd, { bigint: true }));
     },
     mkdir(targetPath: string, mode: number, recursive = false): void {
       if (recursive) {
@@ -573,9 +576,6 @@ export function readRegularFile(
   targetPath: string,
   maxBytes: number = MAX_OWNER_BYTES,
 ): ReadRegularFileResult {
-  if (ops.fs.readRegularFile !== undefined) {
-    return ops.fs.readRegularFile(targetPath, maxBytes);
-  }
   if (ops.fs.platform === "win32") {
     // HACK(conformance/fs-policy-matrix.md #3): Pure Node lacks Win32 `CreateFileW` with
     // `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`; pre-check `lstat`.
@@ -805,11 +805,18 @@ export function isVerifiedLocalFilesystem(ops: RuntimeOps, targetPath: string): 
   if (ops.fs.platform === "darwin") {
     return macosIsVerifiedLocalFs(ops, targetPath);
   }
-  // HACK(conformance/fs-policy-matrix.md #10): Pure Node lacks Win32 `GetDriveTypeW`;
-  // fail closed to `false` on Windows (Windows never qualifies for Rule 6.2 anyway).
+  // Windows has no boot ID and so no earlier-boot reclaim, and `revalidateParentDir` may list a
+  // local directory there.
   return false;
 }
 
+/**
+ * Sets the timestamp of the directory `targetPath`, and returns whether that worked.
+ *
+ * After an error, whatever it is, `lstat` could still show the directory from the cache of a
+ * network client, so it is not asked. Node can only set a given time, which POSIX allows the owner
+ * alone, so this fails for a directory that another user made.
+ */
 export function touchDirNofollow(ops: RuntimeOps, targetPath: string): boolean {
   try {
     const st = ops.fs.lstat(targetPath);
@@ -823,23 +830,7 @@ export function touchDirNofollow(ops: RuntimeOps, targetPath: string): boolean {
     if (!isErrnoError(err)) {
       throw err;
     }
-    const code = getErrnoCode(err);
-    if (
-      code === "ENOENT" ||
-      code === "ENOTDIR" ||
-      (code !== undefined && NOFOLLOW_CODES.has(code))
-    ) {
-      return false;
-    }
-    try {
-      const st = ops.fs.lstat(targetPath);
-      return st.isDirectory && !isSymlinkOrReparsePoint(st);
-    } catch (lstatErr) {
-      if (!isErrnoError(lstatErr)) {
-        throw lstatErr;
-      }
-      return false;
-    }
+    return false;
   }
 }
 
@@ -929,11 +920,6 @@ export function renameNoReplace(
 }
 
 export function fsyncIfSupported(ops: RuntimeOps, fd: number): void {
-  if (ops.fs.platform === "win32" && ops.fs.flushFileBuffers !== undefined) {
-    if (ops.fs.flushFileBuffers(fd)) {
-      return;
-    }
-  }
   try {
     ops.fs.fsync(fd);
   } catch (err) {

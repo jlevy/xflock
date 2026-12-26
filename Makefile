@@ -23,7 +23,7 @@ DIST_DIR := dist
 	conformance diff-fuzz verify-release-plan generate-vectors-check check-spec-coverage check-test-mapping \
 	python-install python-install-locked python-lint python-lint-check python-test python-check \
 	python-upgrade python-build python-verify-package \
-	rust-lint rust-lint-check rust-cross-lint rust-test rust-check rust-build rust-verify-package \
+	rust-lint rust-lint-check rust-cross-lint rust-test rust-coverage rust-check rust-build rust-verify-package \
 	ts-install ts-install-locked ts-lint ts-lint-check ts-test ts-check ts-build ts-verify-package
 
 default: install lint test
@@ -45,7 +45,7 @@ check: python-check rust-check ts-check generate-vectors-check check-spec-covera
 	uv run --project $(PYTHON_DIR) --locked pytest conformance/tests
 
 diff-fuzz:
-	uv run --project $(PYTHON_DIR) --locked python conformance/diff_fuzz.py --count 1400
+	uv run --project $(PYTHON_DIR) --locked python conformance/diff_fuzz.py
 	uv run --project $(PYTHON_DIR) --locked python conformance/diff_fuzz.py --count 140 --self-test-detect-divergence
 
 verify-release-plan:
@@ -122,6 +122,10 @@ rust-cross-lint:
 
 rust-test:
 	XFLOCK_CONFORMANCE_DIR="$(CURDIR)/conformance" cargo test --manifest-path $(RUST_DIR)/Cargo.toml --locked
+
+# Needs the cargo-llvm-cov and llvm-tools that docs/development.md names. Not part of rust-check.
+rust-coverage:
+	XFLOCK_CONFORMANCE_DIR="$(CURDIR)/conformance" cargo llvm-cov --manifest-path $(RUST_DIR)/Cargo.toml --locked --summary-only --fail-under-lines 90
 
 rust-check: rust-lint-check rust-cross-lint rust-test
 

@@ -15,7 +15,7 @@ across Python, Rust, and TypeScript.
 ### Features
 
 - **Normative `xflock/v1.0` directory mutex protocol**: Cross-platform, `flock`-free
-  advisory file locking safe across local disks, VM and container volumes, SMB,
+  advisory file locking safe across local disks (also in VMs and containers), SMB,
   FAT/exFAT, and default-option NFSv3/v4, using staged `owner-<token>.json` commits,
   token-named ABA-safe retirement, bounded sidecar pruning, and fail-closed local
   dead-owner reclamation.
@@ -42,6 +42,9 @@ across Python, Rust, and TypeScript.
 
 ### Known Limits
 
+- **Lock names**: The last component of a lock path is up to 128 ASCII letters, digits, `_`,
+  `-`, and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device
+  name such as `NUL`.
 - **TypeScript on Windows**: Never reclaims the lock of a dead holder, and two concurrent
   releases of one lock can both report success. A file or link that another program creates
   at the lock path during an acquire can be replaced by the lock.

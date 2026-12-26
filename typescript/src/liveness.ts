@@ -26,7 +26,6 @@ import {
   type PlatformOs,
   TIMENS_UNSUPPORTED,
   UNKNOWN_HOST_FALLBACK,
-  bootIdsMatch,
   evaluateEarlierBoot,
   evaluateLivenessScope,
   evaluatePidProbe,
@@ -44,7 +43,6 @@ import {
   parseLinuxBtime,
   parseLinuxProcStat,
   parseTokenTimestampUtc,
-  winDriveRoot,
 } from "./protocol.js";
 
 const LINUX_BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id";
@@ -171,10 +169,9 @@ function platformMachineId(ops: RuntimeOps): Uint8Array | null {
   }
   if (ops.fs.platform === "win32") {
     const rawSysRoot = process.env.SystemRoot;
+    // Run no program from a network share or a relative path.
     const sysRoot =
-      typeof rawSysRoot === "string" && rawSysRoot.length > 0 && winDriveRoot(rawSysRoot) !== null
-        ? rawSysRoot
-        : "C:\\Windows";
+      rawSysRoot !== undefined && /^[A-Za-z]:[\\/]/.test(rawSysRoot) ? rawSysRoot : "C:\\Windows";
     const out = ops.fs.execText(path.win32.join(sysRoot, "System32", "reg.exe"), [
       "query",
       "HKLM\\SOFTWARE\\Microsoft\\Cryptography",
@@ -351,14 +348,11 @@ function procfsIsOwnPidns(ops: RuntimeOps): boolean {
   }
 }
 
-export function localPidns(ops: RuntimeOps, procfsKnownOwn = false): string | null {
+export function localPidns(ops: RuntimeOps): string | null {
   if (ops.fs.platform !== "linux") {
     return null;
   }
   try {
-    if (!procfsKnownOwn && !procfsIsOwnPidns(ops)) {
-      return null;
-    }
     const link = ops.fs.readlink("/proc/self/ns/pid");
     return link.length > 0 ? link : null;
   } catch {
@@ -397,7 +391,7 @@ function computeLocalProcessIdentity(ops: RuntimeOps, pid: number): LocalProcess
       createTime = info.createTime;
       startTicks = info.startTicks;
     }
-    pidns = localPidns(ops, true);
+    pidns = localPidns(ops);
   }
 
   const bootId = localBootId(ops);
@@ -524,40 +518,8 @@ export function probeOwnerLiveness(
     // boot qualifies. So do not start `reg.exe` to compare machine IDs.
     return null;
   }
-  const hostNow = localHost(ops);
-  if (!isTextField(hostNow, false)) {
-    return null;
-  }
-  const machineId = localMachineId(ops);
-  if (owner.host !== hostNow || owner.machine_id !== machineId) {
-    return null;
-  }
 
-  const cached = getLocalProcessIdentity(ops);
-  const curPidns = cached.pidns;
-  if (plat === "linux") {
-    if (owner.pidns === null || curPidns === null || owner.pidns !== curPidns) {
-      return null;
-    }
-  } else if (owner.pidns !== curPidns) {
-    return null;
-  }
-
-  const curBoot = cached.bootId;
-
-  // Keep `timens` strictly lazy on Linux: only probe after pidns and boot_id match.
-  let curTimens: string | null = null;
-  if (
-    plat === "linux" &&
-    curPidns !== null &&
-    owner.pidns === curPidns &&
-    curBoot !== null &&
-    owner.boot_id !== null &&
-    bootIdsMatch(owner.boot_id, curBoot)
-  ) {
-    curTimens = cached.timens;
-  }
-
+  const ident = getLocalProcessIdentity(ops);
   const tokenUtc =
     options?.token !== undefined && options.token !== null
       ? parseTokenTimestampUtc(options.token)
@@ -567,11 +529,11 @@ export function probeOwnerLiveness(
     owner,
     {
       platform: plat,
-      host: hostNow,
-      machineId,
-      pidns: curPidns,
-      bootId: curBoot,
-      timens: curTimens,
+      host: localHost(ops),
+      machineId: localMachineId(ops),
+      pidns: ident.pidns,
+      bootId: ident.bootId,
+      timens: ident.timens,
     },
     tokenUtc,
   );

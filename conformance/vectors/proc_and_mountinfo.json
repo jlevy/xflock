@@ -3,7 +3,7 @@
   "generator": "devtools/generate_vectors.py",
   "source_commit": "xflock/v1.0",
   "domain": "proc_and_mountinfo",
-  "description": "Linux /proc status/stat/fdinfo/mountinfo strict LF-only parsers, Windows drive roots, and local-only filesystem classification.",
+  "description": "Linux /proc status/stat/fdinfo/mountinfo strict LF-only parsers and local-only filesystem classification.",
   "nstgid_cases": [
     {
       "id": "nstgid-single-match",
@@ -66,6 +66,60 @@
       "expected": false
     },
     {
+      "id": "nstgid-space-and-tab-separators",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "status": "NStgid: \t42 \t\n",
+      "pid": 42,
+      "expected": true
+    },
+    {
+      "id": "nstgid-cr-in-value",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "status": "NStgid:\t42\r\n",
+      "pid": 42,
+      "expected": false
+    },
+    {
+      "id": "nstgid-file-separator-in-value",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "status": "NStgid:\t42\u001c\n",
+      "pid": 42,
+      "expected": false
+    },
+    {
+      "id": "nstgid-nbsp-before-value",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "status": "NStgid:\u00a042\n",
+      "pid": 42,
+      "expected": false
+    },
+    {
+      "id": "nstgid-text-after-key",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "status": "NStgid:x\t42\n",
+      "pid": 42,
+      "expected": false
+    },
+    {
+      "id": "nstgid-leading-zero",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "status": "NStgid:\t042\n",
+      "pid": 42,
+      "expected": false
+    },
+    {
       "id": "nstgid-missing",
       "spec_ids": [
         "XF-JSN-09"
@@ -92,6 +146,102 @@
       ],
       "proc_stat": "intr 0\rbtime 999\nbtime 1700000123\n",
       "expected": 1700000123
+    },
+    {
+      "id": "btime-space-and-tab-separators",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "proc_stat": "btime \t1700000000 \t\n",
+      "expected": 1700000000
+    },
+    {
+      "id": "btime-15-digits",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "proc_stat": "btime 999999999999999\n",
+      "expected": 999999999999999
+    },
+    {
+      "id": "btime-16-digits",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "proc_stat": "btime 1000000000000000\n",
+      "expected": null
+    },
+    {
+      "id": "btime-before-1970",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "proc_stat": "btime 18446744073709551000\n",
+      "expected": null
+    },
+    {
+      "id": "btime-zero",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "proc_stat": "btime 0\n",
+      "expected": 0
+    },
+    {
+      "id": "btime-plus-sign",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "proc_stat": "btime +1700000000\n",
+      "expected": null
+    },
+    {
+      "id": "btime-minus-sign",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "proc_stat": "btime -1\n",
+      "expected": null
+    },
+    {
+      "id": "btime-leading-zero",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "proc_stat": "btime 01700000000\n",
+      "expected": null
+    },
+    {
+      "id": "btime-underscore",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "proc_stat": "btime 1_700_000_000\n",
+      "expected": null
+    },
+    {
+      "id": "btime-arabic-indic-digits",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "proc_stat": "btime \u0661\u0667\n",
+      "expected": null
+    },
+    {
+      "id": "btime-nbsp-after-value",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "proc_stat": "btime 1700000000\u00a0\n",
+      "expected": null
+    },
+    {
+      "id": "btime-cr-after-value",
+      "spec_ids": [
+        "XF-LIV-01"
+      ],
+      "proc_stat": "btime 1700000000\r\n",
+      "expected": null
     },
     {
       "id": "btime-missing",
@@ -283,6 +433,266 @@
       }
     },
     {
+      "id": "stat-ticks-above-2pow53-with-create-time",
+      "spec_ids": [
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 9007199254740993 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": 90073692547409.92,
+        "start_ticks_str": "9007199254740993"
+      }
+    },
+    {
+      "id": "stat-ticks-u64-max",
+      "spec_ids": [
+        "XF-JSN-03",
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 18446744073709551615 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": null,
+      "expected": {
+        "alive": true,
+        "create_time": null,
+        "start_ticks_str": "18446744073709551615"
+      }
+    },
+    {
+      "id": "stat-ticks-above-u64-max",
+      "spec_ids": [
+        "XF-JSN-03",
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 18446744073709551616 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": null,
+      "expected": {
+        "alive": true,
+        "create_time": null,
+        "start_ticks_str": null
+      }
+    },
+    {
+      "id": "stat-ticks-400-digits",
+      "spec_ids": [
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": null,
+        "start_ticks_str": null
+      }
+    },
+    {
+      "id": "stat-ticks-plus-sign",
+      "spec_ids": [
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 +500 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": null,
+        "start_ticks_str": null
+      }
+    },
+    {
+      "id": "stat-ticks-minus-sign",
+      "spec_ids": [
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 -1 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": null,
+        "start_ticks_str": null
+      }
+    },
+    {
+      "id": "stat-ticks-leading-zero",
+      "spec_ids": [
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0500 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": null,
+        "start_ticks_str": null
+      }
+    },
+    {
+      "id": "stat-ticks-underscore",
+      "spec_ids": [
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 5_00 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": null,
+        "start_ticks_str": null
+      }
+    },
+    {
+      "id": "stat-ticks-arabic-indic-digits",
+      "spec_ids": [
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 \u0665\u0660\u0660 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": null,
+        "start_ticks_str": null
+      }
+    },
+    {
+      "id": "stat-zombie-threads-plus-sign",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-06"
+      ],
+      "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 +1 0 100 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
+      "id": "stat-zombie-threads-minus-sign",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-06"
+      ],
+      "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -1 0 100 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
+      "id": "stat-zombie-threads-leading-zero",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-06"
+      ],
+      "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 01 0 100 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
+      "id": "stat-zombie-threads-400-digits",
+      "spec_ids": [
+        "XF-LIV-04",
+        "XF-LIV-06"
+      ],
+      "raw": "42 (proc) Z 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999 0 100 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
+      "id": "stat-tab-and-repeated-separators",
+      "spec_ids": [
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc) \t S\t0  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 500 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": 1700000005.0,
+        "start_ticks_str": "500"
+      }
+    },
+    {
+      "id": "stat-no-separator-after-comm",
+      "spec_ids": [
+        "XF-LIV-04"
+      ],
+      "raw": "42 (proc)S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 500 0 0\n",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": {
+        "alive": true,
+        "create_time": 1700000005.0,
+        "start_ticks_str": "500"
+      }
+    },
+    {
+      "id": "stat-cr-is-not-a-separator",
+      "spec_ids": [
+        "XF-LIV-05"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\r500",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
+      "id": "stat-vertical-tab-is-not-a-separator",
+      "spec_ids": [
+        "XF-LIV-05"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\u000b500",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
+      "id": "stat-file-separator-is-not-a-separator",
+      "spec_ids": [
+        "XF-LIV-05"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\u001c500",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
+      "id": "stat-nel-is-not-a-separator",
+      "spec_ids": [
+        "XF-LIV-05"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\u0085500",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
+      "id": "stat-nbsp-is-not-a-separator",
+      "spec_ids": [
+        "XF-LIV-05"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\u00a0500",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
+      "id": "stat-bom-is-not-a-separator",
+      "spec_ids": [
+        "XF-LIV-05"
+      ],
+      "raw": "42 (proc) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1\ufeff500",
+      "clk_tck": 100,
+      "boot_time_s": 1700000000,
+      "expected": null
+    },
+    {
       "id": "stat-missing-rparen",
       "spec_ids": [
         "XF-LIV-05"
@@ -427,6 +837,38 @@
       "expected": null
     },
     {
+      "id": "fdinfo-space-and-tab-around-value",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "fdinfo": "mnt_id: \t42\t \n",
+      "expected": "42"
+    },
+    {
+      "id": "fdinfo-name-without-colon",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "fdinfo": "mnt_id\nmnt_id:\t42\n",
+      "expected": "42"
+    },
+    {
+      "id": "fdinfo-cr-in-value",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "fdinfo": "mnt_id:\t42\r\n",
+      "expected": "42\r"
+    },
+    {
+      "id": "fdinfo-nbsp-in-value",
+      "spec_ids": [
+        "XF-LIV-02"
+      ],
+      "fdinfo": "mnt_id:\t42\u00a0\n",
+      "expected": "42\u00a0"
+    },
+    {
       "id": "fdinfo-cr-spoof-ignored",
       "spec_ids": [
         "XF-LIV-03"
@@ -476,6 +918,26 @@
       "expected": null
     },
     {
+      "id": "fstype-first-line-of-mount-decides",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n44 28 0:31 / /mnt/btrfs rw shared:2 master:1 - btrfs /dev/sdb1 rw\n55 28 0:45 / /mnt/spoof\r66 28 0:1 / /fake rw - ext4 /dev/sda1 rw\n77 28 0:50 / /mnt/nfs rw - nfs4 server:/export rw\n88 28 0:51 / /mnt/no-sep rw ext4 /dev/sdc1 rw\n88 28 8:1 / /mnt/later rw - ext4 /dev/sda1 rw\n",
+      "mount_id": "88",
+      "expected": null
+    },
+    {
+      "id": "fstype-first-line-is-only-the-mount-id",
+      "spec_ids": [
+        "XF-LIV-02",
+        "XF-LIV-03"
+      ],
+      "mountinfo": "28\n28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n44 28 0:31 / /mnt/btrfs rw shared:2 master:1 - btrfs /dev/sdb1 rw\n55 28 0:45 / /mnt/spoof\r66 28 0:1 / /fake rw - ext4 /dev/sda1 rw\n77 28 0:50 / /mnt/nfs rw - nfs4 server:/export rw\n88 28 0:51 / /mnt/no-sep rw ext4 /dev/sdc1 rw\n",
+      "mount_id": "28",
+      "expected": null
+    },
+    {
       "id": "fstype-unknown-mount-id",
       "spec_ids": [
         "XF-LIV-02",
@@ -492,112 +954,6 @@
       ],
       "mountinfo": "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n44 28 0:31 / /mnt/btrfs rw shared:2 master:1 - btrfs /dev/sdb1 rw\n55 28 0:45 / /mnt/spoof\r66 28 0:1 / /fake rw - ext4 /dev/sda1 rw\n77 28 0:50 / /mnt/nfs rw - nfs4 server:/export rw\n88 28 0:51 / /mnt/no-sep rw ext4 /dev/sdc1 rw\n",
       "mount_id": "88",
-      "expected": null
-    }
-  ],
-  "win_drive_root_cases": [
-    {
-      "id": "win-drive-standard-bslash",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "C:\\foo\\bar.lock",
-      "expected": "C:\\"
-    },
-    {
-      "id": "win-drive-lower-fslash",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "c:/foo/bar.lock",
-      "expected": "C:\\"
-    },
-    {
-      "id": "win-drive-bare",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "D:",
-      "expected": "D:\\"
-    },
-    {
-      "id": "win-drive-verbatim",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "\\\\?\\C:\\foo\\bar.lock",
-      "expected": "C:\\"
-    },
-    {
-      "id": "win-drive-device-prefix",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "\\\\.\\d:\\foo.lock",
-      "expected": "D:\\"
-    },
-    {
-      "id": "win-drive-fslash-verbatim",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "//?/e:/foo.lock",
-      "expected": "E:\\"
-    },
-    {
-      "id": "win-drive-unc-bslash-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "\\\\server\\share\\x.lock",
-      "expected": null
-    },
-    {
-      "id": "win-drive-unc-fslash-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "//server/share/x.lock",
-      "expected": null
-    },
-    {
-      "id": "win-drive-verbatim-unc-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "\\\\?\\UNC\\server\\share\\x.lock",
-      "expected": null
-    },
-    {
-      "id": "win-drive-device-unc-lower-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "\\\\.\\unc\\server\\share\\x.lock",
-      "expected": null
-    },
-    {
-      "id": "win-drive-relative-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "relative\\path.lock",
-      "expected": null
-    },
-    {
-      "id": "win-drive-drive-relative-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "C:relative.lock",
-      "expected": null
-    },
-    {
-      "id": "win-drive-posix-path-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "path": "/tmp/x.lock",
       "expected": null
     }
   ],
@@ -824,53 +1180,6 @@
       ],
       "f_flags": 0,
       "raw_fstype_utf8": "apfs",
-      "expected": false
-    }
-  ],
-  "windows_local_fs_cases": [
-    {
-      "id": "win-fs-fixed-local",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "drive_root": "C:\\",
-      "drive_type": 3,
-      "expected": true
-    },
-    {
-      "id": "win-fs-remote-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "drive_root": "Z:\\",
-      "drive_type": 4,
-      "expected": false
-    },
-    {
-      "id": "win-fs-removable-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "drive_root": "E:\\",
-      "drive_type": 2,
-      "expected": false
-    },
-    {
-      "id": "win-fs-none-root-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "drive_root": null,
-      "drive_type": 3,
-      "expected": false
-    },
-    {
-      "id": "win-fs-none-type-rejected",
-      "spec_ids": [
-        "XF-LIV-02"
-      ],
-      "drive_root": "C:\\",
-      "drive_type": null,
       "expected": false
     }
   ]

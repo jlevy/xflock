@@ -1188,6 +1188,12 @@ fn forget_smb_record(lock_path: &Path, token: &str) {
     map.remove(&key);
 }
 
+/// Whether the file IDs prove that `a` and `b` are two objects. An ID of 0 is unknown: Windows gives
+/// none for a path that it does not let us open, and it can do so at one moment and not at another.
+fn is_other_object(a: &StatInfo, b: &StatInfo) -> bool {
+    a.ino != 0 && b.ino != 0 && (a.dev, a.ino) != (b.dev, b.ino)
+}
+
 pub(crate) fn inspect_lock_path(
     lock_path: &Path,
     raise_on_error: bool,
@@ -1280,7 +1286,7 @@ pub(crate) fn inspect_lock_path(
             let Some(live) = lstat_live_dir(fs, clock)? else {
                 return Ok(false);
             };
-            Ok(cur.ino == 0 || (live.dev, live.ino) == (cur.dev, cur.ino))
+            Ok(!is_other_object(cur, &live))
         };
 
     let make_bad = |cur: &StatInfo, detail: String| LockInspection {
@@ -1547,9 +1553,7 @@ pub(crate) fn inspect_lock_path(
         let record: OwnerRecord = match parsed {
             Ok(rec) => rec,
             Err(parse_detail) => {
-                if dir_st.ino != 0
-                    && (live_after.dev, live_after.ino) != (dir_st.dev, dir_st.ino)
-                    && attempt + 1 < INSPECT_TRANSITION_RETRIES
+                if is_other_object(&dir_st, &live_after) && attempt + 1 < INSPECT_TRANSITION_RETRIES
                 {
                     dir_st = live_after;
                     continue;
@@ -2797,7 +2801,7 @@ fn append_note_to_error(err: &mut LockError, note: &str) {
 ///
 /// Both calls set a timestamp, so that a network client asks the server instead of its cache: the
 /// change to `.locktmp` makes an NFS client look the stage up again, and an SMB client sends the
-/// change to the stage by path.
+/// change to the stage by path. If one of them fails, nothing is proven.
 fn stage_is_still_staged(state: &AcquireState, fs: &dyn FsOps) -> bool {
     state.stage_dir.as_deref().is_some_and(|stage_dir| {
         touch_dir_nofollow(fs, &protocol::locktmp_dir(&state.path))

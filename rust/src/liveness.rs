@@ -671,19 +671,15 @@ pub(crate) fn procfs_is_own_pidns() -> bool {
     true
 }
 
-pub(crate) fn local_pidns(procfs_known_own: bool) -> Option<String> {
+pub(crate) fn local_pidns() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        if !procfs_known_own && !procfs_is_own_pidns() {
-            return None;
-        }
         let target = std::fs::read_link("/proc/self/ns/pid").ok()?;
         let s = target.to_str()?.to_owned();
         (!s.is_empty()).then_some(s)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = procfs_known_own;
         None
     }
 }
@@ -1068,7 +1064,7 @@ fn compute_local_process_identity(pid: u32) -> LocalProcessIdentity {
             Some((true, ct, ticks)) => (ct, ticks),
             _ => (None, None),
         };
-        (ct, ticks, local_pidns(true))
+        (ct, ticks, local_pidns())
     };
     let boot_id = local_boot_id();
     let timens = local_timens();
@@ -1170,31 +1166,17 @@ impl LivenessOps for RealLiveness {
         lock_path: Option<&Path>,
         token: Option<&str>,
     ) -> Option<bool> {
-        let plat = PlatformOs::current();
-        let cur_host = local_host();
-        if !protocol::is_text_field(&cur_host, false) {
-            return None;
-        }
-        let cur_mid = local_machine_id();
-        if owner.host != cur_host || owner.machine_id != cur_mid {
-            return None;
-        }
         let ident = get_local_process_identity();
-        let cur_boot = if plat == PlatformOs::Win32 {
-            None
-        } else {
-            ident.boot_id.as_deref()
-        };
         let token_utc = token.and_then(protocol::parse_token_timestamp_utc);
 
         probe_owner_liveness_with(
             owner,
             &LocalLivenessScope {
-                platform: plat,
-                host: &cur_host,
-                machine_id: cur_mid.as_deref(),
+                platform: PlatformOs::current(),
+                host: &local_host(),
+                machine_id: local_machine_id().as_deref(),
                 pidns: ident.pidns.as_deref(),
-                boot_id: cur_boot,
+                boot_id: ident.boot_id.as_deref(),
                 timens: ident.timens.as_deref(),
             },
             token_utc,
@@ -1772,7 +1754,7 @@ mod tests {
                 pid: std::process::id(),
                 machine_id: local_machine_id(),
                 boot_id: local_boot_id(),
-                pidns: local_pidns(false),
+                pidns: local_pidns(),
                 timens: local_timens(),
                 start_ticks: None,
                 create_time: None,

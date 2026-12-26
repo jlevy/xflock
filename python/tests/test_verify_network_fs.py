@@ -83,9 +83,9 @@ def test_verify_network_fs_cli_negative_probe_and_json_summary(tmp_path: Path):
     assert data["overlap_oracle"]["overlaps"] == 0
     assert data["invariants"]["foreign_sibling_retired"] is True
     assert data["invariants"]["operator_release_ok"] is True
-    # On local APFS / ext4 / tmpfs / NTFS test runners, tmp_path should classify as local.
+    # The temporary directory of a macOS runner is on APFS. No path counts as local on Windows.
     if sys.platform in ("darwin", "win32"):
-        assert data["invariants"]["is_verified_local_fs"] is True
+        assert data["invariants"]["is_verified_local_fs"] is (sys.platform == "darwin")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="SIGKILL stress requires POSIX")
@@ -177,6 +177,36 @@ def test_driver_mode_sigkill_stress_zero_overlaps(tmp_path: Path):
     assert result.overlaps == 0
     assert result.completed_holds > 0
     assert result.kills > 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGKILL stress requires POSIX")
+def test_sigkill_stress_reports_a_worker_that_never_stops(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+):
+    driver = tmp_path / "driver_that_never_gets_the_lock.py"
+    driver.write_text(
+        "import sys, time\n"
+        "if sys.argv[1] == 'hold':\n"
+        "    time.sleep(60)\n"
+        'print(\'{"ok": true, "released": true}\')\n',
+        encoding="utf-8",
+    )
+    result = verify_network_fs.run_sigkill_stress(
+        [tmp_path],
+        workers=2,
+        # No kill, and time for both workers to start.
+        duration_seconds=2.0,
+        kill_interval_min=3.0,
+        kill_interval_max=3.0,
+        stop_timeout=0.4,
+        stall_seconds=0.1,
+        driver_cmds=[f"{sys.executable} {driver}"],
+    )
+    assert result.error == "2 worker(s) still blocked 0.5 s after the stop signal"
+    assert result.stop_ms >= 500
+    if sys.platform == "linux":
+        blocked = [ln for ln in capfd.readouterr().out.splitlines() if "wchan=" in ln]
+        assert sum(driver.name in line for line in blocked) == 2
 
 
 def test_driver_hold_and_release_enforce_bounded_timeouts_and_reap_children(tmp_path: Path):

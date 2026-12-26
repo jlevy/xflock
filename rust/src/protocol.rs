@@ -88,8 +88,6 @@ pub(crate) const MACOS_MNT_LOCAL: u32 = 0x0000_1000;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const MACOS_LOCAL_FS_TYPES: &[&[u8]] =
     &[b"apfs", b"hfs", b"ufs", b"msdos", b"exfat", b"tmpfs"];
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) const WIN_DRIVE_FIXED: u32 = 3;
 
 const GENERIC_HOST_NAMES: &[&str] = &[
     "localhost",
@@ -217,8 +215,9 @@ impl LockOptions {
 ///
 /// After an error from a release call the lock is still held and the call may be repeated,
 /// except after [`LockError::ForeignEntriesLeftover`]. [`LockError::lock_path`] and
-/// [`LockError::token`] give the arguments for [`crate::release_xflock`]. Only
-/// [`LockError::InvalidInput`], which refuses such arguments, has neither.
+/// [`LockError::token`] give the arguments for [`crate::release_xflock`]. An error has neither if
+/// the call did not reach the lock: it refused its arguments ([`LockError::InvalidInput`]), or
+/// could not make a relative lock path absolute ([`LockError::Io`]).
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum LockError {
@@ -930,66 +929,26 @@ pub(crate) fn optional_text_or_none(raw: Option<String>) -> Option<String> {
     raw.filter(|s| is_text_field(s, false))
 }
 
-fn is_windows_reserved_device_name(name: &str) -> bool {
-    // ^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$) (ASCII case-insensitive)
-    let bytes = name.as_bytes();
-    let stem_len = if bytes.len() >= 3
-        && (bytes[..3].eq_ignore_ascii_case(b"CON")
-            || bytes[..3].eq_ignore_ascii_case(b"PRN")
-            || bytes[..3].eq_ignore_ascii_case(b"AUX")
-            || bytes[..3].eq_ignore_ascii_case(b"NUL"))
-    {
-        3
-    } else if bytes.len() >= 4
-        && (bytes[..3].eq_ignore_ascii_case(b"COM") || bytes[..3].eq_ignore_ascii_case(b"LPT"))
-        && (b'1'..=b'9').contains(&bytes[3])
-    {
-        4
-    } else {
-        return false;
-    };
-
-    let mut idx = stem_len;
-    while idx < bytes.len() && bytes[idx] == b' ' {
-        idx += 1;
-    }
-    idx == bytes.len() || bytes[idx] == b'.'
-}
-
-fn fold_locktmp_suffix(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if ch.is_ascii_uppercase() {
-            out.push(ch.to_ascii_lowercase());
-        } else if ch == '\u{212A}' {
-            // U+212A KELVIN SIGN folds to 'k' on case-insensitive volumes.
-            out.push('k');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-/// Normative cross-platform lock basename validation (`XF-NAM-01`, `XF-NAM-02`, `XF-NAM-03`).
+/// Whether `raw` is a lock name (`XF-NAM-02`): a small alphabet that means the same name on every
+/// system and server.
 pub(crate) fn is_valid_lock_name(raw: &str) -> bool {
-    if !is_text_field(raw, false) {
-        return false;
-    }
-    if raw == "." || raw == ".." || raw.contains('/') || raw.contains('\\') {
-        return false;
-    }
-    if raw.ends_with('.') || raw.ends_with(' ') {
-        return false;
-    }
-    if is_windows_reserved_device_name(raw) {
-        return false;
-    }
-    !(raw.starts_with('.') && fold_locktmp_suffix(raw).ends_with(LOCKTMP_SUFFIX))
+    let stem = raw.split('.').next().unwrap_or_default();
+    let is_windows_device = match stem.to_ascii_uppercase().as_bytes() {
+        b"CON" | b"PRN" | b"AUX" | b"NUL" => true,
+        [b'C', b'O', b'M', digit] | [b'L', b'P', b'T', digit] => matches!(digit, b'1'..=b'9'),
+        _ => false,
+    };
+    (1..=128).contains(&raw.len())
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && !raw.starts_with(['-', '.'])
+        && !raw.ends_with('.')
+        && !is_windows_device
 }
 
 /// Return `lock_path` without trailing separators and its final name, or `None` if it has a NUL
-/// or no final name that is text. The parent may have any other bytes (`XF-NAM-01`).
+/// or no final name that is text. The parent may have any other bytes.
 #[cfg(unix)]
 fn split_lock_path(lock_path: &Path) -> Option<(PathBuf, &str)> {
     use std::os::unix::ffi::OsStrExt;
@@ -1016,7 +975,16 @@ fn split_lock_path(lock_path: &Path) -> Option<(PathBuf, &str)> {
 fn split_win_lock_path(raw: &str) -> Option<(PathBuf, &str)> {
     let trimmed = raw.trim_end_matches(['/', '\\']);
     let path = trimmed.replace('/', r"\");
-    let root = if path.starts_with(r"\\") {
+    let root = win_drive_len(&path)?;
+    let name = path[root..].rfind('\\').map_or(root, |at| root + at + 1);
+    (!raw.contains('\0')).then(|| (PathBuf::from(&path), &trimmed[name..]))
+}
+
+/// Return the length of the drive or share of a Windows path written with `\`, or `None` if the
+/// path ends in the middle of a share.
+#[cfg(any(not(unix), test))]
+fn win_drive_len(path: &str) -> Option<usize> {
+    if path.starts_with(r"\\") {
         let is_unc = |prefix: &str| prefix.eq_ignore_ascii_case(r"\\?\UNC\");
         let server = if path.get(..8).is_some_and(is_unc) {
             8
@@ -1024,15 +992,23 @@ fn split_win_lock_path(raw: &str) -> Option<(PathBuf, &str)> {
             2
         };
         let share = server + path[server..].find('\\')? + 1;
-        path[share..].find('\\').map_or(path.len(), |at| share + at)
-    } else {
-        match path.char_indices().nth(1) {
-            Some((at, ':')) if !path.starts_with('\\') => at + 1,
-            _ => 0,
-        }
-    };
-    let name = path[root..].rfind('\\').map_or(root, |at| root + at + 1);
-    (!raw.contains('\0')).then(|| (PathBuf::from(&path), &trimmed[name..]))
+        return Some(path[share..].find('\\').map_or(path.len(), |at| share + at));
+    }
+    Some(match path.char_indices().nth(1) {
+        Some((at, ':')) if !path.starts_with('\\') => at + 1,
+        _ => 0,
+    })
+}
+
+/// Whether a Windows path written with `\` has a `:` only after the letter of its drive, and does
+/// not name a device (`\\.\`).
+#[cfg(any(not(unix), test))]
+fn is_supported_win_path(path: &str) -> bool {
+    let (drive, rest) = path.split_at(win_drive_len(path).unwrap_or(0));
+    let letter = drive.strip_prefix(r"\\?\").unwrap_or(drive);
+    let is_drive = matches!(letter.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':']);
+    let is_device = path.starts_with(r"\\") && path.trim_start_matches('\\').starts_with(r".\");
+    !is_device && (is_drive || !drive.contains(':')) && !rest.contains(':')
 }
 
 /// Validate and anchor a lock path against the current working directory without resolving a final
@@ -1042,11 +1018,8 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
     let Some((path, _)) = split else {
         return Err(LockError::invalid_input(format!(
             "invalid lock path name: {} (the path must not contain a NUL character, and its final \
-             component must be Unicode text of at most {MAX_TEXT_FIELD_CHARS} characters with no \
-             control, line or paragraph separator, bidirectional formatting, '/', or '\\' \
-             characters, no trailing '.' or ' ', no Windows reserved device name, and must not \
-             match the reserved '.<name>{LOCKTMP_SUFFIX}' administration-directory pattern in any \
-             letter case)",
+             component must be 1 to 128 ASCII letters, digits, '_', '-' or '.', not start with \
+             '-' or '.', not end with '.', and not be a Windows device name such as NUL)",
             escape_diagnostic_str(&lock_path.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
         )));
     };
@@ -1056,13 +1029,15 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
         // `\foo.lock`, `./foo.lock`, and `../foo.lock` and collapses `.`/`..` before `\\?\`
         // verbatim normalization without dereferencing a final symlink/reparse point.
         let anchored = std::path::absolute(&path).map_err(LockError::io)?;
-        if !anchored.is_absolute() {
-            // `std::path` knows only the drives `A:` to `Z:`. The parent of `1:\x.lock` would be
-            // `1:`, which Windows reads as the working directory of that drive.
-            return Err(LockError::invalid_input(format!(
-                "unsupported lock path: {} (its drive is not a letter from A to Z)",
-                escape_diagnostic_str(&anchored.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
-            )));
+        // The second check is for the working directory. The first sees what `..` removes.
+        for path in [&path, &anchored] {
+            if !path.to_str().is_some_and(is_supported_win_path) {
+                return Err(LockError::invalid_input(format!(
+                    "unsupported lock path: {} (it names a device, or has a ':' that does not \
+                     follow a drive letter from A to Z)",
+                    escape_diagnostic_str(&path.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
+                )));
+            }
         }
         Ok(anchored)
     }
@@ -1952,21 +1927,29 @@ pub(crate) fn is_exact_boot_id_for_os(value: &str, platform: PlatformOs) -> bool
     matches!(platform, PlatformOs::Linux | PlatformOs::Darwin) && is_exact_boot_id_uuid(value)
 }
 
-/// Return `<seconds>` of a `boot:<seconds>` value that matches `0|[1-9][0-9]{0,14}`, else `None`.
+/// Return the number that `text` spells as `0|[1-9][0-9]*`, else `None`.
 ///
-/// `parse()` alone would also take a sign and leading zeros. The length limit keeps the value exact
-/// in the native number of every implementation.
-fn boot_fallback_seconds(boot_id: &str) -> Option<i64> {
-    let digits = boot_id.strip_prefix(BOOT_PREFIX)?;
-    match digits.as_bytes() {
-        b"0" => Some(0),
-        [b'1'..=b'9', rest @ ..]
-            if digits.len() <= BOOT_SECONDS_MAX_DIGITS && rest.iter().all(u8::is_ascii_digit) =>
-        {
-            digits.parse().ok()
-        }
-        _ => None,
+/// `parse()` alone would also take a sign and leading zeros.
+fn parse_decimal(text: &str) -> Option<u64> {
+    if text != "0" && text.starts_with(['0', '+']) {
+        return None;
     }
+    text.parse().ok()
+}
+
+/// Return the `<seconds>` that `digits` spells as `0|[1-9][0-9]{0,14}`, else `None`.
+///
+/// The length limit keeps the value exact in the native number of every implementation.
+fn parse_boot_seconds(digits: &str) -> Option<i64> {
+    if digits.len() > BOOT_SECONDS_MAX_DIGITS {
+        return None;
+    }
+    parse_decimal(digits)?.try_into().ok()
+}
+
+/// Return `<seconds>` of a grammatical `boot:<seconds>` value, else `None`.
+fn boot_fallback_seconds(boot_id: &str) -> Option<i64> {
+    parse_boot_seconds(boot_id.strip_prefix(BOOT_PREFIX)?)
 }
 
 /// Compare two boot IDs: identical strings, exact UUIDs ignoring case, or two `boot:<seconds>`
@@ -1987,35 +1970,28 @@ pub(crate) fn boot_ids_match(recorded: Option<&str>, current: Option<&str>) -> b
     }
 }
 
+/// Split `/proc` text at spaces, tabs and LF only (`split_whitespace` has other separators too).
+/// "Text from `/proc`" in `conformance/fs-policy-matrix.md` has the grammar.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn proc_fields(text: &str) -> impl Iterator<Item = &str> {
+    text.split([' ', '\t', '\n'])
+        .filter(|field| !field.is_empty())
+}
+
 /// Return whether `NStgid:` in `/proc/self/status` lists exactly `[pid]` (strict LF-only split).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn nstgid_names_only(status: &str, pid: u32) -> Option<bool> {
-    let pid_str = pid.to_string();
-    for line in status.split('\n') {
-        if let Some(rest) = line.strip_prefix("NStgid:") {
-            // Match Python's `line.split()[1:]` which requires whitespace separating `NStgid:`
-            // from the first PID field (returning `Some(false)` when malformed, not `None`).
-            if !rest.starts_with(char::is_whitespace) {
-                return Some(false);
-            }
-            let mut parts = rest.split_whitespace();
-            let first = parts.next();
-            let second = parts.next();
-            return Some(first == Some(pid_str.as_str()) && second.is_none());
-        }
-    }
-    None
+    let line = status
+        .split('\n')
+        .find(|line| line.starts_with("NStgid:"))?;
+    Some(proc_fields(line).eq(["NStgid:", &pid.to_string()]))
 }
 
 /// Extract `btime` Unix seconds from `/proc/stat` text (strict LF-only split).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn parse_linux_btime(proc_stat: &str) -> Option<i64> {
-    for line in proc_stat.split('\n') {
-        if let Some(rest) = line.strip_prefix("btime ") {
-            return rest.split_whitespace().next()?.parse::<i64>().ok();
-        }
-    }
-    None
+    let line = proc_stat.split('\n').find(|l| l.starts_with("btime "))?;
+    parse_boot_seconds(proc_fields(line).nth(1)?)
 }
 
 /// Parse `/proc/<pid>/stat` into `(alive, create_time_s, start_ticks)`.
@@ -2026,8 +2002,7 @@ pub(crate) fn parse_linux_proc_stat(
     boot_time_s: Option<i64>,
 ) -> Option<(bool, Option<f64>, Option<u64>)> {
     let rparen = raw.rfind(')')?;
-    let after = raw.get(rparen + 2..)?;
-    let fields: Vec<&str> = after.split_whitespace().collect();
+    let fields: Vec<&str> = proc_fields(&raw[rparen + 1..]).collect();
     if fields.len() < 20 {
         return None;
     }
@@ -2037,12 +2012,11 @@ pub(crate) fn parse_linux_proc_stat(
     }
     if state == "Z" {
         // State `Z` describes the thread-group leader only; `num_threads > 1` is still alive.
-        let num_threads: i64 = fields[17].parse().ok()?;
-        if num_threads <= 1 {
+        if parse_decimal(fields[17])? <= 1 {
             return Some((false, None, None));
         }
     }
-    let Ok(ticks) = fields[19].parse::<u64>() else {
+    let Some(ticks) = parse_decimal(fields[19]) else {
         return Some((true, None, None));
     };
     let ct = match (boot_time_s, clk_tck) {
@@ -2115,7 +2089,7 @@ pub(crate) fn parse_linux_fdinfo_mnt_id(fdinfo: &str) -> Option<String> {
     for line in fdinfo.split('\n') {
         if let Some((key, value)) = line.split_once(':') {
             if key == "mnt_id" {
-                let trimmed = value.trim();
+                let trimmed = value.trim_matches([' ', '\t']);
                 if !trimmed.is_empty() {
                     return Some(trimmed.to_owned());
                 }
@@ -2133,9 +2107,8 @@ pub(crate) fn parse_linux_mountinfo_fstype(mountinfo: &str, mount_id: &str) -> O
         return None;
     }
     for line in mountinfo.split('\n') {
-        let Some((fields, source)) = line.split_once(" - ") else {
-            continue;
-        };
+        // The first line of the mount decides, also if it is malformed: then the type is unknown.
+        let (fields, source) = line.split_once(" - ").unwrap_or((line, ""));
         let line_id = fields.split_once(' ').map_or(fields, |(id, _)| id);
         if line_id == mount_id {
             let fstype = source.split_once(' ').map_or(source, |(fs, _)| fs);
@@ -2144,41 +2117,6 @@ pub(crate) fn parse_linux_mountinfo_fstype(mountinfo: &str, mount_id: &str) -> O
             }
             return None;
         }
-    }
-    None
-}
-
-/// Return `'<DRIVE>:\'` for a local Windows drive path, rejecting UNC/network paths.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn win_drive_root(raw: &str) -> Option<String> {
-    let upper = raw.to_ascii_uppercase();
-    if upper.starts_with("\\\\?\\UNC\\")
-        || upper.starts_with("\\\\.\\UNC\\")
-        || upper.starts_with("//?/UNC/")
-        || upper.starts_with("//./UNC/")
-    {
-        return None;
-    }
-    let rest = if raw.starts_with("\\\\?\\")
-        || raw.starts_with("\\\\.\\")
-        || raw.starts_with("//?/")
-        || raw.starts_with("//./")
-    {
-        &raw[4..]
-    } else {
-        raw
-    };
-    if rest.starts_with("\\\\") || rest.starts_with("//") {
-        return None;
-    }
-    let bytes = rest.as_bytes();
-    if bytes.len() >= 2
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes.len() == 2 || bytes[2] == b'\\' || bytes[2] == b'/')
-    {
-        let drive = char::from(bytes[0].to_ascii_uppercase());
-        return Some(format!("{drive}:\\"));
     }
     None
 }
@@ -2206,11 +2144,6 @@ pub(crate) fn is_macos_local_fs(f_flags: u32, raw_fstype: &[u8]) -> bool {
         .map(u8::to_ascii_lowercase)
         .collect();
     MACOS_LOCAL_FS_TYPES.contains(&lower.as_slice())
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn is_windows_local_fs(drive_root: Option<&str>, drive_type: Option<u32>) -> bool {
-    drive_root.is_some() && drive_type == Some(WIN_DRIVE_FIXED)
 }
 
 // ---- Two-Stage Lazy Pure Rule 6 Liveness Evaluator ----
@@ -2453,6 +2386,12 @@ mod tests {
         val.as_str().map(|s| s.parse::<u64>().unwrap())
     }
 
+    fn parse_opt_f64(val: &Value) -> Option<f64> {
+        // NaN and the infinities have no JSON number, so they come as text.
+        val.as_str()
+            .map_or_else(|| val.as_f64(), |s| Some(s.parse().unwrap()))
+    }
+
     fn parse_platform(s: &str) -> PlatformOs {
         match s {
             "linux" => PlatformOs::Linux,
@@ -2556,7 +2495,6 @@ mod tests {
             assert!(is_forbidden_text_codepoint(cp), "{cid}");
             assert!(!exp["valid_non_empty"].as_bool().unwrap(), "{cid}");
             assert!(!exp["valid_allow_empty"].as_bool().unwrap(), "{cid}");
-            assert!(!exp["valid_lock_name"].as_bool().unwrap(), "{cid}");
         }
 
         for case in doc["lock_name_cases"].as_array().unwrap() {
@@ -2577,14 +2515,22 @@ mod tests {
         }
 
         for case in doc["win_lock_path_cases"].as_array().unwrap() {
-            let valid = split_win_lock_path(case["input"].as_str().unwrap())
-                .is_some_and(|(_, name)| is_valid_lock_name(name));
+            let split = split_win_lock_path(case["input"].as_str().unwrap())
+                .filter(|(_, name)| is_valid_lock_name(name));
+            let refused_for = case["expected"]["reason"].as_str();
             assert_eq!(
-                valid,
-                case["expected"]["valid"].as_bool().unwrap(),
+                split.is_some(),
+                refused_for != Some("no_lock_name"),
                 "{}",
                 case["id"]
             );
+            // Otherwise the working directory is what is not supported.
+            if case["cwd_independent"].as_bool().unwrap() {
+                if let Some((path, _)) = split {
+                    let supported = is_supported_win_path(path.to_str().unwrap());
+                    assert_eq!(supported, refused_for.is_none(), "{}", case["id"]);
+                }
+            }
         }
 
         // Windows itself anchors a path. It takes the real working directory for the other cases,
@@ -2925,15 +2871,6 @@ mod tests {
             );
         }
 
-        for case in doc["win_drive_root_cases"].as_array().unwrap() {
-            let cid = case["id"].as_str().unwrap();
-            assert_eq!(
-                win_drive_root(case["path"].as_str().unwrap()).as_deref(),
-                case["expected"].as_str(),
-                "{cid}"
-            );
-        }
-
         for case in doc["linux_local_fs_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
             assert_eq!(
@@ -2949,17 +2886,6 @@ mod tests {
             let flags = case["f_flags"].as_u64().unwrap() as u32;
             assert_eq!(
                 is_macos_local_fs(flags, case["raw_fstype_utf8"].as_str().unwrap().as_bytes()),
-                case["expected"].as_bool().unwrap(),
-                "{cid}"
-            );
-        }
-
-        for case in doc["windows_local_fs_cases"].as_array().unwrap() {
-            let cid = case["id"].as_str().unwrap();
-            #[expect(clippy::cast_possible_truncation, reason = "drive_type fits in u32")]
-            let drive_type = case["drive_type"].as_u64().map(|v| v as u32);
-            assert_eq!(
-                is_windows_local_fs(case["drive_root"].as_str(), drive_type),
                 case["expected"].as_bool().unwrap(),
                 "{cid}"
             );
@@ -3130,29 +3056,27 @@ mod tests {
         }
 
         #[test]
-        fn prop_forbidden_codepoints_rejected_in_text_and_names(
+        fn prop_forbidden_codepoints_rejected_in_text(
             prefix in "[A-Za-z0-9_-]{0,10}",
             bad in arb_forbidden_char(),
             suffix in "[A-Za-z0-9_-]{0,10}",
         ) {
             let value = format!("{prefix}{bad}{suffix}");
             prop_assert!(!is_text_field(&value, true));
-            prop_assert!(!is_valid_lock_name(&value));
         }
 
         #[test]
-        fn prop_windows_dos_reserved_names_rejected(
+        fn prop_windows_device_names_rejected(
             base in prop::sample::select(vec![
                 "CON", "PRN", "AUX", "NUL",
                 "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
                 "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
             ]),
-            spaces in " {0,3}",
             ext in prop::sample::select(vec!["", ".lock", ".txt", ".json"]),
             lower in any::<bool>(),
         ) {
             let stem = if lower { base.to_ascii_lowercase() } else { base.to_owned() };
-            let candidate = format!("{stem}{spaces}{ext}");
+            let candidate = format!("{stem}{ext}");
             prop_assert!(!is_valid_lock_name(&candidate));
         }
 
@@ -3361,8 +3285,7 @@ mod tests {
         );
     }
 
-    /// Any one character before `:` is a drive, as in Python, and not a part of the name. (Windows
-    /// agrees unless UTF-16 needs two units for it. Then the lock directory cannot be created.)
+    /// Any one character before `:` is a drive, as in Python, and not a part of the name.
     #[test]
     fn windows_drive_is_any_character_before_a_colon() {
         fn name(raw: &str) -> Option<&str> {
@@ -3391,20 +3314,44 @@ mod tests {
         assert_eq!(name(r"\:x"), Some(":x"));
     }
 
+    /// The share after a verbatim prefix is no part of the name in any letter case, as in Python.
+    #[test]
+    fn windows_verbatim_share_prefix_matches_in_any_letter_case() {
+        fn name(raw: &str) -> Option<&str> {
+            split_win_lock_path(raw).map(|(_, name)| name)
+        }
+        for prefix in [r"\\?\UNC\", r"\\?\unc\", "//?/Unc/"] {
+            assert_eq!(name(&format!(r"{prefix}server")), None, "{prefix}");
+            assert_eq!(
+                name(&format!(r"{prefix}server\share")),
+                Some(""),
+                "{prefix}"
+            );
+            assert_eq!(
+                name(&format!(r"{prefix}server\share\x.lock")),
+                Some("x.lock"),
+                "{prefix}"
+            );
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_drive_that_is_not_a_letter_is_refused() {
-        for raw in [r"1:\x.lock", "1:/dir/x.lock", "1:x.lock", r"é:\x.lock"] {
+        for raw in [
+            r"1:\x.lock",
+            "1:/dir/x.lock",
+            "1:x.lock",
+            r"é:\x.lock",
+            r"\\?\1:\x.lock",
+            r"\\.\UNC\server\share\x.lock",
+        ] {
             let err = validate_lock_path(Path::new(raw)).unwrap_err();
             assert!(
                 err.to_string().contains("unsupported lock path"),
                 "{raw}: {err}"
             );
         }
-        // The verbatim form names its parent as it should.
-        let verbatim = validate_lock_path(Path::new(r"\\?\1:\x.lock")).unwrap();
-        assert_eq!(verbatim, Path::new(r"\\?\1:\x.lock"));
-        assert_eq!(verbatim.parent(), Some(Path::new(r"\\?\1:\")));
     }
 
     #[cfg(windows)]
@@ -3482,6 +3429,19 @@ mod tests {
         out
     }
 
+    fn owner_fields(raw: &Value) -> OwnerIdentity {
+        OwnerIdentity {
+            host: raw["host"].as_str().expect("owner.host").to_owned(),
+            pid: u32::try_from(raw["pid"].as_u64().expect("owner.pid")).expect("pid fits in u32"),
+            machine_id: raw["machine_id"].as_str().map(str::to_owned),
+            boot_id: raw["boot_id"].as_str().map(str::to_owned),
+            pidns: raw["pidns"].as_str().map(str::to_owned),
+            timens: raw["timens"].as_str().map(str::to_owned),
+            start_ticks: parse_opt_u64_str(&raw["start_ticks_str"]),
+            create_time: parse_opt_f64(&raw["create_time"]),
+        }
+    }
+
     fn eval_diff_fuzz_case(case: &Value) -> Value {
         let family = case["family"].as_str().expect("missing family");
         let inp = &case["input"];
@@ -3503,6 +3463,23 @@ mod tests {
                     "text_allow_empty": is_text_field(raw, true),
                 })
             }
+            "file_name" => {
+                let raw = inp["raw"].as_str().expect("file_name.raw");
+                serde_json::json!({
+                    "owner": match_owner_file(raw),
+                    "stage": match_stage_entry(raw),
+                    "retire": match_retire_entry(raw),
+                    "clean": match_clean_entry(raw),
+                })
+            }
+            "serialize" => {
+                let written = serialize_owner_record(
+                    inp["lock_name"].as_str().expect("serialize.lock_name"),
+                    inp["token"].as_str().expect("serialize.token"),
+                    &owner_fields(&inp["owner"]),
+                );
+                serde_json::json!({ "written": String::from_utf8(written).expect("UTF-8") })
+            }
             "owner_json" => {
                 let raw = decode_hex(inp["raw_hex"].as_str().expect("owner_json.raw_hex"));
                 let filename_token = inp["filename_token"].as_str();
@@ -3512,6 +3489,7 @@ mod tests {
                         "unsupported_format": false,
                         "format": rec.format,
                         "token": rec.token,
+                        "lock_name": rec.lock_name,
                         "owner": {
                             "host": rec.owner.host,
                             "pid": rec.owner.pid,
@@ -3607,6 +3585,17 @@ mod tests {
                         "btime": parse_linux_btime(proc_stat),
                     })
                 }
+                "fdinfo" => {
+                    let fdinfo = inp["fdinfo"].as_str().expect("fdinfo.fdinfo");
+                    serde_json::json!({ "mount_id": parse_linux_fdinfo_mnt_id(fdinfo) })
+                }
+                "fstype" => {
+                    let mountinfo = inp["mountinfo"].as_str().expect("fstype.mountinfo");
+                    let mount_id = inp["mount_id"].as_str().expect("fstype.mount_id");
+                    serde_json::json!({
+                        "fstype": parse_linux_mountinfo_fstype(mountinfo, mount_id),
+                    })
+                }
                 "unescape" => {
                     let raw = inp["raw"].as_str().expect("unescape.raw");
                     serde_json::json!({
@@ -3622,20 +3611,21 @@ mod tests {
                 }
                 other => panic!("unknown proc_mount op {other:?}"),
             },
+            "local_fs" => match inp["op"].as_str().expect("local_fs.op") {
+                "linux" => serde_json::json!({
+                    "local": is_linux_local_fs(inp["magic"].as_u64(), inp["fstype"].as_str()),
+                }),
+                "macos" => {
+                    let flags = u32::try_from(inp["flags"].as_u64().expect("macos.flags"))
+                        .expect("macos.flags fits in u32");
+                    let fstype = decode_hex(inp["fstype_hex"].as_str().expect("macos.fstype_hex"));
+                    serde_json::json!({ "local": is_macos_local_fs(flags, &fstype) })
+                }
+                other => panic!("unknown local_fs op {other:?}"),
+            },
             "rule6" => match inp["op"].as_str().expect("rule6.op") {
                 "scope" => {
-                    let raw_owner = &inp["owner"];
-                    let pid = u32::try_from(raw_owner["pid"].as_i64().unwrap_or(0)).unwrap_or(0);
-                    let owner = OwnerIdentity {
-                        host: raw_owner["host"].as_str().expect("owner.host").to_owned(),
-                        pid,
-                        machine_id: raw_owner["machine_id"].as_str().map(str::to_owned),
-                        boot_id: raw_owner["boot_id"].as_str().map(str::to_owned),
-                        pidns: raw_owner["pidns"].as_str().map(str::to_owned),
-                        timens: raw_owner["timens"].as_str().map(str::to_owned),
-                        start_ticks: parse_opt_u64_str(&raw_owner["start_ticks_str"]),
-                        create_time: raw_owner["create_time"].as_f64(),
-                    };
+                    let owner = owner_fields(&inp["owner"]);
                     let loc = &inp["local"];
                     let local = LocalLivenessScope {
                         platform: parse_platform(loc["platform"].as_str().expect("local.platform")),
@@ -3645,7 +3635,8 @@ mod tests {
                         boot_id: loc["boot_id"].as_str(),
                         timens: loc["timens"].as_str(),
                     };
-                    let dec = evaluate_liveness_scope(&owner, &local, inp["token_utc"].as_f64());
+                    let dec =
+                        evaluate_liveness_scope(&owner, &local, parse_opt_f64(&inp["token_utc"]));
                     let action = match dec.action {
                         LivenessAction::Unknown => "unknown",
                         LivenessAction::NeedEarlierBootCheck => "need_earlier_boot_check",
@@ -3661,8 +3652,8 @@ mod tests {
                         inp["is_verified_local_fs"]
                             .as_bool()
                             .expect("is_verified_local_fs"),
-                        inp["boot_time_utc"].as_f64(),
-                        inp["token_utc"].as_f64(),
+                        parse_opt_f64(&inp["boot_time_utc"]),
+                        parse_opt_f64(&inp["token_utc"]),
                     );
                     let label = match verdict {
                         EarlierBootVerdict::Dead => "dead",
@@ -3680,13 +3671,13 @@ mod tests {
                     };
                     let outcome = PidProbeOutcome {
                         state,
-                        actual_create_time: out["actual_create_time"].as_f64(),
+                        actual_create_time: parse_opt_f64(&out["actual_create_time"]),
                         actual_start_ticks: parse_opt_u64_str(&out["actual_start_ticks_str"]),
                     };
                     let verdict = evaluate_pid_probe(
                         parse_platform(inp["platform"].as_str().expect("pid_probe.platform")),
                         outcome,
-                        inp["expected_create_time"].as_f64(),
+                        parse_opt_f64(&inp["expected_create_time"]),
                         parse_opt_u64_str(&inp["expected_start_ticks_str"]),
                     );
                     let label: Value = match verdict {
@@ -3757,7 +3748,7 @@ mod tests {
                     .unwrap_or_else(|e| panic!("failed writing {out_path}: {e}"));
             }
             (None, None) => {
-                // Built-in 20-case deterministic Layer 0 smoke batch (zero silent skip).
+                // Built-in deterministic Layer 0 smoke batch (zero silent skip).
                 let tok = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n";
                 let valid_rec = format!(
                     "{{\"format\":\"xflock/v1.0\",\"token\":\"{tok}\",\"owner\":{{\"host\":\"worker-01\",\"pid\":42,\"start_ticks\":18446744073709551615}}}}"
@@ -3785,11 +3776,11 @@ mod tests {
                         serde_json::json!({"valid_lock_name":true,"text_non_empty":true,"text_allow_empty":true}),
                     ),
                     (
-                        serde_json::json!({"id":"s05","family":"name","input":{"raw":"CON .lock"}}),
+                        serde_json::json!({"id":"s05","family":"name","input":{"raw":"con.lock"}}),
                         serde_json::json!({"valid_lock_name":false,"text_non_empty":true,"text_allow_empty":true}),
                     ),
                     (
-                        serde_json::json!({"id":"s06","family":"name","input":{"raw":".foo.loc\u{212a}tmp"}}),
+                        serde_json::json!({"id":"s06","family":"name","input":{"raw":"my index.lock"}}),
                         serde_json::json!({"valid_lock_name":false,"text_non_empty":true,"text_allow_empty":true}),
                     ),
                     (
@@ -3804,6 +3795,7 @@ mod tests {
                             "unsupported_format":false,
                             "format":"xflock/v1.0",
                             "token":tok,
+                            "lock_name":Value::Null,
                             "owner":{
                                 "host":"worker-01",
                                 "pid":42,
@@ -3875,8 +3867,45 @@ mod tests {
                         serde_json::json!({"id":"s20","family":"rule6","input":{"op":"pid_probe","platform":"linux","outcome":{"state":"alive","actual_create_time":2000.0,"actual_start_ticks_str":Value::Null},"expected_create_time":1000.0,"expected_start_ticks_str":Value::Null}}),
                         serde_json::json!({"verdict":Value::Null}),
                     ),
+                    // 21-28: file names, record text, mounts, local file systems, no finite number
+                    (
+                        serde_json::json!({"id":"s21","family":"file_name","input":{"raw":format!("retire-{tok}.json")}}),
+                        serde_json::json!({"owner":Value::Null,"stage":Value::Null,"retire":tok,"clean":Value::Null}),
+                    ),
+                    (
+                        serde_json::json!({
+                            "id":"s22","family":"serialize",
+                            "input":{
+                                "lock_name":"x.lock","token":tok,
+                                "owner":{"host":"é \"q\"","pid":42,"machine_id":Value::Null,"boot_id":Value::Null,"pidns":Value::Null,"timens":Value::Null,"start_ticks_str":"18446744073709551615","create_time":"1700000000.25"}
+                            }
+                        }),
+                        serde_json::json!({"written":format!(
+                            "{{\"format\":\"xflock/v1.0\",\"lock_name\":\"x.lock\",\"owner\":{{\"boot_id\":null,\"create_time\":1700000000.25,\"host\":\"é \\\"q\\\"\",\"machine_id\":null,\"pid\":42,\"pidns\":null,\"start_ticks\":18446744073709551615,\"timens\":null}},\"token\":\"{tok}\"}}"
+                        )}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s23","family":"proc_mount","input":{"op":"fdinfo","fdinfo":"pos:\t0\nmnt_id:\t22\n"}}),
+                        serde_json::json!({"mount_id":"22"}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s24","family":"proc_mount","input":{"op":"fstype","mountinfo":"22 1 0:21 / / rw - ext4 /dev/a rw\n","mount_id":"22"}}),
+                        serde_json::json!({"fstype":"ext4"}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s25","family":"local_fs","input":{"op":"linux","magic":0xEF53,"fstype":"ext4"}}),
+                        serde_json::json!({"local":true}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s26","family":"local_fs","input":{"op":"macos","flags":0x1000,"fstype_hex":encode_hex(b"APFS\0")}}),
+                        serde_json::json!({"local":true}),
+                    ),
+                    (
+                        serde_json::json!({"id":"s27","family":"rule6","input":{"op":"earlier_boot","is_verified_local_fs":true,"boot_time_utc":"Infinity","token_utc":1_700_000_039.5}}),
+                        serde_json::json!({"verdict":"unknown"}),
+                    ),
                 ];
-                assert_eq!(smoke_cases.len(), 20);
+                assert_eq!(smoke_cases.len(), 27);
                 for (case, expected) in smoke_cases {
                     let cid = case["id"].as_str().expect("smoke id");
                     assert_eq!(eval_diff_fuzz_case(&case), expected, "smoke case {cid}");

@@ -7,7 +7,7 @@ import json
 import re
 import sys
 from collections.abc import Callable
-from pathlib import Path, PurePath, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -83,9 +83,9 @@ def test_a_reference_that_reads_a_windows_path_differently_stops_the_generator(
     """The expected paths are written by hand, so the reference can only agree or fail."""
     real = _protocol._anchor_lock_path
 
-    def loses_the_share(raw: str, *, cwd: Callable[[], str], win: bool) -> PurePath:
+    def loses_the_share(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
         path = real(raw, cwd=cwd, win=win)
-        return PureWindowsPath("C:\\", *path.parts[1:]) if win else path
+        return "C:\\" + _protocol._win_split_root(path)[2] if win else path
 
     monkeypatch.setattr(_protocol, "_anchor_lock_path", loses_the_share)
     with pytest.raises(ValueError, match="win-path-rooted-in-unc-dir: expected"):

@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { buildOwnerIdentity } from "../src/liveness.js";
 import { LockTimeoutError, type XfLock } from "../src/index.js";
@@ -191,6 +191,34 @@ describe("Windows: runs of reg.exe", () => {
     } finally {
       rt.cleanup();
     }
+  });
+
+  it("take the program from a drive, not from a share or a relative path", () => {
+    const programs: string[] = [];
+    const rt = createFaultRuntime({
+      platform: "win32",
+      pidns: null,
+      timens: null,
+      fsOverrides: (base) => ({
+        execText(exe, args) {
+          programs.push(exe);
+          return base.execText(exe, args);
+        },
+      }),
+    });
+    try {
+      for (const root of ["D:\\Win", "\\\\server\\share", "D:Win", "Win", "", undefined]) {
+        vi.stubEnv("SystemRoot", root);
+        const lockPath = path.join(rt.rootDir, "x.lock");
+        acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops).releaseSync();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      rt.cleanup();
+    }
+    const standard = "C:\\Windows\\System32\\reg.exe";
+    expect(programs[0]).toBe("D:\\Win\\System32\\reg.exe");
+    expect(programs.slice(1)).toEqual(Array.from({ length: 5 }, () => standard));
   });
 
   it("affect one record if they fail", () => {

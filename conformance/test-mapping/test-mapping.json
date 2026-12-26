@@ -98,7 +98,15 @@
         "vector:names_and_paths:win-path-invalid-server",
         "vector:names_and_paths:win-path-invalid-digit-drive",
         "vector:names_and_paths:win-path-invalid-non-ascii-drive"
-      ]
+      ],
+      "native": {
+        "typescript": [
+          "typescript/tests/paths.test.ts::refuses a drive that is not a letter, which node:fs cannot open"
+        ],
+        "rust": [
+          "rust/src/protocol.rs::windows_drive_that_is_not_a_letter_is_refused"
+        ]
+      }
     },
     "test_pruner_preserves_unrelated_dirs_and_independent_live_locks": {
       "covered_by": [
@@ -148,11 +156,6 @@
     "test_mixed_case_volume_lock_name_alias_interoperates": {
       "covered_by": [
         "scenario:mixed-case-volume-alias-interop"
-      ]
-    },
-    "test_locktmp_name_max_component_boundary": {
-      "covered_by": [
-        "scenario:locktmp-name-max-boundary"
       ]
     },
     "test_pruner_preserves_unrelated_entries_and_accepts_optional_lock_name": {
@@ -279,7 +282,8 @@
     },
     "test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition": {
       "covered_by": [
-        "vector:names_and_paths"
+        "vector:names_and_paths",
+        "scenario:lock-name-rule"
       ],
       "native": {
         "typescript": [
@@ -616,7 +620,7 @@
     "test_audit_a_timeout_zero_no_disk_probe_acl_xattrs_and_macos_gethostuuid": {
       "native": {
         "typescript": [
-          "typescript/tests/xflock.test.ts::timeout_zero_skips_fs_clock_probe_acl_xattrs_and_macos_machine_id"
+          "typescript/tests/xflock.test.ts::timeout_zero_skips_fs_clock_probe_and_macos_machine_id"
         ],
         "rust": [
           "rust/src/locking/fault_tests.rs::native_timeout_zero_no_disk_probe_and_acl_xattrs"
@@ -812,6 +816,16 @@
         ],
         "rust": [
           "rust/src/fs.rs::mountinfo_carriage_return_cannot_forge_a_mount"
+        ]
+      }
+    },
+    "test_an_unknown_file_id_does_not_make_a_lock_look_replaced": {
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::an_unknown_file_id_does_not_make_a_lock_look_replaced"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::an_unknown_file_id_does_not_make_a_lock_look_replaced"
         ]
       }
     },

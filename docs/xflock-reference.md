@@ -21,10 +21,11 @@ should not get lost in the protocol details:
 2. **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) generally do not work reliably
    on network drives:** They silently degrade to host-local locks, wedge when a client
    crashes, or break across mounts.
-3. **FUSE mounts over object stores or remote transports (`gcsfuse`, `s3fs`,
-   `rclone mount`, `sshfs`) are not built for concurrent POSIX I/O or file locking:**
-   They funnel POSIX metadata calls through a userspace daemon over non-POSIX HTTP or
-   SFTP transports, where missing atomic directory semantics, stale caches, and
+3. **FUSE mounts are not supported, whatever is behind them:** They are almost always
+   unreliable for locks. That includes virtiofs, which uses the FUSE protocol.
+   Mounts over object stores or remote transports (`gcsfuse`, `s3fs`, `rclone mount`,
+   `sshfs`) are the clearest case: they funnel POSIX metadata
+   calls through a userspace daemon over non-POSIX HTTP or SFTP transports, where missing atomic directory semantics, stale caches, and
    transport stalls cause hangs and races under real concurrent workloads even without
    locks. They are fine for light single-client access, not for production concurrency or
    lock paths (use native conditional writes on object storage, or a real local/NFS/SMB
@@ -32,7 +33,7 @@ should not get lost in the protocol details:
 4. **Atomic directory operations (`xflock`) cover the common ground cleanly:**
    `xflock` provides a drop-in zero-dependency mutex for everyday
    lower-bandwidth cross-process locking (CLIs, developer tools, coding-agent apps)
-   across local disks, VM/container volumes, SMB, FAT/exFAT, and default-option
+   across local disks (also in VMs and containers), SMB, FAT/exFAT, and default-option
    NFSv3/v4, paired with the primary-source justification and language-neutral
    `xflock/v1.0` specification so humans and coding agents can validate or adapt it
    without rediscovering the same pitfalls.
@@ -114,7 +115,7 @@ Match the concurrency mechanism to the workload and mount topology:
 2. **Portable directory mutex (`xflock`):** The right default for **everyday
    lower-bandwidth cross-process file locking**—CLIs, developer tools, coding-agent
    apps, repositories, workspaces, and `$HOME`—where local disks and virtualized or
-   network-backed mounts (VM and container volumes, SMB, FAT/exFAT, AWS EFS, GCP
+   network-backed mounts (disks of VMs and containers, SMB, FAT/exFAT, AWS EFS, GCP
    Filestore, and default-option NFSv3/v4) routinely sit behind ordinary user paths, and
    you want one zero-dependency, fail-closed, crash-inspectable multi-file mutex across
    Linux, macOS, and Windows without kernel `lockd` wedges.
@@ -321,7 +322,7 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml`—see
 
 - **`xflock`**: The default for everyday lower-bandwidth cross-process file
   locking (CLIs, developer tools, coding-agent apps) whose paths may span local
-  POSIX/Windows disks, VM/container volumes, SMB, FAT/exFAT, and default-option
+  POSIX/Windows disks (also in VMs and containers), SMB, FAT/exFAT, and default-option
   NFSv3/v4—giving you ABA-safe shared-mount reclaim, a record complete at birth, tighter
   same-machine scoping, `LockLostError`, zero dependencies, and zero unlocked clutter.
 - **SQLite WAL (or a server transactional database)**: First choice for hot local

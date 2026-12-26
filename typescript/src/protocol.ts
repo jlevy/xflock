@@ -46,7 +46,8 @@ const MAX_JSON_DEPTH = 128;
 const MAX_TIMEOUT_MS = 86_400_000 * 365 * 100; // 100 years in ms
 
 const LOCK_FORMAT_RE = /^xflock\/v([1-9][0-9]{0,8})\.([0-9]{1,9})$/;
-const WINDOWS_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/i;
+const LOCK_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$(?<!\.)/;
+const WINDOWS_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 const GENERATED_TOKEN_PAT = "[0-9]{8}T[0-9]{6}Z-[0-9]{6}-[0-9a-z]{1,24}";
 const GENERATED_TOKEN_RE = new RegExp(`^${GENERATED_TOKEN_PAT}$`);
 export const OWNER_FILE_RE = new RegExp(`^owner-(${GENERATED_TOKEN_PAT})\\.json$`);
@@ -64,7 +65,9 @@ const GENERIC_HOST_NAMES: ReadonlySet<string> = new Set([
   "(none)",
 ]);
 const LINUX_MACHINE_ID_RE = /^[0-9a-f]{32}$/;
-const STRICT_INT_RE = /^-?[0-9]+$/;
+// The grammar of `/proc` text is in "Text from `/proc`" in `conformance/fs-policy-matrix.md`.
+const PROC_FIELD_RE = /[^ \t\n]+/g;
+const PROC_NUMBER_RE = /^(?:0|[1-9][0-9]{0,19})$/;
 // 15 digits at most, so that every implementation can hold the value in a native integer.
 const BOOT_SECONDS_RE = /^(?:0|[1-9][0-9]{0,14})$/;
 const MOUNTINFO_OCTAL_RE = /\\([0-7]{3})/g;
@@ -114,7 +117,6 @@ const MACOS_LOCAL_FS_TYPES: ReadonlySet<string> = new Set([
   "exfat",
   "tmpfs",
 ]);
-const WIN_DRIVE_FIXED = 3;
 
 export type PlatformOs = "linux" | "darwin" | "win32" | "other";
 export type PidIdentityVerdict = "verified" | "unverified" | "dead" | null;
@@ -149,7 +151,7 @@ type LockInspectionKind =
 export interface LockInspection {
   readonly kind: LockInspectionKind;
   readonly dev: number;
-  readonly ino: number;
+  readonly ino: bigint;
   readonly mtime: number;
   readonly info: OwnerRecord | null;
   readonly ownerFile: string | null;
@@ -165,7 +167,7 @@ export function makeLockInspection(
   return {
     kind,
     dev: overrides?.dev ?? 0,
-    ino: overrides?.ino ?? 0,
+    ino: overrides?.ino ?? 0n,
     mtime: overrides?.mtime ?? 0,
     info: overrides?.info ?? null,
     ownerFile: overrides?.ownerFile ?? null,
@@ -498,60 +500,43 @@ export function optionalTextOrNone(raw: string | null | undefined): string | nul
   return raw !== null && raw !== undefined && isTextField(raw, false) ? raw : null;
 }
 
-function foldLocktmpCase(value: string): string {
-  let out = "";
-  for (const ch of value) {
-    const cp = ch.codePointAt(0)!;
-    if (cp >= 0x41 && cp <= 0x5a) {
-      out += String.fromCharCode(cp + 32);
-    } else if (cp === 0x212a) {
-      out += "k";
-    } else {
-      out += ch;
-    }
-  }
-  return out;
-}
-
-export function isValidLockName(raw: unknown): raw is string {
-  if (!isTextField(raw, false)) {
-    return false;
-  }
-  if (raw === "." || raw === ".." || raw.includes("/") || raw.includes("\\")) {
-    return false;
-  }
-  if (raw.endsWith(".") || raw.endsWith(" ")) {
-    return false;
-  }
-  if (WINDOWS_RESERVED_NAME_RE.test(raw)) {
-    return false;
-  }
-  return !(raw.startsWith(".") && foldLocktmpCase(raw).endsWith(LOCKTMP_SUFFIX));
+/** A small alphabet that means the same name on every system and server (`XF-NAM-02`). */
+export function isValidLockName(raw: string): boolean {
+  return LOCK_NAME_RE.test(raw) && !WINDOWS_DEVICE_RE.test(raw);
 }
 
 /**
- * Whether `drive` is one such as `1:`. Windows can define those, but `node:fs` takes only a letter
- * for a drive, so it would look for such a path below the working directory.
+ * An absolute Windows path, written with `\`. A `:` may only follow the letter of the drive: Windows
+ * can define a drive such as `1:`, but `node:fs` takes that for a name in the working directory.
+ * A path that starts with `\\.\` names a device.
  */
-function isUnopenableDrive(drive: string): boolean {
-  return drive[1] === ":" && !/^[A-Za-z]/.test(drive);
-}
+const WIN_PATH_RE = /^(?:(?:\\\\\?\\)?[A-Za-z]:\\|\\\\(?!\\*\.\\))[^:]*$/;
 
-/** Split the working directory into its drive or share and the path below that. */
-function winWorkingDir(cwd: string): readonly [string, string] {
-  const [drive, root, rest] = winSplitRoot(cwd.replaceAll("/", "\\"));
-  // A bare share (`\\server\share`) is its own root. `C:` alone names no directory.
-  if (
-    drive.length === 0 ||
-    (root.length === 0 && !drive.startsWith("\\\\")) ||
-    isUnopenableDrive(drive)
-  ) {
+/** Anchor a Windows path that has no drive, or no root, to the working directory. */
+function anchorWinPath(
+  lockPath: string,
+  [drive, root, rest]: readonly [string, string, string],
+  cwd: string,
+): string {
+  const base = cwd.replaceAll("/", "\\");
+  if (!WIN_PATH_RE.test(base)) {
     throw new RangeError(
-      `cannot anchor a relative lock path to the working directory ${reprString(cwd)}: ` +
-        `it has no drive letter or share; pass an absolute lock path`,
+      `unsupported lock path: ${reprString(lockPath)} (the working directory ${reprString(base)} ` +
+        `is not an absolute path on a share or on a drive with a letter from A to Z)`,
     );
   }
-  return [drive, rest.replace(/\\+$/, "")];
+  const [cwdDrive, , cwdRest] = winSplitRoot(base.replace(/\\+$/, ""));
+  if (root.length > 0) {
+    return `${cwdDrive}\\${rest}`;
+  }
+  if (drive.length > 0 && drive.toUpperCase() !== cwdDrive.toUpperCase()) {
+    throw new RangeError(
+      `unsupported cross-drive relative lock path: ${reprString(lockPath)} ` +
+        `(specify an absolute path such as ${drive.toUpperCase()}\\...)`,
+    );
+  }
+  const relative = rest.replace(/^(?:\.\\+)+/, "");
+  return cwdRest.length > 0 ? `${cwdDrive}\\${cwdRest}\\${relative}` : `${cwdDrive}\\${relative}`;
 }
 
 /**
@@ -577,44 +562,35 @@ export function validateLockPath(
     ? winSplitRoot(trimmed)
     : ["", trimmed.startsWith("/") ? "/" : "", trimmed];
   const baseName = splitTail(rest, sep)[1];
-  if (baseName.length === 0 || baseName === "." || baseName === "..") {
-    throw new RangeError(`invalid lock path name: ${reprString(lockPath)}`);
-  }
   if (!isValidLockName(baseName)) {
     throw new RangeError(
-      `invalid lock path name: ${reprString(lockPath)} (the final component must be at most ` +
-        `${MAX_TEXT_FIELD_CHARS} characters with no control, line or paragraph separator, ` +
-        `bidirectional formatting, '/', or '\\' characters, no trailing '.' or ' ', no Windows ` +
-        `reserved device name, and must not match the reserved '.<name>${LOCKTMP_SUFFIX}' ` +
-        `administration-directory pattern in any letter case)`,
+      `invalid lock path name: ${reprString(lockPath)} (the final component must be 1 to 128 ` +
+        `ASCII letters, digits, '_', '-' or '.', not start with '-' or '.', not end with '.', ` +
+        `and not be a Windows device name such as NUL)`,
     );
   }
-  if (isUnopenableDrive(drive)) {
+  // A path without a drive is checked as one on `C:`.
+  if (win && !WIN_PATH_RE.test(`${drive || "C:"}\\${rest}`)) {
     throw new RangeError(
       `unsupported lock path: ${reprString(lockPath)} ` +
-        `(Node.js can open only a drive whose name is a letter)`,
+        `(it names a device, or has a ':' that does not follow a drive letter from A to Z)`,
     );
   }
-  if (root.length > 0 && (!win || drive.length > 0)) {
-    return trimmed;
+  let absolute = trimmed;
+  if (root.length === 0 || (win && drive.length === 0)) {
+    const base = typeof cwd === "function" ? cwd() : cwd;
+    absolute = win
+      ? anchorWinPath(lockPath, [drive, root, rest], base)
+      : `${base.replace(/\/+$/, "")}/${rest.replace(/^(?:\.\/+)+/, "")}`;
   }
-
-  const base = typeof cwd === "function" ? cwd() : cwd;
-  if (!win) {
-    return `${base.replace(/\/+$/, "")}/${rest.replace(/^(?:\.\/+)+/, "")}`;
-  }
-  const [cwdDrive, cwdRest] = winWorkingDir(base);
-  if (root.length > 0) {
-    return `${cwdDrive}\\${rest}`;
-  }
-  if (drive.length > 0 && drive.toUpperCase() !== cwdDrive.toUpperCase()) {
+  // Node.js encodes an unpaired surrogate as U+FFFD, which names another directory.
+  if (/\p{Surrogate}/u.test(absolute)) {
     throw new RangeError(
-      `unsupported cross-drive relative lock path: ${reprString(lockPath)} ` +
-        `(specify an absolute path such as ${drive.toUpperCase()}\\...)`,
+      `unsupported lock path: ${reprString(absolute)} ` +
+        `(the name of a parent directory has an unpaired surrogate)`,
     );
   }
-  const relative = rest.replace(/^(?:\.\\+)+/, "");
-  return cwdRest.length > 0 ? `${cwdDrive}\\${cwdRest}\\${relative}` : `${cwdDrive}\\${relative}`;
+  return absolute;
 }
 
 export function validateTiming(timeoutMs: number, pollIntervalMs: number): void {
@@ -1252,13 +1228,13 @@ export function isExactBootIdForOs(value: string, platform: PlatformOs): boolean
   return false;
 }
 
+function parseBootSeconds(digits: string): number | null {
+  return BOOT_SECONDS_RE.test(digits) ? Number(digits) : null;
+}
+
 /** Return `<seconds>` of a grammatical `boot:<seconds>` value, else `null`. */
 function bootFallbackSeconds(bootId: string): number | null {
-  if (!bootId.startsWith(BOOT_PREFIX)) {
-    return null;
-  }
-  const digits = bootId.slice(BOOT_PREFIX.length);
-  return BOOT_SECONDS_RE.test(digits) ? Number(digits) : null;
+  return bootId.startsWith(BOOT_PREFIX) ? parseBootSeconds(bootId.slice(BOOT_PREFIX.length)) : null;
 }
 
 /**
@@ -1284,15 +1260,22 @@ export function bootIdsMatch(recorded: string | null, current: string | null): b
   );
 }
 
+/** Split `/proc` text at spaces, tabs and LF only (`\s` and `trim()` have other separators too). */
+function procFields(text: string): string[] {
+  return text.match(PROC_FIELD_RE) ?? [];
+}
+
+/** Return the number that `field` spells as the kernel would, else `null`. */
+function procNumber(field: string): bigint | null {
+  const value = PROC_NUMBER_RE.test(field) ? BigInt(field) : null;
+  return value === null || value > MAX_START_TICKS ? null : value;
+}
+
 export function nstgidNamesOnly(status: string, pid: number): boolean | null {
   for (const line of status.split("\n")) {
     if (line.startsWith("NStgid:")) {
-      const parts = line
-        .trim()
-        .split(/[ \t\r\v\f]+/)
-        .filter((s) => s.length > 0);
-      const ids = parts.slice(1);
-      return ids.length === 1 && ids[0] === String(pid);
+      const fields = procFields(line);
+      return fields.length === 2 && fields[0] === "NStgid:" && fields[1] === String(pid);
     }
   }
   return null;
@@ -1301,18 +1284,8 @@ export function nstgidNamesOnly(status: string, pid: number): boolean | null {
 export function parseLinuxBtime(procStat: string): number | null {
   for (const line of procStat.split("\n")) {
     if (line.startsWith("btime ")) {
-      const parts = line
-        .trim()
-        .split(/[ \t\r\v\f]+/)
-        .filter((s) => s.length > 0);
-      const raw = parts[1];
-      if (raw !== undefined && STRICT_INT_RE.test(raw)) {
-        const val = Number(raw);
-        if (Number.isSafeInteger(val)) {
-          return val;
-        }
-      }
-      return null;
+      const seconds = procFields(line)[1];
+      return seconds === undefined ? null : parseBootSeconds(seconds);
     }
   }
   return null;
@@ -1330,15 +1303,8 @@ export function parseLinuxProcStat(
   bootTimeS: number | null,
 ): ParsedLinuxProcStat | null {
   const rparen = raw.lastIndexOf(")");
-  if (rparen < 0 || rparen + 2 > raw.length) {
-    return null;
-  }
-  const fields = raw
-    .slice(rparen + 2)
-    .trim()
-    .split(/[ \t\r\n\v\f]+/)
-    .filter((s) => s.length > 0);
-  if (fields.length < 20) {
+  const fields = procFields(raw.slice(rparen + 1));
+  if (rparen < 0 || fields.length < 20) {
     return null;
   }
   const state = fields[0]!;
@@ -1346,22 +1312,19 @@ export function parseLinuxProcStat(
     return { alive: false, createTime: null, startTicks: null };
   }
   if (state === "Z") {
-    const rawThreads = fields[17]!;
-    if (!STRICT_INT_RE.test(rawThreads)) {
+    const threads = procNumber(fields[17]!);
+    if (threads === null) {
       return null;
     }
-    if (Number(rawThreads) <= 1) {
+    if (threads <= 1n) {
       return { alive: false, createTime: null, startTicks: null };
     }
   }
-  const rawTicks = fields[19]!;
-  // A start time later than the recorded one proves that the PID was reused. A value too large for a
-  // finite number must not take part in that comparison: it would prove a live holder dead.
-  if (!STRICT_INT_RE.test(rawTicks) || !Number.isFinite(Number(rawTicks))) {
-    return { alive: true, createTime: null, startTicks: null };
-  }
-  const ticks = BigInt(rawTicks);
-  const ct = bootTimeS !== null && clkTck > 0 ? bootTimeS + Number(ticks) / clkTck : null;
+  // A start time later than the recorded one proves that the PID was reused. A value that no record
+  // can hold must not take part in that comparison: it would prove a live holder dead.
+  const ticks = procNumber(fields[19]!);
+  const ct =
+    ticks !== null && bootTimeS !== null && clkTck > 0 ? bootTimeS + Number(ticks) / clkTck : null;
   return { alive: true, createTime: ct, startTicks: ticks };
 }
 
@@ -1396,11 +1359,17 @@ export function parseLinuxFdinfoMntId(fdinfo: string): string | null {
     }
     const key = line.slice(0, colon);
     if (key === "mnt_id") {
-      const value = line.slice(colon + 1).trim();
+      const value = line.slice(colon + 1).replace(/^[ \t]+|[ \t]+$/g, "");
       return value.length > 0 ? value : null;
     }
   }
   return null;
+}
+
+/** Split `text` at the first `sep`. The second part is empty if there is none. */
+function splitOnce(text: string, sep: string): readonly [string, string] {
+  const at = text.indexOf(sep);
+  return at < 0 ? [text, ""] : [text.slice(0, at), text.slice(at + sep.length)];
 }
 
 export function parseLinuxMountinfoFstype(mountinfo: string, mountId: string): string | null {
@@ -1408,52 +1377,10 @@ export function parseLinuxMountinfoFstype(mountinfo: string, mountId: string): s
     return null;
   }
   for (const line of mountinfo.split("\n")) {
-    const sepIdx = line.indexOf(" - ");
-    if (sepIdx < 0) {
-      continue;
-    }
-    const firstSpace = line.indexOf(" ");
-    const lineMountId =
-      firstSpace >= 0 && firstSpace < sepIdx ? line.slice(0, firstSpace) : line.slice(0, sepIdx);
-    if (lineMountId === mountId) {
-      const afterSep = line.slice(sepIdx + 3);
-      const nextSpace = afterSep.indexOf(" ");
-      const fstype = nextSpace >= 0 ? afterSep.slice(0, nextSpace) : afterSep;
-      return fstype.length > 0 ? fstype : null;
-    }
-  }
-  return null;
-}
-
-export function winDriveRoot(rawPath: string): string | null {
-  const upper = rawPath.toUpperCase();
-  if (
-    upper.startsWith("\\\\?\\UNC\\") ||
-    upper.startsWith("\\\\.\\UNC\\") ||
-    upper.startsWith("//?/UNC/") ||
-    upper.startsWith("//./UNC/")
-  ) {
-    return null;
-  }
-  let raw = rawPath;
-  if (
-    raw.startsWith("\\\\?\\") ||
-    raw.startsWith("\\\\.\\") ||
-    raw.startsWith("//?/") ||
-    raw.startsWith("//./")
-  ) {
-    raw = raw.slice(4);
-  }
-  if (raw.startsWith("\\\\") || raw.startsWith("//")) {
-    return null;
-  }
-  if (raw.length >= 2) {
-    const c0 = raw.charCodeAt(0);
-    const isAsciiAlpha = (c0 >= 0x41 && c0 <= 0x5a) || (c0 >= 0x61 && c0 <= 0x7a);
-    if (isAsciiAlpha && raw[1] === ":") {
-      if (raw.length === 2 || raw[2] === "\\" || raw[2] === "/") {
-        return `${raw[0]!.toUpperCase()}:\\`;
-      }
+    // The first line of the mount decides, also if it is malformed: then the type is unknown.
+    const [fields, source] = splitOnce(line, " - ");
+    if (splitOnce(fields, " ")[0] === mountId) {
+      return splitOnce(source, " ")[0] || null;
     }
   }
   return null;
@@ -1476,16 +1403,8 @@ export function isMacosLocalFs(fFlags: number, rawFstype: Uint8Array): boolean {
   if (nulIdx < 0) {
     nulIdx = rawFstype.byteLength;
   }
-  const fstype = Buffer.from(rawFstype.subarray(0, nulIdx)).toString("ascii").toLowerCase();
+  const fstype = Buffer.from(rawFstype.subarray(0, nulIdx)).toString("latin1").toLowerCase();
   return MACOS_LOCAL_FS_TYPES.has(fstype);
-}
-
-/**
- * The rule for Windows, for the shared vectors only. Pure Node cannot ask for the drive type, so
- * `isVerifiedLocalFilesystem` is always `false` there.
- */
-export function isWindowsLocalFs(driveRoot: string | null, driveType: number | null): boolean {
-  return driveRoot !== null && driveType === WIN_DRIVE_FIXED;
 }
 
 // ---- Two-Stage Lazy Pure Rule 6 Liveness Evaluator ----

@@ -42,11 +42,13 @@ import {
   acquireXflockSyncWithOps,
   acquireXflockWithOps,
   clearRuntimeState,
+  inspectLockPathGen,
   pruneExpiredSidecarsSync,
   releaseForContextExitAsync,
   releaseForContextExitSync,
   releaseXflockSyncWithOps,
   releaseXflockWithOps,
+  runSync,
   withXflockWithOps,
 } from "../src/locking.js";
 import {
@@ -644,23 +646,24 @@ describe("xflock native mapped tests", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 
-    // 2. Win32 FlushFileBuffers seam: invoked before fsync, ignores unsupported winerrors, propagates EIO.
+    // 2. libuv calls FlushFileBuffers for fsync. Win32 flushes the owner file, but no directory.
+    // Unsupported winerrors are ignored, others propagate.
     const flushedFds: number[] = [];
     const rtWin = createFaultRuntime({
       platform: "win32",
       pidns: null,
       timens: null,
-      fsOverrides: {
-        flushFileBuffers(fd: number) {
+      fsOverrides: (inner) => ({
+        fsync(fd) {
           flushedFds.push(fd);
-          return true;
+          inner.fsync(fd);
         },
-      },
+      }),
     });
     try {
       const lockPath = path.join(rtWin.rootDir, "winflush.lock");
       const lease = acquireXflockSyncWithOps(lockPath, { timeoutMs: 500, fsync: true }, rtWin.ops);
-      expect(flushedFds.length).toBeGreaterThanOrEqual(1);
+      expect(flushedFds).toHaveLength(1);
       expect(lease.releaseSync()).toBe(true);
 
       // Unsupported winerrors (ERROR_INVALID_FUNCTION=1, ERROR_NOT_SUPPORTED=50) ignored; EPERM(5) propagates.
@@ -669,7 +672,6 @@ describe("xflock native mapped tests", () => {
           ...rtWin.ops,
           fs: {
             ...rtWin.ops.fs,
-            flushFileBuffers: () => false,
             fsync() {
               const err = makeErrnoError("EPERM", `winerror ${winerr}`);
               err.winerror = winerr;
@@ -685,7 +687,6 @@ describe("xflock native mapped tests", () => {
         ...rtWin.ops,
         fs: {
           ...rtWin.ops.fs,
-          flushFileBuffers: () => false,
           fsync() {
             const err = makeErrnoError("EACCES", "winerror 5");
             err.winerror = 5;
@@ -701,7 +702,7 @@ describe("xflock native mapped tests", () => {
     }
   });
 
-  it("timeout_zero_skips_fs_clock_probe_acl_xattrs_and_macos_machine_id", () => {
+  it("timeout_zero_skips_fs_clock_probe_and_macos_machine_id", () => {
     // 1. timeoutMs=0 skips sidecar pruning and fs-clock probe completely.
     const rt = createFaultRuntime();
     try {
@@ -736,39 +737,11 @@ describe("xflock native mapped tests", () => {
       expect(scanCalls).toBe(0);
       expect(fs.existsSync(oldRetire)).toBe(true);
       expect(lease.releaseSync()).toBe(true);
-
-      // 2. ACL xattrs on .locktmp prevent false cross-user shutout EACCES.
-      const lockAcl = path.join(rt.rootDir, "acl.lock");
-      writeOwnerFile(lockAcl, {
-        owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
-      });
-      const opsAcl: RuntimeOps = {
-        ...rt.ops,
-        fs: {
-          ...rt.ops.fs,
-          lstat(p: string) {
-            const st = rt.baseFs.lstat(p);
-            if (p === lockAcl) {
-              return patchStat(st, { uid: 2000, gid: 2000 });
-            }
-            return patchStat(st, { uid: 1000, gid: 1000, mode: (st.mode & ~0o777) | 0o700 });
-          },
-          listxattr(p: string) {
-            if (p === locktmpDir(lockAcl)) {
-              return ["system.posix_acl_access"];
-            }
-            return [];
-          },
-        },
-      };
-      expect(() =>
-        acquireXflockSyncWithOps(lockAcl, { timeoutMs: 0, reclaimDead: false }, opsAcl),
-      ).toThrow(LockTimeoutError);
     } finally {
       rt.cleanup();
     }
 
-    // 3. On macOS, live localMachineId returns a 32-char lowercase hex HMAC-SHA256 digest.
+    // 2. On macOS, live localMachineId returns a 32-char lowercase hex HMAC-SHA256 digest.
     if (process.platform === "darwin") {
       const mid = localMachineId(defaultRuntimeOps);
       expect(mid).not.toBeNull();
@@ -2589,7 +2562,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
                 writeOwnerFile(lockSwap, {
                   owner: { pid: 4242, start_ticks: TEST_SELF_START_TICKS },
                 });
-                return patchStat(rtExtra.baseFs.lstat(p), { ino: st.ino + 7777 });
+                return patchStat(rtExtra.baseFs.lstat(p), { ino: st.ino + 7777n });
               }
             }
             return st;
@@ -2727,6 +2700,121 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       expect(enotdirOnce).toBe(false);
     } finally {
       rtSmb.cleanup();
+    }
+  });
+
+  // A file ID can be unknown (0) at one look only, for example while Windows does not let us open
+  // the path, and that can last as long as the record cannot be read. The lock is still there: a
+  // release must not say it was lost. Two known IDs do show that another directory is there now.
+  it("an_unknown_file_id_does_not_make_a_lock_look_replaced", () => {
+    for (const { listedId, readId, replaced } of [
+      { listedId: 7n, readId: 0n, replaced: false },
+      { listedId: 0n, readId: 7n, replaced: false },
+      { listedId: 7n, readId: 8n, replaced: true },
+    ]) {
+      const rt = createFaultRuntime();
+      try {
+        const lockPath = path.join(rt.rootDir, "x.lock");
+        const token = writeOwnerFile(lockPath);
+        let readable = false;
+        let reads = 0;
+        let afterRead = false;
+        const ops: RuntimeOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            readdir(p: string) {
+              afterRead = false;
+              return rt.baseFs.readdir(p);
+            },
+            open(p: string, flags: number, mode?: number) {
+              if (path.dirname(p) === lockPath) {
+                reads += 1;
+                afterRead = true;
+                if (!readable) {
+                  throw makeErrnoError("EIO", "Input/output error", p);
+                }
+              }
+              return rt.baseFs.open(p, flags, mode);
+            },
+            lstat(p: string) {
+              const st = rt.baseFs.lstat(p);
+              const id = afterRead ? readId : listedId;
+              return p === lockPath ? patchStat(st, { dev: Number(id), ino: id }) : st;
+            },
+          },
+        };
+        const release = () => releaseXflockSyncWithOps(lockPath, { token }, ops);
+        if (replaced) {
+          expect(release()).toBe(false);
+        } else {
+          expect(release).toThrow("Input/output error");
+        }
+        // A corrupt record is read again only if another directory is there now.
+        const ownerFile = path.join(lockPath, ownerFilename(token));
+        const record = fs.readFileSync(ownerFile);
+        fs.writeFileSync(ownerFile, "{");
+        [readable, reads] = [true, 0];
+        expect(runSync(inspectLockPathGen(ops, lockPath), ops).kind).toBe("unexpected");
+        expect(reads).toBe(replaced ? 4 : 1);
+        fs.writeFileSync(ownerFile, record);
+        expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
+      } finally {
+        rt.cleanup();
+      }
+    }
+  });
+
+  it("reads an exact file ID, and every other value as fs.Stats has it", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-stat-"));
+    try {
+      const file = path.join(root, "f");
+      fs.writeFileSync(file, "abc", { mode: 0o640 });
+      fs.utimesSync(file, 1e9, 1e9 + 0.123456); // A part of a millisecond.
+      const fd = fs.openSync(file, "r");
+      try {
+        const expected = fs.lstatSync(file);
+        const { ino } = fs.lstatSync(file, { bigint: true });
+        const { mode, size, dev, mtimeMs, ctimeMs, uid, gid } = expected;
+        expect(mtimeMs % 1).not.toBe(0);
+        const ops = defaultRuntimeOps.fs;
+        for (const st of [ops.lstat(file), ops.stat(file), ops.fstat(fd)]) {
+          expect(st).toMatchObject({ mode, size, dev, ino, mtimeMs, ctimeMs, uid, gid });
+          expect([st.isFile, st.isDirectory, st.isSymbolicLink]).toEqual([true, false, false]);
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("notices a replaced lock although a JS number cannot tell the two file IDs apart", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-file-id-"));
+    const real = { lstat: fs.lstatSync, open: fs.openSync };
+    try {
+      const lockPath = path.join(root, "x.lock");
+      const { token } = acquireXflockSync(lockPath, { timeoutMs: 0 });
+      let fileId = 2n ** 53n;
+      vi.spyOn(fs, "lstatSync").mockImplementation(((p: string, options?: fs.StatSyncOptions) => {
+        const st = real.lstat(p, options)!;
+        if (path.basename(p) === "x.lock") {
+          st.ino = typeof st.ino === "bigint" ? fileId : Number(fileId);
+        }
+        return st;
+      }) as typeof fs.lstatSync);
+      vi.spyOn(fs, "openSync").mockImplementation((p, flags, mode) => {
+        if (path.basename(path.dirname(String(p))) !== "x.lock") {
+          return real.open(p, flags, mode);
+        }
+        fileId += 1n;
+        throw makeErrnoError("EIO", "the record was read while the lock was replaced", String(p));
+      });
+      expect(releaseXflockSync(lockPath, { token })).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -2910,6 +2998,14 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     } finally {
       rt.cleanup();
     }
+  });
+
+  it("blocks a synchronous waiter for the whole pause", () => {
+    // Without the pause, a waiter would poll in a busy loop.
+    const { clock } = defaultRuntimeOps;
+    const start = clock.monotonicMs();
+    clock.sleepSync(30);
+    expect(clock.monotonicMs() - start).toBeGreaterThan(29);
   });
 
   it("handles Windows drive-relative paths consistently and guards XfLock construction (A8, A10)", () => {

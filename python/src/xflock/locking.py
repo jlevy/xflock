@@ -3,7 +3,7 @@ Zero-dependency, cross-platform advisory directory mutex (`xflock/v1.0`).
 
 Designed for everyday lower-bandwidth cross-process file locking in CLIs, developer tools,
 and coding-agent apps, where local disks and virtualized or network-backed mounts
-(VM/container volumes, SMB, FAT/exFAT, default-option NFSv3/v4) routinely sit behind
+(disks of VMs and containers, SMB, FAT/exFAT, default-option NFSv3/v4) routinely sit behind
 ordinary user paths. For hot local state, prefer SQLite (WAL mode), another transactional
 database, or a single-writer daemon; for dedicated host-local regular files, kernel
 advisory locks (`filelock.FileLock`) are faster.
@@ -32,7 +32,7 @@ Contract in brief (full specification in the reference below):
   hardware UUID, or the Windows `MachineGuid`; only a keyed hash is recorded), or pass
   `reclaim_dead=False`, which acts on no liveness inference. Cold-booted Linux and macOS
   VM/container clones with distinct kernel `boot_id` UUIDs fail closed on shared mounts
-  (including `9p` and FUSE); Windows VMs (which lack a kernel boot UUID) and live
+  (including `9p`); Windows VMs (which lack a kernel boot UUID) and live
   RAM-snapshot-cloned VMs or `CRIU` restores sharing a mount under the same `boot_id`
   require unique machine IDs (or hostnames) or `reclaim_dead=False`. Hostname and machine
   ID are read live on each acquire/reclaim probe so processes running before a snapshot
@@ -46,8 +46,8 @@ Contract in brief (full specification in the reference below):
 - The library exclusively owns `lock_path`, `<lock_path>/owner-<token>.json`, and
   `.<name>.locktmp/`; never create, edit, or delete entries there by hand. Operators
   release a stuck lock with `release_xflock(lock_path, token=...)`.
-- Not for object-store FUSE mounts (`gcsfuse`, `s3fs`, `rclone mount`) or SFTP FUSE mounts
-  (`sshfs`), which lack atomic directory rename or POSIX status/cache guarantees.
+- Not for FUSE mounts of any kind (`gcsfuse`, `s3fs`, `rclone mount`, `sshfs`, virtiofs),
+  which lack atomic directory rename or POSIX status/cache guarantees.
 
 Design rationale, the `xflock/v1.0` specification, semantics and limits, and the
 verification boundary:
@@ -59,7 +59,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import functools
-import json
 import logging
 import os
 import secrets
@@ -234,7 +233,6 @@ class XfLock:
         default_factory=threading.RLock, init=False, repr=False, compare=False
     )
     _released: bool = field(default=False, init=False, repr=False, compare=False)
-    _released_by_handle: bool = field(default=False, init=False, repr=False, compare=False)
 
     def _is_acquiring_process(self) -> bool:
         return (
@@ -244,7 +242,7 @@ class XfLock:
     @property
     def released(self) -> bool:
         """`True` once this handle has released its acquisition."""
-        return self._released_by_handle
+        return self._released
 
     def release(self) -> bool:
         """
@@ -282,17 +280,15 @@ class XfLock:
                 released = _release_checked(self.lock_path, token=self.token)
             except ForeignEntriesLeftoverError:
                 # Ownership was retired cleanly; only directory removal was blocked by foreign files.
-                object.__setattr__(self, "_released_by_handle", True)
                 object.__setattr__(self, "_released", True)
                 raise
             if released:
-                object.__setattr__(self, "_released_by_handle", True)
                 object.__setattr__(self, "_released", True)
             return released
 
     def _release_for_context_exit(self) -> bool:
         """
-        Context-manager exit release serialized per handle.
+        Release at the exit of a context manager.
 
         Returns `True` if this handle (including an earlier or reentrant signal-handler
         `release()` call) released the lock, and `False` only if the lock was lost
@@ -300,19 +296,9 @@ class XfLock:
         """
         if not self._is_acquiring_process():
             return True
-        with self._lock:
-            if self._released:
-                return self._released_by_handle
-            try:
-                released = _release_checked(self.lock_path, token=self.token)
-            except ForeignEntriesLeftoverError:
-                object.__setattr__(self, "_released_by_handle", True)
-                object.__setattr__(self, "_released", True)
-                raise
-            if released:
-                object.__setattr__(self, "_released_by_handle", True)
-                object.__setattr__(self, "_released", True)
-            return released or self._released_by_handle
+        # `release()` returns `False` too if this handle has already released the lock, even if a
+        # signal handler did so during the call.
+        return self.release() or self._released
 
 
 def _poll_jitter() -> float:
@@ -898,15 +884,9 @@ class _StageVanishedError(Exception):
 def _prepare_stage_dir(
     lock_path: Path, token: str, *, fsync: bool = True, deadline: float | None = None
 ) -> tuple[Path, os.stat_result]:
-    encoded = json.dumps(
-        {
-            "format": LOCK_FORMAT_VERSION,
-            "lock_name": lock_path.name,
-            "token": token,
-            "owner": _liveness._build_owner_identity(),
-        },
-        sort_keys=True,
-    ).encode("utf-8")
+    encoded = _protocol._serialize_owner_record(
+        lock_path.name, token, _liveness._build_owner_identity()
+    )
     owner_name = _protocol._owner_filename(token)
     candidate = _protocol._locktmp_dir(lock_path) / f"stage-{token}"
     stage_dir: Path | None = None
@@ -1011,6 +991,15 @@ def _remember_smb_record(lock_path: Path, token: str, raw: bytes) -> None:
         _smb_records[str(lock_path), token] = raw
 
 
+def _is_other_object(a: os.stat_result, b: os.stat_result) -> bool:
+    """
+    Whether the file IDs prove that `a` and `b` are two objects. An ID of 0 is unknown: Windows
+    gives none for a path that it does not let us open, and it can do so at one moment and not at
+    another.
+    """
+    return a.st_ino != 0 and b.st_ino != 0 and (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino)
+
+
 def _inspect_lock_path(
     lock_path: Path,
     *,
@@ -1085,7 +1074,7 @@ def _inspect_lock_path(
         live = _lstat_live_dir()
         if live is None:
             return False
-        return dir_st.st_ino == 0 or (live.st_dev, live.st_ino) == (dir_st.st_dev, dir_st.st_ino)
+        return not _is_other_object(dir_st, live)
 
     def _bad(detail: str) -> _protocol._LockInspection:
         return _protocol._LockInspection(
@@ -1272,11 +1261,7 @@ def _inspect_lock_path(
         if live_after is None:
             return _protocol._LockInspection(kind="absent")
         if info is None:
-            if (
-                dir_st.st_ino != 0
-                and (live_after.st_dev, live_after.st_ino) != (dir_st.st_dev, dir_st.st_ino)
-                and attempt + 1 < _INSPECT_TRANSITION_RETRIES
-            ):
+            if _is_other_object(dir_st, live_after) and attempt + 1 < _INSPECT_TRANSITION_RETRIES:
                 dir_st = live_after
                 continue
             return _bad(parse_detail)
@@ -2164,7 +2149,7 @@ def _stage_is_still_staged(state: _AcquireState) -> bool:
 
     Both calls set a timestamp, so that a network client asks the server instead of its cache:
     the change to `.locktmp` makes an NFS client look the stage up again, and an SMB client sends
-    the change to the stage by path.
+    the change to the stage by path. If one of them fails, nothing is proven.
     """
     return (
         state.stage_dir is not None
@@ -2556,8 +2541,7 @@ def acquire_xflock(
             closed on shared mounts; Windows VMs (which lack a kernel boot UUID) and live
             RAM-snapshot-cloned VMs or `CRIU` restores sharing a mount under an identical
             `boot_id` must use unique machine IDs (or hostnames) or pass
-            `reclaim_dead=False`. Object-store (`gcsfuse`, `s3fs`, `rclone mount`) and
-            SFTP (`sshfs`) FUSE mounts are unsupported. Pass `False` for operator-only
+            `reclaim_dead=False`. FUSE mounts of any kind are unsupported. Pass `False` for operator-only
             mode.
         make_parents: When `True`, create missing parent directories (default `False`).
         fsync: When `True` (default), flush `owner-<token>.json` and `stage-<token>/` to
@@ -2727,9 +2711,8 @@ def xflock(
         reclaim_dead: Whether to automatically reclaim proven-dead local holders
             (default `True`). Pass `False` for operator-only mode, or whenever Windows
             VM clones without `sysprep` or live RAM-snapshot-cloned VMs / `CRIU` restores
-            share a mount without unique machine IDs (or hostnames). Object-store
-            (`gcsfuse`, `s3fs`, `rclone mount`) and SFTP (`sshfs`) FUSE mounts are
-            unsupported.
+            share a mount without unique machine IDs (or hostnames). FUSE mounts of any
+            kind are unsupported.
         make_parents: Whether to create missing parent directories (default `False`).
         fsync: Whether to flush staged files/directories before committing (default
             `True` for ext4 power-cut safety; pass `False` to opt out in try-lock loops).

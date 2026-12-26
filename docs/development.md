@@ -111,6 +111,8 @@ dependencies in Python and TypeScript and OS-binding-only dependencies (`libc`,
   `python/uv.toml`) and Python 3.11 or newer.
 - **Rust (`rust/`):** Rust toolchain matching `rust/rust-toolchain.toml` (MSRV `1.85`,
   Edition 2024) and `cargo-deny` for verify-only lint checks.
+  `make rust-coverage` also needs `cargo-llvm-cov` 0.9.4 and the `llvm-tools-preview`
+  component of the toolchain.
 - **TypeScript (`typescript/`):** Node.js 20 or newer and `pnpm`.
 
 ## Unified Developer Workflows
@@ -174,7 +176,9 @@ Run a single ecosystem directly when iterating:
   `make python-lint-check`, `make python-test`, `make python-check`,
   `make python-upgrade`, `make python-build`, `make python-verify-package`
 - **Rust:** `make rust-lint`, `make rust-lint-check`, `make rust-cross-lint`,
-  `make rust-test`, `make rust-check`, `make rust-build`, `make rust-verify-package`
+  `make rust-test`, `make rust-coverage` (line coverage with a 90% floor; CI runs it,
+  and `make rust-check` does not, because it needs one more tool), `make rust-check`,
+  `make rust-build`, `make rust-verify-package`
 - **TypeScript:** `make ts-install`, `make ts-install-locked`, `make ts-lint`,
   `make ts-lint-check`, `make ts-test`, `make ts-check`, `make ts-build`,
   `make ts-verify-package`
@@ -189,6 +193,102 @@ UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked pytest pyt
 XFLOCK_CONFORMANCE_DIR="$PWD/conformance" cargo test --manifest-path rust/Cargo.toml --locked
 pnpm --dir typescript run test
 ```
+
+## Stability Without Overengineering
+
+Two goals pull against each other here.
+A lock must handle every corner case that can really happen, which takes many rounds of
+fixes. And the code must stay small enough that one person can understand and maintain it,
+in three languages.
+So work alternates between two kinds of rounds, and neither replaces the other.
+
+**Question the requirement before handling the corner case:** Complexity that is
+inherent to the problem is acceptable: crashes, file servers, and three languages on many
+systems bring enough of it.
+Complexity that comes from a decision in the specification is not: fix the specification.
+A loosely defined requirement creates work without end: every input that nobody ruled out
+becomes a corner case with rules, tests, and reviews of its own, in three languages.
+So before a fix, ask:
+
+1. Which requirement makes this case possible, and does the goal of xflock need it?
+2. If not, can xflock refuse the input, option, or mode?
+   Then tighten the requirement in the specification, and delete the code and the tests
+   that only served the looser one.
+
+Lock names are the example.
+They could once be almost any text, which led to rules for Unicode, reserved characters,
+aliases, and lengths. A small set of ASCII characters is enough.
+Until v0.1.0 is released, accept less when in doubt: accepting more later breaks nobody.
+After that, refusing something that a release accepted is a breaking change: it needs the
+owner's decision and a version number that says so.
+
+**Support only common and reliable file systems:** xflock supports a file system only if
+both are true: many people really use it for shared work, and it is reliable under heavy
+concurrent use in the first place, without any lock.
+Every other one is explicitly not supported, and the documentation says so.
+xflock has no code, options, or tests to make an unreliable or rare file system work.
+A stable first release comes before a wide one: a file system that passes this rule but
+still needs much work is excluded from v0.1 and listed as planned.
+Support that already works stays, unless a serious problem is shown.
+
+**Read the source code first:** Go to it early and without hesitation: the server, the
+kernel, the language runtime, the library, in the version that failed.
+It is the first step for a failure that is not obvious, not the last resort after
+documentation, guesses, and more test runs.
+
+**Understand a platform before fixing it:** When a file system, server, or operating system
+causes a second bug, stop and find out how it works and why both bugs exist.
+Then ask whether xflock uses it in a way that invites them, and whether another design
+makes the whole group impossible.
+Handle case by case only what remains: real bugs and real limits of that platform.
+Slow test runs confirm such a model. They do not replace it.
+
+**Compatibility goes one way:** Every released version reads what all earlier versions wrote.
+An older version does not have to understand what a newer one writes: it treats such a lock
+as held, and says that it needs an upgrade.
+So where several hosts share locks, a release that changes the record must reach all of them
+before the first one writes the new form.
+Do not add rules or code for more than that.
+
+**Fix rounds are quick:** Resolve as many corner cases as possible, each with:
+
+- a test that fails without the fix;
+- the smallest change, in the place that already owns the rule;
+- no new option, abstraction, or tool that only one case needs.
+
+**A senior review follows each batch of fixes:** The strongest model available, or a senior
+engineer, reviews the code as a whole. It must not be the author.
+Where agents may not delegate, a person does it.
+Besides correctness, the review asks:
+
+- What can xflock refuse or drop, so that the code for it goes away? Which real use would
+  that break?
+- What can be removed, merged, or said in one place?
+- Would a different approach make a whole group of these cases impossible?
+- Can each handled case occur on a supported system, and what harm would it do?
+- Are the tests and tools in proportion to what they protect?
+
+Do this review before a pull request leaves draft.
+Do it earlier, and stop adding fixes, when the same area needs a third fix, when a fix adds
+a special case on top of another one, or when a fix breaks an earlier one.
+Its findings are handled like any others: done now, or tracked as a bead with a reason.
+"Nothing to simplify" is a valid result.
+
+**What deserves code:**
+
+- Anything that can give a lock two holders, remove a live lock, or leave a lock stuck:
+  always.
+- Anything else: if it was observed, or is documented for a supported system, and a user
+  would notice it.
+- The rest: name it as a known limit, or track it as a bead.
+  Do not write code for it.
+
+Never give up safety, or agreement between the three languages, to save code.
+Where a platform makes them differ, the
+[platform matrix](../conformance/fs-policy-matrix.md) says so.
+
+A change is finished when a fix round finds nothing serious and the review after it finds
+nothing worth simplifying.
 
 ## Cross-Language Maintenance Modes
 

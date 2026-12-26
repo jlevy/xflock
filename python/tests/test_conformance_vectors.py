@@ -9,9 +9,12 @@ multi-language repository root.
 from __future__ import annotations
 
 import json
+import ntpath
+import os
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import pytest
@@ -159,7 +162,6 @@ def test_vectors_names_and_paths() -> None:
         exp = case["expected"]
         assert proto._is_text_field(s, allow_empty=False) is exp["valid_non_empty"], cid
         assert proto._is_text_field(s, allow_empty=True) is exp["valid_allow_empty"], cid
-        assert proto._is_valid_lock_name(s) is exp["valid_lock_name"], cid
 
     for case in doc["lock_name_cases"]:
         cid = case["id"]
@@ -184,8 +186,32 @@ def test_vectors_names_and_paths() -> None:
             assert exp["valid"] is False, cid
         else:
             assert exp["valid"] is True, cid
-            assert path.is_absolute(), cid
-            assert str(path) == exp.get("anchored", str(path)), cid
+            assert path == exp["anchored"], cid
+
+
+def test_validated_windows_path_does_not_depend_on_the_python_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    `_validate_lock_path` with the paths of Windows, on any host.
+
+    `pathlib` of Python 3.11 loses a server that is followed by two separators.
+    """
+    fake_os = SimpleNamespace(name="nt", fspath=os.fspath, getcwd=lambda: "C:\\work", path=ntpath)
+    monkeypatch.setattr(proto, "os", fake_os)
+    monkeypatch.setattr(proto, "Path", PureWindowsPath)
+    for raw, expected in (
+        ("C:\\dir\\..\\sub\\app.lock", "C:\\dir\\..\\sub\\app.lock"),
+        ("\\\\?\\Volume{0}\\dir\\app.lock", "\\\\?\\Volume{0}\\dir\\app.lock"),
+        ("\\\\server\\\\share\\app.lock", "\\\\server\\share\\app.lock"),
+        ("//server//share/dir/app.lock", "\\\\server\\share\\dir\\app.lock"),
+        ("\\\\\\server\\share\\app.lock", "\\\\server\\share\\app.lock"),
+    ):
+        assert str(proto._validate_lock_path(raw)) == expected
+    # A repeated separator counts as one. Here that leaves a share, which names no lock.
+    for raw in ("\\\\server\\\\app.lock", "\\\\\\server\\app.lock"):
+        with pytest.raises(ValueError, match="invalid lock path name"):
+            proto._validate_lock_path(raw)
 
 
 def test_vectors_owner_records() -> None:
@@ -324,9 +350,6 @@ def test_vectors_proc_and_mountinfo() -> None:
             == case["expected"]
         ), case["id"]
 
-    for case in doc["win_drive_root_cases"]:
-        assert proto._win_drive_root(case["path"]) == case["expected"], case["id"]
-
     for case in doc["linux_local_fs_cases"]:
         assert proto._is_linux_local_fs(case["fs_magic"], case["fstype"]) is case["expected"], case[
             "id"
@@ -336,11 +359,6 @@ def test_vectors_proc_and_mountinfo() -> None:
         assert (
             proto._is_macos_local_fs(case["f_flags"], case["raw_fstype_utf8"].encode("ascii"))
             is case["expected"]
-        ), case["id"]
-
-    for case in doc["windows_local_fs_cases"]:
-        assert (
-            proto._is_windows_local_fs(case["drive_root"], case["drive_type"]) is case["expected"]
         ), case["id"]
 
 

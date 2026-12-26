@@ -27,7 +27,6 @@ import {
   isTextField,
   isValidLockName,
   isValidToken,
-  isWindowsLocalFs,
   mountinfoCoversPath,
   normalizeLinuxMachineId,
   normalizeWindowsMachineId,
@@ -40,7 +39,6 @@ import {
   parseTokenTimestampUtc,
   unescapeMountinfoPath,
   validateLockPath,
-  winDriveRoot,
 } from "../src/protocol.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -154,7 +152,7 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
     interface SurrogateCase {
       id: string;
       codepoint: number;
-      expected: { valid_non_empty: boolean; valid_allow_empty: boolean; valid_lock_name: boolean };
+      expected: { valid_non_empty: boolean; valid_allow_empty: boolean };
     }
     interface SimpleValidCase {
       id: string;
@@ -187,7 +185,6 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       const s = `a${String.fromCharCode(sc.codepoint)}b`;
       expect(isTextField(s, false), sc.id).toBe(sc.expected.valid_non_empty);
       expect(isTextField(s, true), sc.id).toBe(sc.expected.valid_allow_empty);
-      expect(isValidLockName(s), sc.id).toBe(sc.expected.valid_lock_name);
     }
 
     for (const lc of doc.lock_name_cases as SimpleValidCase[]) {
@@ -437,14 +434,6 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       expect(parseLinuxMountinfoFstype(c.mountinfo, c.mount_id), c.id).toBe(c.expected);
     }
 
-    for (const c of doc.win_drive_root_cases as {
-      id: string;
-      path: string;
-      expected: string | null;
-    }[]) {
-      expect(winDriveRoot(c.path), c.id).toBe(c.expected);
-    }
-
     for (const c of doc.linux_local_fs_cases as {
       id: string;
       fs_magic: number | null;
@@ -463,15 +452,6 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       expect(isMacosLocalFs(c.f_flags, Buffer.from(c.raw_fstype_utf8, "ascii")), c.id).toBe(
         c.expected,
       );
-    }
-
-    for (const c of doc.windows_local_fs_cases as {
-      id: string;
-      drive_root: string | null;
-      drive_type: number | null;
-      expected: boolean;
-    }[]) {
-      expect(isWindowsLocalFs(c.drive_root, c.drive_type), c.id).toBe(c.expected);
     }
   });
 

@@ -114,7 +114,6 @@ const WINDOWS_CASES: readonly (readonly [string, string, string | null])[] = [
     "//server/share/app.lock",
     String.raw`\\?\C:\app.lock`,
     String.raw`\\?\UNC\server\share\app.lock`,
-    String.raw`\\.\C:\app.lock`,
   ].map((input) => [input, String.raw`C:\work`, input.replaceAll("/", "\\")] as const),
   // A drive or a share has no name of its own, and some names are reserved.
   ...[
@@ -136,6 +135,15 @@ const WINDOWS_CASES: readonly (readonly [string, string, string | null])[] = [
     "C:nul.lock",
     "1:",
     "é:",
+    // A `:` follows only the letter of a drive, and `\\.\` starts the name of a device.
+    String.raw`\\?\1:\app.lock`,
+    String.raw`\\.\C:\app.lock`,
+    String.raw`\\.\UNC\server\app.lock`,
+    String.raw`\\.\UNC\server\share\app.lock`,
+    String.raw`\d:\app.lock`,
+    String.raw`dir\a:b\..\app.lock`,
+    String.raw`C:\dir:x\app.lock`,
+    String.raw`\\server\share\c:\app.lock`,
   ].map((input) => [input, String.raw`C:\work`, null] as const),
 ];
 
@@ -151,18 +159,48 @@ describe("lock path anchoring (XF-NAM-04)", () => {
     }
   });
 
-  it("refuses a drive that is not a letter, which Python accepts and node:fs cannot open", () => {
-    for (const input of ["1:\\x.lock", "1:/a/x.lock", "1:x.lock", "é:\\x.lock", "::x.lock"]) {
+  it("refuses a drive that is not a letter, which node:fs cannot open", () => {
+    for (const input of [
+      ...["1:\\x.lock", "1:/a/x.lock", "1:x.lock", "é:\\x.lock", "::x.lock"],
+      ...["a1:\\x.lock", "\u{1f600}:\\x.lock"],
+    ]) {
       // Node.js takes the whole text for a name below the working directory.
       expect(path.win32.isAbsolute(input), input).toBe(false);
       for (const cwd of ["C:\\work", "1:\\work"]) {
         expect(() => validateLockPath(input, cwd, "win32"), input).toThrow(
-          /Node\.js can open only a drive whose name is a letter/,
+          /has a ':' that does not follow a drive letter from A to Z/,
         );
       }
     }
     expect(() => validateLockPath("x.lock", "1:\\work", "win32")).toThrow(RangeError);
-    expect(validateLockPath("a1:\\x.lock", "C:\\work", "win32")).toBe("C:\\work\\a1:\\x.lock");
+  });
+
+  it("refuses an unpaired surrogate in a parent directory, which node:fs replaces", () => {
+    for (const [root, platform] of [
+      ["/srv/", "linux"],
+      ["/srv/", "darwin"],
+      ["C:\\srv\\", "win32"],
+      ["", "linux"],
+      ["", "win32"],
+    ] as const) {
+      for (const parent of ["\ud800", "a\udc00b", "\udc00\ud800", "\u{1f512}\ud83d"]) {
+        const label = `${JSON.stringify(root + parent)} on ${platform}`;
+        expect(Buffer.from(parent).toString(), label).not.toBe(parent);
+        const cwd = platform === "win32" ? "C:\\work" : "/work";
+        for (const [lockPath, dir] of [
+          [`${root}${parent}/x.lock`, cwd],
+          // It can also come from the working directory.
+          ["x.lock", `${cwd}/${parent}`],
+          ["./a/x.lock", `${cwd}/${parent}/b`],
+        ] as const) {
+          expect(() => validateLockPath(lockPath, dir, platform), label).toThrow(
+            /has an unpaired surrogate/,
+          );
+        }
+      }
+    }
+    expect(validateLockPath("/srv/\u{1f512}/x.lock", "/", "linux")).toBe("/srv/\u{1f512}/x.lock");
+    expect(validateLockPath("/srv/\ufffd/x.lock", "/", "linux")).toBe("/srv/\ufffd/x.lock");
   });
 
   it("refuses to anchor to a Windows working directory without a drive or share", () => {

@@ -106,11 +106,6 @@ const INSPECT_TRANSITION_RETRIES = 4;
 const RECONCILE_ATTEMPTS = 3;
 const RECONCILE_POLL_MS = 10.0;
 
-const ACL_XATTR_NAMES: ReadonlySet<string> = new Set([
-  "system.posix_acl_access",
-  "system.posix_acl_default",
-  "system.nfs4_acl",
-]);
 const SPACE_EXHAUSTED_CODES: ReadonlySet<string> = new Set(["ENOSPC", "EDQUOT"]);
 const LOCKTMP_FALLBACK_CODES: ReadonlySet<string> = new Set([
   "ENOSPC",
@@ -826,7 +821,7 @@ function verifySidecarDir(
   if (
     isSymlinkOrReparsePoint(live) ||
     !live.isDirectory ||
-    (st.ino !== 0 && (live.dev !== st.dev || live.ino !== st.ino))
+    (st.ino !== 0n && (live.dev !== st.dev || live.ino !== st.ino))
   ) {
     return { verdict: "skip", ownerEntry: null };
   }
@@ -986,7 +981,7 @@ function* pruneVerifiedRetireFileGen(
   if (
     isSymlinkOrReparsePoint(cur) ||
     !cur.isFile ||
-    (st.ino !== 0 && (cur.dev !== st.dev || cur.ino !== st.ino)) ||
+    (st.ino !== 0n && (cur.dev !== st.dev || cur.ino !== st.ino)) ||
     retireReceiptAgeS(ops, cur, nowS) <= retentionS
   ) {
     return false;
@@ -1348,6 +1343,15 @@ function rememberSmbRecord(
   }
 }
 
+/**
+ * Whether the file IDs prove that `a` and `b` are two objects. An ID of 0 is unknown: if Windows
+ * does not let libuv open a path, the ID comes from the entry in the parent directory, and a file
+ * system need not give one there.
+ */
+function isOtherObject(a: StatInfo, b: StatInfo): boolean {
+  return a.ino !== 0n && b.ino !== 0n && (a.dev !== b.dev || a.ino !== b.ino);
+}
+
 export function* inspectLockPathGen(
   ops: RuntimeOps,
   lockPath: string,
@@ -1441,7 +1445,7 @@ export function* inspectLockPathGen(
     if (live === null) {
       return false;
     }
-    return dirSt.ino === 0 || (live.dev === dirSt.dev && live.ino === dirSt.ino);
+    return !isOtherObject(dirSt, live);
   }
 
   const makeBad = (detail: string): LockInspection =>
@@ -1682,11 +1686,7 @@ export function* inspectLockPathGen(
       return makeLockInspection("absent");
     }
     if (info === null) {
-      if (
-        dirSt.ino !== 0 &&
-        (liveAfter.dev !== dirSt.dev || liveAfter.ino !== dirSt.ino) &&
-        attempt + 1 < INSPECT_TRANSITION_RETRIES
-      ) {
+      if (isOtherObject(dirSt, liveAfter) && attempt + 1 < INSPECT_TRANSITION_RETRIES) {
         dirSt = liveAfter;
         continue;
       }
@@ -1734,23 +1734,10 @@ function locktmpShutsOutHolder(ops: RuntimeOps, lockPath: string, insp: LockInsp
   if ((st.mode & groupWx) === groupWx && insp.gid >= 0 && st.gid === insp.gid) {
     return false;
   }
-  const otherWx = 0o003;
-  if ((st.mode & otherWx) === otherWx) {
-    return false;
-  }
   // HACK(conformance/fs-policy-matrix.md #12): Pure Node lacks `llistxattr`, so this pure-Node
-  // package does not see ACLs. Only fault tests supply `FsOps.listxattr`.
-  if (ops.fs.listxattr !== undefined) {
-    try {
-      const xattrs = ops.fs.listxattr(locktmp);
-      if (xattrs.some((attr) => ACL_XATTR_NAMES.has(attr))) {
-        return false;
-      }
-    } catch {
-      // Fall through conservatively.
-    }
-  }
-  return true;
+  // package does not see an ACL that lets the holder in.
+  const otherWx = 0o003;
+  return (st.mode & otherWx) !== otherWx;
 }
 
 type TimeoutVerdict =
@@ -2523,8 +2510,8 @@ function* reconcileLostRenameGen(
     revalidateParentDir(ops, parentDirPath(lockPath));
     insp = yield* inspectLockPathGen(ops, lockPath, { raiseOnError: true });
     const sameInode =
-      stageStat.ino !== 0 &&
-      insp.ino !== 0 &&
+      stageStat.ino !== 0n &&
+      insp.ino !== 0n &&
       insp.dev === stageStat.dev &&
       insp.ino === stageStat.ino;
     if (insp.kind === "valid") {
@@ -2736,7 +2723,7 @@ function* findUnsettledTokenGen(ops: RuntimeOps, state: AcquireState): StepGen<s
  *
  * Both calls set a timestamp, so that a network client asks the server instead of its cache: the
  * change to `.locktmp` makes an NFS client look the stage up again, and an SMB client sends the
- * change to the stage by path.
+ * change to the stage by path. If one of them fails, nothing is proven.
  */
 function isStageStillStaged(ops: RuntimeOps, state: AcquireState): boolean {
   return (

@@ -19,7 +19,6 @@ import {
 import {
   LOCK_FORMAT_VERSION,
   type LockInspection,
-  isValidLockName,
   locktmpDir,
   newLockToken,
   ownerFilename,
@@ -292,10 +291,19 @@ describe("owner records that readers must accept", () => {
 
 describe("names of new locks", () => {
   it("reserved_and_unsafe_lock_names_are_rejected_at_acquisition", () => {
-    const names = [".a.lock.locktmp", ".locktmp", ".x.LOCKTMP", ".a.lock.LockTmp"];
-    names.push(".x.loc\u212atmp", "tab\t.lock", "bad\udcff.lock", "x".repeat(256));
-    names.push("trailing.", "trailing ", "CON", "con.lock", "CON .lock", "PRN", "AUX", "NUL");
-    names.push("nul.lock", "nul  .lock", "COM1", "com9.lock", "LPT1", "lpt9.lock");
+    const names = [
+      "x".repeat(129),
+      "my index.lock",
+      "host:port.lock",
+      "\u00e9.lock",
+      "bad\udcff.lock",
+      "index.lock\n",
+      ".a.lock.locktmp",
+      "-x.lock",
+      "trailing.",
+      "NUL",
+      "con.lock",
+    ];
     if (process.platform !== "win32") {
       names.push("back\\slash.lock"); // On Windows a backslash separates path components.
     }
@@ -304,15 +312,14 @@ describe("names of new locks", () => {
         const lockPath = `${rt.rootDir}/${name}`;
         const token = newLockToken();
         const label = JSON.stringify(name);
-        expect(isValidLockName(name), label).toBe(false);
         expect(() => acquireXflockSyncWithOps(lockPath, NOW, rt.ops), label).toThrow(
-          /invalid lock path name.*at most 255 characters/s,
+          /invalid lock path name.* 1 to 128 ASCII letters/s,
         );
         expect(() => releaseXflockSyncWithOps(lockPath, { token }, rt.ops), label).toThrow(
           /invalid lock path name/,
         );
       }
-      for (const name of [".hidden.lock", "CON1.lock", "COM0.lock", "LPT0.lock"]) {
+      for (const name of ["x".repeat(128), "_My-app_2..lock", "COM0.lock"]) {
         const lock = acquireXflockSyncWithOps(path.join(rt.rootDir, name), NOW, rt.ops);
         expect(lock.releaseSync(), name).toBe(true);
       }

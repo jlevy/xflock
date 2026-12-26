@@ -561,6 +561,20 @@ def verify_changelog(repo_root: Path, expected_version: str) -> str:
     return extract_changelog_notes(changelog_path.read_text(encoding="utf-8"), expected_version)
 
 
+def verify_readmes_for_release(repo_root: Path) -> None:
+    """
+    Reject a release while a package README says that there is none. The registries show the
+    README of a version for good.
+    """
+    for package in ("python", "rust", "typescript"):
+        readme = repo_root / package / "README.md"
+        if readme.is_file() and "no published release yet" in readme.read_text(encoding="utf-8"):
+            raise ReleasePlanError(
+                f"{package}/README.md says that there is no published release yet: "
+                "restore its install commands before the tag"
+            )
+
+
 def _sha256_file(path: Path) -> tuple[int, str]:
     hasher = hashlib.sha256()
     size = 0
@@ -1233,6 +1247,8 @@ def verify_release_plan(
     manifest_sha256: str | None = None
 
     if artifacts_dir is not None:
+        if resolved_tag is not None:
+            verify_readmes_for_release(repo_root)
         if verify_manifest_path is not None:
             manifest, manifest_sha256 = verify_artifact_manifest(
                 verify_manifest_path,

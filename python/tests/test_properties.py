@@ -84,12 +84,11 @@ def test_property_safe_unicode_text_accepted_up_to_255_codepoints(value: str) ->
     bad=_FORBIDDEN_CHARS,
     suffix=st.text(alphabet=string.ascii_letters + string.digits + "_-", max_size=10),
 )
-def test_property_forbidden_codepoints_always_rejected_in_text_and_lock_names(
+def test_property_forbidden_codepoints_always_rejected_in_text(
     prefix: str, bad: str, suffix: str
 ) -> None:
     value = f"{prefix}{bad}{suffix}"
     assert not proto._is_text_field(value, allow_empty=True)
-    assert not proto._is_valid_lock_name(value)
 
 
 @settings(max_examples=150, derandomize=True)
@@ -99,15 +98,12 @@ def test_property_forbidden_codepoints_always_rejected_in_text_and_lock_names(
         + [f"COM{i}" for i in range(1, 10)]
         + [f"LPT{i}" for i in range(1, 10)]
     ),
-    spaces=st.text(alphabet=" ", max_size=3),
     ext=st.sampled_from(["", ".lock", ".txt", ".json"]),
     lower=st.booleans(),
 )
-def test_property_windows_dos_reserved_names_always_rejected(
-    base: str, spaces: str, ext: str, lower: bool
-) -> None:
+def test_property_windows_device_names_always_rejected(base: str, ext: str, lower: bool) -> None:
     stem = base.lower() if lower else base
-    candidate = f"{stem}{spaces}{ext}"
+    candidate = f"{stem}{ext}"
     assert not proto._is_valid_lock_name(candidate)
 
 

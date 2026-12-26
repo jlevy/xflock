@@ -411,11 +411,11 @@
     {
       "id": "win-path-alias-retirement-excludes-successor",
       "category": "windows_compat",
-      "spec_ids": ["XF-NAM-02", "XF-RET-01"],
-      "syscall_boundary": "validate_lock_path / rename(owner, retire)",
+      "spec_ids": ["XF-RET-01"],
+      "syscall_boundary": "rename(owner, retire)",
       "injected_fault": "Simulated filesystem alias maps path q -> p while retiring old token T against successor S.",
-      "expected_outcome": "Unsafe trailing-dot/space/DOS aliases are rejected upfront; token-named retirement never displaces S.",
-      "python_test": "test_astra_windows_path_aliases_rejected_and_token_retirement_excludes_successor"
+      "expected_outcome": "Token-named retirement never displaces S.",
+      "python_test": "test_astra_token_retirement_through_an_alias_excludes_successor"
     },
     {
       "id": "handoff-flush-dir-open-and-post-commit-interrupt-matrix",
@@ -965,6 +965,15 @@
       "injected_fault": "Publish rename takes effect and then reports EEXIST, ENOTEMPTY, EACCES, EPERM or EBUSY; the next listing of <lock> fails once with EIO; timeout=0.",
       "expected_outcome": "LockTimeoutError without a note; the failure path finds its stage gone and retires its own token, so <lock> and .locktmp are absent afterwards.",
       "python_test": "test_applied_publish_that_reported_a_refusal_is_rolled_back_at_timeout"
+    },
+    {
+      "id": "applied-publish-unproven-stage-rolls-back",
+      "category": "publish_commit",
+      "spec_ids": ["XF-PUB-02"],
+      "syscall_boundary": "rename(stage, lock) -> ENOTEMPTY / ENOENT; utime(stage) or utime(.locktmp) -> ESTALE / EIO / EPERM; lstat(stage) from a stale cache",
+      "injected_fault": "Publish rename takes effect and then reports ENOTEMPTY, and the next listing of <lock> fails once with EIO; separately, it reports ENOENT. After that, lstat still shows the stage at its old place, but setting the timestamp of the stage, or of .locktmp, fails with ESTALE, EIO or EPERM; timeout=0.",
+      "expected_outcome": "After ENOTEMPTY, LockTimeoutError without a note: the stage counts as gone, so the acquirer retires its own token, and <lock> and .locktmp are absent afterwards. After ENOENT, the acquirer holds the lock.",
+      "python_test": "test_applied_publish_with_a_stage_that_only_lstat_shows_is_not_left_behind"
     },
     {
       "id": "applied-publish-refused-unreadable-names-token",

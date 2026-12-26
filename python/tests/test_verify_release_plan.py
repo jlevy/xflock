@@ -761,6 +761,18 @@ def test_artifacts_validation_across_all_four_formats_and_prerelease(tmp_path: P
     assert {a.channel for a in res.artifacts} == {"pypi", "npm", "crates.io"}
 
 
+def test_a_tag_is_rejected_while_a_readme_says_there_is_no_release(tmp_path: Path):
+    repo, dist = _write_minimal_repo(tmp_path / "repo", version="0.1.0"), tmp_path / "dist"
+    _make_all_artifacts(dist)
+    readme = repo / "typescript" / "README.md"
+    readme.write_text("There is no published release yet.\n", encoding="utf-8")
+    vrp.verify_release_plan(repo, artifacts_dir=dist)  # A rehearsal has no tag.
+    with pytest.raises(vrp.ReleasePlanError, match=r"typescript/README\.md says"):
+        vrp.verify_release_plan(repo, expect_tag="v0.1.0", artifacts_dir=dist)
+    readme.write_text("npm install xflock\n", encoding="utf-8")
+    vrp.verify_release_plan(repo, expect_tag="v0.1.0", artifacts_dir=dist)
+
+
 def test_artifact_mismatch_and_structural_error_modes(tmp_path: Path):
     # Every one of the four artifacts is required.
     empty_dir = tmp_path / "empty"

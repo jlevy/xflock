@@ -1295,10 +1295,12 @@ def test_stdlib_liveness_edge_cases_and_linux_proc_stat_parser(
         },
     )
 
-    def init_pidns(**_kwargs: bool) -> str:
+    def init_pidns() -> str:
         return "pid:[4026531836]"
 
     monkeypatch.setattr(_liveness, "_local_pidns", init_pidns)
+    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
+    _liveness._clear_identity_cache()
     with pytest.raises(LockTimeoutError):
         acquire_xflock(lock_path, timeout=0.0)
     assert _operator_release(lock_path) is True
@@ -2197,22 +2199,9 @@ def test_pruner_preserves_unrelated_dirs_and_independent_live_locks(
     nfs_silly.write_bytes(b"in-use-by-reader")
     os.utime(nfs_silly, (old_mtime, old_mtime))
 
-    # 4. Aged independent sibling live locks -> ALL survive and release cleanly.
-    live_rel = acquire_xflock(tmp_path / ".data.lock.rel-orders", timeout=0.5)
-    live_stage_hex = acquire_xflock(
-        tmp_path / ".data.lock.stage-abcdef0123456789abcdef01", timeout=0.5
-    )
-    live_stale = acquire_xflock(tmp_path / ".data.lock.stale-orders", timeout=0.5)
-    live_cleanup_hex = acquire_xflock(
-        tmp_path / ".data.lock.clean-fedcba9876543210fedcba98", timeout=0.5
-    )
-    for lp in (
-        live_rel.lock_path,
-        live_stage_hex.lock_path,
-        live_stale.lock_path,
-        live_cleanup_hex.lock_path,
-    ):
-        os.utime(lp, (old_mtime, old_mtime))
+    # 4. An aged live lock beside this one, whose name begins with the name of this one -> survives.
+    live = acquire_xflock(tmp_path / "data.lock.stage-orders", timeout=0.5)
+    os.utime(live.lock_path, (old_mtime, old_mtime))
 
     # 5. Empty stage-<id> and clean-<id> inside locktmp are rmdir'd; unknown dir is skipped.
     unknown_dir = locktmp / f"stale-{_protocol._new_lock_token()}"
@@ -2237,15 +2226,9 @@ def test_pruner_preserves_unrelated_dirs_and_independent_live_locks(
         assert not empty_stage.exists()
         assert not empty_cleanup.exists()
 
-        assert live_rel.lock_path.is_dir()
-        assert live_stage_hex.lock_path.is_dir()
-        assert live_stale.lock_path.is_dir()
-        assert live_cleanup_hex.lock_path.is_dir()
+        assert live.lock_path.is_dir()
     finally:
-        assert live_rel.release() is True
-        assert live_stage_hex.release() is True
-        assert live_stale.release() is True
-        assert live_cleanup_hex.release() is True
+        assert live.release() is True
 
 
 def test_interrupted_stage_prune_detaches_first_and_never_publishes_empty_dir(
@@ -2368,7 +2351,7 @@ def test_linux_dual_unknown_pidns_fails_closed_without_probing_pid(
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: "11111111-2222-3333-4444-555555555555")
 
-    def no_pidns(**_kwargs: bool) -> None:
+    def no_pidns() -> None:
         return None
 
     monkeypatch.setattr(_liveness, "_local_pidns", no_pidns)
@@ -2916,80 +2899,20 @@ def test_mixed_case_volume_lock_name_alias_interoperates(tmp_path: Path) -> None
     assert list(tmp_path.iterdir()) == []
 
 
-def test_locktmp_name_max_component_boundary(tmp_path: Path) -> None:
-    """.<name>.locktmp adds only 9 bytes; 245/246-byte names work end-to-end, 247 fails at acquire."""
-    sample_tok = _protocol._new_lock_token()
-    for entry_name in (
-        f"{LOCK_OWNER_FILE_PREFIX}{sample_tok}.json",
-        f"stage-{sample_tok}",
-        f"retire-{sample_tok}.json",
-        f"clean-{sample_tok}",
-    ):
-        assert len(entry_name.encode("utf-8")) <= 60
-
-    pathconf = getattr(os, "pathconf", None)
-    if pathconf is None:
-        pytest.skip("os.pathconf unavailable on this platform")
-    try:
-        name_max = int(pathconf(tmp_path, "PC_NAME_MAX"))
-    except (OSError, ValueError):
-        pytest.skip("PC_NAME_MAX unavailable for tmp_path")
-    if name_max < 64 or len(str(tmp_path)) + name_max + 96 > 3500:
-        pytest.skip(f"PC_NAME_MAX={name_max} unsuitable for component boundary probe")
-
-    overhead = len(".") + len(_protocol._LOCKTMP_SUFFIX)  # 9 bytes
-    assert overhead == 9
-    max_lock_bytes = name_max - overhead  # 246 on NAME_MAX=255
-
-    for length in (max_lock_bytes - 1, max_lock_bytes):
-        sub = tmp_path / f"len_{length}"
-        sub.mkdir()
-        name = "a" * length
-        lock_path = sub / name
-        assert len(_locktmp(lock_path).name.encode("utf-8")) <= name_max
-
-        # 1. Split acquire + self release.
-        lease = acquire_xflock(lock_path, timeout=0.5)
-        assert lock_path.is_dir()
-        assert lease.release() is True
-        assert list(sub.iterdir()) == []
-
-        # 2. Context manager acquire + release.
-        with xflock(lock_path, timeout=0.5):
-            assert lock_path.is_dir()
-        assert list(sub.iterdir()) == []
-
-        # 3. Cross-process / non-self release.
-        tok, _dev, _ino = _spawn_exited_lock_holder(lock_path)
-        assert release_xflock(lock_path, token=tok) is True
-        assert list(sub.iterdir()) == []
-
-        # 4. Dead-owner quarantine + re-acquire.
-        _spawn_exited_lock_holder(lock_path)
-        reclaimed = acquire_xflock(lock_path, timeout=0.5)
-        assert reclaimed.release() is True
-
-    # Exceeding NAME_MAX - 9 (247 bytes on NAME_MAX=255) fails immediately at acquire with ENAMETOOLONG.
-    too_long_sub = tmp_path / "too_long"
-    too_long_sub.mkdir()
-    too_long_lock = too_long_sub / ("b" * (max_lock_bytes + 1))
-    with pytest.raises(OSError) as exc_info:
-        acquire_xflock(too_long_lock, timeout=0.5)
-    assert exc_info.value.errno == errno.ENAMETOOLONG
-    assert list(too_long_sub.iterdir()) == []
-
-    with pytest.raises(OSError) as cm_exc:
-        with xflock(too_long_lock, timeout=0.5):
-            pass
-    assert cm_exc.value.errno == errno.ENAMETOOLONG
-    assert list(too_long_sub.iterdir()) == []
-
-
+@pytest.mark.parametrize("code", [errno.EIO, errno.ETIMEDOUT])
+@pytest.mark.parametrize("stage_stays_visible", [False, True])
 def test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, stage_stays_visible: bool
 ) -> None:
-    """Post-rename EIO releases committed orphan; pre-rename EIO preserves existing holder."""
+    """
+    Post-rename EIO releases committed orphan; pre-rename EIO preserves existing holder.
+
+    After an error that says nothing about the rename, a stage that a network client still shows is
+    no proof that the rename did not run.
+    """
     lock_path = tmp_path / "d5.lock"
+    if stage_stays_visible:
+        _client_still_shows_the_published_stage(monkeypatch, lock_path, "lasting")
     real_rename = os.rename
     injected = False
 
@@ -3005,13 +2928,14 @@ def test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder(
         real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
         if Path(dst) == lock_path and not injected:
             injected = True
-            raise OSError(errno.EIO, "Input/output error after rename commit")
+            raise OSError(code, "error after rename commit")
 
     monkeypatch.setattr("os.rename", rename_then_eio)
     with pytest.raises(OSError) as exc_info:
         acquire_xflock(lock_path, timeout=0.5)
     monkeypatch.setattr("os.rename", real_rename)
-    assert exc_info.value.errno == errno.EIO
+    assert exc_info.value.errno == code
+    assert not getattr(exc_info.value, "__notes__", [])
     assert injected is True
     assert not lock_path.exists()
     assert list(tmp_path.iterdir()) == []
@@ -3031,14 +2955,14 @@ def test_ambiguous_post_rename_eio_reconciles_and_preserves_other_holder(
             dst_dir_fd: int | None = None,
         ) -> None:
             if Path(dst) == lock_path:
-                raise OSError(errno.EIO, "Input/output error before rename")
+                raise OSError(code, "error before rename")
             real_rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
         monkeypatch.setattr("os.rename", eio_before_rename)
         with pytest.raises(OSError) as pre_exc:
             acquire_xflock(lock_path, timeout=0.5)
         monkeypatch.setattr("os.rename", real_rename)
-        assert pre_exc.value.errno == errno.EIO
+        assert pre_exc.value.errno == code
         assert lock_path.is_dir()
         rec = json.loads(_owner_file(lock_path, other.token).read_text(encoding="utf-8"))
         assert rec["token"] == other.token
@@ -3984,8 +3908,6 @@ def test_malformed_retire_nul_and_unrepresentable_lock_name_do_not_crash(
 
     nul_name = "bad\x00name"
     surrogate_name = "bad\ud800name"
-    assert _protocol._is_valid_lock_name(nul_name) is False
-    assert _protocol._is_valid_lock_name(surrogate_name) is False
 
     nul_retire = locktmp / f"retire-{_protocol._new_lock_token()}.json"
     nul_retire.write_text(
@@ -4483,56 +4405,29 @@ def test_timeout_message_neutralizes_hostile_owner_host(tmp_path: Path) -> None:
 
 
 def test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition(tmp_path: Path) -> None:
-    """A lock may not be named like an admin directory or Windows alias, and every writable name is readable."""
-    # On a case-insensitive volume `.x.LOCKTMP` is lock `x`'s `.x.locktmp/`, so the
-    # reserved suffix is matched in any letter case. Trailing dots/spaces and DOS device
-    # names alias across platforms and are rejected everywhere (Astra P3).
+    """Every form of the lock name rule, through both functions that take a path."""
     names = [
-        ".a.lock.locktmp",
-        ".locktmp",
-        ".x.LOCKTMP",
-        ".a.lock.LockTmp",
-        ".x.loc\u212atmp",
-        "tab\t.lock",
+        "x" * 129,
+        "my index.lock",
+        "host:port.lock",
+        "\u00e9.lock",
         "bad\udcff.lock",
-        "x" * 256,
+        "index.lock\n",
+        ".a.lock.locktmp",
+        "-x.lock",
         "trailing.",
-        "trailing ",
-        "CON",
-        "con.lock",
-        "CON .lock",
-        "PRN",
-        "AUX",
         "NUL",
-        "nul.lock",
-        "nul  .lock",
-        "COM1",
-        "com9.lock",
-        "LPT1",
-        "lpt9.lock",
+        "con.lock",
     ]
     if sys.platform != "win32":  # On Windows a backslash separates path components.
         names.append("back\\slash.lock")
     for name in names:
-        with pytest.raises(ValueError, match="invalid lock path name") as exc_info:
+        with pytest.raises(ValueError, match="invalid lock path name.* 1 to 128 ASCII letters"):
             acquire_xflock(tmp_path / name, timeout=0.0)
-        assert "at most 255 characters" in str(exc_info.value)
-        assert "printable" not in str(exc_info.value)
         with pytest.raises(ValueError, match="invalid lock path name"):
             release_xflock(tmp_path / name, token=_protocol._new_lock_token())
-        assert not _protocol._is_valid_lock_name(name)
     assert list(tmp_path.iterdir()) == []
-    # The fixed fold table matches what full Unicode case folding does to the suffix.
-    folding_into_suffix = {
-        chr(cp)
-        for cp in range(0x110000)
-        if chr(cp).casefold() in set(_protocol._LOCKTMP_SUFFIX) and chr(cp).casefold() != chr(cp)
-    }
-    assert folding_into_suffix == {*"LOCKTMP", "\u212a"}
-    for ch in folding_into_suffix:
-        assert ch.translate(_protocol._LOCKTMP_CASE_FOLD) == ch.casefold()
-    # Ordinary dotted names and non-reserved names like CON1/COM0/LPT0 remain valid.
-    for valid_name in (".hidden.lock", "CON1.lock", "COM0.lock", "LPT0.lock"):
+    for valid_name in ("x" * 128, "_My-app_2..lock", "COM0.lock"):
         with xflock(tmp_path / valid_name):
             pass
     assert list(tmp_path.iterdir()) == []
@@ -4772,17 +4667,105 @@ def _publish_applies_then_reports(
     return seen
 
 
+def _client_still_shows_the_published_stage(
+    monkeypatch: pytest.MonkeyPatch, lock_path: Path, client: str
+) -> dict[str, bool]:
+    """
+    After the rename onto `lock_path`, a network client answers from its cache that the stage is
+    still there. An NFS client also sets its timestamp, through the file handle, until `.locktmp`
+    changes. An SMB client finds out when it sends the server a change to the stage by path. With
+    the client `lasting`, neither change corrects the answer.
+    """
+    cache = {"stale": False}
+    stage = ""
+    real_rename, real_utime = os.rename, os.utime
+
+    def rename(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        nonlocal stage
+        if Path(dst) == lock_path:
+            stage, cache["stale"] = str(src), True
+        real_rename(src, dst, *args, **kwargs)
+
+    def cached(real: Callable[..., os.stat_result]) -> Callable[..., os.stat_result]:
+        def call(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            shown = cache["stale"] and str(path) == stage
+            return real(lock_path if shown else path, *args, **kwargs)
+
+        return call
+
+    def utime(path: Any, *args: Any, **kwargs: Any) -> None:
+        if cache["stale"] and str(path) == stage:
+            if client == "smb":
+                cache["stale"] = False
+            else:
+                path = lock_path
+        elif client == "nfs" and str(path) == str(_locktmp(lock_path)):
+            cache["stale"] = False
+        real_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(os, "stat", cached(os.stat))
+    monkeypatch.setattr(os, "lstat", cached(os.lstat))
+    monkeypatch.setattr(os, "utime", utime)
+    return cache
+
+
+@pytest.mark.parametrize("client", ["local", "nfs", "smb"])
 @pytest.mark.parametrize("code", _RENAME_REFUSALS)
 def test_applied_publish_that_reported_a_refusal_is_rolled_back_at_timeout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, client: str
 ) -> None:
     lock_path = tmp_path / "refused.lock"
+    cache = {"stale": False}
+    if client != "local":
+        cache = _client_still_shows_the_published_stage(monkeypatch, lock_path, client)
     seen = _publish_applies_then_reports(monkeypatch, lock_path, code, failed_listings=1)
     with pytest.raises(LockTimeoutError) as exc_info:
         acquire_xflock(lock_path, timeout=0.0)
     monkeypatch.undo()
     assert seen["renames"] == 1 and seen["left"] == 0
     assert not getattr(exc_info.value, "__notes__", [])
+    assert list(tmp_path.iterdir()) == []
+    assert cache["stale"] is False
+
+
+@pytest.mark.parametrize("refused", ["stage", ".locktmp"])
+@pytest.mark.parametrize("code", [errno.ESTALE, errno.EIO, errno.EPERM])
+@pytest.mark.parametrize("reported", [errno.ENOTEMPTY, errno.ENOENT])
+def test_applied_publish_with_a_stage_that_only_lstat_shows_is_not_left_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: str, code: int, reported: int
+) -> None:
+    """
+    `lstat` shows the published stage at its old place, and setting a timestamp fails. That does
+    not prove that the publish rename did not run.
+    """
+    lock_path = tmp_path / "unproven.lock"
+    _client_still_shows_the_published_stage(monkeypatch, lock_path, "lasting")
+    seen = _publish_applies_then_reports(
+        monkeypatch, lock_path, reported, failed_listings=int(reported == errno.ENOTEMPTY)
+    )
+    cached_utime = os.utime
+    refusals: list[Path] = []
+
+    def utime(path: Any, *args: Any, **kwargs: Any) -> None:
+        name = Path(path).name
+        if seen["renames"] and name.startswith("stage-" if refused == "stage" else "."):
+            refusals.append(Path(path))
+            raise OSError(code, os.strerror(code), str(path))
+        cached_utime(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", utime)
+    if reported == errno.ENOENT:
+        lease = acquire_xflock(lock_path, timeout=0.0)
+        assert lease.token == seen["token"]
+        assert lease.release() is True
+    else:
+        with pytest.raises(LockTimeoutError) as exc_info:
+            acquire_xflock(lock_path, timeout=0.0)
+        assert not getattr(exc_info.value, "__notes__", [])
+        assert refusals
+    monkeypatch.undo()
+    assert seen["renames"] == 1 and seen["left"] == 0
     assert list(tmp_path.iterdir()) == []
 
 
@@ -5047,7 +5030,6 @@ def test_foreign_procfs_makes_local_liveness_unknown(
         lock_path, _dead_owner_record(_tok("foreign-proc"), lock_name=lock_path.name)
     )
     monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: False)
-    assert _liveness._local_pidns() is None
     assert _liveness._platform_pid_info(os.getpid()) is None
     owner = _liveness._build_owner_identity()
     assert (owner["pidns"], owner["create_time"], owner["start_ticks"]) == (None, None, None)
@@ -5324,7 +5306,7 @@ def test_unusual_node_name_is_recorded_as_unknown_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, node: str
 ) -> None:
     """An empty or text-invalid OS node name is recorded as `"(none)"` and never matches local scope."""
-    monkeypatch.setattr(platform, "node", lambda: node)
+    monkeypatch.setattr(_liveness, "_local_host", lambda: node)
     lock_path = tmp_path / "node.lock"
     lease = acquire_xflock(lock_path, timeout=1.0)
     info = json.loads(_owner_file(lock_path, lease.token).read_text(encoding="utf-8"))
@@ -5528,10 +5510,11 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
     if sys.platform.startswith("linux"):
         # The rule holds only in the initial PID namespace; pin it so the test means the same
         # thing when the suite itself runs in a container.
-        def initial_pidns(**_kwargs: bool) -> str:
+        def initial_pidns() -> str:
             return _liveness._INITIAL_PIDNS
 
         monkeypatch.setattr(_liveness, "_local_pidns", initial_pidns)
+        monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     # A PID that is alive now: the boot rule decides without probing it, when the lock is on a
     # verified local FS and its token timestamp strictly precedes this host's boot time.
     live_pid_overrides: dict[str, object] = {
@@ -5590,7 +5573,7 @@ def test_owner_from_an_earlier_boot_of_this_host_is_reclaimed(
         assert _operator_release(lock_path) is True
 
     # A generic host name is shared by unrelated machines, so it never qualifies.
-    monkeypatch.setattr(platform, "node", lambda: "localhost")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "localhost")
     _write_owner_record(
         lock_path,
         _dead_owner_record(
@@ -5637,14 +5620,15 @@ def test_earlier_boot_rule_decision_table(
     def probe_must_not_run(*_args: object, **_kwargs: object) -> bool:
         raise AssertionError("a boot mismatch is decided without probing the PID")
 
-    def pidns(**_kwargs: bool) -> str | None:
+    def pidns() -> str | None:
         return local_pidns
 
     monkeypatch.setattr(sys, "platform", platform_name)
-    monkeypatch.setattr(platform, "node", lambda: "worker-01.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: "11111111-2222-4333-8444-555555555555")
     monkeypatch.setattr(_liveness, "_local_pidns", pidns)
+    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(_liveness, "_probe_local_pid", probe_must_not_run)
     monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _always_local_fs)
     monkeypatch.setattr(_liveness, "_get_current_boot_time_utc", lambda: 1_700_000_000.0)
@@ -5718,14 +5702,15 @@ def test_earlier_boot_rule_takes_only_rfc4122_boot_uuids(
 
     linux = platform_name == "linux"
 
-    def pidns(**_kwargs: bool) -> str | None:
+    def pidns() -> str | None:
         return _liveness._INITIAL_PIDNS if linux else None
 
     monkeypatch.setattr(sys, "platform", platform_name)
-    monkeypatch.setattr(platform, "node", lambda: "worker-01.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: local_boot_id)
     monkeypatch.setattr(_liveness, "_local_pidns", pidns)
+    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(
         _liveness, "_local_timens", lambda: _liveness._TIMENS_UNSUPPORTED if linux else None
     )
@@ -5768,13 +5753,14 @@ def test_this_boot_written_another_way_never_proves_a_live_owner_dead(
     assert _liveness._is_exact_boot_id(current), current
     if sys.platform.startswith("linux"):
 
-        def initial_pidns(**_kwargs: bool) -> str:
+        def initial_pidns() -> str:
             return _liveness._INITIAL_PIDNS
 
         monkeypatch.setattr(_liveness, "_local_pidns", initial_pidns)
+        monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     # A known machine id and a specific host name, so that only the boot id decides.
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
-    monkeypatch.setattr(platform, "node", lambda: "worker-01.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
     if not _fs._is_verified_local_filesystem(tmp_path):
         monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _always_local_fs)
     owner = _liveness._build_owner_identity()
@@ -5888,14 +5874,14 @@ def test_earlier_boot_rule_needs_a_specific_host_name(
     monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _always_local_fs)
     monkeypatch.setattr(_liveness, "_get_current_boot_time_utc", lambda: 1_700_000_000.0)
     assert (
-        _liveness._is_earlier_boot_of_this_machine(
-            host,
-            "a" * 32,
-            _liveness._INITIAL_PIDNS,
-            _EARLIER_BOOT_ID,
-            _LINUX_BOOT_ID,
-            lock_path=tmp_path,
-            token=_EARLIER_BOOT_TOKEN,
+        _protocol._earlier_boot_preconditions_met(
+            platform="linux",
+            host=host,
+            machine_id="a" * 32,
+            pidns=_liveness._INITIAL_PIDNS,
+            recorded_boot_id=_EARLIER_BOOT_ID,
+            current_boot_id=_LINUX_BOOT_ID,
+            token_utc=_protocol._parse_token_timestamp_utc(_EARLIER_BOOT_TOKEN),
         )
         is expected
     )
@@ -5903,13 +5889,14 @@ def test_earlier_boot_rule_needs_a_specific_host_name(
     def probe_must_not_run(*_args: object, **_kwargs: object) -> bool:
         raise AssertionError("a boot mismatch is decided without probing the PID")
 
-    def initial_pidns(**_kwargs: bool) -> str:
+    def initial_pidns() -> str:
         return _liveness._INITIAL_PIDNS
 
-    monkeypatch.setattr(platform, "node", lambda: host)
+    monkeypatch.setattr(_liveness, "_local_host", lambda: host)
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _LINUX_BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", initial_pidns)
+    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(_liveness, "_probe_local_pid", probe_must_not_run)
     owner: dict[str, object] = {
         "pid": 4242,
@@ -5936,14 +5923,15 @@ def test_container_still_reclaims_a_dead_owner_of_its_own_boot(
         probed.append(pid)
         return False
 
-    def pidns(**_kwargs: bool) -> str:
+    def pidns() -> str:
         return _CONTAINER_PIDNS
 
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(platform, "node", lambda: "worker-01.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _EARLIER_BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", pidns)
+    monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(_liveness, "_local_timens", lambda: "time:[4026531834]")
     monkeypatch.setattr(_liveness, "_probe_local_pid", record_probe)
     owner: dict[str, object] = {
@@ -6226,6 +6214,7 @@ def test_same_named_machine_never_takes_a_live_lock(
 
     monkeypatch.setattr(_liveness, "_local_boot_id", other_boot)
     monkeypatch.setattr(_liveness, "_local_machine_id", other_machine)
+    _liveness._clear_identity_cache()
     with pytest.raises(LockTimeoutError):
         acquire_xflock(lock_path, timeout=0.2)
     monkeypatch.undo()
@@ -6249,7 +6238,7 @@ def test_windows_scopes_pid_probes_by_machine_id_not_by_boot(
     def no_machine_id() -> None:
         return None
 
-    def no_pidns(**_kwargs: bool) -> None:
+    def no_pidns() -> None:
         return None
 
     def current_boot() -> str:
@@ -6406,7 +6395,7 @@ def test_windows_machine_guid_that_is_not_unicode_text_is_unavailable() -> None:
 
 
 def test_text_grammar_is_a_fixed_list_of_code_points() -> None:
-    """The text and lock-name rule never depends on the interpreter's Unicode database."""
+    """The text rule never depends on the interpreter's Unicode database."""
     forbidden = {
         *range(0x00, 0x20),
         *range(0x7F, 0xA0),
@@ -6428,7 +6417,6 @@ def test_text_grammar_is_a_fixed_list_of_code_points() -> None:
         assert _protocol._is_text_field(f"a{chr(cp)}b", allow_empty=False)
     assert _protocol._is_text_field("x" * 255, allow_empty=False)
     assert not _protocol._is_text_field("x" * 256, allow_empty=False)
-    assert _protocol._is_valid_lock_name("\u00e9t\u00e9-\U0001fae9.lock")
 
 
 def test_record_is_durable_before_the_commit_rename(
@@ -6980,37 +6968,13 @@ def test_astra_stale_name_delayed_operator_never_displaces_successor(
     assert list(case_dir.iterdir()) == []
 
 
-def test_astra_windows_path_aliases_rejected_and_token_retirement_excludes_successor(
+def test_astra_token_retirement_through_an_alias_excludes_successor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    Astra P3 (`alias` probe):
-    1. Trailing `.`, trailing `' '`, and Windows DOS reserved names are rejected cross-platform.
-    2. Even under a simulated filesystem alias mapping `q -> p`, token-named owner-file
-       retirement never displaces successor `S`.
+    Astra P3 (`alias` probe): even under a simulated filesystem alias mapping `q -> p`,
+    token-named owner-file retirement never displaces successor `S`.
     """
-    for bad in (
-        "state.lock.",
-        "state.lock ",
-        "CON",
-        "con.lock",
-        "CON .lock",
-        "PRN",
-        "prn.txt",
-        "AUX",
-        "NUL",
-        "nul.lock",
-        "nul  .lock",
-        *(f"COM{i}" for i in range(1, 10)),
-        *(f"com{i}.lock" for i in range(1, 10)),
-        *(f"LPT{i}" for i in range(1, 10)),
-        *(f"lpt{i}.lock" for i in range(1, 10)),
-    ):
-        with pytest.raises(ValueError, match="invalid lock path name"):
-            acquire_xflock(tmp_path / bad, timeout=0.0)
-        with pytest.raises(ValueError, match="invalid lock path name"):
-            release_xflock(tmp_path / bad, token=_protocol._new_lock_token())
-
     # Simulate an OS alias mapping `q` (a valid distinct name) -> `p` on the fallback path.
     p = tmp_path / "state.lock"
     q = tmp_path / "STATE.LOCK"
@@ -7447,7 +7411,7 @@ def test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pendin
       empty destinations (NTFS/SMB), even with `timeout=0.0`.
     - An unremovable empty `<lock>/` reports `holder_state == "contended"`.
     - Windows `PermissionError` (`STATUS_DELETE_PENDING`) retries boundedly during inspection
-      and direct Windows `os.rename` inspects immediately on `PermissionError`.
+      and publish, and direct Windows `os.rename` inspects immediately on `PermissionError`.
     """
     # 1. Empty <lock> + os.rename refusing empty dir -> rmdir + retry succeeds at timeout=0!
     lock_a = tmp_path / "smb_empty.lock"
@@ -7487,25 +7451,90 @@ def test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pendin
     assert exc_info.value.holder_state == "contended"
     lock_b.rmdir()
 
-    # 3. Windows STATUS_DELETE_PENDING bounded retry in _inspect_lock_path_win & direct rename.
+    # 3. Windows STATUS_DELETE_PENDING bounded retry in _inspect_lock_path.
     lock_c = tmp_path / "win_dp.lock"
-    lock_c.mkdir()
-    real_lstat = os.lstat
-    dp_hits = [0]
 
-    def delete_pending_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
-        if Path(path) == lock_c and dp_hits[0] < 2:
-            dp_hits[0] += 1
-            raise PermissionError(errno.EACCES, "STATUS_DELETE_PENDING")
-        return real_lstat(path, *args, **kwargs)
+    def inspect_denied(
+        call: str, denials: float, *, deleted_at: int | None = None, raise_on_error: bool = False
+    ) -> tuple[str, int, int]:
+        """
+        Inspect an empty `<lock>` while the first `denials` runs of `os.<call>` on it are denied.
+        The deletion ends before run `deleted_at`. Returns the kind, and the runs and sleeps.
+        """
+        lock_c.mkdir(exist_ok=True)
+        runs = 0
+        sleeps: list[float] = []
+        real_call = getattr(os, call)
 
+        def denied(path: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal runs
+            if Path(path) == lock_c:
+                if runs == deleted_at:
+                    lock_c.rmdir()
+                runs += 1
+                if runs <= denials:
+                    raise PermissionError(errno.EACCES, "STATUS_DELETE_PENDING")
+            return real_call(path, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(os, call, denied)
+            patched.setattr(ml.time, "sleep", sleeps.append)
+            insp = ml._inspect_lock_path(lock_c, raise_on_error=raise_on_error)
+        return insp.kind, runs, len(sleeps)
+
+    forever = float("inf")
+    if sys.platform != "win32":
+        # Elsewhere a denial does not end by itself.
+        for call in ("lstat", "listdir"):
+            assert inspect_denied(call, forever) == ("io_error", 1, 0)
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(_fs, "_WIN_RETRY_POLL_S", 0.0)
-    monkeypatch.setattr("os.lstat", delete_pending_lstat)
-    insp = ml._inspect_lock_path(lock_c)
-    assert dp_hits == [2]
-    assert insp.kind == "empty"
-    monkeypatch.setattr("os.lstat", real_lstat)
+    for call in ("lstat", "listdir"):
+        # A short denial hides neither the directory nor, after the deletion, that it is gone.
+        kind, _, slept = inspect_denied(call, 2, raise_on_error=True)
+        assert (kind, slept) == ("empty", 2)
+        assert inspect_denied(call, 2, deleted_at=1, raise_on_error=True)[0] == "absent"
+        # A lasting one ends after a fixed number of runs, and does not say that the lock is free.
+        retries = ml._WIN_DELETE_PENDING_RETRIES
+        assert inspect_denied(call, forever) == ("io_error", retries, retries - 1)
+        with pytest.raises(PermissionError):
+            inspect_denied(call, forever, raise_on_error=True)
+    lock_c.rmdir()
+
+    # Windows also refuses to publish over that lock, although it shows no lock.
+    def acquire_denied(denials: float, *, timeout: float) -> tuple[XfLock | None, int]:
+        """
+        Acquire while the first `denials` publish renames are denied. Returns their number too.
+        Only sleeping takes time, so a slow machine makes no fewer attempts.
+        """
+        publishes = 0
+        now = time.monotonic()
+
+        def advance(seconds: float) -> None:
+            nonlocal now
+            now += seconds
+
+        def deny_publish(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+            nonlocal publishes
+            if Path(dst) == lock_c:
+                publishes += 1
+                if publishes <= denials:
+                    raise PermissionError(errno.EACCES, "STATUS_DELETE_PENDING")
+            real_rename(src, dst, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "rename", deny_publish)
+            patched.setattr(ml.time, "monotonic", lambda: now)
+            patched.setattr(ml.time, "sleep", advance)
+            try:
+                return acquire_xflock(lock_c, timeout=timeout), publishes
+            except LockTimeoutError:
+                return None, publishes
+
+    held, publishes = acquire_denied(3, timeout=5.0)
+    assert held is not None and publishes == 4
+    assert held.release() is True
+    held, publishes = acquire_denied(forever, timeout=0.2)
+    assert held is None and 1 < publishes < 50
 
     # Direct Windows os.rename PermissionError onto a regular file raises NotADirectoryError at once.
     reg_file = tmp_path / "win_reg.lock"
@@ -7521,7 +7550,6 @@ def test_guard_5_platform_agnostic_empty_lock_recovery_and_windows_delete_pendin
         acquire_xflock(reg_file, timeout=5.0)
     monkeypatch.undo()
     reg_file.unlink()
-    lock_c.rmdir()
     assert list(tmp_path.iterdir()) == []
 
 
@@ -8407,7 +8435,7 @@ def test_linux_timens_distinguishes_enoent_from_eacces_and_prefers_thread_self(
         probed.append(pid)
         return False
 
-    def fake_pidns(**_kw: object) -> str:
+    def fake_pidns() -> str:
         return _liveness._INITIAL_PIDNS
 
     def fake_times(_pid: int, **_kw: object) -> tuple[None, None]:
@@ -8415,7 +8443,7 @@ def test_linux_timens_distinguishes_enoent_from_eacces_and_prefers_thread_self(
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr("os.readlink", fake_readlink)
-    monkeypatch.setattr(platform, "node", lambda: "worker-01.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-01.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _LINUX_BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", fake_pidns)
@@ -8448,6 +8476,7 @@ def test_linux_timens_distinguishes_enoent_from_eacces_and_prefers_thread_self(
 
     # (b) ENOENT on both paths (kernel < 5.6) returns _TIMENS_UNSUPPORTED, emits None in JSON,
     #     and matches owner["timens"] is None (while rejecting non-null timens).
+    _liveness._clear_identity_cache()
     responses["/proc/thread-self/ns/time"] = FileNotFoundError(errno.ENOENT, "missing")
     responses["/proc/self/ns/time"] = FileNotFoundError(errno.ENOENT, "missing")
     readlink_calls.clear()
@@ -8461,6 +8490,7 @@ def test_linux_timens_distinguishes_enoent_from_eacces_and_prefers_thread_self(
     # (c) ENOENT on thread-self falls back to /proc/self/ns/time; real "time:[...]" matches
     #     identical timens and fails closed on mismatch or None.
     probed.clear()
+    _liveness._clear_identity_cache()
     responses["/proc/thread-self/ns/time"] = FileNotFoundError(errno.ENOENT, "missing")
     responses["/proc/self/ns/time"] = "time:[4026531834]"
     assert _liveness._local_timens() == "time:[4026531834]"
@@ -9003,8 +9033,9 @@ def test_prune_reads_a_bounded_number_of_names(
         assert path == locktmp
         return contextlib.nullcontext(ignored_entries())
 
-    monkeypatch.setattr(os, "scandir", scandir)
-    assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=time.time()) is False
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", scandir)
+        assert ml._prune_expired_sidecars(lock_path, 300.0, now_s=time.time()) is False
     assert names_read == [limit]
 
 
@@ -9087,11 +9118,11 @@ def test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_ste
     def _fake_sysconf(_name: str | int) -> int:
         return 100
 
-    def _initial_pidns(**_kw: bool) -> str:
+    def _initial_pidns() -> str:
         return cast(str, _liveness._INITIAL_PIDNS)
 
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(platform, "node", lambda: "worker-q1.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "worker-q1.example")
     monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _LINUX_BOOT_ID)
@@ -9136,6 +9167,7 @@ def test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_ste
         return 1005.0, None
 
     monkeypatch.setattr(_liveness, "_process_identity_times", _ct_without_ticks)
+    _liveness._clear_identity_cache()
     own = _liveness._build_owner_identity()
     assert own["start_ticks"] is None
     assert own["create_time"] is None
@@ -9152,17 +9184,12 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
     token timestamp strictly before `my_boot_time - 60s`, preventing cloned VMs with a baked
     machine ID from taking each other's live locks.
     """
-    # 1. Token timestamp parsing & Windows drive-root validation.
+    # 1. Token timestamp parsing.
     parsed = _protocol._parse_token_timestamp_utc("20200102T030405Z-500000-abc123")
     assert parsed is not None
     assert abs(parsed - 1577934245.5) < 1e-6
     assert _protocol._parse_token_timestamp_utc("not-a-token") is None
     assert _protocol._parse_token_timestamp_utc("20200230T000000Z-000000-badcal") is None
-
-    assert _fs._win_drive_root(Path(r"C:\work\app.lock")) == "C:\\"
-    assert _fs._win_drive_root(Path(r"\\?\D:\work\app.lock")) == "D:\\"
-    assert _fs._win_drive_root(Path(r"\\server\share\app.lock")) is None
-    assert _fs._win_drive_root(Path(r"\\?\UNC\server\share\app.lock")) is None
 
     # 2. Live host boot-time helper returns a plausible Unix timestamp < now on Linux/macOS/Windows.
     live_boot = _liveness._get_current_boot_time_utc()
@@ -9263,31 +9290,21 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
 
     with monkeypatch.context() as m:
         m.setattr(sys, "platform", "win32")
-        drive_type_box = [_fs._WIN_DRIVE_FIXED]
-
-        def _fake_drive_type(_root: str) -> int:
-            return drive_type_box[0]
-
-        fake_k32 = SimpleNamespace(GetDriveTypeW=_fake_drive_type)
-        m.setattr(_fs, "_win_kernel32", lambda: fake_k32)
-        assert _fs._is_verified_local_filesystem(Path(r"C:\work\a.lock")) is True
-        assert _fs._is_verified_local_filesystem(Path(r"\\server\share\a.lock")) is False
-        drive_type_box[0] = 4  # DRIVE_REMOTE
-        assert _fs._is_verified_local_filesystem(Path(r"Z:\work\a.lock")) is False
+        assert _fs._is_verified_local_filesystem(Path(r"C:\work\a.lock")) is False
 
     # 4. End-to-end acquisition matrix: cloned VM vs non-local FS vs genuine earlier boot + 60s edge.
     lock_path = tmp_path / "q3_clone.lock"
     boot_time = 1_700_000_000.0
     local_fs_box = [True]
 
-    def _no_pidns(**_kw: bool) -> None:
+    def _no_pidns() -> None:
         return None
 
     def _check_local_fs(_path: Path) -> bool:
         return local_fs_box[0]
 
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(platform, "node", lambda: "clone-vm.example")
+    monkeypatch.setattr(_liveness, "_local_host", lambda: "clone-vm.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _MACOS_BOOT_ID)
     monkeypatch.setattr(_liveness, "_local_pidns", _no_pidns)
@@ -10075,6 +10092,10 @@ def test_q16_process_identity_cached_per_fork_generation_and_ticks_skip_btime(
     monkeypatch.setattr(_liveness, "_procfs_is_own_pidns", lambda: True)
     monkeypatch.setattr(Path, "read_text", fake_read_text)
     monkeypatch.setattr(os, "sysconf", _fake_sysconf, raising=False)
+    # Our own identity reads `btime` once, and it is cached.
+    _liveness._clear_identity_cache()
+    _liveness._build_owner_identity()
+    btime_calls[0] = 0
 
     assert (
         _liveness._pid_identity(4242, expected_create_time=1700000005.0, expected_start_ticks=500)
@@ -10233,6 +10254,70 @@ def test_linux_smb_transient_eio_retried_only_on_smb_mounts(
     assert local_hits == [1]
     monkeypatch.setattr("os.rename", real_rename)
     assert release_xflock(local_lock, token=local_lease.token) is True
+
+
+@pytest.mark.parametrize(
+    ("listed_id", "read_id", "replaced"), [(7, 0, False), (0, 7, False), (7, 8, True)]
+)
+def test_an_unknown_file_id_does_not_make_a_lock_look_replaced(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    listed_id: int,
+    read_id: int,
+    replaced: bool,
+) -> None:
+    """
+    Windows gives no file ID (0) for a path that it does not let us open, and that can last as
+    long as the record cannot be read. The lock is still there: a release must not say it was
+    lost. Two known IDs do show that another directory is there now.
+    """
+    lock = tmp_path / "x.lock"
+    token = acquire_xflock(lock).token
+    real_lstat, real_listdir = os.lstat, os.listdir
+    record: bytes | None = None
+    reads = 0
+    after_read = False
+
+    def read_record(*_args: Any) -> tuple[Literal["ok"], bytes]:
+        nonlocal reads, after_read
+        reads += 1
+        after_read = True
+        if record is None:
+            raise OSError(errno.EIO, "Input/output error")
+        return "ok", record
+
+    def listdir(path: str | os.PathLike[str]) -> list[str]:
+        nonlocal after_read
+        after_read = False
+        return real_listdir(path)
+
+    def lstat(path: Any, **kwargs: Any) -> os.stat_result:
+        st = real_lstat(path, **kwargs)
+        if Path(path) != lock:
+            return st
+        file_id = read_id if after_read else listed_id
+        windows_fields = {
+            name: getattr(st, name)
+            for name in ("st_file_attributes", "st_reparse_tag")
+            if hasattr(st, name)
+        }
+        return os.stat_result((st.st_mode, file_id, file_id, *st[3:]), windows_fields)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_fs, "_read_regular_file", read_record)
+        patched.setattr(os, "listdir", listdir)
+        patched.setattr(os, "lstat", lstat)
+        if replaced:
+            assert release_xflock(lock, token=token) is False
+        else:
+            with pytest.raises(OSError, match="Input/output error"):
+                release_xflock(lock, token=token)
+        # A corrupt record is read again only if another directory is there now.
+        record, reads = b"{", 0
+        assert ml._inspect_lock_path(lock).kind == "unexpected"
+        assert reads == (ml._INSPECT_TRANSITION_RETRIES if replaced else 1)
+    assert (lock / f"owner-{token}.json").is_file()
+    assert release_xflock(lock, token=token) is True
 
 
 def test_smb_synthetic_inode_change_silly_rename_and_enotdir_resilience(
@@ -10843,7 +10928,7 @@ def test_linux_smb_phantom_locktmp_is_replaced(
     The Linux SMB client can keep showing a `.locktmp` that is gone on the server. Only a
     rename onto it clears that.
     """
-    lock_path = tmp_path / f"{'phantom' * 32}.lock"
+    lock_path = tmp_path / "phantom.lock"
     locktmp = _locktmp(lock_path)
     a_dir = os.lstat(tmp_path)
     real_mkdir, real_lstat, real_rename = os.mkdir, os.lstat, os.rename
@@ -12182,7 +12267,7 @@ def _calls_outside_eintr_helpers(source: str) -> list[str]:
             for argument in (*node.args, *node.keywords):
                 visit(argument, function, allowed=repeated)
             return
-        # `os.utime in os.supports_follow_symlinks` and `os.open is _ORIG_OS_OPEN` call nothing.
+        # `os.utime in os.supports_follow_symlinks` calls nothing.
         is_operand = isinstance(node, ast.Compare)
         for child in ast.iter_child_nodes(node):
             visit(child, function, allowed=allowed, compared=is_operand)
@@ -12225,8 +12310,5 @@ def test_layer1_calls_use_eintr_helpers() -> None:
             "_platform_machine_id: Path(raw_path).read_bytes",
             '_linux_boot_time_s: Path("/proc/stat").read_text',
             '_platform_pid_info: Path(f"/proc/{pid}/stat").read_text',
-            # The unpatched functions, kept only to compare them with the current ones.
-            "<module>: os.open",
-            "<module>: os.readlink",
         ],
     }

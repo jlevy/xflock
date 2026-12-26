@@ -191,6 +191,57 @@ def test_a_port_that_reclaims_in_the_declined_step_fails_the_run(
         run_conformance.main([*argv, f"--scenario={sid}"])
 
 
+def _change_answers(
+    monkeypatch: pytest.MonkeyPatch, lock: str, change: dict[str, Any], *, first: int = 1
+) -> None:
+    """Change what the typescript driver answers to an acquire of `lock`, from the `first` one on."""
+    real = run_conformance.run_driver_json
+    asked = 0
+
+    def run(driver: Any, args: list[str], **kwargs: Any) -> tuple[int, dict[str, Any]]:
+        nonlocal asked
+        rc, answer = real(driver, args, **kwargs)
+        if driver.name == "typescript" and args[0] == "acquire" and Path(args[2]).name == lock:
+            asked += 1
+            if asked >= first:
+                answer |= change
+        return rc, answer
+
+    monkeypatch.setattr(run_conformance, "run_driver_json", run)
+
+
+@pytest.mark.parametrize(
+    ("first", "change", "message"),
+    [
+        (1, {"error_kind": "io_error"}, "expected error_kind='timeout'"),
+        (1, {"holder_state": "invalid"}, "expected holder_state='unknown'"),
+        (2, {"ok": True}, "failure retry not idempotent"),
+    ],
+)
+def test_the_declined_step_must_time_out_twice_with_an_unknown_holder(
+    unjudging: str,
+    monkeypatch: pytest.MonkeyPatch,
+    first: int,
+    change: dict[str, Any],
+    message: str,
+) -> None:
+    sid = "v1x-minor-forward-compat-and-v2-fail-closed"
+    _change_answers(monkeypatch, "v11.lock", change, first=first)
+    with pytest.raises(AssertionError, match=f"{sid}#4: {message}"):
+        run_conformance.main([unjudging, f"--scenario={sid}"])
+
+
+def test_the_steps_before_the_declined_one_must_have_parity(
+    unjudging: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = "v1x-minor-forward-compat-and-v2-fail-closed"
+    # No expectation of the scenario mentions the token.
+    _change_answers(monkeypatch, "bare.lock", {"holder_token": "another"})
+    argv = [f"--driver=python={DRIVER}", unjudging, f"--scenario={sid}", f"--scenario={UNGATED}"]
+    with pytest.raises(parity_classes.ParityError, match=f"{sid}#3"):
+        run_conformance.main(argv)
+
+
 def test_a_port_that_records_when_a_process_started_must_judge_holders(
     argv: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

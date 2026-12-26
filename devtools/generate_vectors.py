@@ -54,7 +54,6 @@ _TIMENS_B = "time:[4026532201]"
 _MAX_OWNER_BYTES = 65_536
 _MAX_POSIX_PID = 2_147_483_647
 _MNT_LOCAL = 0x1000
-_DRIVE_FIXED = 3
 _NO_TIMENS_SUPPORT = ""
 
 
@@ -199,10 +198,9 @@ def _build_tokens_vectors() -> dict[str, Any]:
     )
 
 
-# `(id, input, working directory, expected)`. `expected` is the anchored path, False for a path
-# that must be rejected, or True for a valid one that Python versions spell differently.
-# Written by hand: `_win_lock_path_cases` compares each one with the reference.
-_WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | bool], ...] = (
+# `(id, input, working directory, expected)`. `expected` is the anchored path, or None for a path
+# without a lock name. Written by hand: `_win_lock_path_cases` compares each one with the reference.
+_WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     # Rooted: only the drive or share comes from the working directory.
     ("rooted-in-unc-dir", r"\app.lock", r"\\server\share\dir", r"\\server\share\app.lock"),
     ("rooted-nested-in-share", r"\sub\app.lock", r"\\server\share", r"\\server\share\sub\app.lock"),
@@ -229,7 +227,7 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | bool], ...] = (
     # Relative to the working directory of the same drive.
     ("drive-relative", "C:app.lock", r"C:\work", r"C:\work\app.lock"),
     ("drive-relative-nested", r"C:sub\app.lock", r"C:\work", r"C:\work\sub\app.lock"),
-    ("drive-relative-other-case", "c:app.lock", r"C:\work", True),
+    ("drive-relative-other-case", "c:app.lock", r"C:\work", r"C:\work\app.lock"),
     # Absolute: the working directory plays no part.
     ("absolute-drive", r"C:\app.lock", r"D:\work", r"C:\app.lock"),
     ("absolute-drive-slash", "C:/app.lock", r"D:\work", r"C:\app.lock"),
@@ -244,55 +242,108 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | bool], ...] = (
         r"C:\work",
         r"\\?\UNC\server\share\app.lock",
     ),
-    ("absolute-device-drive", r"\\.\C:\app.lock", r"C:\work", r"\\.\C:\app.lock"),
+    # A repeated separator is not removed at this step.
+    (
+        "share-after-repeated-separator",
+        r"\\server\\share\app.lock",
+        r"C:\work",
+        r"\\server\\share\app.lock",
+    ),
+    (
+        "server-after-repeated-separator",
+        r"\\\server\share\app.lock",
+        r"C:\work",
+        r"\\\server\share\app.lock",
+    ),
     # A share, a drive or a root names no lock.
-    ("invalid-share", r"\\server\share", r"C:\work", False),
-    ("invalid-share-root", "\\\\server\\share\\", r"C:\work", False),
-    ("invalid-server", r"\\server", r"C:\work", False),
-    ("invalid-digit-drive", "1:", r"C:\work", False),
-    ("invalid-non-ascii-drive", "é:", r"C:\work", False),
-    ("invalid-verbatim-drive", r"\\?\C:", r"C:\work", False),
-    ("invalid-verbatim-drive-root", "\\\\?\\C:\\", r"C:\work", False),
-    ("invalid-verbatim-share", r"\\?\UNC\server\share", r"C:\work", False),
-    ("invalid-drive", "C:", r"C:\work", False),
-    ("invalid-drive-root", "C:\\", r"C:\work", False),
-    ("invalid-root", "\\", r"C:\work", False),
-    ("invalid-double-root", "\\\\", r"C:\work", False),
+    ("invalid-share", r"\\server\share", r"C:\work", None),
+    ("invalid-share-root", "\\\\server\\share\\", r"C:\work", None),
+    ("invalid-server", r"\\server", r"C:\work", None),
+    ("invalid-digit-drive", "1:", r"C:\work", None),
+    ("invalid-non-ascii-drive", "é:", r"C:\work", None),
+    ("invalid-verbatim-drive", r"\\?\C:", r"C:\work", None),
+    ("invalid-verbatim-drive-root", "\\\\?\\C:\\", r"C:\work", None),
+    ("invalid-verbatim-server", r"\\?\UNC\server", r"C:\work", None),
+    ("invalid-verbatim-name", r"\\?\app.lock", r"C:\work", None),
+    ("invalid-verbatim-share", r"\\?\UNC\server\share", r"C:\work", None),
+    ("invalid-drive", "C:", r"C:\work", None),
+    ("invalid-drive-root", "C:\\", r"C:\work", None),
+    ("invalid-root", "\\", r"C:\work", None),
+    ("invalid-double-root", "\\\\", r"C:\work", None),
     # Final components that are not lock names.
-    ("invalid-dot-tail", r"C:\dir\.", r"C:\work", False),
-    ("invalid-dotdot-tail", r"C:\dir\..", r"C:\work", False),
-    ("invalid-drive-relative-dot", "C:.", r"C:\work", False),
-    ("invalid-drive-relative-dotdot", "C:..", r"C:\work", False),
-    ("invalid-dos-tail", r"C:\dir\CON.lock", r"C:\work", False),
-    ("invalid-drive-relative-dos-tail", "C:nul.lock", r"C:\work", False),
+    ("invalid-dot-tail", r"C:\dir\.", r"C:\work", None),
+    ("invalid-dotdot-tail", r"C:\dir\..", r"C:\work", None),
+    ("invalid-drive-relative-dot", "C:.", r"C:\work", None),
+    ("invalid-drive-relative-dotdot", "C:..", r"C:\work", None),
+    ("invalid-relative-drive-like-name", r"dir\c:app.lock", r"C:\work", None),
+    ("invalid-dos-tail", r"C:\dir\CON.lock", r"C:\work", None),
+    ("invalid-drive-relative-dos-tail", "C:nul.lock", r"C:\work", None),
+)
+
+# `(id, input, working directory)` of paths that have a lock name, but whose form is not supported.
+_WIN_UNSUPPORTED_SPECS: tuple[tuple[str, str, str], ...] = (
+    # The drive is not a letter.
+    ("invalid-drive-digit", r"1:\app.lock", r"C:\work"),
+    ("invalid-drive-digit-relative", "1:app.lock", r"C:\work"),
+    ("invalid-drive-non-ascii", r"é:\app.lock", r"C:\work"),
+    ("invalid-drive-colon", "::app.lock", r"C:\work"),
+    # One character, but two units of UTF-16.
+    ("invalid-drive-non-bmp", "\U0001f600:\\app.lock", r"C:\work"),
+    ("invalid-drive-verbatim-digit", r"\\?\1:\app.lock", r"C:\work"),
+    ("invalid-device-drive", r"\\.\C:\app.lock", r"C:\work"),
+    ("relative-in-digit-drive", "app.lock", r"1:\work"),
+    ("rooted-in-digit-drive", r"\app.lock", r"1:\work"),
+    # A `:` that does not end the drive.
+    ("invalid-colon-in-dir", r"C:\dir:x\app.lock", r"C:\work"),
+    ("invalid-colon-in-relative-dir", r"dir\c:\app.lock", r"C:\work"),
+    ("invalid-colon-after-dot", r".\d:\app.lock", r"C:\work"),
+    ("invalid-colon-before-dotdot", r"dir\a:b\..\app.lock", r"C:\work"),
+    ("invalid-colon-in-rooted-dir", r"\d:\app.lock", r"C:\work"),
+    ("invalid-colon-in-drive-relative-dir", r"C:c:\app.lock", r"C:\work"),
+    ("invalid-colon-in-share-dir", r"\\server\share\c:\app.lock", r"C:\work"),
+    ("invalid-colon-in-share", r"\\server\c:\app.lock", r"C:\work"),
+    ("invalid-colon-in-verbatim-dir", r"\\?\C:\dir:x\app.lock", r"C:\work"),
+    # The namespace of devices.
+    ("invalid-device-bare-share", r"\\.\UNC\server\app.lock", r"C:\work"),
+    ("invalid-device-share", r"\\.\UNC\server\share\app.lock", r"C:\work"),
+    ("invalid-device-after-three-separators", r"\\\.\UNC\server\app.lock", r"C:\work"),
+    ("invalid-device-volume", r"//./Volume{0}/app.lock", r"C:\work"),
+    ("relative-in-device-share", "app.lock", r"\\.\UNC\server\share"),
+    # The working directory is not absolute.
+    ("relative-in-bare-drive", "app.lock", "C:"),
+    ("relative-in-drive-relative-dir", "app.lock", "C:work"),
+    ("relative-in-rooted-dir", "app.lock", r"\work"),
+    ("relative-in-relative-dir", "app.lock", "work"),
+    ("rooted-in-drive-relative-dir", r"\app.lock", "C:work"),
 )
 
 
 def _win_lock_path_cases() -> list[dict[str, Any]]:
     cases: list[dict[str, Any]] = []
-    for name, raw, cwd, expected in _WIN_LOCK_PATH_SPECS:
-        actual: str | bool
+    specs = [
+        *((*spec, "no_lock_name") for spec in _WIN_LOCK_PATH_SPECS),
+        *((*spec, None, "unsupported") for spec in _WIN_UNSUPPORTED_SPECS),
+    ]
+    for name, raw, cwd, expected, reason in specs:
         try:
-            path = proto._anchor_lock_path(raw, cwd=lambda cwd=cwd: cwd, win=True)
-            actual = str(path) if path.is_absolute() else False
+            actual = proto._anchor_lock_path(raw, cwd=lambda cwd=cwd: cwd, win=True)
         except ValueError:
-            actual = False
-        spelled = actual if isinstance(expected, str) else actual is not False
-        if spelled != expected:
+            actual = None
+        if actual != expected:
             raise ValueError(
                 f"win-path-{name}: expected {expected!r}, the reference has {actual!r}"
             )
         cases.append(
             {
                 "id": f"win-path-{name}",
-                "spec_ids": ["XF-NAM-02", "XF-NAM-04"] if "dos-tail" in name else ["XF-NAM-04"],
+                "spec_ids": ["XF-NAM-04"],
                 "input": raw,
                 "cwd": cwd,
                 # Rust leaves anchoring to Windows itself, so it can check only these.
-                "cwd_independent": expected is False or name.startswith("absolute-"),
-                "expected": {"valid": True, "anchored": expected}
-                if isinstance(expected, str)
-                else {"valid": expected},
+                "cwd_independent": name.startswith(("absolute-", "invalid-")),
+                "expected": {"valid": False, "reason": reason}
+                if expected is None
+                else {"valid": True, "anchored": expected},
             }
         )
     return cases
@@ -378,84 +429,39 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
                 "expected": {
                     "valid_non_empty": proto._is_text_field(s, allow_empty=False),
                     "valid_allow_empty": proto._is_text_field(s, allow_empty=True),
-                    "valid_lock_name": proto._is_valid_lock_name(s),
                 },
             }
         )
 
-    raw_lock_name_specs: list[tuple[str, list[str], str]] = [
-        # Valid names.
-        ("name-valid-typical", ["XF-NAM-01"], "index.lock"),
-        ("name-valid-leading-dot", ["XF-NAM-01"], ".hidden.lock"),
-        ("name-valid-locktmp-without-leading-dot", ["XF-NAM-03"], "foo.locktmp"),
-        ("name-valid-kelvin-without-leading-dot", ["XF-NAM-03"], "foo.loc\u212atmp"),
-        ("name-valid-locktmp-prefix-extra-suffix", ["XF-NAM-03"], ".foo.locktmp.bak"),
-        ("name-valid-double-dot-prefix", ["XF-NAM-01"], "..lock"),
-        ("name-valid-internal-dots", ["XF-NAM-01"], "a..b"),
-        ("name-valid-leading-space", ["XF-NAM-02"], " leading.lock"),
-        ("name-valid-internal-space", ["XF-NAM-02"], "my index.lock"),
-        ("name-valid-255-ascii", ["XF-NAM-01"], "x" * 255),
-        ("name-valid-255-emoji", ["XF-NAM-01"], "\U0001f512" * 255),
-        ("name-valid-com0-not-reserved", ["XF-NAM-02"], "COM0.lock"),
-        ("name-valid-lpt0-not-reserved", ["XF-NAM-02"], "LPT0.lock"),
-        ("name-valid-com10-not-reserved", ["XF-NAM-02"], "COM10.lock"),
-        ("name-valid-lpt10-not-reserved", ["XF-NAM-02"], "LPT10.lock"),
-        ("name-valid-console-not-reserved", ["XF-NAM-02"], "console.lock"),
-        ("name-valid-nullable-not-reserved", ["XF-NAM-02"], "nullable.lock"),
-        ("name-valid-con-hyphen-not-reserved", ["XF-NAM-02"], "con-1.lock"),
-        # Dot / separator / forbidden text rejections.
-        ("name-invalid-empty", ["XF-NAM-01"], ""),
-        ("name-invalid-dot", ["XF-NAM-01"], "."),
-        ("name-invalid-dotdot", ["XF-NAM-01"], ".."),
-        ("name-invalid-slash", ["XF-NAM-01"], "a/b"),
-        ("name-invalid-backslash", ["XF-NAM-01"], "a\\b"),
-        ("name-invalid-256-ascii", ["XF-NAM-01"], "x" * 256),
-        ("name-invalid-256-emoji", ["XF-NAM-01"], "\U0001f512" * 256),
-        ("name-invalid-nul", ["XF-NAM-01"], "foo\x00.lock"),
-        ("name-invalid-lf", ["XF-NAM-01"], "foo\n.lock"),
-        ("name-invalid-rlo-bidi", ["XF-NAM-01"], "foo\u202e.lock"),
-        ("name-invalid-ls-2028", ["XF-NAM-01"], "foo\u2028.lock"),
-        # Trailing dot and space rejections.
-        ("name-invalid-trailing-dot", ["XF-NAM-02"], "index."),
-        ("name-invalid-trailing-double-dot", ["XF-NAM-02"], "index.."),
-        ("name-invalid-trailing-space", ["XF-NAM-02"], "index "),
-        ("name-invalid-trailing-dot-space", ["XF-NAM-02"], "index. "),
-        ("name-invalid-trailing-space-dot", ["XF-NAM-02"], "index ."),
-        # Windows DOS reserved names (all 22 bare + case/extension/spaced variants).
-        ("name-invalid-dos-CON", ["XF-NAM-02"], "CON"),
-        ("name-invalid-dos-PRN", ["XF-NAM-02"], "PRN"),
-        ("name-invalid-dos-AUX", ["XF-NAM-02"], "AUX"),
-        ("name-invalid-dos-NUL", ["XF-NAM-02"], "NUL"),
-        *[(f"name-invalid-dos-COM{i}", ["XF-NAM-02"], f"COM{i}") for i in range(1, 10)],
-        *[(f"name-invalid-dos-LPT{i}", ["XF-NAM-02"], f"LPT{i}") for i in range(1, 10)],
-        ("name-invalid-dos-lower-nul", ["XF-NAM-02"], "nul"),
-        ("name-invalid-dos-mixed-CoN", ["XF-NAM-02"], "CoN"),
-        ("name-invalid-dos-nul-ext", ["XF-NAM-02"], "nul.lock"),
-        ("name-invalid-dos-con-ext", ["XF-NAM-02"], "CON.txt"),
-        ("name-invalid-dos-com5-ext", ["XF-NAM-02"], "com5.lock"),
-        ("name-invalid-dos-lpt3-multi-ext", ["XF-NAM-02"], "lpt3.tar.gz"),
-        ("name-invalid-dos-con-space-ext", ["XF-NAM-02"], "CON .lock"),
-        ("name-invalid-dos-nul-multi-space-ext", ["XF-NAM-02"], "nul   .lock"),
-        ("name-invalid-dos-aux-space-ext", ["XF-NAM-02"], "AUX  .lock"),
-        ("name-invalid-dos-com9-space-ext", ["XF-NAM-02"], "com9 .lock"),
-        # Reserved .<name>.locktmp pattern (ASCII case-fold + U+212A KELVIN SIGN).
-        ("name-invalid-locktmp-lower", ["XF-NAM-03"], ".foo.locktmp"),
-        ("name-invalid-locktmp-upper", ["XF-NAM-03"], ".foo.LOCKTMP"),
-        ("name-invalid-locktmp-mixed", ["XF-NAM-03"], ".foo.LockTmp"),
-        ("name-invalid-locktmp-bare", ["XF-NAM-03"], ".locktmp"),
-        ("name-invalid-locktmp-bare-upper", ["XF-NAM-03"], ".LOCKTMP"),
-        ("name-invalid-locktmp-kelvin-lower", ["XF-NAM-03"], ".foo.loc\u212atmp"),
-        ("name-invalid-locktmp-kelvin-upper", ["XF-NAM-03"], ".foo.LOC\u212aTMP"),
-        ("name-invalid-locktmp-bare-kelvin", ["XF-NAM-03"], ".loc\u212atmp"),
-        ("name-invalid-locktmp-kelvin-name-and-suffix", ["XF-NAM-03"], ".\u212a.loc\u212atmp"),
+    raw_lock_name_specs: list[tuple[str, str]] = [
+        ("name-valid-typical", "index.lock"),
+        ("name-valid-each-class", "My-app_2..lock"),
+        ("name-valid-leading-underscore", "_"),
+        ("name-valid-128", "x" * 128),
+        ("name-valid-com0-not-reserved", "COM0.lock"),
+        ("name-valid-console-not-reserved", "console.lock"),
+        ("name-invalid-empty", ""),
+        ("name-invalid-129", "x" * 129),
+        ("name-invalid-space", "my index.lock"),
+        ("name-invalid-colon", "host:port.lock"),
+        ("name-invalid-non-ascii", "\u00e9.lock"),
+        ("name-invalid-final-lf", "index.lock\n"),
+        ("name-invalid-slash", "a/b"),
+        ("name-invalid-backslash", "a\\b"),
+        ("name-invalid-leading-dot", ".hidden.lock"),
+        ("name-invalid-leading-hyphen", "-x.lock"),
+        ("name-invalid-trailing-dot", "index."),
+        ("name-invalid-device", "CON"),
+        ("name-invalid-device-ext", "NUL.tar.gz"),
+        ("name-invalid-device-lower", "com1.lock"),
     ]
 
     lock_name_cases: list[dict[str, Any]] = []
-    for case_id, spec_ids, name in raw_lock_name_specs:
+    for case_id, name in raw_lock_name_specs:
         lock_name_cases.append(
             {
                 "id": case_id,
-                "spec_ids": spec_ids,
+                "spec_ids": ["XF-NAM-02"],
                 "input": name,
                 "expected": {
                     "valid": proto._is_valid_lock_name(name),
@@ -478,9 +484,7 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("path-invalid-trailing-dot-slash", ["XF-NAM-04"], "/tmp/./"),
         ("path-invalid-trailing-dotdot-slash", ["XF-NAM-04"], "dir/../"),
         ("path-invalid-dos-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/CON.lock"),
-        ("path-invalid-locktmp-tail", ["XF-NAM-03", "XF-NAM-04"], "/tmp/.x.locktmp"),
-        ("path-invalid-trailing-dot-name", ["XF-NAM-02", "XF-NAM-04"], "/tmp/foo."),
-        ("path-invalid-trailing-space-name", ["XF-NAM-02", "XF-NAM-04"], "/tmp/foo "),
+        ("path-valid-odd-parents", ["XF-NAM-04"], "/srv/host, port/.\u00e9 /app.lock"),
     ]
 
     lock_path_cases: list[dict[str, Any]] = []
@@ -1532,6 +1536,13 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             "Name:\tevil\u0085NStgid:\t42\nNStgid:\t9999\t42\n",
             42,
         ),
+        # Only space and tab separate the fields of a line.
+        ("nstgid-space-and-tab-separators", ["XF-LIV-01"], "NStgid: \t42 \t\n", 42),
+        ("nstgid-cr-in-value", ["XF-LIV-01"], "NStgid:\t42\r\n", 42),
+        ("nstgid-file-separator-in-value", ["XF-LIV-01"], "NStgid:\t42\x1c\n", 42),
+        ("nstgid-nbsp-before-value", ["XF-LIV-01"], "NStgid:\u00a042\n", 42),
+        ("nstgid-text-after-key", ["XF-LIV-01"], "NStgid:x\t42\n", 42),
+        ("nstgid-leading-zero", ["XF-LIV-01"], "NStgid:\t042\n", 42),
         ("nstgid-missing", ["XF-JSN-09"], "Name:\tpython\nPid:\t42\n", 42),
     ]
     nstgid_cases = [
@@ -1556,6 +1567,20 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             ["XF-LIV-03"],
             "intr 0\rbtime 999\nbtime 1700000123\n",
         ),
+        # The grammar of `<seconds>` in a `boot:<seconds>` value: `0|[1-9][0-9]{0,14}`.
+        ("btime-space-and-tab-separators", ["XF-LIV-01"], "btime \t1700000000 \t\n"),
+        ("btime-15-digits", ["XF-LIV-01"], "btime 999999999999999\n"),
+        ("btime-16-digits", ["XF-LIV-01"], "btime 1000000000000000\n"),
+        # A clock that was before 1970 at boot, as an unsigned 64-bit number.
+        ("btime-before-1970", ["XF-LIV-01"], "btime 18446744073709551000\n"),
+        ("btime-zero", ["XF-LIV-01"], "btime 0\n"),
+        ("btime-plus-sign", ["XF-LIV-01"], "btime +1700000000\n"),
+        ("btime-minus-sign", ["XF-LIV-01"], "btime -1\n"),
+        ("btime-leading-zero", ["XF-LIV-01"], "btime 01700000000\n"),
+        ("btime-underscore", ["XF-LIV-01"], "btime 1_700_000_000\n"),
+        ("btime-arabic-indic-digits", ["XF-LIV-01"], "btime \u0661\u0667\n"),
+        ("btime-nbsp-after-value", ["XF-LIV-01"], "btime 1700000000\u00a0\n"),
+        ("btime-cr-after-value", ["XF-LIV-01"], "btime 1700000000\r\n"),
         ("btime-missing", ["XF-LIV-03"], "cpu 1 2 3\nprocesses 123\n"),
         ("btime-malformed-non-int", ["XF-LIV-03"], "btime notanumber\n"),
     ]
@@ -1654,6 +1679,91 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             100,
             None,
         ),
+        (
+            "stat-ticks-above-2pow53-with-create-time",
+            ["XF-LIV-04"],
+            _make_proc_stat(42, "proc", "S", "1", "9007199254740993"),
+            100,
+            1700000000,
+        ),
+        (
+            "stat-ticks-u64-max",
+            ["XF-JSN-03", "XF-LIV-04"],
+            _make_proc_stat(42, "proc", "S", "1", "18446744073709551615"),
+            100,
+            None,
+        ),
+        (
+            "stat-ticks-above-u64-max",
+            ["XF-JSN-03", "XF-LIV-04"],
+            _make_proc_stat(42, "proc", "S", "1", "18446744073709551616"),
+            100,
+            None,
+        ),
+        *(
+            (
+                f"stat-ticks-{cid}",
+                ["XF-LIV-04"],
+                _make_proc_stat(42, "proc", "S", "1", ticks),
+                100,
+                1700000000,
+            )
+            for cid, ticks in (
+                ("400-digits", "9" * 400),
+                ("plus-sign", "+500"),
+                ("minus-sign", "-1"),
+                ("leading-zero", "0500"),
+                ("underscore", "5_00"),
+                ("arabic-indic-digits", "\u0665\u0660\u0660"),
+            )
+        ),
+        *(
+            (
+                f"stat-zombie-threads-{cid}",
+                ["XF-LIV-04", "XF-LIV-06"],
+                _make_proc_stat(42, "proc", "Z", threads, "100"),
+                100,
+                1700000000,
+            )
+            for cid, threads in (
+                ("plus-sign", "+1"),
+                ("minus-sign", "-1"),
+                ("leading-zero", "01"),
+                ("400-digits", "9" * 400),
+            )
+        ),
+        (
+            "stat-tab-and-repeated-separators",
+            ["XF-LIV-04"],
+            _make_proc_stat(42, "proc", "S", "1", "500").replace(") S 0 0", ") \t S\t0  0"),
+            100,
+            1700000000,
+        ),
+        (
+            "stat-no-separator-after-comm",
+            ["XF-LIV-04"],
+            _make_proc_stat(42, "proc", "S", "1", "500").replace(") S", ")S"),
+            100,
+            1700000000,
+        ),
+        *(
+            (
+                f"stat-{cid}-is-not-a-separator",
+                ["XF-LIV-05"],
+                # 20 fields if `other` separates two of them, else 19.
+                f"42 (proc) S {'0 ' * 17}1{other}500",
+                100,
+                1700000000,
+            )
+            for cid, other in (
+                ("cr", "\r"),
+                ("vertical-tab", "\x0b"),
+                ("file-separator", "\x1c"),
+                ("nel", "\x85"),
+                ("nbsp", "\u00a0"),
+                ("bom", "\ufeff"),
+            )
+        ),
         ("stat-missing-rparen", ["XF-LIV-05"], "42 (broken S 1 2 3", 100, 1700000000),
         ("stat-too-few-fields", ["XF-LIV-05"], "42 (proc) S 1 2 3\n", 100, 1700000000),
         (
@@ -1742,6 +1852,10 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
         ),
         ("fdinfo-missing-mnt-id", ["XF-LIV-02", "XF-LIV-03"], "pos:\t0\nflags:\t010000000\n"),
         ("fdinfo-empty-mnt-id", ["XF-LIV-02", "XF-LIV-03"], "mnt_id:\t   \n"),
+        ("fdinfo-space-and-tab-around-value", ["XF-LIV-02"], "mnt_id: \t42\t \n"),
+        ("fdinfo-name-without-colon", ["XF-LIV-02"], "mnt_id\nmnt_id:\t42\n"),
+        ("fdinfo-cr-in-value", ["XF-LIV-02"], "mnt_id:\t42\r\n"),
+        ("fdinfo-nbsp-in-value", ["XF-LIV-02"], "mnt_id:\t42\u00a0\n"),
         ("fdinfo-cr-spoof-ignored", ["XF-LIV-03"], "pos:\t0\rmnt_id:\t99\nmnt_id:\t42\n"),
     ]
     fdinfo_mnt_id_cases = [
@@ -1766,6 +1880,19 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
         ("fstype-btrfs-with-tags", ["XF-LIV-02", "XF-LIV-03"], fstype_mi, "44"),
         ("fstype-nfs4", ["XF-LIV-02", "XF-LIV-03"], fstype_mi, "77"),
         ("fstype-cr-forged-mount-id-ignored", ["XF-LIV-03"], fstype_mi, "66"),
+        # The first line with the mount ID decides, also if that line is malformed.
+        (
+            "fstype-first-line-of-mount-decides",
+            ["XF-LIV-02", "XF-LIV-03"],
+            fstype_mi + "88 28 8:1 / /mnt/later rw - ext4 /dev/sda1 rw\n",
+            "88",
+        ),
+        (
+            "fstype-first-line-is-only-the-mount-id",
+            ["XF-LIV-02", "XF-LIV-03"],
+            "28\n" + fstype_mi,
+            "28",
+        ),
         ("fstype-unknown-mount-id", ["XF-LIV-02", "XF-LIV-03"], fstype_mi, "999"),
         ("fstype-missing-separator", ["XF-LIV-03"], fstype_mi, "88"),
     ]
@@ -1778,31 +1905,6 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             "expected": proto._parse_linux_mountinfo_fstype(mi, mid),
         }
         for cid, sids, mi, mid in fstype_specs
-    ]
-
-    win_drive_specs: list[tuple[str, list[str], str]] = [
-        ("win-drive-standard-bslash", ["XF-LIV-02"], "C:\\foo\\bar.lock"),
-        ("win-drive-lower-fslash", ["XF-LIV-02"], "c:/foo/bar.lock"),
-        ("win-drive-bare", ["XF-LIV-02"], "D:"),
-        ("win-drive-verbatim", ["XF-LIV-02"], "\\\\?\\C:\\foo\\bar.lock"),
-        ("win-drive-device-prefix", ["XF-LIV-02"], "\\\\.\\d:\\foo.lock"),
-        ("win-drive-fslash-verbatim", ["XF-LIV-02"], "//?/e:/foo.lock"),
-        ("win-drive-unc-bslash-rejected", ["XF-LIV-02"], "\\\\server\\share\\x.lock"),
-        ("win-drive-unc-fslash-rejected", ["XF-LIV-02"], "//server/share/x.lock"),
-        ("win-drive-verbatim-unc-rejected", ["XF-LIV-02"], "\\\\?\\UNC\\server\\share\\x.lock"),
-        ("win-drive-device-unc-lower-rejected", ["XF-LIV-02"], "\\\\.\\unc\\server\\share\\x.lock"),
-        ("win-drive-relative-rejected", ["XF-LIV-02"], "relative\\path.lock"),
-        ("win-drive-drive-relative-rejected", ["XF-LIV-02"], "C:relative.lock"),
-        ("win-drive-posix-path-rejected", ["XF-LIV-02"], "/tmp/x.lock"),
-    ]
-    win_drive_root_cases = [
-        {
-            "id": cid,
-            "spec_ids": sids,
-            "path": p,
-            "expected": proto._win_drive_root(p),
-        }
-        for cid, sids, p in win_drive_specs
     ]
 
     linux_local_specs: list[tuple[str, list[str], int | None, str | None]] = [
@@ -1864,27 +1966,9 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
         for cid, sids, flags, raw_fs in macos_local_specs
     ]
 
-    win_local_specs: list[tuple[str, list[str], str | None, int | None]] = [
-        ("win-fs-fixed-local", ["XF-LIV-02"], "C:\\", _DRIVE_FIXED),
-        ("win-fs-remote-rejected", ["XF-LIV-02"], "Z:\\", 4),
-        ("win-fs-removable-rejected", ["XF-LIV-02"], "E:\\", 2),
-        ("win-fs-none-root-rejected", ["XF-LIV-02"], None, _DRIVE_FIXED),
-        ("win-fs-none-type-rejected", ["XF-LIV-02"], "C:\\", None),
-    ]
-    windows_local_fs_cases = [
-        {
-            "id": cid,
-            "spec_ids": sids,
-            "drive_root": root,
-            "drive_type": dtype,
-            "expected": proto._is_windows_local_fs(root, dtype),
-        }
-        for cid, sids, root, dtype in win_local_specs
-    ]
-
     return _envelope(
         "proc_and_mountinfo",
-        "Linux /proc status/stat/fdinfo/mountinfo strict LF-only parsers, Windows drive roots, and local-only filesystem classification.",
+        "Linux /proc status/stat/fdinfo/mountinfo strict LF-only parsers and local-only filesystem classification.",
         {
             "nstgid_cases": nstgid_cases,
             "btime_cases": btime_cases,
@@ -1893,10 +1977,8 @@ def _build_proc_and_mountinfo_vectors() -> dict[str, Any]:
             "mountinfo_covers_cases": mountinfo_covers_cases,
             "fdinfo_mnt_id_cases": fdinfo_mnt_id_cases,
             "mountinfo_fstype_cases": mountinfo_fstype_cases,
-            "win_drive_root_cases": win_drive_root_cases,
             "linux_local_fs_cases": linux_local_fs_cases,
             "macos_local_fs_cases": macos_local_fs_cases,
-            "windows_local_fs_cases": windows_local_fs_cases,
         },
     )
 

@@ -2,9 +2,20 @@
 
 Cross-platform, `flock`-free advisory directory mutex implementing the
 [`xflock/v1.0`](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md) wire
-specification. Safe across local disks,
-VM and container volumes, SMB, FAT/exFAT, and default-option NFSv3/v4, and
+specification. Safe across local disks (also in VMs and containers), SMB, FAT/exFAT, and
+default-option NFSv3/v4, and
 wire-interoperable with the Python and TypeScript implementations.
+
+## Installation
+
+There is no published release yet.
+Until the first release, use a commit of this repository that you have looked at:
+
+```shell
+cargo add xflock --git https://github.com/jlevy/xflock --rev <commit-sha>
+```
+
+<!-- Restore `cargo add xflock` here with the first release (xf-01ll). -->
 
 ## Requirements and Dependencies
 
@@ -41,6 +52,10 @@ fn example() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+The last component of a lock path is its name: up to 128 ASCII letters, digits, `_`, `-`,
+and `.`, not starting with `-` or `.`, not ending with `.`, and not a Windows device name
+such as `NUL`.
 
 ## Public API
 
