@@ -1,0 +1,64 @@
+{
+  "name": "xflock",
+  "version": "0.1.0",
+  "description": "Cross-platform, flock-free atomic directory mutex implementing the xflock/v1.0 specification",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "lock",
+    "mutex",
+    "file-lock",
+    "directory-lock",
+    "nfs",
+    "smb",
+    "xflock"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jlevy/xflock.git",
+    "directory": "typescript"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "lint:fix": "eslint . --fix",
+    "lint:contract": "node scripts/check-eslint-contract.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "publint": "publint"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.7",
+    "@vitest/coverage-v8": "4.1.12",
+    "eslint": "10.16.0",
+    "eslint-config-prettier": "10.2.0",
+    "prettier": "3.10.2",
+    "publint": "0.3.25",
+    "tsdown": "0.23.9",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "4.1.12"
+  }
+}
