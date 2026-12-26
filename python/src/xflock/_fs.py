@@ -12,6 +12,7 @@ import contextlib
 import errno
 import functools
 import itertools
+import logging
 import os
 import platform
 import stat
@@ -63,6 +64,7 @@ __all__ = (
     "_macos_libc",
     "_parent_is_sticky",
     "_read_regular_file",
+    "_rename_file_exclusive_on_win32",
     "_require_real_dir",
     "_retry_eintr",
     "_retry_win_permission",
@@ -105,18 +107,26 @@ _MACOS_STATFS64_FSTYPE_LEN = 16
 _WIN_DRIVE_FIXED = _protocol._WIN_DRIVE_FIXED
 _WIN_ERROR_DIR_NOT_EMPTY = 145
 _WIN_GENERIC_READ = 0x8000_0000
+_WIN_DELETE = 0x0001_0000
+_WIN_FILE_SHARE_READ_WRITE = 0x0000_0001 | 0x0000_0002
 _WIN_FILE_SHARE_ALL = 0x0000_0001 | 0x0000_0002 | 0x0000_0004
 _WIN_OPEN_EXISTING = 3
 _WIN_FILE_FLAG_OPEN_REPARSE_POINT = 0x0020_0000
 _WIN_FILE_FLAG_BACKUP_SEMANTICS = 0x0200_0000
 _WIN_FILE_ATTRIBUTE_DIRECTORY = 0x0000_0010
+_WIN_FILE_RENAME_INFO_CLASS = 3
 _WIN_ERROR_INVALID_FUNCTION = 1
 _WIN_ERROR_FILE_NOT_FOUND = 2
 _WIN_ERROR_PATH_NOT_FOUND = 3
 _WIN_ERROR_ACCESS_DENIED = 5
 _WIN_ERROR_SHARING_VIOLATION = 32
 _WIN_ERROR_NOT_SUPPORTED = 50
+_WIN_ERROR_FILE_EXISTS = 80
 _WIN_ERROR_INVALID_PARAMETER = 87
+_WIN_ERROR_DISK_FULL = 112
+_WIN_ERROR_ALREADY_EXISTS = 183
+
+log = logging.getLogger(__name__)
 
 _LINUX_MOUNTINFO_PATH = Path("/proc/self/mountinfo")
 _unescape_mountinfo_path = _protocol._unescape_mountinfo_path
@@ -242,6 +252,14 @@ def _win_kernel32() -> Any | None:
         k32.CreateFileW.restype = ct.c_void_p
         k32.GetFileInformationByHandle.argtypes = [ct.c_void_p, ct.c_void_p]
         k32.GetFileInformationByHandle.restype = ct.c_int
+        if hasattr(k32, "SetFileInformationByHandle"):
+            k32.SetFileInformationByHandle.argtypes = [
+                ct.c_void_p,
+                ct.c_int,
+                ct.c_void_p,
+                ct.c_uint32,
+            ]
+            k32.SetFileInformationByHandle.restype = ct.c_int
         k32.ReadFile.argtypes = [
             ct.c_void_p,
             ct.c_void_p,
@@ -294,7 +312,105 @@ def _win_error_to_oserror(err: int, path: Path) -> OSError:
         return FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
     if err in {_WIN_ERROR_ACCESS_DENIED, _WIN_ERROR_SHARING_VIOLATION}:
         return PermissionError(errno.EACCES, f"Win32 error {err}", str(path))
+    if err in {_WIN_ERROR_FILE_EXISTS, _WIN_ERROR_ALREADY_EXISTS}:
+        return FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path))
+    if err == _WIN_ERROR_DISK_FULL:
+        return OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(path))
     return OSError(None, f"Win32 error {err}", str(path), err)
+
+
+@functools.lru_cache(maxsize=1)
+def _warn_retire_rename_not_exclusive(cause: str) -> None:
+    """Log the degraded Windows retire rename once per process."""
+    log.warning(
+        "xflock cannot call SetFileInformationByHandle (%s), so lock releases use a plain "
+        "rename. If two processes release the same lock at once, both may be told that they "
+        "released it.",
+        cause,
+    )
+
+
+def _rename_file_exclusive_on_win32(src: Path, dst: Path) -> None:
+    """
+    Non-replacing single-winner file rename for Rule 4 retirement (`owner -> retire`).
+
+    On Windows, `MoveFileExW` (CPython `os.rename`) opens `src` with `FILE_SHARE_DELETE`
+    before calling `NtSetInformationFile(FileRenameInformation)`. Two processes racing to
+    retire the same `owner-<token>.json` to distinct `retire-<attempt>.json` destinations
+    can both open `src`, causing the second process to rename the already-moved MFT record
+    from `retire-A.json` to `retire-B.json` and both callers to observe success.
+
+    Opening `src` with `DELETE` access and `FILE_SHARE_READ | FILE_SHARE_WRITE` (omitting
+    `FILE_SHARE_DELETE`) serializes concurrent retirers in the NT kernel (`ERROR_SHARING_VIOLATION`)
+    while remaining non-blocking to `_win_read_regular_file` readers (`FILE_SHARE_ALL`), and
+    `SetFileInformationByHandle(FileRenameInfo)` with `ReplaceIfExists = 0` performs the
+    non-replacing rename atomically.
+
+    Off Windows this is `os.rename`. On Windows without that call it is too, with one warning
+    per process: failing instead would strand every lock.
+    """
+    if sys.platform != "win32":
+        _retry_eintr(os.rename, src, dst)
+        return
+    ct = _import_ctypes()
+    k32 = _win_kernel32()
+    set_last_error = getattr(ct, "set_last_error", None)
+    get_last_error = getattr(ct, "get_last_error", None)
+    if (
+        ct is None
+        or not hasattr(k32, "SetFileInformationByHandle")
+        or set_last_error is None
+        or get_last_error is None
+    ):
+        if ct is None or set_last_error is None or get_last_error is None:
+            cause = "ctypes is unavailable"
+        elif k32 is None:
+            cause = "kernel32 could not be loaded"
+        else:
+            cause = "kernel32 does not have this function"
+        _warn_retire_rename_not_exclusive(cause)
+        _retry_eintr(os.rename, src, dst)
+        return
+    assert k32 is not None
+
+    invalid_handle = ct.c_void_p(-1).value
+    set_last_error(0)
+    handle = k32.CreateFileW(
+        os.path.abspath(os.fspath(src)),
+        _WIN_DELETE,
+        _WIN_FILE_SHARE_READ_WRITE,
+        None,
+        _WIN_OPEN_EXISTING,
+        _WIN_FILE_FLAG_OPEN_REPARSE_POINT,
+        None,
+    )
+    if not handle or handle == invalid_handle:
+        raise _win_error_to_oserror(int(get_last_error()), src)
+    try:
+        dst_abs = os.path.abspath(os.fspath(dst))
+        dst_utf16 = dst_abs.encode("utf-16-le")
+        code_units = len(dst_utf16) // 2
+
+        class _FileRenameInfo(ct.Structure):
+            _fields_: list[tuple[str, Any]] = [
+                ("ReplaceIfExists", ct.c_uint32),
+                ("RootDirectory", ct.c_void_p),
+                ("FileNameLength", ct.c_uint32),
+                ("FileName", ct.c_uint16 * (code_units + 1)),
+            ]
+
+        info = _FileRenameInfo()
+        info.ReplaceIfExists = 0
+        info.RootDirectory = None
+        info.FileNameLength = len(dst_utf16)
+        ct.memmove(ct.addressof(info.FileName), dst_utf16, len(dst_utf16))
+        set_last_error(0)
+        if not k32.SetFileInformationByHandle(
+            handle, _WIN_FILE_RENAME_INFO_CLASS, ct.byref(info), ct.sizeof(info)
+        ):
+            raise _win_error_to_oserror(int(get_last_error()), src)
+    finally:
+        k32.CloseHandle(handle)
 
 
 #

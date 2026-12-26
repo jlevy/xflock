@@ -7,13 +7,12 @@ from rich import get_console, reconfigure
 from rich import print as rprint
 
 PYPROJECT = "python/pyproject.toml"
-SRC_PATHS = ["python/src", "python/tests", "devtools"]
+SRC_PATHS = ["python/src", "python/tests", "devtools", "conformance"]
 DOC_PATHS = [
     "README.md",
     "AGENTS.md",
     "SUPPLY-CHAIN-SECURITY.md",
     "docs",
-    "conformance/fs-policy-matrix.md",
     "python/README.md",
     "rust/README.md",
     "typescript/README.md",

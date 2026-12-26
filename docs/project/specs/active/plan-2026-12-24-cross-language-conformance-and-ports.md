@@ -29,10 +29,10 @@ and TypeScript artifacts on every commit.
 
 - **Spec-to-test and reference-suite traceability:** Assign stable requirement
   identifiers (`XF-*`) to every normative RFC 2119 clause in `docs/xflock-spec.md`,
-  prefer shared language-neutral tests wherever possible, and backstop them with an
-  auto-discovered cross-language test map (`conformance/test-mapping/`) proving every
-  one of Python’s 194+ tests in `test_xflock.py` is accounted for (`shared`, `mapped`,
-  or `excluded`, with zero `missing`) across every active implementation.
+  prefer shared language-neutral tests wherever possible, and backstop them with a
+  cross-language test map (`conformance/test-mapping/test-mapping.json`) in which every
+  Python test in `test_xflock.py` names a catalog fault, a scenario, a vector, a native
+  test per port, or a reason why it is Python-only.
 - **Language-neutral verification first:** Strengthen Python’s pre-port line and branch
   coverage first, enumerate finite Layer 0 input surfaces up front, generate expected
   conformance outputs directly from the pinned Python reference implementation, and run
@@ -314,47 +314,45 @@ details such as the 64-entry prune cap or fork-child notes remain in
 
 Every vector, scenario, and cataloged fault declares `spec_ids: ["XF-..."]`.
 `devtools/check_spec_coverage.py` parses all `XF-*` IDs from `docs/xflock-spec.md` and
-fails CI if any normative requirement has zero mapped tests or any active language skips
-a required test without an explicit `DECLINED` entry.
+fails CI for every requirement that no vector, scenario, or fault cites.
+The test map is not evidence of coverage, so the tool does not read it.
 
 ##### Bottom-Up Residual Test Mapping (`conformance/test-mapping/` via `devtools/check_test_mapping.py`)
 
-Adapted from `../rust-porting-playbook/references/cross-language-test-mapping.md` using
-zero-dependency JSON manifests (matching `conformance/vectors/*.json` and
-`conformance/faults/catalog.json` so `devtools/check_test_mapping.py` requires no
-`PyYAML` dependency), mechanically discover every test function in all three languages:
+Adapted from `../rust-porting-playbook/references/cross-language-test-mapping.md`. Every
+Python reference test has exactly one disposition:
 
-- `python-tests.json`: discovered via Python AST on `python/tests/test_xflock.py`.
-- `rust-tests.json`: discovered statically from Rust source files (scanning `#[test]`,
-  `#[tokio::test]`, and `proptest!` items with source file, module path, and any
-  `#[cfg(...)]` target gate—cross-checked against host `cargo test -- --list --format
-  terse`) so `rust-tests.json` records real file paths and does not drop
-  `#[cfg(windows)]` or `#[cfg(target_os = "macos")]` tests when checked on Linux CI.
-- `ts-tests.json`: discovered via `vitest list --json` (Vitest 3+), keying mapped
-  entries by source file and suite/test base name so `test.each` parametrized rows stay
-  stable.
+- **Catalog fault** (**preferred** for fault injection): the test is the `python_test` of
+  one entry in `conformance/faults/catalog.json`. Nothing about it is repeated elsewhere.
+- **Row in `conformance/test-mapping/test-mapping.json`**: hand-written JSON that stores
+  only judgements a tool cannot derive:
+  - `covered_by`: Tier 2 scenarios (`scenario:<id>`) and Tier 1 vectors
+    (`vector:<file stem>` or `vector:<file stem>:<case id>`).
+  - `native`: for each port, the native tests (`<file>::<name>`) that cover the same
+    behavior, or `{"excluded": "<reason>"}`.
+  - `excluded`: the reason why the whole test is Python-only (for example, `pickle` or
+    `ctypes` behavior).
 
-Reconcile all three inventories against one curated
-`conformance/test-mapping/test-mapping.json` (preserving manual entries on
-regeneration). Every Python reference test receives one explicit disposition per target
-language (`rust`, `typescript`):
+`devtools/check_test_mapping.py` takes no arguments and writes no files.
+It derives the rest from the sources on every run: the Python tests (by AST), the active
+ports (those whose package manifest exists), and whether a test reaches above Layer 0. It
+fails when:
 
-- `shared` (**preferred**): Promoted into a shared Tier 1 vector, Tier 2 scenario, or
-  Tier 3 fault catalog ID (`conformance_ref: <id>`), proving shared tests cover it for
-  all active languages without duplication.
-- `mapped`: Covered by one or more idiomatic native Rust or TypeScript tests (verified
-  by exact source file and test symbol in `rust-tests.json` or `ts-tests.json`) for
-  behaviors that genuinely belong at the language boundary.
-- `excluded`: Truly Python-runtime-specific (for example, CPython `ctypes` lazy-import
-  AST verification or `os.register_at_fork` CPython quirks), with a reviewed rationale
-  and pointer to any native Rust/TypeScript counterpart.
-- `missing`: Not yet promoted or mapped—a **hard CI failure** for every active target
-  language (`[]` during Phase 1, validating Python discovery, schema, and `shared`
-  references; `[rust]` in Phase 2; `[rust, typescript]` in Phase 3).
+- a Python test has no disposition or two, or a disposition names a test, fault, scenario,
+  vector, spec ID, or native test that does not exist;
+- a test of Layers 1 to 3 is covered by vectors alone, which exercise only Layer 0. It
+  needs a scenario or a `native` entry;
+- a `native` object does not cover exactly the active ports (`{}` during Phase 1);
+- an active port has no handler for a catalog fault, or switches a test off (`#[ignore]`,
+  `it.skip`, and similar).
 
-Whenever a future PR adds a new test to `python/tests/test_xflock.py`, CI immediately
-flags it as unmapped until it is either promoted into `conformance/` (`shared`) or
-mapped across active ports (`mapped`).
+A new test in `python/tests/test_xflock.py` therefore fails CI until it gets a catalog
+fault or a row.
+Native tests are found by text search, with comments and the contents of strings left out.
+So the tool proves that a test with that name exists and is not switched off by one of the
+usual means, not that it checks the same behavior.
+It cannot see a test that returns early, for example on one platform; reviewers must.
+Handler tables are recognized by their type, which both ports name `FaultHandler`.
 
 ##### Preemptive Surface Enumeration and Pre-Port Coverage Strengthening
 
@@ -401,8 +399,12 @@ are exercised without exposing them as `pub`), and TypeScript (`vitest`). Expect
 vector outputs are **generated mechanically by executing the pinned Python reference
 implementation** via `devtools/generate_vectors.py` (recording the source commit and
 generation command in file metadata, with a verify-only `--check` mode for CI)—never
-hand-inferred from reading source code—and audited against `docs/xflock-spec.md` as
-versioned contract diffs so a Python defect is never silently encoded into the oracle:
+hand-inferred from reading source code.
+So that a Python defect does not become the expected answer, the generator must also
+reproduce `conformance/vector-goldens.json`: a small set of expectations worked out by
+hand from `docs/xflock-spec.md`, with at least one case per `XF-*` ID that a vector
+cites. Each one pins the digest of its input as well, and the generator writes limits such
+as 65,536 bytes as literals instead of reading them from the reference:
 
 - `conformance/vectors/tokens.json`: valid/invalid token regexes, 48-byte limit,
   uppercase rejection, UTC calendar extraction including impossible dates (`month=13`,
@@ -466,6 +468,15 @@ source shortcuts or `PATH` lookups):
     compared stream (so provenance is a permanent classified diff hunk and an empty diff
     can never occur silently) and asserts distinct `meta.surface` plus
     `executed_scenarios > 0`.
+    The runner names every scenario it skips and the capability the host lacks.
+    CI passes `--require-capabilities` with the capabilities each runner must have, so a
+    missing one fails the job instead of dropping scenarios.
+    The capability `linux_hidepid_two_uid` needs a non-root user with passwordless `sudo`,
+    so the runner probes and uses it only when `--require-capabilities` names it or
+    `XFLOCK_CONFORMANCE_SUDO=1` is set. `make check` and `make conformance` never call
+    `sudo` on their own.
+    The runner mounts a second procfs in a private mount namespace and leaves the host's
+    `/proc` alone.
   - `identity --path <dir>`: uses **only the public API**—acquires a lock in `<dir>` to
     capture the live on-disk `owner` JSON record, and determines `is_verified_local_fs`
     **behaviorally** by planting a synthetic earlier-boot lock on `<dir>` (matching
@@ -517,6 +528,9 @@ source shortcuts or `PATH` lookups):
     TypeScript workers contending under `SIGKILL` chaos with `overlaps == 0`), paired
     with a mandatory **broken-lock negative probe** verifying that substituting a
     `broken-hold` worker in *any* language causes `overlaps > 0` and nonzero exit.
+    The oracle counts how often each language found the lock held by each other language,
+    prints the counts, and fails if any pair hardly contended.
+    The negative probe uses the same timing as the real run.
   - **Cross-version wire regression baseline:** Once `v0.1.0` ships, commit a frozen
     `v0.1.0` owner-record and layout fixture set under `conformance/compat/v0.1.0/` to
     guard against accidental wire breaks in future `v1.x` releases.
@@ -672,7 +686,7 @@ parity erosion across initial ports and future updates:
      `docs/xflock-spec.md`), runs **empirical pre-port verification** (executing the new
      tests against the existing Rust and TypeScript ports *before* modifying port code,
      so already-compliant ports absorb only the new tests), applies required Rust and
-     TypeScript fixes, refreshes `conformance/test-mapping/` to `Missing: 0`, and
+     TypeScript fixes, updates `conformance/test-mapping/test-mapping.json`, and
      verifies full 3-way parity and network-FS QA before synchronized release.
 
 ---
@@ -689,15 +703,13 @@ xflock/
 │   │   ├── hmac_machine_id.json
 │   │   ├── proc_and_mountinfo.json
 │   │   └── liveness_rule6.json
+│   ├── vector-goldens.json               # Hand-worked expectations vectors must match
 │   ├── scenarios/                        # Tier 2: black-box protocol scenario specs
 │   ├── compat/                           # Frozen v0.1.0+ wire regression fixtures
 │   ├── faults/
 │   │   └── catalog.json                  # Tier 3: normative fault-ID catalog
-│   ├── test-mapping/                     # Auto-discovered residual test mapping
-│   │   ├── python-tests.json             # Generated via Python AST
-│   │   ├── rust-tests.json               # Static Rust source scan + cargo --list check
-│   │   ├── ts-tests.json                 # Generated via vitest list --json
-│   │   └── test-mapping.json             # Curated shared/mapped/excluded manifest
+│   ├── test-mapping/
+│   │   └── test-mapping.json             # Hand-written dispositions of non-fault tests
 │   ├── fs-policy-matrix.md               # Pre-coding Layer 1 OS syscall policy matrix
 │   ├── deviations/                       # Committed, classified cross-language diffs
 │   ├── run_conformance.py                # Tier 2 scenario and parity runner (stdlib)
@@ -721,7 +733,7 @@ xflock/
 │   ├── lint.py                           # Unified verify/fix lint orchestrator
 │   ├── generate_vectors.py               # Generates Tier 1 expected outputs from Python
 │   ├── check_spec_coverage.py            # Verifies 100% XF-* spec and fault-ID coverage
-│   ├── check_test_mapping.py             # Discovers tests and enforces 0 missing maps
+│   ├── check_test_mapping.py             # Checks that every Python test has a disposition
 │   ├── check_rust_cross_lint.py          # Two-mode local/strict cross-target clippy
 │   ├── verify_package.py                 # Python wheel/sdist offline verification
 │   ├── verify_release_plan.py            # Single-version, tag, and changelog verifier
@@ -817,10 +829,9 @@ packaged Python wheel before writing any Rust or TypeScript code.
 - [ ] Create `conformance/fs-policy-matrix.md` (complete Layer 1 source-to-target OS
   operation matrix), `conformance/faults/catalog.json` (Tier 3 fault catalog mapped to
   `XF-*` IDs), `devtools/check_spec_coverage.py`, and `devtools/check_test_mapping.py`
-  with initial `conformance/test-mapping/{python-tests,test-mapping}.json` classifying
-  every `test_xflock.py` function (`shared` wherever promoted, otherwise ready for
-  native `mapped` or `excluded` disposition; Phase 1 validates Python discovery, schema,
-  and `shared` refs before target ports become active).
+  with an initial `conformance/test-mapping/test-mapping.json` that gives every
+  `test_xflock.py` function a disposition (a catalog fault, a scenario, a vector, a
+  `native` entry that each port fills in when it becomes active, or an exclusion).
 - [ ] Extend `devtools/verify_network_fs.py`, `devtools/netfs/lock_witness.py`, and
   `devtools/netfs/loopback.sh` to accept `--impl python|rust|ts|mixed` via the Tier 2
   driver interface, verifying full loopback NFS/SMB/disk-format pass on `--impl python`.
@@ -952,10 +963,10 @@ general-testing-rules` and `ci-and-gates-rules`:
 2. **Never let an empty selection or silent skip look green:**
    - Linux CI sets `XFLOCK_REQUIRE_NAMESPACE_TESTS=1` and enables unprivileged user
      namespaces across all three languages.
-   - `devtools/check_spec_coverage.py` and `devtools/check_test_mapping.py` assert every
-     `XF-*` requirement, every `catalog.json` fault ID, and every Python reference test
-     in `test_xflock.py` is mapped (`shared`, `mapped`, or reviewed `excluded`, with zero
-     `missing` or stale identifiers) across every active language.
+   - `devtools/check_spec_coverage.py` asserts that a vector, scenario, or fault cites
+     every `XF-*` requirement. `devtools/check_test_mapping.py` asserts that every active
+     port handles every `catalog.json` fault, that every Python reference test in
+     `test_xflock.py` has a disposition, and that no port test is switched off.
    - `conformance/run_conformance.py` fails on empty scenario lists, missing drivers,
      identical surface provenance sentinels, or an empty provenance-seeded diff.
 3. **Deterministic inner loop, bounded outer loops:**

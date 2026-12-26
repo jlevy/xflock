@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -100,3 +101,131 @@ def test_sigkill_stress_recovers_cleanly_with_zero_overlaps(tmp_path: Path):
     assert result.overlaps == 0
     assert result.completed_holds > 0
     assert result.kills > 0
+
+
+def test_resolve_driver_cmds_handles_flags_with_equals():
+    driver_script = REPO_ROOT / "python" / "tests" / "conformance_driver.py"
+    flag_cmd = f"{sys.executable} -W ignore::DeprecationWarning -X utf8=1 {driver_script}"
+    resolved = verify_network_fs.resolve_driver_cmds(impl="python", driver_cmds=[flag_cmd])
+    assert resolved is not None and len(resolved) == 1
+    assert "-X" in resolved[0] and "utf8=1" in resolved[0]
+
+    named = verify_network_fs.resolve_driver_cmds(
+        impl="mixed",
+        driver_cmds=[
+            f"python={sys.executable} {driver_script}",
+            f"rust={sys.executable} {driver_script}",
+        ],
+    )
+    assert named is not None and len(named) == 2
+
+
+def test_driver_mode_overlap_invariants_and_broken_lock(tmp_path: Path):
+    driver_script = REPO_ROOT / "python" / "tests" / "conformance_driver.py"
+    drv_cmd = f"{sys.executable} {driver_script}"
+
+    good = verify_network_fs.run_overlap_oracle(
+        [tmp_path],
+        processes=2,
+        holds=4,
+        hold_seconds=0.005,
+        gap_max_seconds=0.002,
+        impl="python",
+        driver_cmds=[drv_cmd],
+    )
+    assert good.error is None
+    assert good.overlaps == 0
+    assert good.completed_holds == 8
+
+    bad = verify_network_fs.run_overlap_oracle(
+        [tmp_path],
+        processes=3,
+        holds=6,
+        hold_seconds=0.015,
+        gap_max_seconds=0.0,
+        broken_lock=True,
+        impl="python",
+        driver_cmds=[drv_cmd],
+    )
+    assert bad.overlaps > 0
+    assert bad.completed_holds == 18
+
+    inv = verify_network_fs.run_invariant_checks(
+        tmp_path,
+        impl="mixed",
+        driver_cmds=[f"python={drv_cmd}", f"ts={drv_cmd}"],
+    )
+    assert inv.error is None
+    assert inv.foreign_sibling_retired is True
+    assert inv.operator_release_ok is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGKILL stress requires POSIX")
+def test_driver_mode_sigkill_stress_zero_overlaps(tmp_path: Path):
+    driver_script = REPO_ROOT / "python" / "tests" / "conformance_driver.py"
+    drv_cmd = f"{sys.executable} {driver_script}"
+    result = verify_network_fs.run_sigkill_stress(
+        [tmp_path],
+        workers=2,
+        duration_seconds=1.5,
+        kill_interval_min=0.15,
+        kill_interval_max=0.25,
+        impl="python",
+        driver_cmds=[drv_cmd],
+    )
+    assert result.error is None
+    assert result.overlaps == 0
+    assert result.completed_holds > 0
+    assert result.kills > 0
+
+
+def test_driver_hold_and_release_enforce_bounded_timeouts_and_reap_children(tmp_path: Path):
+    """Wedged drivers on start or release time out promptly and are killed and reaped."""
+    wedged_start = tmp_path / "wedged_start.py"
+    wedged_start.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+
+    spawned_start: list[subprocess.Popen[str]] = []
+    with pytest.raises(TimeoutError, match="did not reply"):
+        verify_network_fs.start_driver_hold(
+            (sys.executable, str(wedged_start)),
+            tmp_path / "a.lock",
+            timeout=0.2,
+            poll_interval=0.01,
+            fsync=False,
+            reply_timeout=0.25,
+            on_spawn=spawned_start.append,
+        )
+    assert len(spawned_start) == 1
+    assert spawned_start[0].poll() is not None
+
+    # Oracle with a silently wedged driver registers children immediately and exits on time_limit.
+    res = verify_network_fs.run_overlap_oracle(
+        [tmp_path],
+        processes=2,
+        holds=1,
+        hold_seconds=0.01,
+        acquire_timeout=30.0,
+        time_limit=0.5,
+        impl="python",
+        driver_cmds=[f"{sys.executable} {wedged_start}"],
+    )
+    assert res.error == "workers did not finish within 0.5 s"
+
+    wedged_release = tmp_path / "wedged_release.py"
+    wedged_release.write_text(
+        'import json, sys, time\nprint(json.dumps({"event": "acquired", "token": "t"}), flush=True)\n'
+        "sys.stdin.readline()\ntime.sleep(60)\n",
+        encoding="utf-8",
+    )
+    proc_rel, ev = verify_network_fs.start_driver_hold(
+        (sys.executable, str(wedged_release)),
+        tmp_path / "b.lock",
+        timeout=1.0,
+        poll_interval=0.01,
+        fsync=False,
+        reply_timeout=2.0,
+    )
+    assert ev["event"] == "acquired"
+    with pytest.raises(TimeoutError, match="did not reply"):
+        verify_network_fs.release_driver_hold(proc_rel, timeout=0.25)
+    assert proc_rel.poll() is not None

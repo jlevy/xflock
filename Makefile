@@ -18,6 +18,7 @@ PYTHON_DIR := python
 DIST_DIR := dist
 
 .PHONY: default install install-locked lint lint-check test check upgrade build verify-package clean \
+	conformance generate-vectors-check check-spec-coverage check-test-mapping \
 	python-install python-install-locked python-lint python-lint-check python-test python-check \
 	python-upgrade python-build python-verify-package
 
@@ -36,7 +37,23 @@ lint-check: python-lint-check
 test: python-test
 
 # Verify-only handoff gate, matching CI (does not modify files or lockfiles).
-check: python-check
+check: python-check generate-vectors-check check-spec-coverage check-test-mapping
+	uv run --project $(PYTHON_DIR) --locked pytest conformance/tests
+
+generate-vectors-check:
+	uv run --project $(PYTHON_DIR) --locked python devtools/generate_vectors.py --check
+
+check-spec-coverage:
+	uv run --project $(PYTHON_DIR) --locked python devtools/check_spec_coverage.py
+
+check-test-mapping:
+	uv run --project $(PYTHON_DIR) --locked python devtools/check_test_mapping.py
+
+conformance:
+	uv run --project $(PYTHON_DIR) --locked pytest conformance/tests
+	uv run --project $(PYTHON_DIR) --locked python conformance/run_conformance.py --build-python-wheel
+	uv run --project $(PYTHON_DIR) --locked python conformance/interop.py --build-python-wheel
+	uv run --project $(PYTHON_DIR) --locked python conformance/interop.py --build-python-wheel --self-test-broken-lock
 
 upgrade: python-upgrade
 

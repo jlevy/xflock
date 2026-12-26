@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""
+Verify that every normative `XF-*` requirement ID in `docs/xflock-spec.md` is cited by at
+least one executable artifact: a Tier 1 vector case, a Tier 2 scenario, or a Tier 3 catalog
+fault.
+
+Zero third-party dependencies (Python stdlib only).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, cast
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from conformance.run_conformance import SCENARIO_FILES, load_scenarios  # noqa: E402
+
+SPEC_PATH = REPO_ROOT / "docs" / "xflock-spec.md"
+VECTORS_DIR = REPO_ROOT / "conformance" / "vectors"
+FAULT_CATALOG_PATH = REPO_ROOT / "conformance" / "faults" / "catalog.json"
+
+XF_ID_RE = re.compile(r"\bXF-[A-Z]+-[0-9]+\b")
+
+
+def _as_dict(obj: object) -> dict[str, Any] | None:
+    return cast("dict[str, Any]", obj) if isinstance(obj, dict) else None
+
+
+def _as_list(obj: object) -> list[Any] | None:
+    return cast("list[Any]", obj) if isinstance(obj, list) else None
+
+
+@dataclass
+class _CoverageBucket:
+    vectors: list[str] = field(default_factory=list)
+    scenarios: list[str] = field(default_factory=list)
+    faults: list[str] = field(default_factory=list)
+
+    @property
+    def total(self) -> int:
+        return len(self.vectors) + len(self.scenarios) + len(self.faults)
+
+
+def parse_spec_ids(spec_path: Path = SPEC_PATH) -> list[str]:
+    text = spec_path.read_text(encoding="utf-8")
+    return sorted(set(XF_ID_RE.findall(text)))
+
+
+def _record_spec_ids(
+    *,
+    raw_spec_ids: object,
+    label: str,
+    tier: str,
+    require_non_empty: bool,
+    valid_ids: set[str],
+    coverage: dict[str, _CoverageBucket],
+    errors: list[str],
+) -> None:
+    if not isinstance(raw_spec_ids, list):
+        errors.append(f"{label}: 'spec_ids' must be a list.")
+        return
+    spec_list = cast("list[object]", raw_spec_ids)
+    if require_non_empty and len(spec_list) == 0:
+        errors.append(f"{label}: 'spec_ids' must not be empty.")
+        return
+    for raw_sid in spec_list:
+        if not isinstance(raw_sid, str) or raw_sid not in valid_ids:
+            errors.append(f"{label}: unknown spec_id {raw_sid!r} (not in docs/xflock-spec.md).")
+            continue
+        bucket = coverage[raw_sid]
+        if tier == "vector":
+            bucket.vectors.append(label)
+        elif tier == "scenario":
+            bucket.scenarios.append(label)
+        elif tier == "fault":
+            bucket.faults.append(label)
+
+
+def _scan_vectors(
+    valid_ids: set[str], coverage: dict[str, _CoverageBucket], errors: list[str]
+) -> int:
+    count = 0
+    if not VECTORS_DIR.is_dir():
+        errors.append(f"Missing vectors directory: {VECTORS_DIR.relative_to(REPO_ROOT)}")
+        return 0
+    vector_files = sorted(VECTORS_DIR.glob("*.json"))
+    if not vector_files:
+        errors.append(f"No vector JSON files found in {VECTORS_DIR.relative_to(REPO_ROOT)}")
+        return 0
+    for path in vector_files:
+        doc = _as_dict(json.loads(path.read_text(encoding="utf-8")))
+        if doc is None:
+            errors.append(f"{path.relative_to(REPO_ROOT)}: expected JSON object.")
+            continue
+        for key, val in doc.items():
+            val_list = _as_list(val)
+            if val_list is None:
+                continue
+            for idx, raw_item in enumerate(val_list):
+                item = _as_dict(raw_item)
+                if item is None:
+                    continue
+                case_id = item.get("id", f"{key}[{idx}]")
+                label = f"{path.stem}:{case_id}"
+                _record_spec_ids(
+                    raw_spec_ids=item.get("spec_ids"),
+                    label=label,
+                    tier="vector",
+                    require_non_empty=True,
+                    valid_ids=valid_ids,
+                    coverage=coverage,
+                    errors=errors,
+                )
+                count += 1
+    return count
+
+
+def _scan_scenarios(
+    valid_ids: set[str], coverage: dict[str, _CoverageBucket], errors: list[str]
+) -> int:
+    scenarios = load_scenarios(REPO_ROOT / rel_file for rel_file in SCENARIO_FILES)
+    if not scenarios:
+        errors.append(f"No scenarios in {', '.join(SCENARIO_FILES)}")
+    for scenario in scenarios:
+        _record_spec_ids(
+            raw_spec_ids=scenario.get("spec_ids"),
+            label=f"scenario:{scenario['id']}",
+            tier="scenario",
+            require_non_empty=True,
+            valid_ids=valid_ids,
+            coverage=coverage,
+            errors=errors,
+        )
+    return len(scenarios)
+
+
+def _scan_faults(
+    valid_ids: set[str], coverage: dict[str, _CoverageBucket], errors: list[str]
+) -> int:
+    if not FAULT_CATALOG_PATH.is_file():
+        errors.append(f"Missing fault catalog: {FAULT_CATALOG_PATH.relative_to(REPO_ROOT)}")
+        return 0
+    doc = _as_dict(json.loads(FAULT_CATALOG_PATH.read_text(encoding="utf-8")))
+    faults = _as_list(doc.get("faults")) if doc is not None else None
+    if not faults:
+        errors.append("Fault catalog has no faults.")
+        return 0
+    count = 0
+    for raw_item in faults:
+        item = _as_dict(raw_item)
+        if item is None:
+            continue
+        fid = item.get("id", "<unknown>")
+        _record_spec_ids(
+            raw_spec_ids=item.get("spec_ids"),
+            label=f"fault:{fid}",
+            tier="fault",
+            require_non_empty=True,
+            valid_ids=valid_ids,
+            coverage=coverage,
+            errors=errors,
+        )
+        count += 1
+    return count
+
+
+def check_spec_coverage() -> tuple[list[str], dict[str, Any]]:
+    spec_ids = parse_spec_ids()
+    errors: list[str] = []
+    if not spec_ids:
+        errors.append(f"No XF-* requirement IDs found in {SPEC_PATH.relative_to(REPO_ROOT)}")
+        return errors, {}
+
+    valid_set = set(spec_ids)
+    coverage = {sid: _CoverageBucket() for sid in spec_ids}
+
+    vector_count = _scan_vectors(valid_set, coverage, errors)
+    scenario_count = _scan_scenarios(valid_set, coverage, errors)
+    fault_count = _scan_faults(valid_set, coverage, errors)
+
+    uncovered = [sid for sid in spec_ids if coverage[sid].total == 0]
+    for sid in uncovered:
+        errors.append(
+            f"Uncovered normative requirement {sid}: no vector, scenario, or fault cites it."
+        )
+
+    report = {
+        "spec_id_count": len(spec_ids),
+        "covered_count": len(spec_ids) - len(uncovered),
+        "uncovered_ids": uncovered,
+        "scanned": {
+            "vector_cases": vector_count,
+            "scenarios": scenario_count,
+            "faults": fault_count,
+        },
+        "per_id": {
+            sid: {
+                "vectors": len(coverage[sid].vectors),
+                "scenarios": len(coverage[sid].scenarios),
+                "faults": len(coverage[sid].faults),
+                "total": coverage[sid].total,
+            }
+            for sid in spec_ids
+        },
+    }
+    return errors, report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Verify every XF-* normative spec ID in docs/xflock-spec.md has test coverage."
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Print per-XF-ID coverage counts across vectors, scenarios, and faults.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit the coverage summary as JSON.",
+    )
+    args = parser.parse_args(argv)
+
+    errors, report = check_spec_coverage()
+    if args.as_json:
+        print(json.dumps({"ok": not errors, "errors": errors, "report": report}, indent=2))
+        return 1 if errors else 0
+
+    if args.verbose and report:
+        print(f"{'Spec ID':<12} {'Vectors':>8} {'Scenarios':>10} {'Faults':>7} {'Total':>7}")
+        print("-" * 48)
+        for sid, counts in report["per_id"].items():
+            print(
+                f"{sid:<12} {counts['vectors']:>8} {counts['scenarios']:>10} "
+                f"{counts['faults']:>7} {counts['total']:>7}"
+            )
+        print()
+
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+
+    scanned = report["scanned"]
+    print(
+        f"OK: {report['covered_count']}/{report['spec_id_count']} XF-* spec IDs covered "
+        f"(vectors={scanned['vector_cases']}, scenarios={scanned['scenarios']}, "
+        f"faults={scanned['faults']})."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

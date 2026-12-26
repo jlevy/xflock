@@ -1834,7 +1834,7 @@ def _retire_lock(
 
                 try:
                     rename_tried = True
-                    _fs._retry_eintr(os.rename, path / owner_name, locktmp / retire_name)
+                    _fs._rename_file_exclusive_on_win32(path / owner_name, locktmp / retire_name)
                 except OSError as exc:
                     # No errno proves that the rename did not run, but this attempt's receipt
                     # proves that it did, so look for that before anything else. A failed rename

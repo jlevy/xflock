@@ -1,0 +1,342 @@
+{
+  "schema_version": 1,
+  "generator": "devtools/generate_vectors.py",
+  "source_commit": "xflock/v1.0",
+  "domain": "hmac_machine_id",
+  "description": "Normative HMAC-SHA256 machine_id derivation and Linux/macOS/Windows platform identifier normalization.",
+  "hmac_message": "xflock/v1.0 machine_id",
+  "hex_chars": 32,
+  "hmac_cases": [
+    {
+      "id": "hmac-spec-vector-linux",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "input_utf8": "0123456789abcdef0123456789abcdef",
+      "expected": {
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57"
+      }
+    },
+    {
+      "id": "hmac-spec-vector-macos-uuid",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "input_utf8": "B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B",
+      "expected": {
+        "machine_id": "187a414fec730e88463cc477533e4a54"
+      }
+    },
+    {
+      "id": "hmac-case-sensitive-lower-uuid",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "input_utf8": "b5c3a1e2-7f4d-4e21-9a6b-3c8d2e1f0a9b",
+      "expected": {
+        "machine_id": "25e84771af514e33aca68eb83beafd28"
+      }
+    },
+    {
+      "id": "hmac-windows-mixed-case-guid",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "input_utf8": "a1B2c3D4-E5f6-4708-89aB-cDeF01234567",
+      "expected": {
+        "machine_id": "e6abccce064ac7b9c63e8ec700ad76b3"
+      }
+    },
+    {
+      "id": "hmac-arbitrary-binary-key",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "input_hex": "00010203deadbeef",
+      "expected": {
+        "machine_id": "6cdcec35257e822223177f118af4dcb6"
+      }
+    }
+  ],
+  "linux_cases": [
+    {
+      "id": "linux-mid-valid-trailing-lf",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "0123456789abcdef0123456789abcdef\n",
+      "expected": {
+        "normalized_utf8": "0123456789abcdef0123456789abcdef",
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57"
+      }
+    },
+    {
+      "id": "linux-mid-valid-surrounding-ws",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "  \t0123456789abcdef0123456789abcdef\r\n",
+      "expected": {
+        "normalized_utf8": "0123456789abcdef0123456789abcdef",
+        "machine_id": "37c7ebc6409b69a8a2a7a1d716905d57"
+      }
+    },
+    {
+      "id": "linux-mid-invalid-uppercase",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "0123456789ABCDEF0123456789abcdef\n",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "linux-mid-invalid-all-zeros",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "00000000000000000000000000000000\n",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "linux-mid-invalid-uninitialized",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "uninitialized\n",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "linux-mid-invalid-31-chars",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "0123456789abcdef0123456789abcde\n",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "linux-mid-invalid-33-chars",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "0123456789abcdef0123456789abcdef0\n",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "linux-mid-invalid-hyphenated",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "01234567-89ab-cdef-0123-456789abcdef\n",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "linux-mid-invalid-non-hex",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "0123456789abcdef0123456789abcdeg\n",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "linux-mid-invalid-empty",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "linux-mid-invalid-whitespace-only",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "   \n\t",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    }
+  ],
+  "macos_cases": [
+    {
+      "id": "macos-mid-spec-vector",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "uuid_hex": "b5c3a1e27f4d4e219a6b3c8d2e1f0a9b",
+      "expected": {
+        "formatted_utf8": "B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B",
+        "machine_id": "187a414fec730e88463cc477533e4a54"
+      }
+    },
+    {
+      "id": "macos-mid-single-nonzero-byte",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "uuid_hex": "00000000000000000000000000000001",
+      "expected": {
+        "formatted_utf8": "00000000-0000-0000-0000-000000000001",
+        "machine_id": "a1309615e84a38b84046d8b3fa5fcf8b"
+      }
+    },
+    {
+      "id": "macos-mid-all-ff",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "uuid_hex": "ffffffffffffffffffffffffffffffff",
+      "expected": {
+        "formatted_utf8": "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+        "machine_id": "ca4d1be53b755da1e2a6162a4ae79c2f"
+      }
+    },
+    {
+      "id": "macos-mid-invalid-all-zero",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "uuid_hex": "00000000000000000000000000000000",
+      "expected": {
+        "formatted_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "macos-mid-invalid-15-bytes",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "uuid_hex": "b5c3a1e27f4d4e219a6b3c8d2e1f0a",
+      "expected": {
+        "formatted_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "macos-mid-invalid-17-bytes",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "uuid_hex": "b5c3a1e27f4d4e219a6b3c8d2e1f0a9b00",
+      "expected": {
+        "formatted_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "macos-mid-invalid-empty",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "uuid_hex": "",
+      "expected": {
+        "formatted_utf8": null,
+        "machine_id": null
+      }
+    }
+  ],
+  "windows_cases": [
+    {
+      "id": "win-mid-valid-mixed-case-preserved",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "b5c3A1e2-7F4d-4E21-9a6B-3C8d2e1F0A9b",
+      "expected": {
+        "normalized_utf8": "b5c3A1e2-7F4d-4E21-9a6B-3C8d2e1F0A9b",
+        "machine_id": "61279386f2fca403b02ff50f5eb3b1d4"
+      }
+    },
+    {
+      "id": "win-mid-valid-trailing-nuls-and-ascii-ws",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": " \t B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B \r\n\u000b\f\u0000\u0000",
+      "expected": {
+        "normalized_utf8": "B5C3A1E2-7F4D-4E21-9A6B-3C8D2E1F0A9B",
+        "machine_id": "187a414fec730e88463cc477533e4a54"
+      }
+    },
+    {
+      "id": "win-mid-valid-non-ascii-ws-preserved",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "\u00a0GUID-123\u00a0",
+      "expected": {
+        "normalized_utf8": "\u00a0GUID-123\u00a0",
+        "machine_id": "71f362e541ec5b906d4beb6775c81648"
+      }
+    },
+    {
+      "id": "win-mid-invalid-empty",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "win-mid-invalid-nuls-only",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "\u0000\u0000\u0000",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "win-mid-invalid-ascii-ws-only",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": " \t\r\n\u000b\f",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    },
+    {
+      "id": "win-mid-invalid-ws-then-nuls",
+      "spec_ids": [
+        "XF-JSN-05"
+      ],
+      "raw_utf8": "  \t\r\n\u0000\u0000",
+      "expected": {
+        "normalized_utf8": null,
+        "machine_id": null
+      }
+    }
+  ]
+}

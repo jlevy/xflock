@@ -1,0 +1,2021 @@
+{
+  "schema_version": 1,
+  "generator": "devtools/generate_vectors.py",
+  "source_commit": "xflock/v1.0",
+  "domain": "names_and_paths",
+  "description": "Bounded text grammar (255 code points, fixed forbidden codepoint set), cross-platform lock name rules, and raw path validation.",
+  "text_field_cases": [
+    {
+      "id": "text-empty",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": true
+      }
+    },
+    {
+      "id": "text-typical-ascii",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "worker-01.example",
+      "expected": {
+        "valid_non_empty": true,
+        "valid_allow_empty": true
+      }
+    },
+    {
+      "id": "text-single-space",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": " ",
+      "expected": {
+        "valid_non_empty": true,
+        "valid_allow_empty": true
+      }
+    },
+    {
+      "id": "text-255-ascii-max",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": {
+        "valid_non_empty": true,
+        "valid_allow_empty": true
+      }
+    },
+    {
+      "id": "text-256-ascii-too-long",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-255-2byte-utf8",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+      "expected": {
+        "valid_non_empty": true,
+        "valid_allow_empty": true
+      }
+    },
+    {
+      "id": "text-256-2byte-utf8-too-long",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-255-nonbmp-emoji-valid",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12",
+      "expected": {
+        "valid_non_empty": true,
+        "valid_allow_empty": true
+      }
+    },
+    {
+      "id": "text-256-nonbmp-emoji-too-long",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-c0-nul",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u0000b",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-c0-soh",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u0001b",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-c0-tab",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\tb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-c0-lf",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\nb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-c0-cr",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\rb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-c0-esc",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u001bb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-c0-us",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u001fb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-allow-tilde-007e",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a~b",
+      "expected": {
+        "valid_non_empty": true,
+        "valid_allow_empty": true
+      }
+    },
+    {
+      "id": "text-forbid-del-007f",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u007fb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-c1-0080",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u0080b",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-c1-nel-0085",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u0085b",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-c1-009f",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u009fb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-allow-nbsp-00a0",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u00a0b",
+      "expected": {
+        "valid_non_empty": true,
+        "valid_allow_empty": true
+      }
+    },
+    {
+      "id": "text-forbid-alm-061c",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u061cb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-lrm-200e",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u200eb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-rlm-200f",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u200fb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-ls-2028",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u2028b",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-ps-2029",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u2029b",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-lre-202a",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u202ab",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-rle-202b",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u202bb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-pdf-202c",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u202cb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-lro-202d",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u202db",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-rlo-202e",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u202eb",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-lri-2066",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u2066b",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-rli-2067",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u2067b",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-fsi-2068",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u2068b",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-forbid-pdi-2069",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u2069b",
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false
+      }
+    },
+    {
+      "id": "text-allow-zwj-200d",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u200db",
+      "expected": {
+        "valid_non_empty": true,
+        "valid_allow_empty": true
+      }
+    },
+    {
+      "id": "text-allow-2027",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u2027b",
+      "expected": {
+        "valid_non_empty": true,
+        "valid_allow_empty": true
+      }
+    },
+    {
+      "id": "text-allow-nnbsp-202f",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u202fb",
+      "expected": {
+        "valid_non_empty": true,
+        "valid_allow_empty": true
+      }
+    },
+    {
+      "id": "text-allow-2065",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u2065b",
+      "expected": {
+        "valid_non_empty": true,
+        "valid_allow_empty": true
+      }
+    },
+    {
+      "id": "text-allow-206a",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\u206ab",
+      "expected": {
+        "valid_non_empty": true,
+        "valid_allow_empty": true
+      }
+    }
+  ],
+  "surrogate_codepoint_cases": [
+    {
+      "id": "surrogate-high-start-d800",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "codepoint": 55296,
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false,
+        "valid_lock_name": false
+      }
+    },
+    {
+      "id": "surrogate-high-end-dbff",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "codepoint": 56319,
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false,
+        "valid_lock_name": false
+      }
+    },
+    {
+      "id": "surrogate-low-start-dc00",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "codepoint": 56320,
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false,
+        "valid_lock_name": false
+      }
+    },
+    {
+      "id": "surrogate-low-end-dfff",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "codepoint": 57343,
+      "expected": {
+        "valid_non_empty": false,
+        "valid_allow_empty": false,
+        "valid_lock_name": false
+      }
+    }
+  ],
+  "lock_name_cases": [
+    {
+      "id": "name-valid-typical",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "index.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-leading-dot",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": ".hidden.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-locktmp-without-leading-dot",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "input": "foo.locktmp",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-kelvin-without-leading-dot",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "input": "foo.loc\u212atmp",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-locktmp-prefix-extra-suffix",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "input": ".foo.locktmp.bak",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-double-dot-prefix",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "..lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-internal-dots",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a..b",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-leading-space",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": " leading.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-internal-space",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "my index.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-255-ascii",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-255-emoji",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-com0-not-reserved",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "COM0.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-lpt0-not-reserved",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "LPT0.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-com10-not-reserved",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "COM10.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-lpt10-not-reserved",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "LPT10.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-console-not-reserved",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "console.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-nullable-not-reserved",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "nullable.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-con-hyphen-not-reserved",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "con-1.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-invalid-empty",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dot",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": ".",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dotdot",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "..",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-slash",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a/b",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-backslash",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "a\\b",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-256-ascii",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-256-emoji",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12\ud83d\udd12",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-nul",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "foo\u0000.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-lf",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "foo\n.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-rlo-bidi",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "foo\u202e.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-ls-2028",
+      "spec_ids": [
+        "XF-NAM-01"
+      ],
+      "input": "foo\u2028.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-trailing-dot",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "index.",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-trailing-double-dot",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "index..",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-trailing-space",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "index ",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-trailing-dot-space",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "index. ",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-trailing-space-dot",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "index .",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-CON",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "CON",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-PRN",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "PRN",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-AUX",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "AUX",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-NUL",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "NUL",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-COM1",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "COM1",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-COM2",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "COM2",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-COM3",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "COM3",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-COM4",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "COM4",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-COM5",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "COM5",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-COM6",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "COM6",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-COM7",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "COM7",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-COM8",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "COM8",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-COM9",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "COM9",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-LPT1",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "LPT1",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-LPT2",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "LPT2",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-LPT3",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "LPT3",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-LPT4",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "LPT4",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-LPT5",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "LPT5",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-LPT6",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "LPT6",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-LPT7",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "LPT7",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-LPT8",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "LPT8",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-LPT9",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "LPT9",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-lower-nul",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "nul",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-mixed-CoN",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "CoN",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-nul-ext",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "nul.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-con-ext",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "CON.txt",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-com5-ext",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "com5.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-lpt3-multi-ext",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "lpt3.tar.gz",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-con-space-ext",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "CON .lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-nul-multi-space-ext",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "nul   .lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-aux-space-ext",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "AUX  .lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-dos-com9-space-ext",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "com9 .lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-locktmp-lower",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "input": ".foo.locktmp",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-locktmp-upper",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "input": ".foo.LOCKTMP",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-locktmp-mixed",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "input": ".foo.LockTmp",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-locktmp-bare",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "input": ".locktmp",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-locktmp-bare-upper",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "input": ".LOCKTMP",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-locktmp-kelvin-lower",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "input": ".foo.loc\u212atmp",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-locktmp-kelvin-upper",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "input": ".foo.LOC\u212aTMP",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-locktmp-bare-kelvin",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "input": ".loc\u212atmp",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "name-invalid-locktmp-kelvin-name-and-suffix",
+      "spec_ids": [
+        "XF-NAM-03"
+      ],
+      "input": ".\u212a.loc\u212atmp",
+      "expected": {
+        "valid": false
+      }
+    }
+  ],
+  "lock_path_cases": [
+    {
+      "id": "path-valid-abs",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "/tmp/app.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "path-valid-abs-trailing-slash",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "/tmp/nested/app.lock/",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "path-valid-relative-simple",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "app.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "path-valid-relative-nested",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "nested/app.lock",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "path-invalid-empty",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-invalid-root",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "/",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-invalid-multi-slash",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "///",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-invalid-dot",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": ".",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-invalid-dotdot",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "..",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-invalid-trailing-dot-component",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "/tmp/.",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-invalid-trailing-dotdot-component",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "/tmp/..",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-invalid-trailing-dot-slash",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "/tmp/./",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-invalid-trailing-dotdot-slash",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "dir/../",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-invalid-dos-tail",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "/tmp/CON.lock",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-invalid-locktmp-tail",
+      "spec_ids": [
+        "XF-NAM-03",
+        "XF-NAM-04"
+      ],
+      "input": "/tmp/.x.locktmp",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-invalid-trailing-dot-name",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "/tmp/foo.",
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "path-invalid-trailing-space-name",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "/tmp/foo ",
+      "expected": {
+        "valid": false
+      }
+    }
+  ],
+  "win_lock_path_cases": [
+    {
+      "id": "win-path-rooted-in-unc-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\app.lock",
+      "cwd": "\\\\server\\share\\dir",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\server\\share\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-rooted-nested-in-share",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\sub\\app.lock",
+      "cwd": "\\\\server\\share",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\server\\share\\sub\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-rooted-in-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-rooted-slash-in-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "/app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-rooted-in-verbatim-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\app.lock",
+      "cwd": "\\\\?\\C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\?\\C:\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-rooted-in-verbatim-unc-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\app.lock",
+      "cwd": "\\\\?\\UNC\\server\\share\\dir",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\?\\UNC\\server\\share\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-in-drive-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\work\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-in-drive-root",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "app.lock",
+      "cwd": "C:\\",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-in-share",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "app.lock",
+      "cwd": "\\\\server\\share",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\server\\share\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-in-share-root",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "app.lock",
+      "cwd": "\\\\server\\share\\",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\server\\share\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-in-unc-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "app.lock",
+      "cwd": "\\\\server\\share\\dir",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\server\\share\\dir\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-in-verbatim-dir",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "app.lock",
+      "cwd": "\\\\?\\C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\?\\C:\\work\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-nested",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "sub\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\work\\sub\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-nested-slash",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "sub/app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\work\\sub\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-leading-dot",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": ".\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\work\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-relative-dotdot-is-kept",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "..\\app.lock",
+      "cwd": "C:\\work\\x",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\work\\x\\..\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-drive-relative",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\work\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-drive-relative-nested",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:sub\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\work\\sub\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-drive-relative-other-case",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "c:app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": false,
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "win-path-absolute-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:\\app.lock",
+      "cwd": "D:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-absolute-drive-slash",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:/app.lock",
+      "cwd": "D:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-absolute-trailing-separator",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:\\dir\\app.lock\\",
+      "cwd": "D:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\dir\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-absolute-trailing-separators",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:\\dir\\app.lock\\\\",
+      "cwd": "D:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": true,
+        "anchored": "C:\\dir\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-absolute-unc",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\server\\share\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\server\\share\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-absolute-unc-slash",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "//server/share/app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\server\\share\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-absolute-verbatim-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\?\\C:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\?\\C:\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-absolute-verbatim-unc",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\?\\UNC\\server\\share\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\?\\UNC\\server\\share\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-absolute-device-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\.\\C:\\app.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": true,
+        "anchored": "\\\\.\\C:\\app.lock"
+      }
+    },
+    {
+      "id": "win-path-invalid-share",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\server\\share",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-share-root",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\server\\share\\",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-server",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\server",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-digit-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "1:",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-non-ascii-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\u00e9:",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-verbatim-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\?\\C:",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-verbatim-drive-root",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\?\\C:\\",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-verbatim-share",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\?\\UNC\\server\\share",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-drive",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-drive-root",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:\\",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-root",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-double-root",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "\\\\",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-dot-tail",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:\\dir\\.",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-dotdot-tail",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:\\dir\\..",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-drive-relative-dot",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:.",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-drive-relative-dotdot",
+      "spec_ids": [
+        "XF-NAM-04"
+      ],
+      "input": "C:..",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-dos-tail",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "C:\\dir\\CON.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    },
+    {
+      "id": "win-path-invalid-drive-relative-dos-tail",
+      "spec_ids": [
+        "XF-NAM-02",
+        "XF-NAM-04"
+      ],
+      "input": "C:nul.lock",
+      "cwd": "C:\\work",
+      "cwd_independent": true,
+      "expected": {
+        "valid": false
+      }
+    }
+  ]
+}

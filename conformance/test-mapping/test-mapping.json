@@ -1,0 +1,543 @@
+{
+  "schema_version": 2,
+  "tests": {
+    "test_locking_is_zero_dependency_stdlib_only": {
+      "excluded": "Python AST check that the package imports only the standard library. Each port checks its own dependency list."
+    },
+    "test_module_layer_dag_boundaries": {
+      "excluded": "Python AST check of the import layering inside python/src/xflock. Each port checks its own module graph."
+    },
+    "test_context_manager_releases_lock_and_leaves_parent_clean": {
+      "covered_by": [
+        "scenario:basic-lifecycle-and-make-parents"
+      ]
+    },
+    "test_split_lease_release_unlocks_path": {
+      "covered_by": [
+        "scenario:split-acquire-release-idempotent"
+      ]
+    },
+    "test_split_lease_times_out_with_rich_holder_diagnostics": {
+      "covered_by": [
+        "scenario:timeout-holder-diagnostics-matrix"
+      ]
+    },
+    "test_timeout_says_running_only_for_a_verified_holder": {
+      "covered_by": [
+        "scenario:timeout-running-requires-verified-start"
+      ]
+    },
+    "test_evicted_holder_late_release_cannot_delete_successor_lock": {
+      "covered_by": [
+        "scenario:aba-evicted-holder-late-release"
+      ]
+    },
+    "test_symlink_non_dir_and_foreign_dir_refused_fail_closed": {
+      "covered_by": [
+        "scenario:refuse-symlink-file-and-foreign-dir"
+      ]
+    },
+    "test_malformed_owner_json_huge_ints_and_deep_nesting_fail_closed": {
+      "covered_by": [
+        "vector:owner_records:rec-invalid-depth-129-objects",
+        "vector:owner_records:rec-invalid-create-time-huge-overflow",
+        "vector:owner_records:rec-invalid-malformed-json"
+      ],
+      "native": {}
+    },
+    "test_reclaim_dead_policy_and_live_host_stdlib_liveness": {
+      "covered_by": [
+        "scenario:live-process-reclaim-zombie-recycled-scope"
+      ]
+    },
+    "test_stdlib_liveness_edge_cases_and_linux_proc_stat_parser": {
+      "covered_by": [
+        "vector:proc_and_mountinfo",
+        "vector:liveness_rule6"
+      ],
+      "native": {}
+    },
+    "test_sidecar_retention_and_scaled_flat_sidecar_pruning": {
+      "covered_by": [
+        "scenario:sidecar-retention-and-scaled-pruning"
+      ]
+    },
+    "test_xflock_threaded_and_multiprocess_mutual_exclusion_counter_oracle": {
+      "native": {}
+    },
+    "test_windows_ctypes_ffi_signatures_64bit_handles_and_last_error": {
+      "excluded": "CPython ctypes argtypes, restype, and use_last_error. Rust binds Win32 with compile-time types, and Node.js has no ctypes."
+    },
+    "test_windows_path_without_a_usable_drive_is_refused_by_every_python": {
+      "covered_by": [
+        "vector:names_and_paths:win-path-invalid-server",
+        "vector:names_and_paths:win-path-invalid-digit-drive",
+        "vector:names_and_paths:win-path-invalid-non-ascii-drive"
+      ]
+    },
+    "test_pruner_preserves_unrelated_dirs_and_independent_live_locks": {
+      "covered_by": [
+        "scenario:pruner-preserves-foreign-and-live-locks"
+      ]
+    },
+    "test_linux_dual_unknown_pidns_fails_closed_without_probing_pid": {
+      "covered_by": [
+        "vector:liveness_rule6:s1-linux-both-pidns-none-fails-closed"
+      ],
+      "native": {}
+    },
+    "test_fifo_owner_file_respects_zero_timeout_without_blocking": {
+      "covered_by": [
+        "scenario:fifo-owner-and-retire-nonblocking"
+      ]
+    },
+    "test_relative_lock_path_anchored_across_chdir": {
+      "native": {}
+    },
+    "test_no_function_level_imports_on_lock_paths": {
+      "excluded": "A fork while another thread is importing a module leaves CPython's import lock held in the child. The ports load no module during a lock operation."
+    },
+    "test_lock_operations_import_no_module": {
+      "excluded": "A fork while another thread is importing a module leaves CPython's import lock held in the child. The ports load no module during a lock operation."
+    },
+    "test_fork_during_the_first_lock_operation_does_not_hang_the_child": {
+      "excluded": "A fork while another thread is importing a module leaves CPython's import lock held in the child. The ports load no module during a lock operation."
+    },
+    "test_import_and_xflock_work_without_ctypes": {
+      "excluded": "CPython builds without _ctypes. The ports have no optional FFI module."
+    },
+    "test_mixed_case_volume_lock_name_alias_interoperates": {
+      "covered_by": [
+        "scenario:mixed-case-volume-alias-interop"
+      ]
+    },
+    "test_locktmp_name_max_component_boundary": {
+      "covered_by": [
+        "scenario:locktmp-name-max-boundary"
+      ]
+    },
+    "test_pruner_preserves_unrelated_entries_and_accepts_optional_lock_name": {
+      "covered_by": [
+        "scenario:pruner-foreign-json-and-optional-lock-name"
+      ]
+    },
+    "test_readme_read_modify_write_example_preserves_state_on_read_io_error": {
+      "excluded": "Runs a code example of the Python README. Each port tests its own README."
+    },
+    "test_format_version_minor_compatibility_and_major_fail_closed": {
+      "covered_by": [
+        "scenario:v1x-minor-forward-compat-and-v2-fail-closed"
+      ]
+    },
+    "test_locktmp_ephemeral_lifecycle_symlink_refusal_and_timestamped_base36_tokens": {
+      "covered_by": [
+        "scenario:locktmp-ephemeral-and-symlink-refusal"
+      ]
+    },
+    "test_huge_digit_format_version_fails_closed_in_owner_and_retire": {
+      "covered_by": [
+        "vector:owner_records:rec-invalid-format-5000-digit-major",
+        "vector:owner_records:rec-invalid-format-5000-digit-minor"
+      ],
+      "native": {}
+    },
+    "test_malformed_retire_nul_and_unrepresentable_lock_name_do_not_crash": {
+      "covered_by": [
+        "scenario:prune-retire-with-nul-and-surrogate-lock-name"
+      ]
+    },
+    "test_nested_owner_schema_structure_and_malformed_owner_fail_closed": {
+      "covered_by": [
+        "vector:owner_records:rec-valid-v1.0-full",
+        "vector:owner_records:rec-invalid-owner-missing",
+        "vector:owner_records:rec-invalid-owner-non-object"
+      ],
+      "native": {}
+    },
+    "test_forked_child_never_releases_parents_lock": {
+      "native": {}
+    },
+    "test_child_forked_during_another_threads_release_can_release": {
+      "native": {}
+    },
+    "test_split_release_refuses_other_process_and_requires_token": {
+      "covered_by": [
+        "scenario:operator-release-token-validation"
+      ]
+    },
+    "test_lost_lock_raises_on_normal_exit_and_warns_after_body_exception": {
+      "covered_by": [
+        "scenario:lost-lock-normal-exit-vs-body-exception"
+      ]
+    },
+    "test_malformed_or_impossible_start_time_never_evicts_live_owner": {
+      "covered_by": [
+        "scenario:start-time-malformed-future-and-recycled"
+      ]
+    },
+    "test_record_lock_name_is_informational_and_never_rejects_on_read": {
+      "covered_by": [
+        "vector:owner_records:rec-valid-informational-lock-name-mismatched",
+        "vector:owner_records:rec-valid-informational-lock-name-non-string"
+      ],
+      "native": {}
+    },
+    "test_non_generated_token_is_unexpected_and_fails_closed": {
+      "covered_by": [
+        "vector:tokens",
+        "vector:owner_records:rec-invalid-token-bad-grammar"
+      ],
+      "native": {}
+    },
+    "test_timeout_message_neutralizes_hostile_owner_host": {
+      "covered_by": [
+        "scenario:hostile-owner-host-rejected-or-neutralized"
+      ]
+    },
+    "test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition": {
+      "covered_by": [
+        "vector:names_and_paths"
+      ],
+      "native": {}
+    },
+    "test_contention_polling_is_jittered": {
+      "native": {}
+    },
+    "test_lock_errors_survive_pickling": {
+      "excluded": "Python pickle round trip of the exception classes. The ports have no pickling."
+    },
+    "test_lock_timeout_in_a_process_pool_worker_does_not_break_the_pool": {
+      "excluded": "Python ProcessPoolExecutor unpickles worker exceptions. The ports have no equivalent."
+    },
+    "test_nstgid_decides_whether_procfs_belongs_to_our_pid_namespace": {
+      "covered_by": [
+        "vector:proc_and_mountinfo:nstgid-single-match",
+        "vector:proc_and_mountinfo:nstgid-container-multi-pid"
+      ],
+      "native": {}
+    },
+    "test_foreign_procfs_makes_local_liveness_unknown": {
+      "native": {}
+    },
+    "test_unrepresentable_linux_start_time_is_alive_without_a_start_time": {
+      "excluded": "Python raises OverflowError when an unbounded int does not fit a float. In Rust such a value fails to parse as u64, and JavaScript number conversion never throws."
+    },
+    "test_zombie_thread_group_leader_with_live_threads_is_alive": {
+      "covered_by": [
+        "vector:proc_and_mountinfo:stat-zombie-single-thread-dead",
+        "vector:proc_and_mountinfo:stat-zombie-multi-thread-alive"
+      ],
+      "native": {}
+    },
+    "test_release_reentered_from_a_signal_handler_does_not_deadlock": {
+      "excluded": "CPython runs signal handlers between bytecodes on the main thread, so a handler can reenter release(). Rust handlers must not call it (not async-signal-safe), and Node.js runs signal listeners as separate event loop callbacks."
+    },
+    "test_zero_length_crash_leftovers_are_pruned_after_retention": {
+      "covered_by": [
+        "scenario:prune-zero-length-crash-leftovers"
+      ]
+    },
+    "test_unusual_node_name_is_recorded_as_unknown_host": {
+      "native": {}
+    },
+    "test_every_record_the_writer_produces_passes_its_reader": {
+      "covered_by": [
+        "scenario:writer-output-validates-against-reader"
+      ]
+    },
+    "test_owner_from_an_earlier_boot_of_this_host_is_reclaimed": {
+      "covered_by": [
+        "scenario:earlier-boot-reclaim-verified-local-fs"
+      ]
+    },
+    "test_earlier_boot_rule_decision_table": {
+      "covered_by": [
+        "vector:liveness_rule6:s1-linux-earlier-boot-eligible",
+        "vector:liveness_rule6:s1-linux-earlier-boot-rejected-non-init-pidns",
+        "vector:liveness_rule6:s2a-local-fs-before-60s-margin-dead"
+      ],
+      "native": {}
+    },
+    "test_earlier_boot_rule_takes_only_rfc4122_boot_uuids": {
+      "covered_by": [
+        "vector:liveness_rule6:exact-boot-linux-lower-uuid",
+        "vector:liveness_rule6:exact-boot-linux-fallback-false",
+        "vector:liveness_rule6:s1-earlier-boot-rejected-non-uuid-boot-fallback"
+      ],
+      "native": {}
+    },
+    "test_this_boot_written_another_way_never_proves_a_live_owner_dead": {
+      "covered_by": [
+        "vector:liveness_rule6:boot-match-exact-mixed-case",
+        "vector:liveness_rule6:s1-linux-same-boot-uuid-case-insensitive"
+      ],
+      "native": {}
+    },
+    "test_boot_seconds_grammar_is_exact_ascii_digits": {
+      "covered_by": [
+        "vector:liveness_rule6:boot-match-seconds-minus-5",
+        "vector:liveness_rule6:boot-match-seconds-minus-6-false",
+        "vector:liveness_rule6:boot-match-seconds-plus-sign-false",
+        "vector:liveness_rule6:boot-match-seconds-leading-space-false",
+        "vector:liveness_rule6:boot-match-seconds-underscore-false",
+        "vector:liveness_rule6:boot-match-seconds-leading-zero-false",
+        "vector:liveness_rule6:boot-match-seconds-arabic-indic-digits-false",
+        "vector:liveness_rule6:boot-match-seconds-trailing-newline-false",
+        "vector:liveness_rule6:boot-match-seconds-15-digits-plus-5",
+        "vector:liveness_rule6:boot-match-seconds-16-digits-false",
+        "vector:liveness_rule6:boot-match-seconds-outside-grammar-identical"
+      ]
+    },
+    "test_local_boot_id_is_in_the_canonical_form_rule_6_2_takes": {
+      "native": {}
+    },
+    "test_earlier_boot_rule_needs_a_specific_host_name": {
+      "covered_by": [
+        "vector:liveness_rule6:s1-earlier-boot-rejected-generic-localhost",
+        "vector:liveness_rule6:s1-earlier-boot-rejected-generic-LOCALHOST-upper",
+        "vector:liveness_rule6:s1-earlier-boot-rejected-generic-none-fallback"
+      ],
+      "native": {}
+    },
+    "test_container_still_reclaims_a_dead_owner_of_its_own_boot": {
+      "covered_by": [
+        "vector:liveness_rule6:s1-linux-non-init-pidns-same-boot-probes"
+      ],
+      "native": {}
+    },
+    "test_container_never_proves_an_earlier_boot_from_its_pid_namespace": {
+      "native": {}
+    },
+    "test_initial_pid_namespace_still_reclaims_an_earlier_boot_owner": {
+      "native": {}
+    },
+    "test_same_named_machine_never_takes_a_live_lock": {
+      "covered_by": [
+        "scenario:same-hostname-different-machine-id-waits"
+      ]
+    },
+    "test_windows_scopes_pid_probes_by_machine_id_not_by_boot": {
+      "covered_by": [
+        "vector:liveness_rule6:s1-win32-same-machine-different-boot-probes",
+        "vector:liveness_rule6:s1-win32-null-machine-id-fails-closed"
+      ],
+      "native": {}
+    },
+    "test_windows_reclaims_a_dead_owner_recorded_under_another_boot_estimate": {
+      "covered_by": [
+        "vector:liveness_rule6:s1-win32-same-machine-different-boot-probes",
+        "vector:liveness_rule6:s2b-win32-probe-dead"
+      ],
+      "native": {}
+    },
+    "test_machine_id_is_a_keyed_hash_of_the_platform_id": {
+      "covered_by": [
+        "vector:hmac_machine_id"
+      ],
+      "native": {}
+    },
+    "test_windows_machine_guid_that_is_not_unicode_text_is_unavailable": {
+      "native": {}
+    },
+    "test_text_grammar_is_a_fixed_list_of_code_points": {
+      "covered_by": [
+        "vector:names_and_paths:text-forbid-rlo-202e",
+        "vector:names_and_paths:text-allow-zwj-200d",
+        "vector:names_and_paths:text-255-nonbmp-emoji-valid"
+      ]
+    },
+    "test_windows_flushes_a_real_file_through_flush_file_buffers": {
+      "native": {}
+    },
+    "test_early_release_inside_the_with_block_ends_it_cleanly": {
+      "covered_by": [
+        "scenario:early-release-inside-scoped-block"
+      ]
+    },
+    "test_public_function_signatures_and_trimmed_exports": {
+      "excluded": "Python __all__ and inspect.signature contract. Each port checks its own public API."
+    },
+    "test_astra_fork_pid_collision_never_releases_parents_lock": {
+      "native": {}
+    },
+    "test_astra_fork_real_nested_pidns_pid1_collision": {
+      "native": {}
+    },
+    "test_astra_two_operators_strictly_at_most_one_wins": {
+      "covered_by": [
+        "scenario:two-operators-racing-release-at-most-one-wins"
+      ]
+    },
+    "test_guard_7_release_on_same_inode_empty_lock_returns_false_not_oserror": {
+      "covered_by": [
+        "scenario:release-same-inode-empty-vs-corrupt-owner"
+      ]
+    },
+    "test_audit_a_timeout_zero_no_disk_probe_acl_xattrs_and_macos_gethostuuid": {
+      "native": {}
+    },
+    "test_wire_schema_v1_optional_nullable_owner_keys_and_v1x_unknown_keys": {
+      "covered_by": [
+        "vector:owner_records:rec-valid-minimal-omitted-optionals",
+        "vector:owner_records:rec-valid-v1.1-unknown-keys"
+      ],
+      "native": {}
+    },
+    "test_early_release_after_external_lock_loss_still_reports_lock_lost_on_exit": {
+      "covered_by": [
+        "scenario:early-release-after-external-loss-reports-lost"
+      ]
+    },
+    "test_procfs_status_and_stat_split_strictly_on_newline": {
+      "covered_by": [
+        "vector:proc_and_mountinfo:nstgid-cr-spoof-ignored",
+        "vector:proc_and_mountinfo:nstgid-u2028-spoof-ignored",
+        "vector:proc_and_mountinfo:btime-cr-spoof-ignored"
+      ],
+      "native": {}
+    },
+    "test_windows_retire_rename_falls_back_only_when_the_exclusive_call_is_missing": {
+      "excluded": "Python reaches SetFileInformationByHandle through ctypes, which can be missing. Rust links it at compile time, and Node.js has no binding for it."
+    },
+    "test_win_read_regular_file_live_on_windows": {
+      "native": {}
+    },
+    "test_lock_and_locktmp_dirs_are_never_world_writable_under_umask_000": {
+      "covered_by": [
+        "scenario:dirs-mode-0775-never-world-writable"
+      ]
+    },
+    "test_timing_rejects_bool_and_timeout_max_and_does_not_mutate_global_random": {
+      "excluded": "bool is a subclass of int, threading.TIMEOUT_MAX, and the global random state exist only in Python."
+    },
+    "test_prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes": {
+      "native": {}
+    },
+    "test_prune_reads_a_bounded_number_of_names": {
+      "native": {}
+    },
+    "test_serialize_in_process_release_resets_after_native_c_fork": {
+      "native": {}
+    },
+    "test_q1_linux_create_time_only_never_judges_live_holder_dead_after_btime_step": {
+      "covered_by": [
+        "vector:liveness_rule6:s2b-linux-ct-only-older-never-dead",
+        "vector:liveness_rule6:s2b-linux-ct-only-within-1s-verified"
+      ],
+      "native": {}
+    },
+    "test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time": {
+      "covered_by": [
+        "vector:proc_and_mountinfo:linux-fs-9p-spoofing-ext4-rejected",
+        "vector:liveness_rule6:s2a-non-local-fs-fails-closed-unknown",
+        "vector:liveness_rule6:s2a-local-fs-exact-60s-boundary-unknown"
+      ],
+      "native": {}
+    },
+    "test_q5_release_retires_owner_despite_foreign_sibling_entries": {
+      "covered_by": [
+        "scenario:release-retires-owner-with-foreign-siblings"
+      ]
+    },
+    "test_q5_release_handles_appledouble_sibling_entry": {
+      "covered_by": [
+        "scenario:release-handles-appledouble-sibling"
+      ]
+    },
+    "test_q6_preexisting_unwritable_locktmp_falls_back_to_direct_unlink": {
+      "covered_by": [
+        "scenario:release-unwritable-locktmp-direct-unlink-fallback"
+      ]
+    },
+    "test_q10_xflock_public_surface_is_minimal": {
+      "excluded": "Python dir() surface of XfLock. Each port checks its own public API."
+    },
+    "test_q11_lock_name_is_informational_on_read_and_renamed_lock_stays_valid": {
+      "covered_by": [
+        "scenario:lock-name-informational-renamed-lock-valid"
+      ]
+    },
+    "test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol_starvation": {
+      "native": {}
+    },
+    "test_q16_process_identity_cached_per_fork_generation_and_ticks_skip_btime": {
+      "native": {}
+    },
+    "test_refresh_does_not_list_or_touch_a_local_parent": {
+      "native": {}
+    },
+    "test_linux_statfs_type_is_read_at_the_width_of_the_machine": {
+      "excluded": "Python decodes the raw struct statfs bytes itself. Rust uses the struct of the libc crate, and Node.js uses fs.statfsSync()."
+    },
+    "test_mountinfo_carriage_return_cannot_forge_a_mount": {
+      "covered_by": [
+        "vector:proc_and_mountinfo:covers-cr-forged-line-false",
+        "vector:proc_and_mountinfo:fstype-cr-forged-mount-id-ignored"
+      ],
+      "native": {}
+    },
+    "test_release_can_be_retried_after_the_parent_was_missing": {
+      "covered_by": [
+        "scenario:release-retryable-after-parent-restored"
+      ]
+    },
+    "test_invalid_lock_message_never_advises_removal": {
+      "covered_by": [
+        "scenario:invalid-lock-message-never-advises-removal"
+      ]
+    },
+    "test_live_host_and_machine_id_reflect_post_snapshot_rotation": {
+      "native": {}
+    },
+    "test_ka9m_strict_rfc8259_json_and_u64_start_ticks": {
+      "covered_by": [
+        "vector:owner_records:rec-invalid-rfc8259-nan-in-v1.1-unknown-top",
+        "vector:owner_records:rec-valid-ticks-2pow53-plus-1",
+        "vector:owner_records:rec-valid-ticks-u64-max",
+        "vector:owner_records:rec-invalid-ticks-u64-overflow",
+        "vector:owner_records:rec-invalid-ticks-float-1.0"
+      ]
+    },
+    "test_parse_owner_record_portable_json_depth_and_unknown_bigint_budget": {
+      "covered_by": [
+        "vector:owner_records:rec-valid-v1.1-depth-128-arrays",
+        "vector:owner_records:rec-invalid-v1.1-depth-129-arrays",
+        "vector:owner_records:rec-valid-v1.1-unknown-4301-digit-int"
+      ]
+    },
+    "test_parse_owner_record_rejects_duplicate_member_names": {
+      "covered_by": [
+        "vector:owner_records:rec-invalid-dup-key-in-unknown-object",
+        "vector:owner_records:rec-invalid-dup-key-in-array-element",
+        "vector:owner_records:rec-invalid-dup-key-escaped-equal",
+        "vector:owner_records:rec-invalid-dup-key-unpaired-surrogate",
+        "vector:owner_records:rec-valid-distinct-unpaired-surrogate-keys",
+        "vector:owner_records:rec-invalid-dup-key-escaped-surrogate-pair",
+        "vector:owner_records:rec-valid-keys-differ-only-by-normalization"
+      ]
+    },
+    "test_duplicate_member_name_in_a_known_field_is_malformed_json": {
+      "covered_by": [
+        "vector:owner_records:rec-invalid-dup-top-level-key",
+        "vector:owner_records:rec-invalid-dup-format-v2-then-v1",
+        "vector:owner_records:rec-invalid-dup-key-in-owner",
+        "vector:owner_records:rec-invalid-dup-key-hides-depth-129"
+      ]
+    },
+    "test_path_predicates_repeat_on_eintr_and_raise_what_they_cannot_decide": {
+      "excluded": "Pins which errors the Python path helpers raise, because pathlib differs between Python versions. Fault eintr-calls-reissued covers the repeat after EINTR."
+    },
+    "test_acquire_reports_why_the_parent_cannot_be_examined": {
+      "native": {}
+    },
+    "test_layer1_calls_use_eintr_helpers": {
+      "excluded": "Python AST check that every system call goes through the EINTR helpers. Each port wraps its file operations in one place."
+    },
+    "test_scoped_release_error_names_lock_and_token": {
+      "native": {}
+    },
+    "test_foreign_entries_leftover_error_is_public_and_marks_released": {
+      "native": {}
+    }
+  }
+}
