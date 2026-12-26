@@ -48,7 +48,9 @@ build = [
 ]
 dev = [
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "pytest-sugar>=1.1.1",
+    "hypothesis>=6.170.0",
     "ruff>=0.17.6",
     "codespell>=2.4.3",
     "rich>=15.0.0",
@@ -92,6 +94,9 @@ exclude = [
     "/tests/test_verify_package.py",
     "/tests/test_docs_and_workflows.py",
     "/tests/test_verify_network_fs.py",
+    "/tests/test_properties.py",
+    "/tests/test_conformance_vectors.py",
+    "/tests/conformance_driver.py",
 ]
 
 

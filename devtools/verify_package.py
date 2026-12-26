@@ -39,6 +39,9 @@ FORBIDDEN_SDIST_RELPATHS = (
     "tests/test_verify_package.py",
     "tests/test_docs_and_workflows.py",
     "tests/test_verify_network_fs.py",
+    "tests/test_properties.py",
+    "tests/test_conformance_vectors.py",
+    "tests/conformance_driver.py",
 )
 
 

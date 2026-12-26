@@ -11,11 +11,8 @@ from __future__ import annotations
 import contextlib
 import errno
 import functools
-import hashlib
-import hmac
 import os
 import platform
-import re
 import socket
 import stat
 import struct
@@ -23,7 +20,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import xflock._fs as _fs
 import xflock._protocol as _protocol
@@ -31,6 +28,8 @@ import xflock._protocol as _protocol
 __all__ = (
     "_build_owner_identity",
     "_fork_generation",
+    "_is_earlier_boot_of_this_machine",
+    "_is_exact_boot_id",
     "_on_fork_in_child",
     "_owner_pid_probe_args",
     "_pid_identity",
@@ -42,32 +41,20 @@ __all__ = (
 # process forks into a new PID namespace (child PID == 1).
 _fork_generation: object = object()
 
-# Scoped process-liveness constants (Linux / macOS / Windows).
-_CREATE_TIME_TOLERANCE_S = 1.0
-_BOOT_FALLBACK_TOLERANCE_S = 5
-_EARLIER_BOOT_MARGIN_S = 60.0
-_BOOT_PREFIX = "boot:"
-# Case-insensitive hyphenated RFC 4122 UUID for exact kernel boot IDs (Linux / macOS).
-_EXACT_BOOT_ID_RE = re.compile(
-    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-)
-# Generic node names shared by unrelated machines (never qualify for earlier-boot proof).
-_GENERIC_HOST_NAMES = frozenset(
-    {"localhost", "localhost.localdomain", "localhost6", "localhost6.localdomain6", "(none)"}
-)
+# Scoped process-liveness constants and pure parsers live in `xflock._protocol`;
+# re-exported here for backwards-compatible test and caller access.
+_BOOT_PREFIX = _protocol._BOOT_PREFIX
+_INITIAL_PIDNS = _protocol._INITIAL_PIDNS
+_TIMENS_UNSUPPORTED = _protocol._TIMENS_UNSUPPORTED
+_hash_machine_id = _protocol._hash_machine_id
+_boot_ids_match = _protocol._boot_ids_match
+_nstgid_names_only = _protocol._nstgid_names_only
+_parse_linux_proc_stat = _protocol._parse_linux_proc_stat
+_owner_pid_probe_args = _protocol._owner_pid_probe_args
 
-# Fixed inode number for Linux's initial PID namespace (PROC_PID_INIT_INO / PID_NS_INIT_INO).
-_INITIAL_PIDNS = f"pid:[{0xEFFFFFFC}]"
-# Sentinel returned by `_local_timens()` when Linux reports ENOENT (kernel < 5.6, no timens).
-_TIMENS_UNSUPPORTED = ""
 _LINUX_BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 _LINUX_PROC_PATH = Path("/proc")
-
-# Keyed machine_id derivation (HMAC-SHA256 truncated to 32 lowercase hex digits).
-_MACHINE_ID_HMAC_MESSAGE = b"xflock/v1.0 machine_id"
-_MACHINE_ID_HEX_CHARS = 32
 _LINUX_MACHINE_ID_PATHS = ("/etc/machine-id", "/var/lib/dbus/machine-id")
-_LINUX_MACHINE_ID_RE = re.compile(rb"^[0-9a-f]{32}$")
 _WIN_MACHINE_GUID_KEY = r"SOFTWARE\Microsoft\Cryptography"
 
 # macOS proc_pidinfo(PROC_PIDTBSDINFO=3) fills a 136-byte struct proc_bsdinfo
@@ -107,29 +94,32 @@ if hasattr(os, "register_at_fork"):
 # ---- Host, Machine, and Boot Identity ----
 
 
+def _current_platform_os() -> _protocol._PlatformOS:
+    if sys.platform.startswith("linux"):
+        return "linux"
+    if sys.platform == "darwin":
+        return "darwin"
+    if sys.platform == "win32":
+        return "win32"
+    return "other"
+
+
 def _linux_boot_id_is_authentic(boot_id_path: Path) -> bool:
     """
     Return `True` iff `boot_id_path` is a regular file on `/proc`'s filesystem and is not
     covered by a mount point in `/proc/self/mountinfo`.
     """
     try:
-        st = os.lstat(boot_id_path)
-        if not stat.S_ISREG(st.st_mode) or st.st_dev != os.stat(_LINUX_PROC_PATH).st_dev:
+        st = _fs._retry_eintr(os.lstat, boot_id_path)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_dev != _fs._retry_eintr(os.stat, _LINUX_PROC_PATH).st_dev
+        ):
             return False
         mountinfo = _fs._LINUX_MOUNTINFO_PATH.read_text(encoding="utf-8", errors="surrogateescape")
     except OSError:
         return False
-    target = boot_id_path.as_posix()
-    for line in mountinfo.split("\n"):
-        if not line:
-            continue
-        fields = line.split(" ", 5)
-        if len(fields) < 5:
-            continue
-        mp = fields[4]
-        if mp == target or _fs._unescape_mountinfo_path(mp) == target:
-            return False
-    return True
+    return not _protocol._mountinfo_covers_path(mountinfo, boot_id_path.as_posix())
 
 
 @functools.lru_cache(maxsize=1)
@@ -180,8 +170,8 @@ def _platform_machine_id() -> bytes | None:
     if sys.platform.startswith("linux"):
         for raw_path in _LINUX_MACHINE_ID_PATHS:
             with contextlib.suppress(OSError):
-                value = Path(raw_path).read_bytes().strip()
-                if _LINUX_MACHINE_ID_RE.fullmatch(value) and value.strip(b"0"):
+                value = _protocol._normalize_linux_machine_id(Path(raw_path).read_bytes())
+                if value is not None:
                     return value
         return None
     if sys.platform == "darwin":
@@ -192,9 +182,8 @@ def _platform_machine_id() -> bytes | None:
         uuid_buf = ct.create_string_buffer(16)
         wait = (ct.c_long * 2)(1, 0)  # struct timespec: wait at most one second
         with contextlib.suppress(AttributeError, OSError):
-            if libc.gethostuuid(uuid_buf, wait) == 0 and any(uuid_buf.raw):
-                h = uuid_buf.raw.hex().upper()
-                return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}".encode("ascii")
+            if libc.gethostuuid(uuid_buf, wait) == 0:
+                return _protocol._format_macos_machine_id(uuid_buf.raw)
         return None
     if sys.platform == "win32":
         with contextlib.suppress(ImportError, OSError):
@@ -203,15 +192,9 @@ def _platform_machine_id() -> bytes | None:
             access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _WIN_MACHINE_GUID_KEY, 0, access) as key:
                 value, _kind = winreg.QueryValueEx(key, "MachineGuid")
-            if isinstance(value, str) and (stripped := value.strip()):
-                return stripped.encode("utf-8")
+            if isinstance(value, str):
+                return _protocol._normalize_windows_machine_id(value)
     return None
-
-
-def _hash_machine_id(platform_id: bytes) -> str:
-    """First 32 lowercase hex digits of HMAC-SHA256(platform_id, b'xflock/v1.0 machine_id')."""
-    digest = hmac.digest(platform_id, _MACHINE_ID_HMAC_MESSAGE, hashlib.sha256)
-    return digest.hex()[:_MACHINE_ID_HEX_CHARS]
 
 
 def _local_machine_id() -> str | None:
@@ -230,24 +213,7 @@ def _is_exact_boot_id(value: str) -> bool:
     Return `True` if `value` is a case-insensitive hyphenated RFC 4122 boot UUID on Linux
     or macOS. `boot:<seconds>` fallbacks, non-UUID strings, and Windows never qualify.
     """
-    if sys.platform.startswith("linux") or sys.platform == "darwin":
-        return _EXACT_BOOT_ID_RE.fullmatch(value) is not None
-    return False
-
-
-def _boot_ids_match(recorded: str | None, current: str | None) -> bool:
-    """Compare two boot IDs: case-insensitive exact UUIDs, or `boot:<int>` within ±5s."""
-    if recorded is None or current is None:
-        return False
-    if recorded == current:
-        return True
-    if _EXACT_BOOT_ID_RE.fullmatch(recorded) and _EXACT_BOOT_ID_RE.fullmatch(current):
-        return recorded.lower() == current.lower()
-    if recorded.startswith(_BOOT_PREFIX) and current.startswith(_BOOT_PREFIX):
-        with contextlib.suppress(ValueError):
-            delta = abs(int(recorded[len(_BOOT_PREFIX) :]) - int(current[len(_BOOT_PREFIX) :]))
-            return delta <= _BOOT_FALLBACK_TOLERANCE_S
-    return False
+    return _protocol._is_exact_boot_id_for_os(value, _current_platform_os())
 
 
 def _get_current_boot_time_utc() -> float | None:
@@ -303,52 +269,44 @@ def _is_earlier_boot_of_this_machine(
     2. the lock token's embedded UTC acquisition timestamp strictly precedes this machine's
        current boot time by at least `_EARLIER_BOOT_MARGIN_S` (60 s).
     """
-    if (
-        not _protocol._is_text_field(host, allow_empty=False)
-        or machine_id is None
-        or host.lower() in _GENERIC_HOST_NAMES
+    token_utc = _protocol._parse_token_timestamp_utc(token) if token is not None else None
+    if not _protocol._earlier_boot_preconditions_met(
+        platform=_current_platform_os(),
+        host=host,
+        machine_id=machine_id,
+        pidns=pidns,
+        recorded_boot_id=recorded,
+        current_boot_id=current,
+        token_utc=token_utc,
     ):
-        return False
-    if sys.platform.startswith("linux") and pidns != _INITIAL_PIDNS:
-        return False
-    if not (_is_exact_boot_id(recorded) and _is_exact_boot_id(current)):
-        return False
-    if recorded.lower() == current.lower():
         return False
     if lock_path is None or not _fs._is_verified_local_filesystem(lock_path):
         return False
-    if token is None:
-        return False
-    token_utc = _protocol._parse_token_timestamp_utc(token)
-    my_boot_time = _get_current_boot_time_utc()
-    if token_utc is None or my_boot_time is None:
-        return False
-    return token_utc < (my_boot_time - _EARLIER_BOOT_MARGIN_S)
+    return (
+        _protocol._evaluate_earlier_boot(
+            is_verified_local_fs=True,
+            boot_time_utc=_get_current_boot_time_utc(),
+            token_utc=token_utc,
+        )
+        == "dead"
+    )
 
 
 #
 # ---- Linux Namespaces & Process Probing ----
 
 
-def _nstgid_names_only(status: str, pid: int) -> bool | None:
-    """Return whether `NStgid:` in `/proc/self/status` lists exactly `[str(pid)]`, else `None`."""
-    for line in status.split("\n"):
-        if line.startswith("NStgid:"):
-            return line.split()[1:] == [str(pid)]
-    return None
-
-
 def _procfs_is_own_pidns() -> bool:
     """Return `True` if `/proc` belongs to this process's own PID namespace."""
     pid = os.getpid()
     try:
-        fd = os.open("/proc/self/status", os.O_RDONLY | _fs._O_CLOEXEC)
+        fd = _fs._retry_eintr(os.open, "/proc/self/status", os.O_RDONLY | _fs._O_CLOEXEC)
         try:
-            status = os.read(fd, 1 << 16).decode("utf-8", errors="replace")
+            status = _fs._retry_eintr(os.read, fd, 1 << 16).decode("utf-8", errors="replace")
         finally:
-            os.close(fd)
+            _fs._close(fd)
         own = _nstgid_names_only(status, pid)
-        return own if own is not None else os.readlink("/proc/self") == str(pid)
+        return own if own is not None else _fs._retry_eintr(os.readlink, "/proc/self") == str(pid)
     except OSError:
         return False
 
@@ -359,7 +317,7 @@ def _local_pidns(*, procfs_known_own: bool = False) -> str | None:
         with contextlib.suppress(OSError):
             if not procfs_known_own and not _procfs_is_own_pidns():
                 return None
-            return os.readlink("/proc/self/ns/pid") or None
+            return _fs._retry_eintr(os.readlink, "/proc/self/ns/pid") or None
     return None
 
 
@@ -373,7 +331,7 @@ def _local_timens() -> str | None:
         return None
     for ns_path in ("/proc/thread-self/ns/time", "/proc/self/ns/time"):
         try:
-            return os.readlink(ns_path) or None
+            return _fs._retry_eintr(os.readlink, ns_path) or None
         except FileNotFoundError:
             continue
         except OSError:
@@ -383,38 +341,11 @@ def _local_timens() -> str | None:
 
 def _linux_boot_time_s() -> int | None:
     """Read `btime` from `/proc/stat` without caching so NTP steps are reflected."""
-    with contextlib.suppress(OSError, ValueError, IndexError):
-        for line in Path("/proc/stat").read_text(encoding="utf-8", errors="replace").split("\n"):
-            if line.startswith("btime "):
-                return int(line.split()[1])
+    with contextlib.suppress(OSError):
+        return _protocol._parse_linux_btime(
+            Path("/proc/stat").read_text(encoding="utf-8", errors="replace")
+        )
     return None
-
-
-def _parse_linux_proc_stat(
-    raw: str, *, clk_tck: int, boot_time_s: int | None
-) -> tuple[bool, float | None, int | None] | None:
-    """Parse `/proc/<pid>/stat` into `(alive, create_time_s, start_ticks)`."""
-    rparen = raw.rfind(")")
-    if rparen < 0:
-        return None
-    fields = raw[rparen + 2 :].split()
-    if len(fields) < 20:
-        return None
-    if fields[0] in {"X", "x"}:
-        return False, None, None
-    if fields[0] == "Z":
-        # State `Z` describes the thread-group leader only; `num_threads > 1` is still alive.
-        try:
-            if int(fields[17]) <= 1:
-                return False, None, None
-        except ValueError:
-            return None
-    try:
-        ticks = int(fields[19])
-    except ValueError:
-        return True, None, None
-    ct = (boot_time_s + ticks / clk_tck) if (boot_time_s is not None and clk_tck > 0) else None
-    return True, ct, ticks
 
 
 def _platform_pid_info(
@@ -533,48 +464,47 @@ def _pid_identity(
     expected_start_ticks: int | None = None,
 ) -> Literal["verified", "unverified", "dead"] | None:
     """Classify `pid` against recorded start times (Rules 6.3 and 6.4)."""
-    if isinstance(pid, bool) or not isinstance(pid, int):
+    plat = _current_platform_os()
+    if not _protocol._is_valid_pid_for_os(pid, plat):
         return None
-    max_pid = _protocol._MAX_WIN_PID if sys.platform == "win32" else _protocol._MAX_POSIX_PID
-    if pid <= 0 or pid > max_pid:
-        return None
-    # On Linux, compare `start_ticks` directly without reading `/proc/stat` `btime`; only
-    # compute `create_time` when `expected_start_ticks` is absent and `expected_create_time` is set.
-    need_ct = not sys.platform.startswith("linux") or (
-        expected_start_ticks is None and expected_create_time is not None
+    assert isinstance(pid, int)
+    need_ct = _protocol._need_create_time_for_probe(
+        plat,
+        expected_start_ticks=expected_start_ticks,
+        expected_create_time=expected_create_time,
     )
     info = _platform_pid_info(pid, need_create_time=need_ct)
     if info is None:
-        if sys.platform.startswith("linux") or sys.platform == "darwin":
+        if plat in {"linux", "darwin"}:
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
-                return "dead"
+                outcome = _protocol._PidProbeOutcome("dead")
             except PermissionError:
-                return "unverified"
+                outcome = _protocol._PidProbeOutcome("alive")
             except OSError:
-                return None
-            return "unverified"
-        return None
-    alive, actual_ct, actual_ticks = info
-    if not alive:
-        return "dead"
-    if expected_start_ticks is not None and actual_ticks is not None:
-        if expected_start_ticks == actual_ticks:
-            return "verified"
-        return "dead" if expected_start_ticks < actual_ticks else None
-    if expected_create_time is not None and actual_ct is not None:
-        if abs(expected_create_time - actual_ct) <= _CREATE_TIME_TOLERANCE_S:
-            return "verified"
-        if sys.platform.startswith("linux"):
-            # On Linux `actual_ct = btime + start_ticks / CLK_TCK`, and `/proc/stat` `btime`
-            # shifts with forward NTP/wall-clock steps. Without `start_ticks`, a `create_time`
-            # mismatch can never prove a live Linux process dead; fail closed (`None` / unknown).
-            return None
-        if expected_create_time < actual_ct - _CREATE_TIME_TOLERANCE_S:
-            return "dead"
-        return None
-    return "unverified"
+                outcome = _protocol._PidProbeOutcome("unknown")
+            else:
+                outcome = _protocol._PidProbeOutcome("alive")
+        else:
+            outcome = _protocol._PidProbeOutcome("unknown")
+    else:
+        alive, actual_ct, actual_ticks = info
+        outcome = (
+            _protocol._PidProbeOutcome(
+                "alive",
+                actual_create_time=actual_ct,
+                actual_start_ticks=actual_ticks,
+            )
+            if alive
+            else _protocol._PidProbeOutcome("dead")
+        )
+    return _protocol._evaluate_pid_probe(
+        plat,
+        outcome,
+        expected_create_time=expected_create_time,
+        expected_start_ticks=expected_start_ticks,
+    )
 
 
 def _probe_local_pid(
@@ -588,18 +518,6 @@ def _probe_local_pid(
         pid, expected_create_time=expected_create_time, expected_start_ticks=expected_start_ticks
     )
     return None if identity is None else identity != "dead"
-
-
-def _owner_pid_probe_args(owner: dict[str, object]) -> dict[str, Any]:
-    """Return `_pid_identity()` / `_probe_local_pid()` keyword arguments for a validated owner."""
-    raw_ticks = owner.get("start_ticks")
-    raw_ct = owner.get("create_time")
-    return {
-        "expected_create_time": float(raw_ct) if isinstance(raw_ct, (int, float)) else None,
-        "expected_start_ticks": (
-            raw_ticks if isinstance(raw_ticks, int) and not isinstance(raw_ticks, bool) else None
-        ),
-    }
 
 
 #
@@ -769,6 +687,7 @@ def _probe_owner_liveness(
     Returns `True` (alive/unverified), `False` (strictly proven dead), or `None` (unknown /
     out of scope). Any missing, remote, generic, or mismatched scope fails closed (`None`).
     """
+    plat = _current_platform_os()
     cached_ident = _get_local_process_identity() if _identity_hooks_unpatched() else None
     local_host = _local_host()
     if not _protocol._is_text_field(local_host, allow_empty=False):
@@ -777,41 +696,54 @@ def _probe_owner_liveness(
     machine_id = _local_machine_id()
     if not (isinstance(host, str) and host == local_host and owner.get("machine_id") == machine_id):
         return None
-    linux = sys.platform.startswith("linux")
     cur_pidns = cached_ident.pidns if cached_ident is not None else _local_pidns()
     raw_pidns = owner.get("pidns")
-    rec_pidns = raw_pidns if isinstance(raw_pidns, str) else None
-    if linux:
-        if rec_pidns is None or cur_pidns is None or rec_pidns != cur_pidns:
-            return None
-    elif rec_pidns != cur_pidns:
+    if raw_pidns is not None and not isinstance(raw_pidns, str):
         return None
-    if sys.platform == "win32":
-        # Windows has no exact boot ID; absolute creation times + known machine_id scope the probe.
-        if machine_id is None:
+    if plat == "linux":
+        if raw_pidns is None or cur_pidns is None or raw_pidns != cur_pidns:
             return None
-    else:
-        cur_boot = cached_ident.boot_id if cached_ident is not None else _local_boot_id()
-        raw_boot = owner.get("boot_id")
-        rec_boot = raw_boot if isinstance(raw_boot, str) else None
-        if cur_boot is None or rec_boot is None:
+    elif raw_pidns != cur_pidns:
+        return None
+    cur_boot = (
+        None
+        if plat == "win32"
+        else (cached_ident.boot_id if cached_ident is not None else _local_boot_id())
+    )
+    # Keep `_local_timens()` strictly lazy: only probe on Linux after pidns and boot_id match.
+    local_timens: str | None = None
+    raw_boot = owner.get("boot_id")
+    if (
+        plat == "linux"
+        and cur_pidns is not None
+        and owner.get("pidns") == cur_pidns
+        and cur_boot is not None
+        and isinstance(raw_boot, str)
+        and _boot_ids_match(raw_boot, cur_boot)
+    ):
+        local_timens = cached_ident.timens if cached_ident is not None else _local_timens()
+    token_utc = _protocol._parse_token_timestamp_utc(token) if token is not None else None
+    decision = _protocol._evaluate_liveness_scope(
+        owner,
+        _protocol._LocalLivenessScope(
+            platform=plat,
+            host=local_host,
+            machine_id=machine_id,
+            pidns=cur_pidns,
+            boot_id=cur_boot,
+            timens=local_timens,
+        ),
+        token_utc=token_utc,
+    )
+    if decision.action == "unknown":
+        return None
+    if decision.action == "need_earlier_boot_check":
+        if lock_path is None or not _fs._is_verified_local_filesystem(lock_path):
             return None
-        if not _boot_ids_match(rec_boot, cur_boot):
-            earlier = _is_earlier_boot_of_this_machine(
-                host,
-                machine_id,
-                cur_pidns,
-                rec_boot,
-                cur_boot,
-                lock_path=lock_path,
-                token=token,
-            )
-            return False if earlier else None
-        if linux:
-            local_timens = cached_ident.timens if cached_ident is not None else _local_timens()
-            if local_timens is None:
-                return None
-            expected_timens = None if local_timens == _TIMENS_UNSUPPORTED else local_timens
-            if owner.get("timens") != expected_timens:
-                return None
+        verdict = _protocol._evaluate_earlier_boot(
+            is_verified_local_fs=True,
+            boot_time_utc=_get_current_boot_time_utc(),
+            token_utc=token_utc,
+        )
+        return False if verdict == "dead" else None
     return _probe_local_pid(owner.get("pid"), **_owner_pid_probe_args(owner))

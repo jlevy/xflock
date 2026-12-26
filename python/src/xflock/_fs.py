@@ -1,26 +1,37 @@
 """
-Layer 1 (OS/filesystem primitives): lazy `ctypes` FFI loaders, non-blocking regular-file
+Layer 1 (OS/filesystem primitives): `ctypes` FFI loaders, non-blocking regular-file
 reads, filesystem classification, mountinfo parsing, and directory/durability helpers.
 
-Imports only `xflock._protocol`. Never imports `ctypes` at module top level.
+Imports only `xflock._protocol`. Works without `ctypes`, which some Python builds lack.
 """
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import errno
 import functools
+import itertools
 import os
-import re
+import platform
 import stat
 import struct
 import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, ParamSpec, TypeVar
 
 import xflock._protocol as _protocol
+
+try:
+    # Never import inside a lock operation. A fork while another thread is importing leaves the
+    # child with an import lock that nothing releases, so its next import never returns.
+    import ctypes as _ctypes_module
+except ImportError:
+    _ctypes_module = None
+# The first use of a codec imports it, and not every locale makes Python use UTF-8 at startup.
+codecs.lookup("utf-8")
 
 __all__ = (
     "_LINUX_MOUNTINFO_PATH",
@@ -34,13 +45,17 @@ __all__ = (
     "_WIN_ERROR_INVALID_PARAMETER",
     "_WIN_RETRY_POLL_S",
     "_WIN_RETRY_S",
+    "_close",
     "_drop_stale_dir_cache",
+    "_exists",
     "_fsync_dir_if_supported",
     "_fsync_if_supported",
     "_import_ctypes",
+    "_is_dir",
     "_is_linux_smb_filesystem",
     "_is_linux_smb_silly_rename",
     "_is_linux_smb_transient_error",
+    "_is_symlink",
     "_is_symlink_or_reparse_point",
     "_is_verified_local_filesystem",
     "_linux_overflow_uid",
@@ -49,8 +64,10 @@ __all__ = (
     "_parent_is_sticky",
     "_read_regular_file",
     "_require_real_dir",
+    "_retry_eintr",
     "_retry_win_permission",
     "_revalidate_parent_dir",
+    "_scan_dir_names",
     "_touch_dir_nofollow",
     "_touch_owner_file_best_effort",
     "_unescape_mountinfo_path",
@@ -75,62 +92,17 @@ _WIN_RETRY_POLL_S = 0.01
 _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 # Strict allow-lists of verified local, non-shared filesystems for earlier-boot reclaim (Rule 6.2).
-# Shared/virtualized mounts (NFS, SMB/CIFS, FUSE, virtiofs, 9p, overlayfs, Ceph, etc.) are excluded.
-_LINUX_LOCAL_FS_MAGICS: frozenset[int] = frozenset(
-    {
-        0xEF53,  # ext2 / ext3 / ext4
-        0x58465342,  # xfs
-        0x9123683E,  # btrfs
-        0x01021994,  # tmpfs
-        0x2FC12FC1,  # zfs
-        0xF2F52010,  # f2fs
-        0xCA451A4E,  # bcachefs
-        0x52654973,  # reiserfs
-        0x3153464A,  # jfs
-        0x3434,  # nilfs2
-        0x42535041,  # apfs
-    }
-)
-# Matching Linux `/proc/self/mountinfo` filesystem type allow-list (Rule 6.2).
-# Passthrough filesystems such as `9p` (`v9fs`) forward the host server's `statfs.f_type`
-# (e.g. `EXT4_SUPER_MAGIC`), so Linux must verify BOTH `statfs` magic AND mount `fstype`.
-_LINUX_LOCAL_FSTYPES: frozenset[str] = frozenset(
-    {
-        "ext2",
-        "ext3",
-        "ext4",
-        "xfs",
-        "btrfs",
-        "tmpfs",
-        "zfs",
-        "f2fs",
-        "bcachefs",
-        "reiserfs",
-        "jfs",
-        "nilfs2",
-        "apfs",
-    }
-)
-# Linux CIFS/SMB kernel magics where `cifs_rename2` maps transient SMB2
-# `STATUS_SHARING_VIOLATION` / `STATUS_DELETE_PENDING` collisions to `EIO`.
-_LINUX_SMB_FS_MAGICS: frozenset[int] = frozenset(
-    {
-        0x517B,  # SMB_SUPER_MAGIC
-        0xFF534D42,  # CIFS_SUPER_MAGIC
-        0xFE534D42,  # SMB2_SUPER_MAGIC
-    }
-)
+# Pure constants and parsers live in `xflock._protocol`; re-exported here for test compatibility.
+_LINUX_LOCAL_FS_MAGICS = _protocol._LINUX_LOCAL_FS_MAGICS
+_LINUX_SMB_FS_MAGICS = _protocol._LINUX_SMB_FS_MAGICS
 
-_MACOS_MNT_LOCAL = 0x0000_1000
+_MACOS_MNT_LOCAL = _protocol._MACOS_MNT_LOCAL
 _MACOS_STATFS64_SIZE = 2168
 _MACOS_STATFS64_FLAGS_OFFSET = 64
 _MACOS_STATFS64_FSTYPE_OFFSET = 72
 _MACOS_STATFS64_FSTYPE_LEN = 16
-_MACOS_LOCAL_FS_TYPES: frozenset[bytes] = frozenset(
-    {b"apfs", b"hfs", b"ufs", b"msdos", b"exfat", b"tmpfs"}
-)
 
-_WIN_DRIVE_FIXED = 3
+_WIN_DRIVE_FIXED = _protocol._WIN_DRIVE_FIXED
 _WIN_ERROR_DIR_NOT_EMPTY = 145
 _WIN_GENERIC_READ = 0x8000_0000
 _WIN_FILE_SHARE_ALL = 0x0000_0001 | 0x0000_0002 | 0x0000_0004
@@ -147,7 +119,8 @@ _WIN_ERROR_NOT_SUPPORTED = 50
 _WIN_ERROR_INVALID_PARAMETER = 87
 
 _LINUX_MOUNTINFO_PATH = Path("/proc/self/mountinfo")
-_MOUNTINFO_OCTAL_RE = re.compile(r"\\([0-7]{3})")
+_unescape_mountinfo_path = _protocol._unescape_mountinfo_path
+_win_drive_root = _protocol._win_drive_root
 
 _FSYNC_UNSUPPORTED_ERRNOS = frozenset(
     {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, getattr(errno, "ENOSYS", errno.EINVAL)}
@@ -155,19 +128,43 @@ _FSYNC_UNSUPPORTED_ERRNOS = frozenset(
 _DIR_OPEN_UNSUPPORTED_ERRNOS = _FSYNC_UNSUPPORTED_ERRNOS | frozenset({errno.EISDIR})
 _WIN_FLUSH_UNSUPPORTED_ERRORS = frozenset({_WIN_ERROR_INVALID_FUNCTION, _WIN_ERROR_NOT_SUPPORTED})
 
+_P = ParamSpec("_P")
 _T = TypeVar("_T")
 
 
 #
-# ---- Lazy `ctypes` FFI Loaders ----
+# ---- Interrupted System Calls (`EINTR`) ----
+
+
+def _retry_eintr(op: Callable[_P, _T], *args: _P.args, **kwargs: _P.kwargs) -> _T:
+    """
+    Return `op(*args, **kwargs)`, issuing the call again at once while it fails with `EINTR`.
+
+    Every call on a lock path goes through here, except `close`. An interrupted call may have
+    taken effect. Its repeat then fails with another error (such as `ENOENT` for `rename`), and
+    that error takes the caller's normal path. A Python signal handler that raises still ends the
+    loop, because Python runs it before it raises `InterruptedError`.
+    """
+    while True:
+        try:
+            return op(*args, **kwargs)
+        except InterruptedError:
+            continue
+
+
+def _close(fd: int) -> None:
+    """Close `fd` once. `EINTR` means that it is closed, and its number may be in use again."""
+    with contextlib.suppress(InterruptedError):
+        os.close(fd)
+
+
+#
+# ---- `ctypes` FFI Loaders ----
 
 
 def _import_ctypes() -> Any | None:
-    try:
-        import ctypes
-    except ImportError:
-        return None
-    return ctypes
+    """Return `ctypes`, or `None` if this Python build lacks it."""
+    return _ctypes_module
 
 
 @functools.lru_cache(maxsize=1)
@@ -365,7 +362,7 @@ def _win_read_regular_file(
             finally:
                 k32.CloseHandle(handle)
 
-    rst = os.lstat(path)
+    rst = _retry_eintr(os.lstat, path)
     if _is_symlink_or_reparse_point(rst) or not stat.S_ISREG(rst.st_mode):
         return "invalid", None
     if rst.st_size > max_bytes:
@@ -390,7 +387,7 @@ def _read_regular_file(
     if sys.platform == "win32":
         return _win_read_regular_file(path, max_bytes)
     try:
-        fd = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC | _O_NONBLOCK)
+        fd = _retry_eintr(os.open, path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC | _O_NONBLOCK)
     except FileNotFoundError:
         raise
     except OSError as exc:
@@ -398,39 +395,37 @@ def _read_regular_file(
             return "invalid", None
         raise
     try:
-        st = os.fstat(fd)
+        st = _retry_eintr(os.fstat, fd)
         if not stat.S_ISREG(st.st_mode):
             return "invalid", None
         if st.st_size > max_bytes:
             return "oversized", None
         raw = bytearray()
-        while len(raw) <= max_bytes and (chunk := os.read(fd, max_bytes + 1 - len(raw))):
+        while len(raw) <= max_bytes and (
+            chunk := _retry_eintr(os.read, fd, max_bytes + 1 - len(raw))
+        ):
             raw.extend(chunk)
         if len(raw) > max_bytes:
             return "oversized", None
         return "ok", bytes(raw)
     finally:
-        os.close(fd)
+        _close(fd)
 
 
 #
 # ---- Filesystem Classification & Mountinfo ----
 
 
-def _win_drive_root(path: Path) -> str | None:
-    """Return `'<DRIVE>:\\'` for a local Windows drive path, rejecting UNC/network paths."""
-    raw = os.fspath(path)
-    upper = raw.upper()
-    if upper.startswith(("\\\\?\\UNC\\", "\\\\.\\UNC\\", "//?/UNC/", "//./UNC/")):
-        return None
-    if raw.startswith(("\\\\?\\", "\\\\.\\", "//?/", "//./")):
-        raw = raw[4:]
-    if raw.startswith(("\\\\", "//")):
-        return None
-    if len(raw) >= 2 and raw[0].isascii() and raw[0].isalpha() and raw[1] == ":":
-        if len(raw) == 2 or raw[2] in {"\\", "/"}:
-            return f"{raw[0].upper()}:\\"
-    return None
+def _decode_linux_statfs_type(
+    raw: bytes, *, machine: str, byteorder: Literal["little", "big"], word_size: int
+) -> int:
+    """
+    Decode the 32-bit magic number in `f_type`, the first field of Linux `struct statfs`.
+
+    `f_type` is a native word, except on s390x, where it has 32 bits and `f_bsize` follows.
+    """
+    width = 4 if machine == "s390x" else word_size
+    return int.from_bytes(raw[:width], byteorder) & 0xFFFFFFFF
 
 
 def _linux_statfs_magic(path: Path) -> int | None:
@@ -456,8 +451,12 @@ def _linux_statfs_magic(path: Path) -> int | None:
         buf = ct.create_string_buffer(4096)
         if statfs_fn(os.fsencode(path), buf) != 0:
             return None
-        # `struct statfs.f_type` is the first field (`__fsword_t`, word-sized) on all Linux ABIs.
-        return int(ct.c_ulong.from_buffer(buf).value) & 0xFFFFFFFF
+        return _decode_linux_statfs_type(
+            buf[:8],
+            machine=platform.machine(),
+            byteorder=sys.byteorder,
+            word_size=ct.sizeof(ct.c_long),
+        )
     except (OSError, AttributeError, TypeError, ValueError):
         return None
 
@@ -484,11 +483,6 @@ def _is_linux_smb_silly_rename(name: str, path: Path) -> bool:
     return name.startswith(".__smb") and _is_linux_smb_filesystem(path)
 
 
-def _unescape_mountinfo_path(raw: str) -> str:
-    """Decode octal escapes (e.g. `\\040`) used in `/proc/self/mountinfo` mount points."""
-    return _MOUNTINFO_OCTAL_RE.sub(lambda m: chr(int(m.group(1), 8)), raw)
-
-
 def _read_proc_mountinfo() -> str | None:
     """Read `/proc/self/mountinfo` on Linux, returning `None` if unavailable."""
     try:
@@ -502,7 +496,7 @@ def _read_proc_mountinfo() -> str | None:
 def _linux_mount_id(path: Path) -> str | None:
     """Return the ID of the mount holding `path`, from `/proc/self/fdinfo`, or `None`."""
     try:
-        fd = os.open(path, getattr(os, "O_PATH", os.O_RDONLY) | _O_CLOEXEC)
+        fd = _retry_eintr(os.open, path, getattr(os, "O_PATH", os.O_RDONLY) | _O_CLOEXEC)
     except OSError:
         return None
     try:
@@ -510,12 +504,8 @@ def _linux_mount_id(path: Path) -> str | None:
     except OSError:
         return None
     finally:
-        os.close(fd)
-    for line in info.split("\n"):
-        key, _, value = line.partition(":")
-        if key == "mnt_id":
-            return value.strip()
-    return None
+        _close(fd)
+    return _protocol._parse_linux_fdinfo_mnt_id(info)
 
 
 def _linux_mount_fstype(path: Path) -> str | None:
@@ -531,12 +521,7 @@ def _linux_mount_fstype(path: Path) -> str | None:
     raw = _read_proc_mountinfo()
     if mount_id is None or raw is None:
         return None
-    for line in raw.split("\n"):
-        # mount_id parent_id major:minor root mount_point options [opt...] - fstype source opts
-        fields, _, source = line.partition(" - ")
-        if fields.split(" ", 1)[0] == mount_id:
-            return source.split(" ", 1)[0] or None
-    return None
+    return _protocol._parse_linux_mountinfo_fstype(raw, mount_id)
 
 
 def _is_verified_local_filesystem(path: Path) -> bool:
@@ -556,7 +541,7 @@ def _is_verified_local_filesystem(path: Path) -> bool:
         fs_magic = _linux_statfs_magic(path)
         if fs_magic not in _LINUX_LOCAL_FS_MAGICS:
             return False
-        return _linux_mount_fstype(path) in _LINUX_LOCAL_FSTYPES
+        return _protocol._is_linux_local_fs(fs_magic, _linux_mount_fstype(path))
 
     if sys.platform == "darwin":
         libc = _macos_libc()
@@ -577,14 +562,11 @@ def _is_verified_local_filesystem(path: Path) -> bool:
             if statfs_fn(os.fsencode(path), buf) != 0:
                 return False
             f_flags = struct.unpack_from("@I", buf, _MACOS_STATFS64_FLAGS_OFFSET)[0]
-            if not (f_flags & _MACOS_MNT_LOCAL):
-                return False
             raw_fstype = buf.raw[
                 _MACOS_STATFS64_FSTYPE_OFFSET : _MACOS_STATFS64_FSTYPE_OFFSET
                 + _MACOS_STATFS64_FSTYPE_LEN
             ]
-            fstype = raw_fstype.split(b"\x00", 1)[0].lower()
-            return fstype in _MACOS_LOCAL_FS_TYPES
+            return _protocol._is_macos_local_fs(f_flags, raw_fstype)
         except (OSError, AttributeError, ValueError, struct.error):
             return False
 
@@ -596,7 +578,7 @@ def _is_verified_local_filesystem(path: Path) -> bool:
         if k32 is None or not hasattr(k32, "GetDriveTypeW"):
             return False
         try:
-            return int(k32.GetDriveTypeW(root)) == _WIN_DRIVE_FIXED
+            return _protocol._is_windows_local_fs(root, int(k32.GetDriveTypeW(root)))
         except (OSError, AttributeError, ValueError):
             return False
 
@@ -616,11 +598,57 @@ def _is_symlink_or_reparse_point(st: os.stat_result) -> bool:
     )
 
 
+# The errors that `pathlib` before Python 3.14 takes as "no such path". It raises any other one,
+# while later versions hide all of them. On Windows: not ready, invalid name, unresolvable name.
+_PATH_ABSENT_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP})
+_PATH_ABSENT_WIN_ERRORS = frozenset({21, 123, 1921})
+
+
+def _path_mode(path: Path, *, follow_symlinks: bool = True) -> int | None:
+    """Return `st_mode` of `path`, or `None` if there is no such path. Raises any other error."""
+    try:
+        if follow_symlinks:
+            return _retry_eintr(os.stat, path).st_mode
+        return _retry_eintr(os.lstat, path).st_mode
+    except OSError as exc:
+        if (
+            exc.errno in _PATH_ABSENT_ERRNOS
+            or getattr(exc, "winerror", None) in _PATH_ABSENT_WIN_ERRORS
+        ):
+            return None
+        raise
+    except ValueError:  # An embedded null character.
+        return None
+
+
+def _exists(path: Path) -> bool:
+    return _path_mode(path) is not None
+
+
+def _is_dir(path: Path) -> bool:
+    return stat.S_ISDIR(_path_mode(path) or 0)
+
+
+def _is_symlink(path: Path) -> bool:
+    return stat.S_ISLNK(_path_mode(path, follow_symlinks=False) or 0)
+
+
+def _scan_dir_names(path: Path, limit: int | None) -> list[str]:
+    """Return at most `limit` entry names of `path`. An interrupted scan starts over."""
+
+    def scan() -> list[str]:
+        with os.scandir(path) as entries:
+            return [entry.name for entry in itertools.islice(entries, limit)]
+
+    return _retry_eintr(scan)
+
+
 def _retry_win_permission(op: Callable[[], _T], *, deadline: float | None = None) -> _T:
+    """Run `op` until it does not fail with a transient Windows denial, each time past `EINTR`."""
     effective_deadline = deadline
     while True:
         try:
-            return op()
+            return _retry_eintr(op)
         except PermissionError:
             if sys.platform != "win32":
                 raise
@@ -650,9 +678,9 @@ def _revalidate_parent_dir(parent: Path) -> None:
         return  # Always current, and listing a large directory is slow.
     if sys.platform.startswith("linux"):
         with contextlib.suppress(OSError):
-            os.utime(parent)
+            _retry_eintr(os.utime, parent)
     with contextlib.suppress(OSError):
-        os.listdir(parent)
+        _retry_eintr(os.listdir, parent)
 
 
 def _drop_stale_dir_cache(parent: Path, *children: Path) -> None:
@@ -682,7 +710,7 @@ def _lstat_dir_or_recheck_smb(path: Path) -> os.stat_result:
     """
     for attempt in range(4):
         try:
-            st = os.lstat(path)
+            st = _retry_eintr(os.lstat, path)
         except NotADirectoryError:
             if attempt < 3 and _is_linux_smb_filesystem(path):
                 time.sleep(_WIN_RETRY_POLL_S)
@@ -708,13 +736,13 @@ def _require_real_dir(path: Path, message: str) -> None:
 
 def _touch_dir_nofollow(path: Path) -> bool:
     try:
-        st = os.lstat(path)
+        st = _retry_eintr(os.lstat, path)
         if _is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
             return False
         if os.utime in os.supports_follow_symlinks:
-            os.utime(path, None, follow_symlinks=False)
+            _retry_eintr(os.utime, path, None, follow_symlinks=False)
         else:
-            os.utime(path, None)
+            _retry_eintr(os.utime, path, None)
         return True
     except (FileNotFoundError, NotADirectoryError):
         return False
@@ -722,7 +750,7 @@ def _touch_dir_nofollow(path: Path) -> bool:
         if exc.errno in _NOFOLLOW_ERRNOS:
             return False
         try:
-            st = os.lstat(path)
+            st = _retry_eintr(os.lstat, path)
         except OSError:
             return False
         return stat.S_ISDIR(st.st_mode) and not _is_symlink_or_reparse_point(st)
@@ -732,9 +760,9 @@ def _touch_owner_file_best_effort(path: Path, owner_name: str) -> None:
     """Refresh `owner-<token>.json`'s timestamp best-effort before retirement."""
     with contextlib.suppress(OSError):
         if os.utime in os.supports_follow_symlinks:
-            os.utime(path / owner_name, None, follow_symlinks=False)
+            _retry_eintr(os.utime, path / owner_name, None, follow_symlinks=False)
         else:
-            os.utime(path / owner_name, None)
+            _retry_eintr(os.utime, path / owner_name, None)
 
 
 def _win_flush_file_buffers(fd: int) -> bool:
@@ -762,7 +790,7 @@ def _fsync_if_supported(fd: int) -> None:
     if sys.platform == "win32" and _win_flush_file_buffers(fd):
         return
     try:
-        os.fsync(fd)
+        _retry_eintr(os.fsync, fd)
     except OSError as exc:
         if exc.errno not in _FSYNC_UNSUPPORTED_ERRNOS:
             raise
@@ -781,7 +809,7 @@ def _fsync_dir_if_supported(path: Path) -> bool:
     if not _O_DIRECTORY:
         return True
     try:
-        dir_fd = os.open(path, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC)
+        dir_fd = _retry_eintr(os.open, path, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC)
     except FileNotFoundError:
         return False
     except OSError as exc:
@@ -791,14 +819,14 @@ def _fsync_dir_if_supported(path: Path) -> bool:
     try:
         _fsync_if_supported(dir_fd)
     finally:
-        os.close(dir_fd)
+        _close(dir_fd)
     return True
 
 
 def _parent_is_sticky(lock_path: Path) -> bool:
     """Return `True` if `lock_path.parent` has the POSIX sticky bit (`S_ISVTX`) set."""
     try:
-        return bool(os.stat(lock_path.parent).st_mode & stat.S_ISVTX)
+        return bool(_retry_eintr(os.stat, lock_path.parent).st_mode & stat.S_ISVTX)
     except OSError:
         return False
 
@@ -808,5 +836,6 @@ def _linux_overflow_uid() -> int | None:
     if not sys.platform.startswith("linux"):
         return None
     with contextlib.suppress(OSError, ValueError):
-        return int(Path("/proc/sys/kernel/overflowuid").read_text(encoding="ascii").strip())
+        # Python loads the ASCII codec on first use, and a lock operation must not import.
+        return int(Path("/proc/sys/kernel/overflowuid").read_text(encoding="utf-8").strip())
     return None

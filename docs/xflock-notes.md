@@ -28,7 +28,7 @@ an explicit opt-out), unlike typical atomic-write helpers that default to `fsync
   (not once per poll).
   On POSIX, `xflock` calls `os.fsync()` on `owner-<token>.json`, detaches the fd before
   `close()` so NFS close-time flush errors are never masked, and calls `os.fsync()` on
-  `stage-<token>/`. On Windows, it calls Win32 `FlushFileBuffers` via lazy `ctypes`,
+  `stage-<token>/`. On Windows, it calls Win32 `FlushFileBuffers` via `ctypes`,
   falling back to `_commit()` only if `ctypes` is unavailable.
   Only unsupported-operation errnos (`EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`,
   `EISDIR` on POSIX; `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED` on Windows) are
@@ -96,15 +96,21 @@ pinned-directory-fd and path-based layers:
     `RuntimeError`; exiting `with xflock()` is a no-op) even when a PID-1 process
     forks into a new PID namespace where the child also has PID 1.
   - Normal `with` exit raises `LockLostError` if release returns `False` and propagates
-    `OSError`. If the block raised, release loss or failure is logged as a warning and
-    annotated on the propagating exception (`exc.add_note(...)`) naming `token` and
-    `release_xflock(...)`. Nested acquire of the same path times out with
-    `holder_state == "running"`.
-- **Standard library only and pickling:** `ctypes` is imported lazily so `import xflock`
-  works without `_ctypes`, and macOS `libc.gethostuuid` declares explicit `argtypes` and
-  `restype`. `LockTimeoutError` and `LockLostError` inherit from `RuntimeError` (not
-  `OSError`) and implement `__reduce__` so attributes survive `multiprocessing` and
-  `concurrent.futures`.
+    `OSError`, annotated (`exc.add_note(...)`) with `token` and `release_xflock(...)`.
+    If the block raised, release loss or failure is logged as a warning, and a failure is
+    annotated the same way on the propagating exception.
+    Nested acquire of the same path times out with `holder_state == "running"`.
+  - Release raises `ForeignEntriesLeftoverError` (an `OSError`) if it retired the record
+    but foreign entries kept it from removing `<lock>`. The handle is then released, so no
+    note suggests `release_xflock(...)`. If the block raised, the note on its exception
+    says that the lock is released and which entries remain.
+- **Standard library only and pickling:** `import xflock` works without `_ctypes`.
+  `ctypes` and the UTF-8 codec are loaded with the package and never inside a lock
+  operation, because a fork during another thread’s import would hang the child at its
+  next import. macOS `libc.gethostuuid` declares explicit `argtypes` and `restype`.
+  `LockTimeoutError` and `LockLostError` inherit from `RuntimeError` (not `OSError`).
+  They and `ForeignEntriesLeftoverError` implement `__reduce__` so attributes survive
+  `multiprocessing` and `concurrent.futures`.
 - **Network-mount dentry and Linux CIFS/SMB 3.0 resilience:**
   - On default-caching Linux NFSv3/v4.2 (`acdirmin` is 30 s), `_ensure_locktmp_dir()`,
     `_prepare_stage_dir()`, `_retire_lock()`, and `_reconcile_lost_rename()` revalidate
@@ -242,9 +248,9 @@ pinned-directory-fd and path-based layers:
 
 ### Public Python API Surface (`xflock`)
 
-- **Top-level `xflock` exports (7 symbols):** `xflock`, `acquire_xflock`,
+- **Top-level `xflock` exports (8 symbols):** `xflock`, `acquire_xflock`,
   `release_xflock`, `XfLock`, `LockTimeoutError`, `LockLostError`,
-  `LockHolderState`.
+  `ForeignEntriesLeftoverError`, `LockHolderState`.
 - **`xflock.locking` module constants:**
 
 ```python
@@ -300,6 +306,10 @@ class LockTimeoutError(RuntimeError):
 class LockLostError(RuntimeError):
     lock_path: Path
     token: str
+
+class ForeignEntriesLeftoverError(OSError):
+    lock_path: Path
+    entries: tuple[str, ...]
 ```
 
 * * *

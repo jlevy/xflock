@@ -1,6 +1,7 @@
 from importlib.metadata import PackageNotFoundError, version
 
 from xflock.locking import (
+    ForeignEntriesLeftoverError,
     LockHolderState,
     LockLostError,
     LockTimeoutError,
@@ -12,6 +13,7 @@ from xflock.locking import (
 
 __all__ = (
     "__version__",
+    "ForeignEntriesLeftoverError",
     "LockHolderState",
     "LockLostError",
     "LockTimeoutError",

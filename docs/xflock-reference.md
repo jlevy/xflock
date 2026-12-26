@@ -633,12 +633,15 @@ until an operator releases them by token.
    newer format version (upgrade instead of removing it).
    Only for a real leftover, stop every caller using `lock_path`, then remove
    `<lock_path>/` and `.<name>.locktmp/`.
-3. **Failed acquisition rollback or release failure after body exception:** If
-   `acquire_xflock()` raises after a commit attempt and bounded rollback fails, or
-   if context-manager exit fails to release while propagating a body exception, `xflock`
-   logs a warning and attaches an exception note (`__notes__`) naming `token` and the
-   `release_xflock(...)` call; local contenders with `reclaim_dead=True` can also
-   reclaim it once that process exits.
+   A release that raises `ForeignEntriesLeftoverError` has released the lock and lists the
+   entries to remove.
+3. **Failed acquisition rollback or release failure on context-manager exit:** If
+   `acquire_xflock()` raises after a commit attempt and bounded rollback fails, or if
+   context-manager exit fails to release, the propagating exception carries a note
+   (`__notes__`) naming `token` and the `release_xflock(...)` call.
+   `xflock` also logs a warning if another exception hides the release failure.
+   Local contenders with `reclaim_dead=True` can also reclaim the lock once that process
+   exits.
 
 * * *
 

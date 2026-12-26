@@ -52,6 +52,7 @@ Top-level `xflock` exports:
 - `XfLock` (`lock_path`, `token`, `released`, `release()`)
 - `LockTimeoutError` (`lock_path`, `holder_token`, `holder_state`)
 - `LockLostError` (`lock_path`, `token`)
+- `ForeignEntriesLeftoverError` (`lock_path`, `entries`)
 - `LockHolderState` (`Literal["running", "contended", "unknown", "dead", "invalid"]`)
 
 For the full design rationale, operational boundaries, normative wire specification,
