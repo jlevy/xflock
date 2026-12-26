@@ -3,14 +3,18 @@ type: is
 id: is-01maq7y6jc2zkaa5z1qxhawg7g
 title: "SMB change for v0.1: patch of the tested Python version, part 1 of 2"
 kind: task
-status: open
+status: closed
 priority: 3
-version: 1
+version: 2
 labels: []
 dependencies: []
 parent_id: is-01maq7y67t5c2az5240jfz7564
 created_at: 2026-12-25T18:38:15.115Z
-updated_at: 2026-12-25T18:38:15.115Z
+updated_at: 2026-12-26T04:52:11.539Z
+closed_at: 2026-12-26T04:52:11.539Z
+close_reason: "Merged into main on 2026-12-26 with PRs #8 to #17; CI green at 0e3fe92."
+resolution: null
+duplicate_of: null
 ---
 Join both parts to get the output of `git diff -U1 974efb3 -- python/src` (apply with `git apply --unidiff-zero`).
 

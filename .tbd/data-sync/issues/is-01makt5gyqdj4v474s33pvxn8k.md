@@ -5,7 +5,7 @@ title: "xflock in Python, TypeScript and Rust: PR stack #8 to #16 (START HERE fo
 kind: epic
 status: open
 priority: 1
-version: 41
+version: 42
 labels: []
 dependencies: []
 child_order_hints:
@@ -33,32 +33,22 @@ child_order_hints:
   - is-01maq7y7wnqx8k01y0svnh3w51
   - is-01mar5zmzhgyqrny62b37t7xwn
 created_at: 2026-12-24T10:39:51.767Z
-updated_at: 2026-12-26T03:23:19.910Z
+updated_at: 2026-12-26T04:52:12.259Z
 ---
 
 ## Notes
 
-START HERE. State on 2026-12-25, 18:38 UTC. The PR descriptions carry the same status.
+START HERE. State on 2026-12-26.
 
-THE WORK. GitHub stack 10, merged in this order: #8 specification and Python, #9 conformance suite, #11 TypeScript, #12 Rust, #13 fuzzer, release workflow and docs, #15 review follow-ups and engineering principles, #16 simplifications and file systems of v0.1. #14 is separate and small: install lines in python/README.md on main.
+DONE. Everything is merged into main: #8 to #17 (Python, TypeScript, Rust, the conformance suite, release workflow, simplifications, file systems of v0.1, format f01) and #14 (install lines). CI is green at 0e3fe92, the commit with the whole stack. No PR is open.
 
-STATE. #8 to #13: reviewed, every finding answered on its PR, CI green, unchanged since. They wait for the end of the stack, because #16 fixes problems that they contain. #15 and #16: drafts, not reviewed yet. #16 is green at b39ff0a. On #15 the job "NFS evidence" is red on purpose: it is a measurement (see xf-vyob).
+NEXT, BEFORE THE FIRST RELEASE (v0.1.0)
+1. xf-elsm: rehearse release.yml on main (manual run with publish=false; it publishes nothing). It has never run. It includes the multi-host network job, which has never run on GitHub either. Needs the owner's OK to start it.
+2. xf-gk07: settings that only the owner can make: the `release` environment and the publishers on PyPI, crates.io and npm. Steps: docs/publishing.md. Before any v* tag.
+3. xf-01ll: restore the normal install lines in the three READMEs, in the release commit.
+4. The tag v0.1.0. Only the owner's own message authorizes it.
+Cheap only before the release, not blocking: the rest of xf-cj93 (LIV-02 margin).
 
-GOAL. The owner wants a stable v0.1 as soon as possible. Principles for scope and simplicity: docs/development.md, "Stability Without Overengineering" (on #15). By them the coordinating agent decides single cases; merging, tags and releases need the owner's own message.
+PRINCIPLES. docs/development.md, "Stability Without Overengineering". Single cases of scope and simplicity are decided by the coordinating agent; merging, tags and releases need the owner's own message.
 
-NEXT, IN ORDER
-1. xf-4n3p and xf-ntc6: the SMB change for #16. Tested in Python (xf-j8ux), being ported to all three languages. Being measured: how often the one remaining listing can still hang the Linux client.
-2. xf-cj93: two small requirement cuts, only if cheap with 1. xf-qci8: public API of the packages.
-3. xf-vyob: remove the measuring jobs from #15, rebase #16.
-4. xf-4csm: reviews of #15 and #16, answer them, take both out of draft.
-5. xf-jg9u: merge. Only the owner's own message authorizes that.
-6. xf-elsm: rehearse release.yml on main. It has never run.
-7. xf-gk07: the owner's settings, before the first v* tag.
-
-WAITING FOR THE OWNER: who reviews #15 and #16 while Fable is not available (xf-4csm); merging (#14 at any time, then the stack); the settings in xf-gk07.
-
-WHERE TO LOOK. File systems of v0.1 and why: xf-1ton. Studies of SMB, NFS and FUSE in full: under xf-vkkn. All simplifications: xf-i1hf. Design decisions behind the review fixes: xf-fffb. Deferred work, none of it blocking: xf-kw0u. After v0.1: xf-xdi3. How to build and test: docs/development.md.
-
-WORKING ON THE STACK. #8 to #13 are reviewed: put new fixes into #16 (or #15 if they belong there), so that the reviewed heads do not move. After a change to a lower branch, rebase the ones above with plain git and push all of them in one atomic push with --force-with-lease. GitHub tests each PR merged with the newest state of the ones below. Run the Python tests also as an ordinary user: as root, permission tests are skipped or pass wrongly.
-
-NOT PROVEN BY ANY RUN: release.yml; the multi-host network job; the rollback of a publish that ran but reported a refusal, on a real network mount (tested with injected errors); the SMB change in Rust and TypeScript.
+WHERE TO LOOK. File systems of v0.1 and why: xf-1ton. Studies of SMB, NFS and FUSE: under xf-vkkn. Simplifications: xf-i1hf. Design decisions behind the review fixes: xf-fffb. Deferred work, none of it blocking: xf-kw0u. After v0.1: xf-xdi3, xf-vhii.

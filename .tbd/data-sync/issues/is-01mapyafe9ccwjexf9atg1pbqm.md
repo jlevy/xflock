@@ -3,9 +3,9 @@ type: is
 id: is-01mapyafe9ccwjexf9atg1pbqm
 title: Choose the file systems of v0.1, and name the others as planned or not supported
 kind: task
-status: open
+status: closed
 priority: 1
-version: 10
+version: 11
 labels: []
 dependencies: []
 parent_id: is-01mapwevp3wa2j41yfq9tfwt9y
@@ -16,7 +16,11 @@ child_order_hints:
   - is-01maq7y7j63w2v755pr14ca3yy
   - is-01maqdfqw1ywp4vshr7p5r7egj
 created_at: 2026-12-25T15:50:11.657Z
-updated_at: 2026-12-25T20:15:12.769Z
+updated_at: 2026-12-26T04:52:11.535Z
+closed_at: 2026-12-26T04:52:11.535Z
+close_reason: "Merged into main on 2026-12-26 with PRs #8 to #17; CI green at 0e3fe92."
+resolution: null
+duplicate_of: null
 ---
 The owner wants a stable first release as fast as possible: file systems may be excluded from v0.1 and marked for later. Three lists in the documentation: supported in v0.1; planned (common and reliable, but it needs code or tests of its own); not supported. Rule: v0.1 supports what works with the one common design without a special case. If SMB needs special cases, it is planned and not in v0.1. The studies answer by 16:45 UTC on 2026-12-25.
 
