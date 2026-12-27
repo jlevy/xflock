@@ -1,50 +1,55 @@
 # `xflock`
 
-Cross-platform, `flock`-free advisory file locking for **local disks** (Linux, macOS,
-Windows, and block-device disks inside VMs and containers), **SMB**, **FAT/exFAT**, and
-default-option **NFSv3/v4**. One normative wire specification (`xflock f01`) backs
-independent implementations in **Python**, **Rust**, and **TypeScript** with zero
-third-party runtime dependencies—combining ABA-safe release and reclaim, complete owner
-metadata at creation, default `fsync` durability, tighter same-machine liveness proofs,
-3-way differential fuzzing, fault injection, and live kernel NFS and SMB verification.
+Cross-platform, `flock`-free advisory file locking for **Python**, **Rust**, and
+**TypeScript**.
+
+`xflock` implements one language-neutral wire specification (`xflock f01`) with zero
+third-party runtime dependencies. It works consistently across Linux, macOS, and Windows,
+on local disks (including VMs and containers), SMB, FAT/exFAT, and default-option
+NFSv3/v4.
 
 ## Why `xflock`
 
 Portable file locking has been a brittle systems problem for decades, even on local disks:
 
-1. **Ordinary paths span many platforms and mounts:** Code written for a local file ends
-   up running across Linux, macOS, Windows, VMs, containers, removable drives, SMB shares,
-   and NFS home directories.
-2. **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) fail silently or inconsistently:**
-   POSIX `fcntl` drops a process’s locks when *any* thread closes a file descriptor to the
-   same inode; `flock` suffers inode-unlink races, silently degrades to host-local locking
-   on network mounts, or wedges crashed NFSv3 clients; and Windows `LockFileEx` brings
-   mandatory-locking and sharing-violation traps.
-3. **`xflock` replaces them with one atomic-directory protocol (`xflock f01`):** Acquirers
-   stage a complete owner record in `.<name>.locktmp/stage-<token>/owner-<token>.json`,
-   flush it by default (`fsync=True`), publish `<lock>` in one atomic directory rename, and
-   retire only `owner-<token>.json` on release or dead-owner reclaim. That eliminates
-   **ABA races** (where a delayed actor deletes a successor’s live lock) by construction,
-   never evicts a paused or sleeping holder, recovers automatically from proven-dead local
-   crashes, and stays **fail-closed** across hosts. One empty hidden directory,
-   `.<name>.locktmp/`, stays next to an unlocked lock.
+- **Ordinary paths span many platforms and mounts:** Code written for a local file ends up
+  running across Linux, macOS, Windows, VMs, containers, removable drives, SMB shares, and
+  NFS home directories.
+- **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) fail silently or inconsistently:**
+  POSIX `fcntl` drops a process’s locks when *any* thread closes a file descriptor to the
+  same inode; `flock` suffers inode-unlink races, silently degrades to host-local locks on
+  network mounts, or wedges crashed NFSv3 clients; and Windows `LockFileEx` brings
+  mandatory-locking and sharing-violation traps.
+- **`xflock` uses atomic directory operations instead:** Acquirers stage a complete owner
+  record in `.<name>.locktmp/stage-<token>/owner-<token>.json`, flush it by default
+  (`fsync=True`), publish `<lock>` in one atomic directory rename, and retire only
+  `owner-<token>.json` on release or dead-owner reclaim. That eliminates **ABA races**
+  (where a delayed actor deletes a successor’s live lock) by construction, never evicts a
+  paused or sleeping holder, recovers automatically from proven-dead local crashes using
+  tight same-machine identity checks, and stays **fail-closed** across hosts. One empty
+  hidden directory, `.<name>.locktmp/`, stays next to an unlocked lock.
+- **Independently implemented and verified across three languages:** Python, Rust, and
+  TypeScript each implement `xflock f01` natively and are verified together with a shared
+  conformance suite, 3-way differential fuzzing, commit-boundary fault injection, and live
+  kernel tests on NFS, SMB, and local disk formats.
 
-> **Filesystem scope:** `xflock`’s goal is to support all common filesystems on Linux,
-> macOS, and Windows where reliable file locking is reasonably possible, and to be
-> explicit about less common or non-POSIX filesystems where file locking is inherently
-> difficult or unreliable. FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
-> macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
-> (including `virtiofs` in `v0.1`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
-> `soft`/`softerr` mounts and `async` exports, and object-store NFS/SMB gateways are not
-> supported. On Linux, acquisition refuses `FUSE_SUPER_MAGIC` mounts (including `virtiofs`)
-> with `ENOTSUP` (`Unsupported` in Rust) as a best-effort guardrail; other platforms and
-> mount types are not refused automatically. See
-> [Supported, Planned, and Unsupported Filesystems](docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
+For first-principles design rationale, kernel evidence, and an 8-alternative comparison,
+see the [lock reference](docs/xflock-reference.md); for the normative `xflock f01` wire
+specification, see [docs/xflock-spec.md](docs/xflock-spec.md).
 
-For first-principles design rationale, kernel evidence, and an 8-alternative
-comparison, see the [lock reference](docs/xflock-reference.md); for the
-language-neutral `xflock f01` wire specification, see
-[docs/xflock-spec.md](docs/xflock-spec.md).
+### Filesystem Scope
+
+`xflock`’s goal is to support all common filesystems on Linux, macOS, and Windows where
+reliable file locking is reasonably possible, and to be explicit about less common or
+non-POSIX filesystems where file locking is inherently difficult or unreliable.
+
+FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`, macOS and Windows FUSE), closed
+or unverified host-to-VM/container folder shares (including `virtiofs` in `v0.1`), `9p`
+(`v9fs`, including WSL2 `/mnt/c`), NFS `soft`/`softerr` mounts and `async` exports, and
+object-store NFS/SMB gateways are not supported. On Linux, acquisition refuses
+`FUSE_SUPER_MAGIC` mounts (including `virtiofs`) with `ENOTSUP` (`Unsupported` in Rust) as
+a best-effort guardrail; other platforms and mount types are not refused automatically. See
+[Supported, Planned, and Unsupported Filesystems](docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
 
 ## Multi-Language Repository
 

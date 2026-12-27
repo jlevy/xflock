@@ -12,35 +12,34 @@ premature eviction of paused processes.
 Because public codebases and training data contain decades of buggy or flaky lock
 recipes, file locking is especially confusing and error-prone for coding agents asked to
 implement or review concurrency code.
-Yet the research documented here boils down to three straightforward takeaways that
-should not get lost in the protocol details:
+Yet the research documented here boils down to three straightforward points that should
+not get lost in the protocol details:
 
-1. **Ordinary paths span local disks, VMs, containers, and shared drives:** NFS, SMB,
-   removable media, and enterprise or cloud shared volumes are normal infrastructure—and
-   code written for a “local” path rarely stays on one OS or one local disk as
-   deployments evolve.
-2. **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) fail silently or inconsistently:**
-   Even locally, `fcntl` drops locks across threads when any file descriptor closes and
-   `flock` has inode-unlink races; on shared mounts they degrade to host-local locks,
-   wedge when a client crashes, or break across mounts.
-3. **Atomic directory operations (`xflock`) cover the common ground cleanly:**
-   `xflock` provides a self-contained, `flock`-free mutex for everyday lower-bandwidth
-   cross-process locking (CLIs, developer tools, coding-agent apps) across local disks
-   (including block-device disks inside VMs and containers), SMB, FAT/exFAT, and
-   default-option NFSv3/v4, paired with the primary-source justification and
-   language-neutral `xflock f01` specification so humans and coding agents can validate or
-   adapt it without rediscovering the same pitfalls.
+- **Ordinary paths span local disks, VMs, containers, and shared drives:** NFS, SMB,
+  removable media, and enterprise or cloud shared volumes are normal infrastructure—and
+  code written for a “local” path rarely stays on one OS or one local disk as deployments
+  evolve.
+- **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) fail silently or inconsistently:**
+  Even locally, `fcntl` drops locks across threads when any file descriptor closes and
+  `flock` has inode-unlink races; on shared mounts they degrade to host-local locks, wedge
+  when a client crashes, or break across mounts.
+- **Atomic directory operations (`xflock`) cover the common ground cleanly:** `xflock`
+  provides a self-contained, `flock`-free mutex for everyday lower-bandwidth cross-process
+  locking (CLIs, developer tools, coding-agent apps) across local disks (including
+  block-device disks inside VMs and containers), SMB, FAT/exFAT, and default-option
+  NFSv3/v4, paired with the primary-source justification and language-neutral `xflock f01`
+  specification so humans and coding agents can validate or adapt it without rediscovering
+  the same pitfalls.
 
-> **Filesystem scope:** `xflock`’s goal is to support all common filesystems on Linux,
-> macOS, and Windows where reliable file locking is reasonably possible, and to be
-> explicit about less common or non-POSIX filesystems where file locking is inherently
-> difficult or unreliable. FUSE mounts (object-store mounts, `sshfs`, `fuse-overlayfs`,
-> macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
-> (including `virtiofs` in `v0.1`), `9p` (`v9fs`), NFS `soft`/`softerr` mounts and `async`
-> exports, and object-store NFS/SMB gateways are out of scope. On Linux, `xflock` refuses
-> `FUSE_SUPER_MAGIC` mounts (including `virtiofs`) automatically as a guardrail (`ENOTSUP`
-> / `Unsupported`). See
-> [Supported, Planned, and Unsupported Filesystems](#supported-planned-and-unsupported-filesystems).
+**Filesystem scope:** `xflock`’s goal is to support all common filesystems on Linux,
+macOS, and Windows where reliable file locking is reasonably possible, and to be explicit
+about less common or non-POSIX filesystems where file locking is inherently difficult or
+unreliable. FUSE mounts (object-store mounts, `sshfs`, `fuse-overlayfs`, macOS and Windows
+FUSE), closed or unverified host-to-VM/container folder shares (including `virtiofs` in
+`v0.1`), `9p` (`v9fs`), NFS `soft`/`softerr` mounts and `async` exports, and object-store
+NFS/SMB gateways are out of scope. On Linux, `xflock` refuses `FUSE_SUPER_MAGIC` mounts
+(including `virtiofs`) automatically as a guardrail (`ENOTSUP` / `Unsupported`). See
+[Supported, Planned, and Unsupported Filesystems](#supported-planned-and-unsupported-filesystems).
 
 It intentionally chooses a **fail-closed** point in the design space (blocking rather
 than guessing a holder is dead): automatic crash and reboot recovery for proven-dead
