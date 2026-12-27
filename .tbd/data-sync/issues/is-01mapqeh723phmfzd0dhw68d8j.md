@@ -5,12 +5,13 @@ title: "Senior review: what can be simplified in the lock code, its tests and it
 kind: task
 status: closed
 priority: 1
-version: 2
+version: 3
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 labels: []
 dependencies: []
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
 created_at: 2026-12-25T13:50:04.514Z
-updated_at: 2026-12-25T14:08:46.726Z
+updated_at: 2026-12-27T16:39:31.661Z
 closed_at: 2026-12-25T14:08:46.726Z
 close_reason: "Report posted: https://github.com/jlevy/xflock/pull/15#issuecomment-8068314083. Items are children of xf-i1hf; small ones without a change of the specification go into PR #15."
 resolution: null

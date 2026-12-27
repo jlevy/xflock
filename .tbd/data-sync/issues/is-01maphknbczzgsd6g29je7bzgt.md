@@ -3,14 +3,19 @@ type: is
 id: is-01maphknbczzgsd6g29je7bzgt
 title: "Design: test-mapping ledger"
 kind: task
-status: open
+status: closed
 priority: 2
-version: 1
+version: 2
 labels: []
 dependencies: []
 parent_id: is-01maphkk2e0xhw7sz2mxc7n3xj
+review: null
 created_at: 2026-12-25T12:08:01.131Z
-updated_at: 2026-12-25T12:08:01.131Z
+updated_at: 2026-12-27T16:39:28.950Z
+closed_at: 2026-12-27T16:39:28.950Z
+close_reason: "Historical design reference notes for PRs #8–#13, all merged to main (xf-jg9u). Remaining owner launch step (release environment and Trusted Publishers) is tracked in xf-gk07."
+resolution: null
+duplicate_of: null
 ---
 ## 8. Test-mapping ledger
 

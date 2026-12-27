@@ -3,9 +3,10 @@ type: is
 id: is-01maphkk2e0xhw7sz2mxc7n3xj
 title: "Reference: design decisions behind the review fixes of PRs #8 to #13"
 kind: task
-status: open
+status: closed
 priority: 2
-version: 19
+version: 21
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 labels: []
 dependencies: []
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
@@ -28,8 +29,13 @@ child_order_hints:
   - is-01maphkqqzs3yfvmvf2tshm05q
   - is-01maphkr1vqaywq6cn04fw9c5t
   - is-01maphkrbenesb9fh17xrdsm0b
+review: null
 created_at: 2026-12-25T12:07:58.798Z
-updated_at: 2026-12-25T12:08:04.206Z
+updated_at: 2026-12-27T16:39:31.661Z
+closed_at: 2026-12-27T16:39:28.878Z
+close_reason: "Historical design reference notes for PRs #8–#13, all merged to main (xf-jg9u). Remaining owner launch step (release environment and Trusted Publishers) is tracked in xf-gk07."
+resolution: null
+duplicate_of: null
 ---
 Why the fixes of Reviews A, B and C look the way they do. One child bead per topic; each holds the full decision with its trade-offs.
 

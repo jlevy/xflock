@@ -1,14 +1,15 @@
 ---
 type: is
 id: is-01maphkrncb2318m0q43jh5qbj
-title: "After the stack merges: work that the reviews of #8 to #13 deferred"
+title: "Post-v0.1.0 backlog: deferred hardening, tooling, and filesystem expansion"
 kind: task
 status: open
 priority: 2
-version: 22
+version: 32
+spec_path: null
 labels: []
 dependencies: []
-parent_id: is-01makt5gyqdj4v474s33pvxn8k
+parent_id: null
 child_order_hints:
   - is-01manyx6q14weysgqsgbnmwwmp
   - is-01manyxjymnhbsvfpqgcxtxj8f
@@ -31,7 +32,17 @@ child_order_hints:
   - is-01mapmw2q5d4j8axsbn6s60k94
   - is-01mapp52ptx06d02z4qtwbsfm0
   - is-01mapp9x8g3fzsz6j055jy34fm
+  - is-01maw5wjnvdjvcw9p9rpejqcn1
+  - is-01maprgrqnejtgnp740j23q6h6
+  - is-01maq7y76x1emdz6dnptk5r0jw
+  - is-01maq7y7j63w2v755pr14ca3yy
+  - is-01maqdfqw1ywp4vshr7p5r7egj
+  - is-01maqjadj481e2wn8kgjrjmpem
 created_at: 2026-12-25T12:08:04.524Z
-updated_at: 2026-12-25T13:30:04.432Z
+updated_at: 2026-12-27T16:40:18.671Z
 ---
 Everything the reviews found that is valid and was left for later. None of it blocks the merge of the stack. Each child names its finding; the PR replies say what was already done.
+
+## Notes
+
+Tracks non-blocking work deferred until after v0.1.0 ships: deferred review follow-ups from PRs #8–#13, post-v0.1 filesystem verification and Linux SMB reclaim, tooling cleanup, and the post-release conformance/compat/v0.1.0/ wire baseline.

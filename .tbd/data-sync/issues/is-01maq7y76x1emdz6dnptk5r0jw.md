@@ -5,12 +5,12 @@ title: "NFS: find the cause of one 8 s timeout seen without the timestamp refres
 kind: bug
 status: open
 priority: 3
-version: 1
+version: 2
 labels: []
 dependencies: []
-parent_id: is-01mapyafe9ccwjexf9atg1pbqm
+parent_id: is-01maphkrncb2318m0q43jh5qbj
 created_at: 2026-12-25T18:38:15.773Z
-updated_at: 2026-12-25T18:38:15.773Z
+updated_at: 2026-12-27T16:39:30.111Z
 ---
 Not a blocker for v0.1: the timestamp refresh stays, and with it no such failure is known. It is the reason why the refresh was not removed.
 

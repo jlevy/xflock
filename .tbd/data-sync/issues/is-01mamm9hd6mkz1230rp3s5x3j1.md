@@ -5,8 +5,8 @@ title: "Layer 3b PR: Implement Rust Layers 1-3 (fs, liveness, locking), FaultFs 
 kind: task
 status: closed
 priority: 1
-version: 4
-spec_path: docs/project/specs/active/plan-2026-12-24-cross-language-conformance-and-ports.md
+version: 5
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: antigravity-1138dfab@spud10.local
 labels: []
 dependencies:
@@ -17,7 +17,7 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-24T18:16:26.277Z
-updated_at: 2026-12-26T04:43:00.442Z
+updated_at: 2026-12-27T16:39:34.124Z
 started_at: 2026-12-24T19:09:44.342Z
 closed_at: 2026-12-26T04:43:00.442Z
 close_reason: "Merged Stack #10 (#8, #9, #11, #12, #13, #15, #16, #17) atomically into main at 0e3fe92 (all reviews approved and CI green)."

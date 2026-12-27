@@ -3,9 +3,10 @@ type: is
 id: is-01makt5gyqdj4v474s33pvxn8k
 title: "xflock in Python, TypeScript and Rust: PR stack #8 to #16 (START HERE for current status)"
 kind: epic
-status: open
+status: closed
 priority: 1
-version: 41
+version: 43
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 labels: []
 dependencies: []
 child_order_hints:
@@ -32,8 +33,13 @@ child_order_hints:
   - is-01maprgphbcj61kn5afw35snr2
   - is-01maq7y7wnqx8k01y0svnh3w51
   - is-01mar5zmzhgyqrny62b37t7xwn
+review: null
 created_at: 2026-12-24T10:39:51.767Z
-updated_at: 2026-12-26T03:23:19.910Z
+updated_at: 2026-12-27T16:39:32.072Z
+closed_at: 2026-12-27T16:39:32.072Z
+close_reason: "PR stack #8–#17 merged to main (xf-jg9u) and governing plan moved to docs/project/specs/done/. Remaining v0.1.0 launch tasks live in xf-gk07, xf-elsm, and xf-01ll; post-v0.1.0 backlog lives under xf-kw0u."
+resolution: null
+duplicate_of: null
 ---
 
 ## Notes

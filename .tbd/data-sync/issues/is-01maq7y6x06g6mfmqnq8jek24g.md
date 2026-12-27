@@ -3,14 +3,19 @@ type: is
 id: is-01maq7y6x06g6mfmqnq8jek24g
 title: "SMB change for v0.1: patch of the tested Python version, part 2 of 2"
 kind: task
-status: open
+status: closed
 priority: 3
-version: 1
+version: 2
 labels: []
 dependencies: []
 parent_id: is-01maq7y67t5c2az5240jfz7564
+review: null
 created_at: 2026-12-25T18:38:15.456Z
-updated_at: 2026-12-25T18:38:15.456Z
+updated_at: 2026-12-27T16:39:26.771Z
+closed_at: 2026-12-27T16:39:26.771Z
+close_reason: "Shipped in PR #16 (ec37fc0) across Python, Rust, and TypeScript: unified 2.0 s SMB not-a-dir recheck and non-inspecting Linux SMB waiter/release path (XF-INS-05)."
+resolution: null
+duplicate_of: null
 ---
 Join both parts to get the output of `git diff -U1 974efb3 -- python/src` (apply with `git apply --unidiff-zero`).
 

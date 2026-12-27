@@ -5,7 +5,8 @@ title: Systematically rename mkdir_lock -> xflock, MkdirLock -> XfLock, and mkdi
 kind: task
 status: closed
 priority: 1
-version: 5
+version: 6
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: antigravity-1138dfab@spud10.local
 labels: []
 dependencies:
@@ -18,7 +19,7 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-24T10:39:52.328Z
-updated_at: 2026-12-24T11:41:34.467Z
+updated_at: 2026-12-27T16:39:31.661Z
 started_at: 2026-12-24T10:58:58.820Z
 closed_at: 2026-12-24T11:41:34.467Z
 close_reason: "Systematically renamed mkdir_lock -> xflock, MkdirLock -> XfLock, mkdir_lock/v1.0 -> xflock/v1.0 via repren, verified make check + make verify-package, opened PR #3"

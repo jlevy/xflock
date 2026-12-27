@@ -3,14 +3,19 @@ type: is
 id: is-01maphkqqzs3yfvmvf2tshm05q
 title: "Design: other changes in #8 and #9"
 kind: task
-status: open
+status: closed
 priority: 2
-version: 1
+version: 2
 labels: []
 dependencies: []
 parent_id: is-01maphkk2e0xhw7sz2mxc7n3xj
+review: null
 created_at: 2026-12-25T12:08:03.583Z
-updated_at: 2026-12-25T12:08:03.583Z
+updated_at: 2026-12-27T16:39:29.011Z
+closed_at: 2026-12-27T16:39:29.011Z
+close_reason: "Historical design reference notes for PRs #8–#13, all merged to main (xf-jg9u). Remaining owner launch step (release environment and Trusted Publishers) is tracked in xf-gk07."
+resolution: null
+duplicate_of: null
 ---
 ## 12. Other changes that land in #8 and #9
 

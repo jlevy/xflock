@@ -5,8 +5,8 @@ title: "Layer 4b PR: Implement TypeScript Layers 1-3 (fs, liveness, locking), fa
 kind: task
 status: closed
 priority: 1
-version: 4
-spec_path: docs/project/specs/active/plan-2026-12-24-cross-language-conformance-and-ports.md
+version: 5
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: antigravity-1138dfab@spud10.local
 labels: []
 dependencies:
@@ -17,7 +17,7 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-24T18:16:47.818Z
-updated_at: 2026-12-26T04:43:00.458Z
+updated_at: 2026-12-27T16:39:35.195Z
 started_at: 2026-12-24T19:09:45.928Z
 closed_at: 2026-12-26T04:43:00.458Z
 close_reason: "Merged Stack #10 (#8, #9, #11, #12, #13, #15, #16, #17) atomically into main at 0e3fe92 (all reviews approved and CI green)."

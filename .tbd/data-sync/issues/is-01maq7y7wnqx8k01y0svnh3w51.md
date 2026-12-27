@@ -5,7 +5,8 @@ title: "Correctness review of #15 and #16 before the merge"
 kind: task
 status: closed
 priority: 1
-version: 6
+version: 7
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: antigravity-1138dfab@spud10.local
 labels: []
 dependencies: []
@@ -16,7 +17,7 @@ child_order_hints:
 hold: null
 hold_until: null
 created_at: 2026-12-25T18:38:16.469Z
-updated_at: 2026-12-25T22:50:12.854Z
+updated_at: 2026-12-27T16:39:31.661Z
 started_at: 2026-12-25T20:04:06.685Z
 closed_at: 2026-12-25T22:50:12.854Z
 close_reason: "Done on #16 at 4989851: Reviews A to E answered, Linux SMB change carried out, tested on real Samba and reviewed, CI green."

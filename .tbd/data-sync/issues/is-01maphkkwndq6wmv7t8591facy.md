@@ -3,14 +3,19 @@ type: is
 id: is-01maphkkwndq6wmv7t8591facy
 title: "Design: duplicate JSON names and depth"
 kind: task
-status: open
+status: closed
 priority: 2
-version: 1
+version: 2
 labels: []
 dependencies: []
 parent_id: is-01maphkk2e0xhw7sz2mxc7n3xj
+review: null
 created_at: 2026-12-25T12:07:59.637Z
-updated_at: 2026-12-25T12:07:59.637Z
+updated_at: 2026-12-27T16:39:28.912Z
+closed_at: 2026-12-27T16:39:28.912Z
+close_reason: "Historical design reference notes for PRs #8–#13, all merged to main (xf-jg9u). Remaining owner launch step (release environment and Trusted Publishers) is tracked in xf-gk07."
+resolution: null
+duplicate_of: null
 ---
 ## 3. Duplicate JSON keys and depth
 

@@ -5,12 +5,12 @@ title: "After v0.1: file systems to test before they are supported"
 kind: task
 status: open
 priority: 3
-version: 1
+version: 2
 labels: []
 dependencies: []
-parent_id: is-01mapyafe9ccwjexf9atg1pbqm
+parent_id: is-01maphkrncb2318m0q43jh5qbj
 created_at: 2026-12-25T18:38:16.134Z
-updated_at: 2026-12-25T18:38:16.134Z
+updated_at: 2026-12-27T16:39:30.486Z
 ---
 Decided in xf-1ton. None of these has run.
 - virtiofs served by virtiofsd in its default cache mode: a host and two guests on one share, with the overlap and kill tests. Then the refusal of the FUSE type on Linux (XF-NAM-05) must let it through; a guest cannot tell virtiofsd from a closed host side, so the documentation has to exclude those.

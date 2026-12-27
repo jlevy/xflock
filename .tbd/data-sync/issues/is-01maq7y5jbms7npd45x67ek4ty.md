@@ -3,14 +3,19 @@ type: is
 id: is-01maq7y5jbms7npd45x67ek4ty
 title: "Study: NFS and 9p (designs, what the client caches)"
 kind: task
-status: open
+status: closed
 priority: 2
-version: 1
+version: 2
 labels: []
 dependencies: []
 parent_id: is-01mapwevp3wa2j41yfq9tfwt9y
+review: null
 created_at: 2026-12-25T18:38:14.091Z
-updated_at: 2026-12-25T18:38:14.091Z
+updated_at: 2026-12-27T16:39:27.482Z
+closed_at: 2026-12-27T16:39:27.482Z
+close_reason: "Completed on 2026-12-25; v0.1 filesystem-scope decisions landed in PR #16 (ec37fc0), PR #17 (0e3fe92), and the v0.1 release docs refresh (xf-v60c). Post-v0.1 follow-ups remain tracked under xf-kw0u (xf-qk1x, xf-xdi3, xf-vhii)."
+resolution: null
+duplicate_of: null
 ---
 Record of a study, kept here because its files lived only in a temporary work folder (`<scratch>`). It is evidence, not a rule: the specification, the code and xf-1ton decide where they differ.
 

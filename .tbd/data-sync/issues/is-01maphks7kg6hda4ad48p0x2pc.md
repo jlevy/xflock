@@ -5,7 +5,8 @@ title: "Review D (round 5) of #8, #9, #11, #12, #13: the commits after Review C"
 kind: task
 status: closed
 priority: 1
-version: 4
+version: 5
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: claude-code@vm
 labels: []
 dependencies:
@@ -15,7 +16,7 @@ parent_id: is-01makt5gyqdj4v474s33pvxn8k
 hold: null
 hold_until: null
 created_at: 2026-12-25T12:08:05.107Z
-updated_at: 2026-12-25T15:33:41.385Z
+updated_at: 2026-12-27T16:39:31.661Z
 started_at: 2026-12-25T12:10:17.687Z
 closed_at: 2026-12-25T15:33:41.385Z
 close_reason: "Done: fixes on #15 with CI green; dispositions for Review D posted on #8 to #13."

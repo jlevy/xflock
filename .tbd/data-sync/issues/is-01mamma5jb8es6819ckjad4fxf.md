@@ -5,14 +5,14 @@ title: "Decision: TypeScript Windows/macOS syscall strategy (pure Node Layer 1 f
 kind: task
 status: closed
 priority: 1
-version: 3
-spec_path: docs/project/specs/active/plan-2026-12-24-cross-language-conformance-and-ports.md
+version: 4
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 labels:
   - decision
 dependencies: []
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
 created_at: 2026-12-24T18:16:46.923Z
-updated_at: 2026-12-25T15:48:42.632Z
+updated_at: 2026-12-27T16:39:34.494Z
 closed_at: 2026-12-25T15:48:42.632Z
 close_reason: "Decided under the owner's delegation: pure Node.js without a native add-on. The limits on Windows stay documented."
 resolution: null

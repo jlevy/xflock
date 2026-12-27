@@ -3,14 +3,19 @@ type: is
 id: is-01maphkr1vqaywq6cn04fw9c5t
 title: "Design: choices that belong to the owner"
 kind: task
-status: open
+status: closed
 priority: 2
-version: 1
+version: 2
 labels: []
 dependencies: []
 parent_id: is-01maphkk2e0xhw7sz2mxc7n3xj
+review: null
 created_at: 2026-12-25T12:08:03.899Z
-updated_at: 2026-12-25T12:08:03.899Z
+updated_at: 2026-12-27T16:39:29.021Z
+closed_at: 2026-12-27T16:39:29.021Z
+close_reason: "Historical design reference notes for PRs #8–#13, all merged to main (xf-jg9u). Remaining owner launch step (release environment and Trusted Publishers) is tracked in xf-gk07."
+resolution: null
+duplicate_of: null
 ---
 ## Open for the user
 

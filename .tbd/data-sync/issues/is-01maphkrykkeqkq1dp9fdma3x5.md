@@ -5,13 +5,14 @@ title: "Decision: public API of the three packages before the first release"
 kind: task
 status: closed
 priority: 2
-version: 3
+version: 4
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 labels:
   - decision
 dependencies: []
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
 created_at: 2026-12-25T12:08:04.819Z
-updated_at: 2026-12-25T19:36:34.002Z
+updated_at: 2026-12-27T16:39:31.661Z
 closed_at: 2026-12-25T19:36:34.002Z
 close_reason: "Decided by the coordinating agent, to whom the owner delegated decisions of this kind: every default stays. The simplifications removed none of these names. A failed release after a successful closure is reported in all three languages, as leaving a Python with block does. No VERSION export in TypeScript: the package metadata has it, and adding one later breaks nobody. Report to the owner with the review of #16."
 resolution: null

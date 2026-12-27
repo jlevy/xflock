@@ -5,8 +5,8 @@ title: "Phase 4: Unified single-version rehearse-and-publish release workflow (P
 kind: feature
 status: closed
 priority: 2
-version: 3
-spec_path: docs/project/specs/active/plan-2026-12-24-cross-language-conformance-and-ports.md
+version: 4
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: antigravity-1138dfab@spud10.local
 labels: []
 dependencies: []
@@ -15,7 +15,7 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-24T13:40:24.529Z
-updated_at: 2026-12-26T04:43:00.486Z
+updated_at: 2026-12-27T16:39:37.065Z
 started_at: 2026-12-24T21:33:58.508Z
 closed_at: 2026-12-26T04:43:00.486Z
 close_reason: "Merged Stack #10 (#8, #9, #11, #12, #13, #15, #16, #17) atomically into main at 0e3fe92 (all reviews approved and CI green)."

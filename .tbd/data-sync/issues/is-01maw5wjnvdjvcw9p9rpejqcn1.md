@@ -1,0 +1,15 @@
+---
+type: is
+id: is-01maw5wjnvdjvcw9p9rpejqcn1
+title: Commit frozen conformance/compat/v0.1.0/ wire-regression baseline after v0.1.0 ships
+kind: task
+status: open
+priority: 3
+version: 1
+labels: []
+dependencies: []
+parent_id: is-01maphkrncb2318m0q43jh5qbj
+created_at: 2026-12-27T16:38:36.986Z
+updated_at: 2026-12-27T16:38:36.986Z
+---
+From Phase 4 of docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md: once v0.1.0 is published on PyPI, crates.io, and npm, commit the frozen conformance/compat/v0.1.0/ wire-regression baseline so future formats (f02+) stay backward-compatible against v0.1.0 owner records.

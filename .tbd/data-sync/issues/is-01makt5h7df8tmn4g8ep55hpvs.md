@@ -5,7 +5,8 @@ title: "Set up multi-language repo layout, CI, and exact Python port from strif 
 kind: task
 status: closed
 priority: 1
-version: 4
+version: 5
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: antigravity-1138dfab@spud10.local
 labels: []
 dependencies:
@@ -16,7 +17,7 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-24T10:39:52.044Z
-updated_at: 2026-12-24T10:49:05.973Z
+updated_at: 2026-12-27T16:39:31.661Z
 started_at: 2026-12-24T10:39:54.964Z
 closed_at: 2026-12-24T10:49:05.973Z
 close_reason: "Implemented multi-language repo layout, exact Python port from strif PR #25, CI/publish/netfs workflows, and opened PR #2"

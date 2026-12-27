@@ -3,14 +3,19 @@ type: is
 id: is-01maphkps0m3nkv0v8x1jmmk8y
 title: "Design: remaining findings on #11"
 kind: task
-status: open
+status: closed
 priority: 2
-version: 1
+version: 2
 labels: []
 dependencies: []
 parent_id: is-01maphkk2e0xhw7sz2mxc7n3xj
+review: null
 created_at: 2026-12-25T12:08:02.592Z
-updated_at: 2026-12-25T12:08:02.592Z
+updated_at: 2026-12-27T16:39:28.990Z
+closed_at: 2026-12-27T16:39:28.990Z
+close_reason: "Historical design reference notes for PRs #8–#13, all merged to main (xf-jg9u). Remaining owner launch step (release environment and Trusted Publishers) is tracked in xf-gk07."
+resolution: null
+duplicate_of: null
 ---
 ## 11.3 Remaining findings on #11
 

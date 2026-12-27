@@ -3,14 +3,19 @@ type: is
 id: is-01maphkrbenesb9fh17xrdsm0b
 title: "Design: rolling back a publish that ran but reported a refusal"
 kind: task
-status: open
+status: closed
 priority: 2
-version: 1
+version: 2
 labels: []
 dependencies: []
 parent_id: is-01maphkk2e0xhw7sz2mxc7n3xj
+review: null
 created_at: 2026-12-25T12:08:04.206Z
-updated_at: 2026-12-25T12:08:04.206Z
+updated_at: 2026-12-27T16:39:29.031Z
+closed_at: 2026-12-27T16:39:29.031Z
+close_reason: "Historical design reference notes for PRs #8–#13, all merged to main (xf-jg9u). Remaining owner launch step (release environment and Trusted Publishers) is tracked in xf-gk07."
+resolution: null
+duplicate_of: null
 ---
 ## C1 of #11
 

@@ -5,7 +5,8 @@ title: "Fix the Low findings of Review D in a sixth PR on top of #13, and reply 
 kind: task
 status: closed
 priority: 1
-version: 14
+version: 15
+spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: claude-code@vm
 labels: []
 dependencies:
@@ -18,7 +19,7 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-25T12:08:05.414Z
-updated_at: 2026-12-26T04:43:00.819Z
+updated_at: 2026-12-27T16:39:31.661Z
 started_at: 2026-12-25T12:10:17.399Z
 closed_at: 2026-12-26T04:43:00.819Z
 close_reason: "Merged on PR #15 (ea5fe10) as part of Stack #10 into main at 0e3fe92."
