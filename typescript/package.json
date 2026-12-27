@@ -1,7 +1,11 @@
 {
   "name": "xflock",
   "version": "0.1.0",
-  "description": "Cross-platform, flock-free atomic directory mutex implementing the xflock f01 specification",
+  "description": "Better cross-platform, flock-free file locking for Node.js (full on Linux/macOS, limited on Windows; local disks, FAT/exFAT, Linux SMB, and default-option NFSv3/v4; interoperable with Python and Rust)",
+  "homepage": "https://github.com/jlevy/xflock#readme",
+  "bugs": {
+    "url": "https://github.com/jlevy/xflock/issues"
+  },
   "type": "module",
   "license": "MIT",
   "sideEffects": false,
