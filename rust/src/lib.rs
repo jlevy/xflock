@@ -1,7 +1,7 @@
 // Port of Python: python/src/xflock/__init__.py
 
 //! Cross-platform, `flock`-free atomic directory mutex implementing the
-//! [`xflock f01`](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md)
+//! [`xflock`](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md)
 //! wire and interoperability specification.
 //!
 //! Independent `xflock` implementations in Python, Rust, and TypeScript interoperate safely

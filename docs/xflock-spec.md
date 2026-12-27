@@ -1,7 +1,7 @@
-# xflock f01 Wire and Interoperability Specification
+# xflock Wire and Interoperability Specification
 
 This document is the language-neutral wire and interoperability specification for
-`xflock f01`. Independent implementations in Python, Rust, TypeScript, Go, or other
+`xflock`. Independent implementations in Python, Rust, TypeScript, Go, or other
 languages that conform to this specification interoperate safely on shared lock paths.
 For design rationale, operational boundaries, and operator recovery, see
 [`xflock-reference.md`](xflock-reference.md); for non-normative CPython, Rust, and
@@ -45,7 +45,7 @@ For a lock at `<parent>/<name>`:
 - **Recommended `.gitignore` entries:** Name lock paths `*.lock` and ignore both:
 
 ```gitignore
-# xflock f01 lock directories and sidecar directories
+# xflock lock directories and sidecar directories
 *.lock/
 .*.locktmp/
 ```

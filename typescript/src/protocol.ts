@@ -1,6 +1,6 @@
 // Port of Python: python/src/xflock/_protocol.py
 /**
- * Layer 0 (`xflock f01` wire protocol): public types/constants, owner record
+ * Layer 0 (`xflock` wire protocol): public types/constants, owner record
  * parser, token grammar, path validation, HMAC-SHA256
  * machine-ID derivation, Linux `/proc` & `mountinfo` parsers, local-FS allow-lists,
  * and two-stage lazy pure Rule 6 liveness evaluator.
