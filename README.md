@@ -175,20 +175,23 @@ lock.
 
 For hot local state, use **SQLite (WAL mode)**, another transactional database, or a
 single-writer daemon; for fast host-local regular-file locking (~0.03 ms), use kernel
-advisory locks (`filelock.FileLock`). Among `flock`-free libraries, the closest
-alternatives are `filelock.SoftFileLock` and `StrictSoftFileLock` (Python), `flufl.lock`
-(Python), and `proper-lockfile` (Node.js). See the
+advisory locks (`filelock.FileLock`). Among `flock`-free approaches, **Git** avoids
+`flock` internally with `O_CREAT | O_EXCL` `.lock` files and fail-closed manual recovery,
+and standalone libraries include `filelock.SoftFileLock` and `StrictSoftFileLock`
+(Python), `flufl.lock` (Python), and `proper-lockfile` (Node.js). See the
 [8-alternative comparison](docs/xflock-reference.md#comparison-with-alternative-locking-mechanisms)
 for the exact trade-offs.
 
 ### Why use `xflock` instead of those alternatives?
 
-Other `flock`-free libraries force a hard trade-off: timer-based leases that can evict a
-paused or sleeping holder (`flufl.lock`, `proper-lockfile`), hard-link or `noac`
-requirements that break on SMB, FAT/exFAT, or default NFS (`StrictSoftFileLock`), or
-single-language designs with empty-file or ABA-reclaim gaps (`SoftFileLock`). `xflock`
-avoids all of those under one language-neutral wire specification (`xflock f01`) shared by
-independent Python, Rust, and TypeScript packages, with zero third-party runtime
+`xflock` builds on the same `flock`-free, fail-closed philosophy as Git’s `.lock` files
+and generalizes it into a standalone, multi-file, multi-language library. It adds complete
+owner metadata from birth, ABA-safe release and reclaim, and automatic crash recovery for
+proven-dead local holders (pass `reclaim_dead=False` for Git-style operator-only
+recovery). Compared with other `flock`-free libraries, it avoids timer-based leases that
+evict paused or sleeping holders (`flufl.lock`, `proper-lockfile`), hard-link or `noac`
+requirements that break on SMB, FAT/exFAT, or default NFS (`StrictSoftFileLock`), and
+empty-file or ABA-reclaim gaps (`SoftFileLock`), with zero third-party runtime
 dependencies (OS bindings only in Rust).
 
 ### Is it mature?
