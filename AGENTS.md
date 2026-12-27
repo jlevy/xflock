@@ -79,7 +79,9 @@ make verify-package  # build the packages, and test what is in them
 
 `make check` is the required handoff gate; if it passes locally, CI should pass.
 See [docs/development.md](docs/development.md) and
-[docs/network-fs-qa.md](docs/network-fs-qa.md) for network-filesystem QA commands.
+[docs/network-fs-qa.md](docs/network-fs-qa.md) for network-filesystem QA commands, and
+[docs/publishing.md](docs/publishing.md) for the end-to-end synchronized release procedure
+(PyPI, crates.io, npm, and GitHub Releases).
 
 ## Engineering Approach
 
@@ -87,11 +89,9 @@ Iterate until every real corner case is handled, and do not overengineer.
 Complexity that is inherent to the problem is acceptable. Complexity that comes from a
 decision in the specification is not: follow `tbd guidelines backward-compatibility-rules`
 and the `decisions` policy grant (`tbd policy show`; `decisions: tentative` in this repo).
-Until v0.1.0 is released, fix the specification and refuse the unneeded input, option, or
-mode, recording any user-facing scope cut or spec tightening as a decision for owner
-sign-off rather than dropping it silently. After v0.1.0, refusing an input, option, or
-mode that a release accepted is a breaking SemVer change requiring an explicit owner
-decision and a breaking version bump.
+Since v0.1.0 is released, refusing an input, option, or mode that a published release
+accepted is a breaking SemVer change requiring an explicit owner decision and a breaking
+version bump.
 Support only file systems that are commonly used and reliable under heavy concurrent use;
 say explicitly that all others are not supported.
 When a failure is not obvious, read the source code of what failed first (server, kernel,
