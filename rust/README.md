@@ -95,15 +95,17 @@ Use `release()` or `with_xflock` when the result matters.
 
 - **One hidden directory stays:** `.<name>.locktmp/` stays, empty, next to an unlocked lock.
   Use a fixed set of lock names, not a new one for each job.
-- **FUSE mounts are not supported in `v0.1`:** That includes `gcsfuse`, `s3fs`, `sshfs`,
-  `virtiofs` host-folder shares (Docker Desktop, OrbStack, Podman Desktop, Lima, Colima,
-  QEMU), and rootless container `fuse-overlayfs`. On Linux, acquire refuses any
-  `FUSE_SUPER_MAGIC` (`0x65735546`) mount with `LockError::Io` (`ErrorKind::Unsupported`);
-  macOS FUSE mounts remain unsupported without automatic runtime refusal.
-  Local block-device disks inside a VM or container are supported; `virtiofs` validation
-  is planned after `v0.1`.
+- **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
+  macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
+  (including `virtiofs` in `v0.1`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
+  `soft`/`softerr` mounts and `async` exports, and object-store NFS/SMB gateways are
+  unsupported. On Linux, acquisition refuses `FUSE_SUPER_MAGIC` mounts (including
+  `virtiofs`) with `LockError::Io` (`ErrorKind::Unsupported`) as a best-effort guardrail;
+  other platforms and unsupported mount types are not refused automatically. Local
+  block-device disks and named volumes inside VMs and containers are supported; see
+  [Supported, Planned, and Unsupported Filesystems](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
-  the holder. An operator finds the token and releases the lock with `release_xflock`, see
+  the holder. An operator finds the token and releases the lock with `release_xflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
 
 See [Operational Boundaries](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operational-boundaries)
@@ -126,8 +128,8 @@ implementation:
    the reader and writer of the owner record, HMAC-SHA256 `machine_id`,
    `/proc` and `mountinfo` parsers, and the two-stage pure Rule 6 liveness evaluator.
 2. `fs`: narrow OS/filesystem primitives (`MoveFileExW(..., 0)` directory commit and
-   `CreateFileW` without `FILE_SHARE_DELETE` + `SetFileInformationByHandle(FileRenameInfo)`
-   exclusive Rule 4 retirement on Windows, checked `libc::fsync` + single `libc::close`
+   `CreateFileW` without `FILE_SHARE_DELETE` and `SetFileInformationByHandle(FileRenameInfo)`
+   exclusive Rule 4 retirement on Windows, checked `libc::fsync` and single `libc::close`
    on Unix, `O_NOFOLLOW` / `FILE_FLAG_OPEN_REPARSE_POINT` bounded reads, verified
    local-only filesystem gates, and Linux SMB anomaly handling).
 3. `liveness`: fork-safe per-process identity cache (`pthread_atfork` generation counter)

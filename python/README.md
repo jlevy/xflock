@@ -70,14 +70,17 @@ Top-level `xflock` exports:
 
 - **One hidden directory stays:** `.<name>.locktmp/` stays, empty, next to an unlocked lock.
   Use a fixed set of lock names, not a new one for each job.
-- **FUSE mounts are not supported in `v0.1`:** That includes `gcsfuse`, `s3fs`, `sshfs`,
-  `virtiofs` host-folder shares (Docker Desktop, OrbStack, Podman Desktop, Lima, Colima,
-  QEMU), and rootless container `fuse-overlayfs`. On Linux, acquire refuses any
-  `FUSE_SUPER_MAGIC` (`0x65735546`) mount with `ENOTSUP`; macOS FUSE mounts remain
-  unsupported without automatic runtime refusal. Local block-device disks inside a VM or
-  container are supported; `virtiofs` validation is planned after `v0.1`.
+- **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
+  macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
+  (including `virtiofs` in `v0.1`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
+  `soft`/`softerr` mounts and `async` exports, and object-store NFS/SMB gateways are
+  unsupported. On Linux, acquisition refuses `FUSE_SUPER_MAGIC` mounts (including
+  `virtiofs`) with `ENOTSUP` as a best-effort guardrail; other platforms and unsupported
+  mount types are not refused automatically. Local block-device disks and named volumes
+  inside VMs and containers are supported; see
+  [Supported, Planned, and Unsupported Filesystems](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
-  the holder. An operator finds the token and releases the lock with `release_xflock`, see
+  the holder. An operator finds the token and releases the lock with `release_xflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
 - **Paths on Windows:** A path relative to a drive (`C:name`, `\name`), on a non-letter
   drive (`1:\name`), or naming a device (`\\.\C:\name`) is refused. Paths whose staged

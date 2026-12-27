@@ -6,8 +6,8 @@ workflow: [`.github/workflows/release.yml`](../.github/workflows/release.yml).
 
 ## Single Version Authority and Artifact Manifests
 
-Root [`VERSION`](../VERSION) is the single version authority (tentative decision
-`xf-x4ze`) shared across all three ecosystems, and the only version edited by hand:
+Root [`VERSION`](../VERSION) is the single version authority shared across all three
+ecosystems, and the only version edited by hand:
 
 - **Git tag:** `v<VERSION>` (for example, `v0.1.0`)
 - **Python (`python/pyproject.toml`):** no copy; derived from the Git tag via
@@ -104,7 +104,7 @@ separate-host QEMU VM checks):
 Complete these one-time registry bootstrap steps before cutting the first synchronized
 `v0.1.0` release:
 
-1. **GitHub `release` Environment and PyPI (`xf-gk07`):**
+1. **GitHub `release` Environment and PyPI:**
    - The repository owner configures the `release` GitHub Environment on `jlevy/xflock`
      (Settings → Environments): add required reviewers, and under *Deployment branches
      and tags* choose *Selected branches and tags* with one tag rule, `v*`. The four

@@ -12,32 +12,32 @@ premature eviction of paused processes.
 Because public codebases and training data contain decades of buggy or flaky lock
 recipes, file locking is especially confusing and error-prone for coding agents asked to
 implement or review concurrency code.
-Yet the research documented here boils down to four straightforward takeaways that
+Yet the research documented here boils down to three straightforward takeaways that
 should not get lost in the protocol details:
 
-1. **NFS and enterprise/cloud network drives are normal infrastructure:** They are
-   stable, standard, and widely deployed—and code written for a “local” path rarely
-   stays on a strictly local disk as deployments evolve.
-2. **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) generally do not work reliably
-   on network drives:** They silently degrade to host-local locks, wedge when a client
-   crashes, or break across mounts.
-3. **FUSE mounts are unsupported in `v0.1`:** Mounts over object stores or remote
-   transports (`gcsfuse`, `s3fs`, `rclone mount`, `sshfs`) funnel POSIX metadata calls
-   through a userspace daemon over non-POSIX HTTP or SFTP transports, where missing
-   atomic directory semantics, stale caches, and transport stalls break concurrent locks
-   (use native conditional writes on object storage, or a real local/NFS/SMB volume or
-   database). On Linux, acquire refuses every `FUSE_SUPER_MAGIC` (`0x65735546`) mount
-   with `ENOTSUP` (`Unsupported` in Rust) [`XF-NAM-05`], which also refuses `virtiofs`
-   host-folder shares and rootless container `fuse-overlayfs`; macOS FUSE mounts remain
-   unsupported without runtime refusal (see
-   [Operational Boundaries](#operational-boundaries)).
-4. **Atomic directory operations (`xflock`) cover the common ground cleanly:**
-   `xflock` provides a drop-in zero-dependency mutex for everyday
-   lower-bandwidth cross-process locking (CLIs, developer tools, coding-agent apps)
-   across local disks (also in VMs and containers), SMB, FAT/exFAT, and default-option
-   NFSv3/v4, paired with the primary-source justification and language-neutral
-   `xflock f01` specification so humans and coding agents can validate or adapt it
-   without rediscovering the same pitfalls.
+1. **Ordinary paths span local disks, VMs, containers, and shared drives:** NFS, SMB,
+   removable media, and enterprise or cloud shared volumes are normal infrastructure—and
+   code written for a “local” path rarely stays on one OS or one local disk as
+   deployments evolve.
+2. **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) fail silently or inconsistently:**
+   Even locally, `fcntl` drops locks across threads when any file descriptor closes and
+   `flock` has inode-unlink races; on shared mounts they degrade to host-local locks,
+   wedge when a client crashes, or break across mounts.
+3. **Atomic directory operations (`xflock`) cover the common ground cleanly:**
+   `xflock` provides a self-contained, `flock`-free mutex for everyday lower-bandwidth
+   cross-process locking (CLIs, developer tools, coding-agent apps) across local disks
+   (including block-device disks inside VMs and containers), SMB, FAT/exFAT, and
+   default-option NFSv3/v4, paired with the primary-source justification and
+   language-neutral `xflock f01` specification so humans and coding agents can validate or
+   adapt it without rediscovering the same pitfalls.
+
+> **Unsupported filesystems:** FUSE mounts in general (object-store mounts, `sshfs`,
+> `fuse-overlayfs`, macOS and Windows FUSE), closed or unverified host-to-VM/container
+> folder shares (including `virtiofs` in `v0.1`), `9p` (`v9fs`), NFS `soft`/`softerr`
+> mounts and `async` exports, and object-store NFS/SMB gateways are out of scope for
+> `xflock`. On Linux, `xflock` refuses `FUSE_SUPER_MAGIC` mounts (including `virtiofs`)
+> automatically as a guardrail (`ENOTSUP` / `Unsupported`). See
+> [Supported, Planned, and Unsupported Filesystems](#supported-planned-and-unsupported-filesystems).
 
 It intentionally chooses a **fail-closed** point in the design space (blocking rather
 than guessing a holder is dead): automatic crash and reboot recovery for proven-dead
@@ -116,10 +116,11 @@ Match the concurrency mechanism to the workload and mount topology:
 2. **Portable directory mutex (`xflock`):** The right default for **everyday
    lower-bandwidth cross-process file locking**—CLIs, developer tools, coding-agent
    apps, repositories, workspaces, and `$HOME`—where local disks (including block-device
-   disks inside VMs and containers) and network-backed mounts (SMB, FAT/exFAT, AWS EFS,
-   GCP Filestore, and default-option NFSv3/v4) routinely sit behind ordinary user paths,
-   and you want one zero-dependency, fail-closed, crash-inspectable multi-file mutex
-   across Linux, macOS, and Windows without kernel `lockd` wedges.
+   disks inside VMs and containers) and shared mounts (SMB, FAT/exFAT, and default-option
+   NFSv3/v4, live-verified on Linux `nfsd` with cloud NFS servers such as AWS EFS and GCP
+   Filestore planned for live verification) routinely sit behind ordinary user paths, and
+   you want one zero-dependency, fail-closed, crash-inspectable mutex across Linux, macOS,
+   and Windows without kernel `lockd` wedges.
 3. **SQLite (WAL mode), transactional databases, single-writer daemons, or object-store
    CAS (compare-and-swap conditional writes):** **First choice for hot local
    concurrency** (hundreds or thousands of updates per second to local state).
@@ -223,7 +224,7 @@ Here is how `xflock` compares with the major alternatives:
 
 | Feature | `xflock` | `filelock.FileLock` | `filelock.SoftFileLock` (4.7) | `filelock.StrictSoftFileLock` (4.7) | `flufl.lock` (10.0) | `proper-lockfile` (4.1) | Git `.lock` | SQLite WAL |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Safe on local Linux, macOS, Windows | ✅ | ✅ | ✅ | ✅ | ⚠️ (Win unlink) | ✅ | ✅ | ✅ |
+| Safe on local Linux, macOS, Windows | ✅ (TS limited on Win) | ✅ | ✅ | ✅ | ⚠️ (Win unlink) | ✅ | ✅ | ✅ |
 | Safe on default-option NFS (v3/v4) | ✅ | ❌ | ❌ | ⚠️ (`noac` only) | ⚠️ (TTL / ABA) | ❌ | ⚠️ (lost reply) | ❌ |
 | Safe on SMB and FAT/exFAT | ⚠️ (no break on Linux SMB) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ (needs link) | ❌ | ✅ | ❌ |
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ❌ (15 s TTL) | ❌ (10 s mtime) | ✅ | ✅ |
@@ -233,10 +234,10 @@ Here is how `xflock` compares with the major alternatives:
 | Nothing left when unlocked | ❌ (empty `.<name>.locktmp/`) | ❌ (stays) | ✅ | ❌ (`.filelock/`) | ✅ | ✅ | ✅ | ❌ (DB files) |
 | Detects external lock loss (`LockLostError`) | ✅ | ❌ | ❌ | ❌ | ❌ | ⚠️ (callback) | ❌ | ✅ (tx error) |
 | Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ❌ | ❌ | ⚠️ | ✅ |
-| Async, reentrant, or sticky-`/tmp` multi-user | ❌ | ✅ | ✅ | ⚠️ (async/sticky) | ❌ | ⚠️ (async) | ❌ | ❌ |
+| Async, reentrant, or sticky-`/tmp` multi-user | ⚠️ (TS async only) | ✅ | ✅ | ⚠️ (async/sticky) | ❌ | ⚠️ (async) | ❌ | ❌ |
 | Safe on object-store FUSE (`gcsfuse`/`s3fs`) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Source size (LOC) | ~4.3k (5 modules) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~0.7k (2 files) | ~0.5k (4 files) | ~1.4k C (internal) | Stdlib C engine |
-| Runtime dependencies | 0 | 0 | 0 | 0 | 2 (`psutil`, `atpublic`) | 3 (npm) | Internal to Git | 0 (stdlib) |
+| Source size (LOC) | ~4.3k Py (5 modules); ~7.2k Rs; ~5.2k TS | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~16.1k (69-file pkg) | ~0.7k (2 files) | ~0.5k (4 files) | ~1.4k C (internal) | Stdlib C engine |
+| Runtime dependencies | 0 (Rust: OS bindings only) | 0 | 0 | 0 | 2 (`psutil`, `atpublic`) | 3 (npm) | Internal to Git | 0 (stdlib) |
 | Design | Staged `rename` of `<lock>/owner-<token>.json`; release moves only the token file out before `rmdir`. | Kernel advisory lock (`flock` / `LockFileEx`) on a dedicated regular file. | `O_CREAT \| O_EXCL` marker file with local `RENAME_EXCHANGE` dead-PID takeover. | Multi-file `os.link` Lamport doorway (Windows `FileRenameInfo`) under `.filelock/claims/`. | `link(2)` claim file with client-clock `utime` TTL lease expiry. | Empty `mkdir` directory refreshed by a periodic `utimes` mtime heartbeat. | `O_CREAT \| O_EXCL` `<target>.lock` committed atomically via `rename`. | Local ACID database using `fcntl` byte-range locks and WAL shared memory. |
 | Maturity | New (Dec 2026) | ~13 yrs (since 2014) | ~11 yrs base; v4 reclaim ~2 mos | ~5 mos (since Jul 2026) | 16+ yrs (since 2010) | ~12 yrs (inactive since 2021) | 20+ yrs (since 2006) | 16+ yrs (WAL since 2010) |
 | Project link | [jlevy/xflock](https://github.com/jlevy/xflock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [warsaw/flufl.lock](https://gitlab.com/warsaw/flufl.lock) | [moxystudio/node-proper-lockfile](https://github.com/moxystudio/node-proper-lockfile) | [git/git](https://github.com/git/git) | [sqlite.org/wal](https://www.sqlite.org/wal.html) |
@@ -270,7 +271,7 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml`—see
   - `proper-lockfile` (4.1) is **❌**: mixes server and client clocks on NFS with zero
     `ESTALE` handling, and its empty-dir `rmdir` / unguarded `unlock` can delete a live
     successor.
-  - Git `.lock` (`lockfile.c`) is **⚠️**: single-file `O_EXCL` + `rename` works on
+  - Git `.lock` (`lockfile.c`) is **⚠️**: single-file `O_EXCL` and `rename` works on
     NFSv3+, but a lost `CREATE` reply strands `<target>.lock` and `lockfile.c` uses
     single-threaded globals with zero `SIGKILL` recovery.
   - SQLite WAL (default POSIX VFS, which uses `fcntl` byte-range locks and WAL shared
@@ -305,9 +306,10 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml`—see
   checks only hostname and PID namespace.)
 - **“Source size (LOC) and Runtime dependencies”** measures shipping implementation code
   (excluding test suites).
-  `xflock` is a zero-dependency package (~4.3k LOC of Python)—just over a quarter of
-  `filelock` 4.7.0’s ~16.1k LOC across 69 files, while avoiding native
-  C-extension dependencies like `flufl.lock`’s `psutil`.
+  `xflock` ships zero-dependency implementations in Python (~4.3k LOC—just over a quarter of
+  `filelock` 4.7.0’s ~16.1k LOC across 69 files, avoiding native C-extension dependencies
+  like `flufl.lock`’s `psutil`) and TypeScript (~5.2k LOC of pure Node.js, including an
+  async API with `AbortSignal`), plus a Rust crate (~7.2k LOC, OS bindings only).
 - **“Maturity”** is verified from repository and release history as of December 2026:
   `xflock` itself is brand new (Dec 2026). By comparison, `filelock.FileLock` (~13 yrs,
   Feb 2014), `flufl.lock` (16+ yrs, `2.0` Nov 2010 with earlier Bazaar history), SQLite
@@ -510,6 +512,87 @@ runs).
   (Git-style operator-only mode); expired sidecars in `.<name>.locktmp/` are still
   pruned strictly by age.
 
+### Supported, Planned, and Unsupported Filesystems
+
+`xflock` supports a filesystem only when it is both widely used for shared writable state
+and reliable under heavy concurrent use. Every other filesystem is explicitly unsupported,
+with no special-case protocol code, options, or guarantees.
+
+#### Supported in `v0.1`
+
+- **Local block-device and memory filesystems:** Linux (`ext2`, `ext3`, `ext4`, `xfs`,
+  `btrfs`, `zfs`, `tmpfs`, `f2fs`, `bcachefs`, `reiserfs`, `jfs`, `nilfs2`, `apfs`), macOS
+  (`apfs`, `hfs`, `ufs`, `tmpfs`), and Windows (`NTFS`). This includes local block-device
+  disks and named volumes inside VMs, containers, and WSL2’s native Linux filesystem.
+- **FAT and exFAT:** Supported on local and removable volumes (`vfat`, `msdos`, `exfat`).
+  On Linux they are excluded from the `XF-LIV-02` verified-local earlier-boot allow-list,
+  so a lock stranded by a reboot requires operator release.
+- **Linux kernel `overlayfs`:** Supported for locking and same-boot dead-owner reclaim
+  (excluded from `XF-LIV-02` earlier-boot reclaim).
+- **Default-option `hard` NFSv3, NFSv4.1, and NFSv4.2 over TCP:** Live-verified on Linux
+  `nfsd` with default attribute and directory caching (`noac` is not required).
+- **Default-option SMB 3.0:** Live-verified on Linux `cifs.ko` against Samba (with and
+  without `serverino`), subject to the Linux SMB inspection limit (`XF-INS-05`: no
+  automatic dead-owner reclaim on Linux SMB mounts; see
+  [Operational Boundaries](#operational-boundaries)).
+
+#### Planned after `v0.1` (Not Yet Verified)
+
+- **`virtiofs` served by open-source `virtiofsd` (default cache mode):** Planned for
+  validation across multiple guests sharing a host directory. Once validated, `XF-NAM-05`
+  will allow `virtiofs` through while closed host-folder shares remain unsupported by
+  documentation.
+- **Additional NFS targets:** NFSv4.0, non-Linux NFS servers (AWS EFS, GCP Filestore,
+  NetApp ONTAP, NFS-Ganesha), and macOS as an NFS client.
+- **Additional SMB targets and Linux SMB reclaim:** Windows SMB servers and clients, macOS
+  as an SMB client, and automatic dead-owner reclaim on Linux SMB mounts.
+
+#### Unsupported Filesystems
+
+All filesystem classes below are out of scope for `xflock`:
+
+- **FUSE mounts (all types):** Object-store FUSE (`gcsfuse`, `s3fs`, `rclone mount`),
+  SFTP FUSE (`sshfs`), `fuse-overlayfs`, `bindfs`, `mergerfs`, `gocryptfs`, `encfs`,
+  `ntfs-3g`, GlusterFS and CephFS FUSE clients, JuiceFS, macOS FUSE (`macfuse`, `osxfuse`,
+  `FUSE-T`), and Windows user-mode filesystems (WinFsp, Dokan). Userspace daemons over
+  non-POSIX transports or opaque caches lack reliable atomic directory and cache
+  guarantees. Use native conditional writes (`If-None-Match` on S3, `ifGenerationMatch` on
+  GCS) for object storage, or a local/NFS/SMB volume or server database.
+- **Host-to-VM and container folder shares with closed or unverified host servers:**
+  Docker Desktop folder sharing, OrbStack, Podman Desktop on macOS, Lima and Colima `vz`,
+  and all `virtiofs` mounts in `v0.1`. Inside a VM or container, place locks on the guest’s
+  own local disk or a named volume instead of a host-shared folder.
+- **`9p` (`v9fs`) mounts:** QEMU `virtio-9p`, WSL2 Windows-drive mounts (`/mnt/c`), and
+  `minikube mount`. Designed for VM passthrough rather than concurrent multi-client
+  workloads, with single-client cache modes (`cache=loose`, `cache=fscache`). (`xflock`
+  still guards against `9p` spoofing host `statfs` magic in `XF-LIV-02` so cloned VMs fail
+  closed across boots.)
+- **NFS `soft` and `softerr` mounts, and `async` server exports:** On a `soft` or
+  `softerr` mount, a timed-out RPC returns `EIO` or `ETIMEDOUT` while the request may
+  still execute on the server, stranding locks and risking silent data corruption on
+  protected writes. Always use standard `hard` NFS mounts (the default) and `sync` exports.
+- **Object-store NFS and SMB gateways:** Gateways exposing S3 or GCS buckets as NFS or SMB
+  inherit object-storage consistency limits and cannot be distinguished from real NFS or
+  SMB by clients.
+
+#### Runtime Detection Boundary
+
+Runtime filesystem detection in `xflock` is a **best-effort guardrail**, not an exhaustive
+firewall:
+
+- **Automatic refusal on Linux FUSE ([`XF-NAM-05`](xflock-spec.md#path-anchoring-and-name-validation)):**
+  Before creating or mutating any directory on Linux, acquisition checks `statfs` on the
+  parent directory (or deepest existing ancestor when `make_parents=True`) and refuses any
+  `FUSE_SUPER_MAGIC` (`0x65735546`) mount with `ENOTSUP` (`io::ErrorKind::Unsupported` in
+  Rust). Because Linux’s FUSE kernel interface shares that superblock magic, one check
+  refuses userspace FUSE mounts (`gcsfuse`, `s3fs`, `rclone mount`, `sshfs`),
+  `fuse-overlayfs`, and `virtiofs`. Release intentionally skips this check so existing
+  locks can always be released.
+- **Not refused automatically:** macOS FUSE mounts (`macfuse`, `osxfuse`, `FUSE-T`),
+  Windows user-mode filesystems (WinFsp, Dokan), `overlayfs` layered over a FUSE mount,
+  `9p`, NFS `soft`/`softerr` mounts, and object-store NFS/SMB gateways are not refused at
+  runtime.
+
 ### Operational Boundaries
 
 - **Persistent sidecar directory (use fixed lock names):** One empty hidden directory,
@@ -528,11 +611,11 @@ runs).
   In a sticky directory, a user of the same group can remove the record of a dead holder but
   not its directory. The lock then looks free, and only the user who created the directory
   (or root) can acquire it or remove it.
-  An acquire fails at once if the parent directory is missing or this user may not write it.
-  Any other refusal can end by itself, so the acquire waits until its timeout, and the
-  `LockTimeoutError` names the refusal.
-- **Full disk:** An acquire fails at once with the error of the file system (`ENOSPC` or
-  `EDQUOT`), and a release still works.
+  Acquisition fails immediately if the parent directory is missing or this user may not
+  write it. Any other refusal can end by itself, so acquisition waits until its timeout,
+  and the `LockTimeoutError` names the refusal.
+- **Full disk:** Acquisition fails immediately with the filesystem error (`ENOSPC` or
+  `EDQUOT`), and release still works via in-place unlink (`XF-RET-02`).
 - **Foreign entries inside `<lock>/`:** If an external actor—such as Finder
   (`.DS_Store`), macOS AppleDouble metadata (`._*`), Windows Explorer (`Thumbs.db`), an
   indexer, or an NFS silly-rename (`.nfs*`)—places a foreign non-owner entry inside a
@@ -541,52 +624,54 @@ runs).
   Implementations never blindly delete unknown foreign entries: after retirement,
   `rmdir(<lock>)` leaves the foreign entries in place and reports the leftovers clearly.
   Those foreign entries prevent new acquisitions until removed.
-- **Linux SMB mounts:** Locking, waiting, and releasing work there as elsewhere, but xflock
-  does not look into a held lock ([`XF-INS-05`](xflock-spec.md#32-inspection)).
+- **Linux SMB mounts:** Locking, waiting, and releasing work there as elsewhere, but
+  `xflock` does not inspect a held lock ([`XF-INS-05`](xflock-spec.md#32-inspection)).
   If one process lists `<lock>/` or opens a record in it while others publish or release,
-  they can all hang in the kernel of the client, and only a reboot ends that (seen with
-  Linux 7.0). This has some effects:
-  - The lock of a dead holder is not taken over. An operator releases it
-    ([Operator Recovery](#operator-recovery)). Automatic takeover there is planned.
-  - The `LockTimeoutError` names no holder (`holder_state == "contended"`).
-  - Foreign entries in `<lock>/` are not reported. The next acquire times out until someone
-    removes them.
-  - Other programs that list a lock directory while processes wait for the lock, such as
-    `ls` or a file manager, can still meet that kernel bug.
-  - If a program is killed with `SIGKILL` while it reads a lock’s record, the client can
-    leave the file open on the server until the share is unmounted.
-    The next release can then take about 35 s, until Samba gives up on that handle.
+  all of them can hang in the client kernel until a reboot (observed on Linux 7.0). This
+  has five consequences:
+  - The lock of a dead holder is not reclaimed automatically. An operator releases it by
+    token ([Operator Recovery](#operator-recovery)). Automatic reclaim there is planned.
+  - `LockTimeoutError` names no holder (`holder_state == "contended"`).
+  - Foreign entries in `<lock>/` are not reported on release. The next acquisition times
+    out until someone removes them.
+  - External programs that list `<lock>/` while processes contend on it, such as `ls` or a
+    file manager, can still trigger that kernel bug.
+  - If a process is killed with `SIGKILL` while reading a lock record, the client can
+    leave the file open on the server until the share is unmounted. The next release can
+    then wait about 35 s until Samba releases that handle.
 - **Co-tenant metadata visibility:** `owner-<token>.json` is created with mode `0o664`
   (umask-masked), readable by anyone who can traverse `<parent>` (`host`, `pid`,
   `boot_id`, namespaces, and keyed `machine_id` hash—never the raw machine ID). Restrict
   `<parent>` permissions (`0700` or `2770`) where that disclosure is unacceptable.
-- **FUSE mounts (`v0.1` boundary, including `virtiofs` and `fuse-overlayfs`):** All FUSE
-  mounts are **unsupported** in `v0.1`. On Linux, acquire refuses any path whose parent
-  (or deepest existing ancestor when `make_parents=True`) reports `FUSE_SUPER_MAGIC`
-  (`0x65735546`) with `ENOTSUP` (`Unsupported` in Rust) before mutating the mount
-  ([`XF-NAM-05`](xflock-spec.md#path-anchoring-and-name-validation)):
-  - **`virtiofs` host-folder shares** (Docker Desktop, OrbStack, Podman Desktop, Lima,
-    Colima, QEMU) use Linux’s FUSE kernel interface and share `FUSE_SUPER_MAGIC`, so
-    acquire refuses them on Linux. Support for `virtiofs` (with `virtiofsd`) is out of
-    scope for `v0.1` and planned for post-`v0.1` multi-guest validation.
-  - **Rootless container `fuse-overlayfs`** mounts also report `FUSE_SUPER_MAGIC` and
-    fail acquire with `ENOTSUP` (`Unsupported` in Rust). Local block-device disks inside a
-    VM or container (ext4, XFS, APFS, NTFS) are supported as local disks; kernel
-    `overlayfs` is also supported for locking and same-boot reclaim (it is excluded from
-    the `XF-LIV-02` verified-local earlier-boot allow-list, so earlier-boot crashes there
-    require operator release).
-  - **macOS FUSE mounts** (such as `sshfs` over macFUSE) remain **unsupported**, and are
-    **not** refused automatically at runtime: `XF-NAM-05`’s runtime `ENOTSUP` refusal is
-    Linux-only.
-- **Not for object-store FUSE (`gcsfuse`, `s3fs`, `rclone mount`):** Verified against
+- **Unsupported filesystems:** See
+  [Supported, Planned, and Unsupported Filesystems](#supported-planned-and-unsupported-filesystems)
+  above, and
+  [Research Notes on Unsupported FUSE Transports](#research-notes-on-unsupported-fuse-transports)
+  below for source-verified failure modes on `gcsfuse` and `sshfs`.
+- **SQLite on NFS and SMB:** Keep mutable SQLite databases on local storage.
+  Per the SQLite URI spec, `file:<path>?mode=ro&immutable=1` disables all locking and
+  change detection and is safe **only** on strictly write-once snapshot files.
+- **Timed leases are not mutexes:** Unfenced age-based expiry admits two live holders
+  after pauses or partitions; pair timed leases with monotonic **fencing tokens**
+  enforced by the storage target.
+- **Parent directories and process ownership:** `<parent>` must exist unless
+  `make_parents=True`. Locks are non-reentrant and belong strictly to the acquiring
+  process.
+
+### Research Notes on Unsupported FUSE Transports
+
+> Primary-source evidence for why object-store and SFTP FUSE mounts are unsupported; these
+> transports are out of scope and have no protocol workarounds.
+
+- **Object-store FUSE (`gcsfuse`, `s3fs`, `rclone mount`):** Verified against
   `GoogleCloudPlatform/gcsfuse` and `jacobsa/fuse`: `flock`/`fcntl` are silently
   host-local (`no_flock=1`, `no_lock=1`), `link(2)` returns `ENOSYS`, `rmdir` is
-  non-atomic, stat/type caches default on (60 s TTL, 5 s negative cache), directory
+  non-atomic, stat and type caches default on (60 s TTL, 5 s negative cache), directory
   `mtime` is untracked, flat-bucket directory rename is disabled, hierarchical rename
   onto an empty target uses a non-atomic two-step `DeleteChildDir` then `RenameFolder`,
   and cross-mount flushes return `ESTALE`.
-- **Not for `sshfs` / SFTP FUSE mounts:** Explicitly **unsupported**, verified against
-  `libfuse/sshfs` (`sshfs-3.7.3`: `sshfs.c`, `cache.c`) and OpenSSH `sftp-server.c`:
+- **`sshfs` and SFTP FUSE mounts:** Verified against `libfuse/sshfs` (`sshfs-3.7.3`:
+  `sshfs.c`, `cache.c`) and OpenSSH `sftp-server.c`:
   - **Mutual-exclusion break with `workaround=rename`:** `sshfs` enables
     `rename_workaround = 1` by default on macOS (`sshfs.c:4176`) and disables it only
     when the server advertises `posix-rename@openssh.com`. Without that extension, a
@@ -604,15 +689,6 @@ runs).
     `SSH2_FX_BAD_MESSAGE` (`EBADMSG`); SFTP v3 carries no `ctime`
     (`st_ctime = st_mtime`, `sshfs.c:913`), applies `sftp-server`’s own `umask`, lacks
     `fsyncdir` and `mkfifo`, and uses 1-second timestamp granularity.
-- **SQLite on NFS and SMB:** Keep mutable SQLite databases on local storage.
-  Per the SQLite URI spec, `file:<path>?mode=ro&immutable=1` disables all locking and
-  change detection and is safe **only** on strictly write-once snapshot files.
-- **Timed leases are not mutexes:** Unfenced age-based expiry admits two live holders
-  after pauses or partitions; pair timed leases with monotonic **fencing tokens**
-  enforced by the storage target.
-- **Parent directories and process ownership:** `<parent>` must exist unless
-  `make_parents=True`. Locks are non-reentrant and belong strictly to the acquiring
-  process.
 
 ### Performance, Durability, and Timeouts
 

@@ -3,15 +3,17 @@ title: Cross-Language Conformance Testing and Synchronized Rust and TypeScript P
 description: Architectural plan for a language-neutral five-tier conformance and parity verification suite applied to Python first, then used to drive exact wire-compatible Rust and TypeScript implementations and synchronized multi-channel releases.
 author: Joshua Levy (github.com/jlevy) with LLM assistance
 date: 2026-12-24
-status: active
+status: done
 ---
 # Feature: Cross-Language Conformance Testing and Synchronized Rust and TypeScript Ports
 
-**Date:** 2026-12-24 (last updated 2026-12-24)
+**Date:** 2026-12-24 (last updated 2026-12-27)
 
 **Author:** Joshua Levy (with LLM assistance)
 
-**Status:** Active (Phases 1–4 implemented; pending post-`v0.1.0` compat fixtures and live registry bootstrap `xf-gk07`)
+**Status:** Done (Phases 1–4 implemented and merged to `main` in PRs #5–#17; operational
+`v0.1.0` launch steps tracked in `docs/publishing.md` and standalone release beads
+`xf-gk07`, `xf-elsm`, and `xf-01ll`; post-`v0.1.0` compat fixture tracked in `xf-5dn3`)
 
 ## Overview
 
@@ -933,12 +935,11 @@ remaining Tier 5 outer-tier proofs.
   `docs/network-fs-qa.md`, `conformance/fs-policy-matrix.md`, `README.md`, and
   `docs/xflock-notes.md` to document the completed multi-language workflows and release
   checklist.
-- [ ] Complete pre-`v0.1.0` live Trusted Publisher bootstrap across PyPI (`xf-gk07`),
-  crates.io (initial `publish-new` token, bind Trusted Publisher, then revoke), and npm
-  (initial granular token, bind OIDC Trusted Publishing, then revoke), then cut
-  `v0.1.0`.
-- [ ] Commit frozen `conformance/compat/v0.1.0/` wire-regression baseline once `v0.1.0`
-  ships.
+- [x] Hand off pre-`v0.1.0` live Trusted Publisher bootstrap (`xf-gk07`), `release.yml`
+  rehearsal (`xf-elsm`), and registry README install-line swap (`xf-01ll`) to the
+  operational release checklist in `docs/publishing.md`.
+- [x] Track post-`v0.1.0` frozen `conformance/compat/v0.1.0/` wire-regression baseline as
+  standalone post-release bead `xf-5dn3` (under `xf-kw0u`).
 
 ## Testing Strategy
 
@@ -1016,10 +1017,11 @@ one-time registry Trusted Publisher setup (`xf-gk07`) is complete:
 
 ## Open Questions
 
-1. **TypeScript Windows and macOS low-level syscall strategy (`xf-zdkt` — tentative
-   resolution: Option B, pure zero-dependency Node.js `>= 20`):**
-   - *Resolution (tentative under `decisions: tentative`; awaits final user sign-off):*
-     Ship **Option B**—pure zero-dependency TypeScript (`engines.node >= 20`). Linux
+All design questions for `v0.1.0` are resolved:
+
+1. **TypeScript Windows and macOS low-level syscall strategy (`xf-zdkt` — resolved:
+   Option B, pure zero-dependency Node.js `>= 20`):**
+   - *Resolution:* Ship **Option B**—pure zero-dependency TypeScript (`engines.node >= 20`). Linux
      uses pure `node:fs` (`/proc`, `statfs`, `O_NOFOLLOW | O_NONBLOCK`);
      macOS uses live `/usr/sbin/ioreg`, `/usr/sbin/sysctl`,
      `/bin/df -P -l --` cross-checked with `/sbin/mount`, and `/bin/ps` for live
@@ -1032,16 +1034,14 @@ one-time registry Trusted Publisher setup (`xf-gk07`) is complete:
      that will be a separate native package.
 2. **Package names on crates.io and npm (resolved):** All three ecosystems use the
    unscoped package name `xflock`.
-3. **Version authority file (`xf-x4ze` — tentative resolution: root `VERSION`):**
-   - *Resolution (tentative under `decisions: tentative`; awaits final user sign-off):*
-     Use a language-neutral root [`VERSION`](../../../../VERSION) file as the single
-     source of truth enforced by `devtools/verify_release_plan.py` against Git tag
-     `vX.Y.Z`, `rust/Cargo.toml`, `rust/Cargo.lock`, `typescript/package.json`, Python
+3. **Version authority file (`xf-x4ze` — resolved: root `VERSION`):**
+   - *Resolution:* Use a language-neutral root [`VERSION`](../../../../VERSION) file as
+     the single source of truth enforced by `devtools/verify_release_plan.py` against Git
+     tag `vX.Y.Z`, `rust/Cargo.toml`, `rust/Cargo.lock`, `typescript/package.json`, Python
      `uv-dynamic-versioning`, and `CHANGELOG.md`.
 4. **Python `v0.1.0` timing (resolved):** Cut a **synchronized multi-language `v0.1.0`**
-   release across PyPI, crates.io, and npm once the full three-language conformance
-   suite, differential fuzzing, Tier 5 hardening, and unified `release.yml` workflow
-   land (pending live registry Trusted Publisher bootstrap `xf-gk07`).
+   release across PyPI, crates.io, and npm via `.github/workflows/release.yml` once
+   operational bootstrap (`xf-gk07`, `xf-elsm`, `xf-01ll`) completes.
 
 ## References
 

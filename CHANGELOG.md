@@ -48,15 +48,18 @@ across Python, Rust, and TypeScript.
 - **Lock names:** The last component of a lock path is up to 128 ASCII letters, digits, `_`,
   `-`, and `.`, not starting with `-`, not ending with `.` or `.locktmp`, and not a Windows
   device name such as `NUL`.
-- **SMB mounts on Linux:** The lock of a dead holder is not taken over, and a timeout names no
-  holder, because a look into a held lock can hang the kernel of the client. An operator
-  releases the lock by its token. Automatic takeover there is planned.
-- **FUSE mounts:** Not supported in `v0.1`. On Linux, an acquire on any `FUSE_SUPER_MAGIC`
-  (`0x65735546`) mount fails with `ENOTSUP` (`Unsupported` in Rust), including `virtiofs`
-  host-folder shares (Docker Desktop, OrbStack, Podman Desktop, Lima, Colima, QEMU) and
-  rootless container `fuse-overlayfs`. Local block-device disks inside VMs and containers
-  are supported; `virtiofs` validation is planned after `v0.1`. On macOS, FUSE mounts such
-  as `sshfs` remain unsupported without automatic runtime refusal.
+- **SMB mounts on Linux:** The lock of a dead holder is not reclaimed automatically, and a
+  timeout names no holder, because listing `<lock>/` or opening a record in it can hang
+  the client kernel. An operator releases the lock by its token; automatic reclaim there is
+  planned.
+- **Unsupported filesystems:** FUSE mounts, closed or unverified host-to-VM/container
+  folder shares (including `virtiofs` in `v0.1`), `9p` (`v9fs`, including WSL2 `/mnt/c`),
+  NFS `soft`/`softerr` mounts and `async` exports, and object-store NFS/SMB gateways are
+  unsupported. On Linux, acquiring a lock on a `FUSE_SUPER_MAGIC` mount (including
+  `virtiofs`) fails with `ENOTSUP` (`Unsupported` in Rust) as a best-effort guardrail;
+  other platforms and unsupported mount types are not refused automatically. Local
+  block-device disks and named volumes inside VMs and containers are supported; see
+  [Supported, Planned, and Unsupported Filesystems](docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
 - **Windows paths:** `C:name`, `\name`, and a drive that is not a letter are refused.
 - **TypeScript on Windows:** Never reclaims the lock of a dead holder, and two concurrent
   releases of one lock can both report success. A file or link that another program creates

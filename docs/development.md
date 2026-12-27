@@ -63,7 +63,7 @@ xflock/
 │   ├── network-fs-qa.md
 │   ├── development.md
 │   ├── publishing.md
-│   └── project/specs/active/
+│   └── project/specs/done/
 ├── devtools/                # Shared lint, coverage/mapping checks, package/release/netfs verifiers
 │   ├── lint.py
 │   ├── set_version.py
