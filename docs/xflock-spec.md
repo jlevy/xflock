@@ -107,8 +107,11 @@ Before performing filesystem mutations, implementations MUST validate the lock p
    If the caller asks for missing parent directories, check the deepest directory that
    exists before making any, and the parent again after.
    A release does not check this.
-   Runtime refusal is Linux-only; FUSE mounts on macOS (such as `sshfs`) remain
-   unsupported without automatic detection.
+   Runtime refusal is a Linux-only best-effort guardrail; other unsupported mount types
+   (macOS and Windows FUSE, `overlayfs` layered over FUSE, non-FUSE host-folder shares,
+   `9p`, NFS `soft`/`softerr` mounts, and object-store gateways) remain unsupported
+   without automatic detection (see
+   [`xflock-reference.md`](xflock-reference.md#supported-planned-and-unsupported-filesystems)).
 
 ## 2. Owner Record
 

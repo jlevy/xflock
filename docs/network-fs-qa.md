@@ -1,6 +1,6 @@
 # Network Filesystem QA Runbook
 
-How to test `xflock` on NFS, SMB, 9p, and real network drives.
+How to test `xflock` on NFS, SMB, local disk formats, and real network drives.
 
 Every test here is a command you can run yourself.
 CI only calls the same commands, so nothing depends on it.
@@ -65,7 +65,7 @@ mounts via the Tier 2 conformance drivers:
   XFLOCK_IMPL=mixed devtools/netfs/loopback.sh disks
   ```
 
-## Test a Mounted Drive From One Host
+## Test a Mounted Drive from One Host
 
 First record what you are testing:
 
@@ -122,7 +122,7 @@ If the bug did not occur in time, it prints `NOT TESTED`; set `SMB_BUG_SECONDS=6
 repeat.
 To keep the mounts for manual work, run the steps separately: `up`, `test`, `down`.
 
-## Test Separate Hosts With Virtual Machines
+## Test Separate Hosts with Virtual Machines
 
 The lab boots an NFS server and two clients, `c1` and `c2`. Each has its own kernel,
 clock, process table, and boot ID.
@@ -149,14 +149,15 @@ meaningful.
 | Scenario | What happens | Expected |
 | --- | --- | --- |
 | `broken-lock` | Workers run with no lock at all | The witness reports violations |
-| `contention-nfs4`, `contention-nfs41`, `contention-nfs3`, `contention-9p` | Both hosts contend while workers are killed, some during a hold | No violations, no errors |
+| `contention-nfs4`, `contention-nfs41`, `contention-nfs3` | Both hosts contend while workers are killed, some during a hold | No violations, no errors |
 | `live-remote-holder` | `c2` tries while `c1` holds | `c2` waits, then acquires after release |
 | `dead-remote-holder` | `c1`’s holder is killed | `c2` times out with `unknown`; `c1` reclaims |
 | `client-power-loss` | `c2` loses power while holding, then reboots | Both hosts time out with `unknown`; release by token works |
 | `server-restart` | The NFS server restarts during a hold | The holder keeps the lock and releases it |
 | `network-partition` | The holder is offline for longer than the NFSv4 lease | The holder keeps the lock and releases it |
 | `stale-directory` | A second mount on the same host replaces a directory the first has cached | Acquire and release both recover |
-| `cloned-host-nfs4`, `cloned-host-9p` | A machine with the same hostname and machine ID boots during a hold | The clone times out |
+| `cloned-host-nfs4` | A machine with the same hostname and machine ID boots during a hold | The clone times out |
+| `cloned-host-9p`, `contention-9p` | Regression checks on `9p` (unsupported in `v0.1`; verifies `mountinfo` rejects host `ext4` magic spoofing) | Clone times out; no overlaps |
 | `snapshot-clone` | Two VMs restored from one memory snapshot, with the same boot ID | **Fails today**; see below |
 
 Run one scenario by name, as often as you like:

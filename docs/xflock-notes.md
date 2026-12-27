@@ -191,47 +191,50 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   touching lock or harness files, on a weekly schedule, and as a pre-release gate in
   `release.yml` without slowing down everyday `ci.yml` runs.
   On Ubuntu 26.04 against the real Linux kernel `nfsd` and Samba,
-  [`devtools/verify_network_fs.py`](../devtools/verify_network_fs.py) verifies five live
-  mounts with distinct kernel superblocks:
-  - **Default-option NFSv4.2** across two client caches (`nosharecache`; one host, so
-    the server sees a single NFSv4 client; default `acdirmin`/`acregmin`—*not*
-    `noac`): negative broken-lock probe, multi-process `CLOCK_MONOTONIC` overlap oracle
-    (`160/160` holds, `0` overlaps), `SIGKILL` crash-recovery stress (`350+` holds,
-    `45+` kills, `0` overlaps, ~7–8 ms recovery), non-local Q3 / foreign-sibling Q5 /
-    operator-release invariants (~6.8 ms uncontended cycle), and the targeted lock
-    pytest suite on live NFSv4.2 (`215` passed, `5` local-only skipped, `0` failed).
-  - **Default-option NFSv4.1** (offered by AWS EFS, Azure Files, and GCP Filestore)
-    across two client caches on one host: overlap oracle (`160/160` holds, `0`
-    overlaps), `SIGKILL` stress (`590` holds, `49` kills, `0` overlaps, ~4 ms recovery),
-    and invariants. This tests the protocol version on Linux `nfsd`, not those services.
+  [`devtools/netfs/loopback.sh`](../devtools/netfs/loopback.sh) (driving
+  [`devtools/verify_network_fs.py`](../devtools/verify_network_fs.py)) verifies five live
+  network mounts in both Python-only and simultaneous 3-language mixed
+  (`XFLOCK_IMPL=mixed`: Python, Rust, and TypeScript) modes:
+  - **Default-option NFSv4.2** across two distinct NFS clients (the second mount runs in
+    its own network namespace with a distinct hostname, using default `acdirmin`/`acregmin`
+    rather than `noac`): negative broken-lock probe, multi-process `CLOCK_MONOTONIC`
+    overlap oracle (`0` overlaps), `SIGKILL` crash-recovery stress (`0` overlaps),
+    non-local Q3 / foreign-sibling Q5 / operator-release invariants, and the targeted lock
+    pytest suite (Python) on live NFSv4.2.
+  - **Default-option NFSv4.1** (the protocol version used by AWS EFS, Azure Files, and GCP
+    Filestore) across two distinct NFS clients: overlap oracle (`0` overlaps), `SIGKILL`
+    stress (`0` overlaps), and invariants. This tests NFSv4.1 against Linux `nfsd`, not
+    those managed services.
   - **Stale-cache search** on NFSv4.2, NFSv4.1, and NFSv3
-    ([`devtools/netfs/stale_cache_fuzz.py`](../devtools/netfs/stale_cache_fuzz.py)): one
-    lock operation at a time through either mount, with process deaths at each stage,
-    for 60 s each (39,697 steps on 2026-12-23, none stalled).
-  - **Default-option NFSv3** across two independent client caches (`nosharecache`):
-    overlap oracle (`160/160` holds, `0` overlaps), `SIGKILL` stress (`460+` holds,
-    `45+` kills, `0` overlaps, ~7 ms recovery), and invariants (~5.7 ms uncontended
-    cycle).
+    ([`devtools/netfs/stale_cache_fuzz.py`](../devtools/netfs/stale_cache_fuzz.py),
+    Python): one lock operation at a time through either mount, with process deaths at each
+    stage, for 60 s each (39,697 steps on 2026-12-23, none stalled).
+  - **Default-option NFSv3** across two distinct NFS clients: overlap oracle (`0`
+    overlaps), `SIGKILL` stress (`0` overlaps), and invariants.
   - **Default-option SMB 3.0** across two independent client sessions (`nosharesock`,
-    `vers=3.0`, `cache=strict`, `actimeo=1`, `closetimeo=1`): overlap oracle (`160/160`
-    holds, `0` overlaps), `SIGKILL` stress in which the harness releases the lock of each
-    killed holder by its token (`0` overlaps), and invariants (~10.4 ms uncontended cycle).
+    `vers=3.0`, `cache=strict`, `actimeo=1`, `closetimeo=1`): overlap oracle (`0`
+    overlaps), `SIGKILL` stress in which the harness releases the lock of each killed
+    holder by its token (`0` overlaps), SMB client-bug probes (`smb_client_bugs.py`,
+    Python), and invariants.
   - **SMB 3.0 with `noserverino`** (synthetic client-side inode numbers): overlap oracle
-    (`100/100` holds, `0` overlaps), the same `SIGKILL` stress (`0` overlaps), and invariants
-    (~10.0 ms uncontended cycle).
+    (`0` overlaps), the same `SIGKILL` stress (`0` overlaps), and invariants.
 - **Local disk formats (`verify-network-fs.yml`, `devtools/netfs/loopback.sh disks`):**
   btrfs, xfs, vfat, exfat, tmpfs, and overlayfs on Linux each pass the overlap oracle
-  and the `SIGKILL` stress with `0` overlaps.
+  and `SIGKILL` stress with `0` overlaps in both Python-only and 3-language
+  `XFLOCK_IMPL=mixed` runs.
   The lock pytest suite also passes on all but vfat and exfat, which lack the symlinks,
-  modes, and FIFOs it needs.
-  vfat, exfat, and overlayfs are not on the verified-local list, so a lock whose holder
-  died in an earlier boot needs an operator release there.
-- **Separate machines (`devtools/netfs/multihost_lab.py`, 2026-12-23, Linux 7.0 virtual
-  machines; not yet run on a CI runner):** An NFS server and two clients.
-  All scenarios passed: contention with process deaths on NFSv4.2, NFSv4.1, NFSv3, and
-  9p; live and dead remote holders; client power loss; server restart; network
-  partition; and cold-booted clones on NFSv4.2 and 9p. Clones restored from one memory
-  snapshot still need unique machine IDs; see
+  modes, and FIFOs the suite needs.
+  vfat, exfat, and overlayfs are excluded from the verified-local allow-list, so a lock
+  whose holder died in an earlier boot requires operator release there.
+- **Separate machines (`devtools/netfs/multihost_lab.py`):** Wired into the `multi-host`
+  job of `verify-network-fs.yml` (runs weekly, on demand, and before releases; verified
+  manually on 2026-12-23 on Linux 7.0 virtual machines with Python and the independent TCP
+  witness). An NFS server and two clients passed all scenarios: contention with process
+  deaths on NFSv4.2, NFSv4.1, and NFSv3; live and dead remote holders; client power loss;
+  server restart; network partition; and cold-booted clones on NFSv4.2 (plus `9p`
+  passthrough regression checks verifying fail-closed `mountinfo` classification; `9p`
+  itself is unsupported in `v0.1`). Clones restored from one memory snapshot still need
+  unique machine IDs; see
   [Fail-Closed Local Scope and Intentional Omissions in `f01`](xflock-reference.md#fail-closed-local-scope-and-intentional-omissions-in-f01).
 - **Manual btrfs and xfs pass (2026-12-23, kernel 6.18; not CI):** On loop mounts of
   each, the lock pytest suite passed (260 passed, 6 skipped) and `verify_network_fs.py`
