@@ -1,12 +1,15 @@
 # ---- Project Info and Dependencies ----
 
 [project.urls]
+Homepage = "https://github.com/jlevy/xflock"
 Repository = "https://github.com/jlevy/xflock"
 Documentation = "https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md"
+Issues = "https://github.com/jlevy/xflock/issues"
 
 [project]
 name = "xflock"
-description = "Cross-platform, flock-free directory mutex safe across local disks (including inside VMs and containers), NFS, and SMB"
+description = "Better cross-platform, flock-free file locking for Python (local disks, FAT/exFAT, Linux SMB, and default-option NFSv3/v4; interoperable with Node and Rust)"
+keywords = ["lock", "file-lock", "mutex", "filesystem", "nfs", "smb", "cross-platform", "flock"]
 authors = [
     { name = "Joshua Levy", email = "joshua@cal.berkeley.edu" },
 ]

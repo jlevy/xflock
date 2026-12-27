@@ -1,66 +1,101 @@
 # `xflock`
 
-Cross-platform, `flock`-free advisory file locking for **local disks** (Linux, macOS,
-Windows, and block-device disks inside VMs and containers), **SMB**, **FAT/exFAT**, and
-default-option **NFSv3/v4**. One normative wire specification (`xflock f01`) backs
-independent implementations in **Python**, **Rust**, and **TypeScript** with zero
-third-party runtime dependencies—combining ABA-safe release and reclaim, complete owner
-metadata at creation, default `fsync` durability, tighter same-machine liveness proofs,
-3-way differential fuzzing, fault injection, and live kernel NFS and SMB verification.
+Better cross-platform file locking in **Python**, **Node**, and **Rust**.
+
+`xflock` is a `flock`-free advisory directory mutex built around one language-neutral wire
+specification with zero third-party runtime dependencies (OS bindings only in Rust). It
+works across Linux, macOS, and Windows, on local disks (including guest disks and named
+volumes in VMs and containers), FAT/exFAT, Linux SMB, and default-option NFSv3/v4 (with
+documented pure-Node limits on Windows).
 
 ## Why `xflock`
 
 Portable file locking has been a brittle systems problem for decades, even on local disks:
 
-1. **Ordinary paths span many platforms and mounts:** Code written for a local file ends
-   up running across Linux, macOS, Windows, VMs, containers, removable drives, SMB shares,
-   and NFS home directories.
-2. **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) fail silently or inconsistently:**
-   POSIX `fcntl` drops a process’s locks when *any* thread closes a file descriptor to the
-   same inode; `flock` suffers inode-unlink races, silently degrades to host-local locking
-   on network mounts, or wedges crashed NFSv3 clients; and Windows `LockFileEx` brings
-   mandatory-locking and sharing-violation traps.
-3. **`xflock` replaces them with one atomic-directory protocol (`xflock f01`):** Acquirers
-   stage a complete owner record in `.<name>.locktmp/stage-<token>/owner-<token>.json`,
-   flush it by default (`fsync=True`), publish `<lock>` in one atomic directory rename, and
-   retire only `owner-<token>.json` on release or dead-owner reclaim. That eliminates
-   **ABA races** (where a delayed actor deletes a successor’s live lock) by construction,
-   never evicts a paused or sleeping holder, recovers automatically from proven-dead local
-   crashes, and stays **fail-closed** across hosts. One empty hidden directory,
-   `.<name>.locktmp/`, stays next to an unlocked lock.
+- **Ordinary paths span many platforms and mounts:** Code written for a local file ends up
+  running across Linux, macOS, Windows, VMs, containers, removable drives, SMB shares, and
+  NFS home directories.
+- **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) break, hang, or jam across mounts:**
+  POSIX `fcntl` drops a process’s locks when *any* thread closes a file descriptor to the
+  same inode; `flock` suffers inode-unlink races locally, and on NFS can silently degrade to
+  host-local locks, hang callers in uninterruptible kernel waits (`lockd` / `statd` or
+  lease stalls), or leave locks jammed indefinitely after a client crash; and Windows
+  `LockFileEx` brings mandatory-locking and sharing-violation traps.
+- **`xflock` uses atomic directory operations instead:** Acquirers stage a complete owner
+  record, flush it by default (`fsync=True`), publish the lock directory in one atomic
+  rename, and retire only the token-named owner file on release or dead-owner reclaim. That
+  eliminates **ABA races** (where a delayed actor deletes a successor’s live lock) by
+  construction, never evicts a paused or sleeping holder, recovers automatically from
+  proven-dead local crashes using tight same-machine identity checks, and stays
+  **fail-closed** across hosts.
+- **Independently implemented and verified across three languages:** Python, Rust, and
+  TypeScript each implement the `xflock` specification natively and are verified together
+  with a shared conformance suite, 3-way differential fuzzing, commit-boundary fault
+  injection, and live kernel tests on NFS, SMB, and local disk formats.
 
-> **Filesystem scope:** `xflock`’s goal is to support all common filesystems on Linux,
-> macOS, and Windows where reliable file locking is reasonably possible, and to be
-> explicit about less common or non-POSIX filesystems where file locking is inherently
-> difficult or unreliable. FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
-> macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
-> (including `virtiofs` in `v0.1`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
-> `soft`/`softerr` mounts and `async` exports, and object-store NFS/SMB gateways are not
-> supported. On Linux, acquisition refuses `FUSE_SUPER_MAGIC` mounts (including `virtiofs`)
-> with `ENOTSUP` (`Unsupported` in Rust) as a best-effort guardrail; other platforms and
-> mount types are not refused automatically. See
-> [Supported, Planned, and Unsupported Filesystems](docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
+For first-principles design rationale, kernel evidence, and an 8-alternative comparison,
+see the [lock reference](docs/xflock-reference.md); for the normative `xflock` wire
+specification, see [docs/xflock-spec.md](docs/xflock-spec.md).
 
-For first-principles design rationale, kernel evidence, and an 8-alternative
-comparison, see the [lock reference](docs/xflock-reference.md); for the
-language-neutral `xflock f01` wire specification, see
-[docs/xflock-spec.md](docs/xflock-spec.md).
+### Filesystem Scope
+
+`xflock`’s aim is to support all common filesystems on Linux, macOS, and Windows where
+reliable file locking is reasonably possible, and to be explicit about less common or
+non-POSIX filesystems where file locking is inherently difficult or unreliable.
+
+FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`, macOS and Windows FUSE), closed
+or unverified host-to-VM/container folder shares (including `virtiofs` in `v0.1`), `9p`
+(`v9fs`, including WSL2 `/mnt/c`), NFS `soft`/`softerr` mounts and `async` exports, and
+object-store NFS/SMB gateways are not supported. On Linux, acquisition refuses
+`FUSE_SUPER_MAGIC` mounts (including `virtiofs`) with `ENOTSUP` (`Unsupported` in Rust) as
+a best-effort guardrail; other platforms and mount types are not refused automatically. See
+[Supported, Planned, and Unsupported Filesystems](docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
+
+## How It Works
+
+For a lock at `state/index.lock`, `xflock` uses two directories on disk:
+
+```text
+state/
+├── index.lock/                                      # Held lock directory (absent or empty when unlocked)
+│   └── owner-20261219T143012Z-481920-k8f2x9q1….json # Flat JSON owner record (complete at birth)
+└── .index.lock.locktmp/                             # Hidden sidecar directory (empty when unlocked)
+    ├── stage-<token>/owner-<token>.json             # Staged before atomic publish rename
+    ├── retire-<attempt_id>.json                     # Temporary retirement receipt, then unlinked
+    └── clean-<id>/                                  # Detach-first pruning of expired stages
+```
+
+1. **Stage and flush:** Write the flat JSON owner record (`host`, `pid`, keyed
+   `machine_id`, `boot_id`, namespaces, and process start time) into
+   `.index.lock.locktmp/stage-<token>/owner-<token>.json` and flush it (`fsync=True` by
+   default).
+2. **Publish atomically:** Rename `stage-<token>/` onto `index.lock/`. Renaming onto an
+   existing non-empty directory fails atomically on POSIX, Windows, SMB, and NFS, so at
+   most one contender can acquire the lock and the lock is born with complete owner
+   metadata.
+3. **Retire by token:** On release or proven-dead local reclaim, move *only*
+   `index.lock/owner-<token>.json` into `.index.lock.locktmp/retire-<attempt_id>.json`
+   (or unlink it in place if the disk is full), call `rmdir(index.lock)`, and unlink the
+   receipt. Because every retirement names an exact token, a delayed actor can never remove
+   a successor’s live lock. One empty hidden directory, `.index.lock.locktmp/`, remains
+   next to an unlocked lock.
 
 ## Multi-Language Repository
 
 | Language | Directory | Status | LOC | Runtime Dependencies |
 | --- | --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock f01`) | ~4.3k (~14.2k tests) | 0 (stdlib only) |
-| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock f01`) | ~7.2k (~9.0k tests) | OS bindings only (`libc`, `windows-sys`) |
-| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock f01` on Linux and macOS; limited on Windows) | ~5.2k (~12.9k tests) | 0 (Node.js built-ins only) |
+| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Full conformance | ~4.3k (~14.2k tests) | 0 (stdlib only) |
+| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Full conformance | ~7.2k (~9.0k tests) | OS bindings only (`libc`, `windows-sys`) |
+| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Full on Linux and macOS; limited on Windows | ~5.2k (~12.9k tests) | 0 (Node.js built-ins only) |
 | Conformance Suite | [conformance/](conformance/) | Active (vectors, scenarios, fault tests, 3-way interop) | ~4.9k harness (~2.4k tests, ~10.7k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification
-([docs/xflock-spec.md](docs/xflock-spec.md)) and pass the shared
+([docs/xflock-spec.md](docs/xflock-spec.md)) and are verified by the shared
 [conformance/](conformance/) vector, parity, differential-fuzzing, and live
-cross-language interoperability suite on Linux, macOS, and Windows:
+cross-language interoperability suite on Linux, macOS, and Windows (with TypeScript’s
+Windows limits noted below):
 
-- **Python and Rust** conform fully to `xflock f01` on all three systems.
+- **Python and Rust** conform fully to the specification on all three systems.
 - **TypeScript** is pure Node.js and conforms fully on Linux and macOS.
   On Windows it is limited: it never reclaims the lock of a dead holder, two concurrent
   releases of one lock can both report success, a file or link that another program creates
@@ -145,24 +180,147 @@ lock.
 
 ## Choosing a Lock
 
+- **Do you need high-frequency local state (~10k+ ops/sec)?** Prefer
+  **[SQLite (WAL mode)](https://www.sqlite.org/wal.html)**, another transactional database,
+  or a single-writer daemon. For dedicated host-local regular files where a database is
+  unnecessary, kernel advisory locks such as
+  [`filelock.FileLock`](https://github.com/tox-dev/filelock) (`flock` / `LockFileEx`,
+  ~0.03 ms) are much faster.
+- **Do you need everyday CLI, dev-tool, or agent-app locking across mixed platforms and
+  mounts?** Use **`xflock`** whenever paths may span local disks (including guest disks and
+  named volumes in VMs and containers), FAT/exFAT, Linux SMB, or default-option NFSv3/v4,
+  without `flock` hangs or timer-based leases.
+- **Comparing Python `flock`-free locks too?**
+  [`tox-dev/filelock`](https://github.com/tox-dev/filelock) also provides `SoftFileLock`
+  and `StrictSoftFileLock` alongside `FileLock`. For [`flufl.lock`](https://gitlab.com/flufl/flufl.lock),
+  [`proper-lockfile`](https://github.com/moxystudio/node-proper-lockfile), and
+  [Git `.lock`](https://github.com/git/git/blob/master/lockfile.c), see the
+  [8-alternative comparison](docs/xflock-reference.md#comparison-with-alternative-locking-mechanisms).
+
 | Feature | `xflock` | `filelock.FileLock` | `filelock.SoftFileLock` | `filelock.StrictSoftFileLock` | SQLite WAL |
 | --- | --- | --- | --- | --- | --- |
-| Safe on local Linux, macOS, Windows | ✅ (Python and Rust full f01; TypeScript Linux/macOS full f01, Windows limited) | ✅ | ✅ | ✅ | ✅ |
-| Safe on default-option NFS (v3/v4) | ✅ | ❌ | ❌ | ⚠️ (`noac` only) | ❌ |
-| Safe on SMB and FAT/exFAT | ⚠️ (no break on Linux SMB) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
+| Safe on local Linux, macOS, Windows | ✅ (Py/Rs; TS limited on Win) | ✅ | ✅ | ✅ | ✅ |
+| Safe on default-option NFS (v3/v4) | ✅ (hard; Linux nfsd verified) | ❌ | ❌ | ⚠️ (`noac` only) | ❌ |
+| Safe on SMB and FAT/exFAT | ⚠️ (Linux SMB: no inspect/break; Win/macOS SMB unverified) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
-| Auto-recovers after local `SIGKILL` / crash | ✅ (not on Linux SMB) | ✅ (kernel) | ⚠️ (local only) | ❌ (manual) | ✅ |
-| ABA-safe release and reclaim | ✅ | ⚠️ (unlink race) | ⚠️ (local only) | ✅ | ✅ |
+| Auto-recovers after local `SIGKILL` / crash | ⚠️ (Py/Rs; not Linux SMB, TS/Win, or container reboots) | ✅ (kernel) | ⚠️ (empty-file gap; local disks only) | ❌ (manual) | ✅ |
+| ABA-safe release and reclaim | ✅ | ⚠️ (unlink race) | ⚠️ (local reclaim; racy release) | ✅ | ✅ |
 | Nothing left when unlocked | ❌ (empty `.<name>.locktmp/`) | ❌ (stays) | ✅ | ❌ (`.filelock/`) | ❌ (DB files) |
-| Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ✅ |
-| Runtime dependencies | 0 (Rust: OS bindings only) | 0 | 0 | 0 | 0 (stdlib) |
+| Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms Py/Rs; TS slower on macOS/Win) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ✅ |
+| Runtime dependencies | 0 (Rust: OS bindings only) | 0 | 0 | 0 | 0 (Python stdlib) |
 
-- **Hot local state:** Prefer **SQLite (WAL mode)**, another transactional database, or
-  a single-writer daemon; for dedicated host-local regular files, kernel advisory locks
-  (`filelock.FileLock`) are faster.
-- **Everyday CLI, dev-tool, and agent-app locking:** Use `xflock` whenever you want
-  consistent, `flock`-free locking across local disks (including VMs and containers), SMB,
-  FAT/exFAT, or default-option NFSv3/v4.
+## FAQ
+
+### Is file locking really this complex?
+
+The locking protocol itself is small (stage, atomic directory rename, token-named retire).
+What takes ~4.3k LOC of Python—still just over a quarter of
+[`tox-dev/filelock`](https://github.com/tox-dev/filelock)’s ~16.1k LOC (a 69-file
+multi-lock package covering kernel, soft, strict, read-write, lease, and async locks)—is
+handling real OS and filesystem behavior without cutting safety corners:
+
+- **Safe local crash recovery:** Proving a holder is truly dead across Linux (`/proc`,
+  PID/time namespaces, `hidepid=2`, authentic `boot_id`, zombie thread-group leaders),
+  macOS (`proc_pidinfo`, `gethostuuid`, `kern.bootsessionuuid`), and Windows (`OpenProcess`,
+  `WaitForSingleObject`, `GetProcessTimes`, `MachineGuid`, exclusive `FileRenameInfo`
+  handles without `FILE_SHARE_DELETE`, reparse points).
+- **Real network-filesystem failure modes:** Lost NFS `RENAME` replies, `ESTALE` and stale
+  directory delegations, `.nfsXXXX` silly-renames, delayed-allocation power-cut durability
+  (`fsync=True`), and Linux `cifs.ko` / Samba quirks.
+
+### How do other projects usually handle file locks?
+
+Most well-known projects either accept manual recovery, restrict themselves to local disks,
+or run into kernel-lock traps in production:
+
+- **[Git](https://github.com/git/git/blob/master/lockfile.c) (`lockfile.c`):** Avoids
+  `flock` with single-file `O_CREAT | O_EXCL` `.lock` files and does no automatic crash
+  recovery at all—after a crash, users remove the stale `.lock` file by hand.
+- **[Astral `uv`](https://github.com/astral-sh/uv):** Uses lock-free content-addressed
+  files on hot paths and limits Rust’s `flock` (`std::fs::File::lock`, stabilized in Rust
+  1.89) to mutable cache and environment directories, yet still hits the classic
+  kernel-lock catalog in the wild: permanent `.lock` files left behind to avoid the `flock`
+  unlink race, NFSv4 read-only `EBADF`, silent mutual-exclusion breaks between NFS clients
+  and server-local processes, hard failures on Lustre and object-store FUSE (object-store
+  FUSE is unsupported by all filesystem locks, including `xflock`), and blocked waiters
+  exhausting async thread pools (see
+  [primary-source evidence](docs/xflock-reference.md#why-kernel-locks-fail-on-shared-and-user-chosen-mounts)).
+- **[SQLite](https://www.sqlite.org/wal.html):** Uses OS byte-range locks (`fcntl` /
+  `LockFileEx`) and explicitly restricts mutable databases to local disks, not NFS or SMB.
+- **Standalone libraries:** For hot local regular files (~0.03 ms),
+  [`filelock.FileLock`](https://github.com/tox-dev/filelock) (Python) and
+  `std::fs::File::lock` (Rust) use kernel advisory locks, while Node.js’s built-in
+  `node:fs` has no `flock` API at all. Among `flock`-free libraries, the closest
+  alternatives are `filelock.SoftFileLock` and `StrictSoftFileLock` (Python),
+  [`flufl.lock`](https://gitlab.com/flufl/flufl.lock) (Python), and
+  [`proper-lockfile`](https://github.com/moxystudio/node-proper-lockfile) (Node.js). See
+  the [8-alternative comparison](docs/xflock-reference.md#comparison-with-alternative-locking-mechanisms).
+
+### Why use `xflock` instead of those alternatives?
+
+`xflock` builds on the same `flock`-free, fail-closed philosophy as Git’s `.lock` files
+and generalizes it into a standalone, multi-file, multi-language library. It adds complete
+owner metadata from birth, ABA-safe release and reclaim, and automatic crash recovery for
+proven-dead local holders (pass `reclaim_dead=False` for Git-style operator-only
+recovery). Compared with other `flock`-free libraries, it avoids timer-based leases that
+evict paused or sleeping holders (`flufl.lock`, `proper-lockfile`), hard-link or `noac`
+requirements that break on SMB, FAT/exFAT, or default NFS (`StrictSoftFileLock`), and
+empty-file or ABA-reclaim gaps (`SoftFileLock`), with zero third-party runtime
+dependencies (OS bindings only in Rust).
+
+### Why a directory lock instead of a single atomic lock file?
+
+Simple single-file operations each miss a critical guarantee:
+
+- **Atomic file rename (`os.replace` / `rename`):** Renaming a temporary file onto an
+  existing regular file silently *overwrites* it on POSIX, so it cannot provide mutual
+  exclusion. No-replace file renames (`RENAME_NOREPLACE` / `RENAME_EXCL`) are not portable
+  across all OSes, NFS, SMB, and exFAT.
+- **Exclusive file create (`O_CREAT | O_EXCL`):** The file is born empty, leaving a window
+  where a crashed process leaves a 0-byte file with no owner metadata. Releasing or
+  reclaiming by `unlink(lock)` also has an ABA race unless the filesystem supports
+  `RENAME_EXCHANGE` or hard links (`link(2)`), which break on SMB, FAT/exFAT, or default
+  NFS.
+
+Renaming a pre-populated directory onto `<lock>` avoids both traps: it fails atomically when
+`<lock>` is non-empty on every supported OS and filesystem, publishes complete owner
+metadata in one step, and lets release and reclaim target only `owner-<token>.json` by
+token name.
+
+### Is it mature, and how thoroughly is it tested?
+
+It is new (`v0.1.0`, December 2026), unlike `filelock.FileLock`, `flufl.lock`, or SQLite,
+which have over a decade of production use. To build confidence early, `xflock` pairs a
+normative specification with extensive multi-tier testing (~38.5k LOC of tests across the
+repository):
+
+- **~1,150 automated unit, integration, and conformance tests** across Python (586 total:
+  367 library tests plus 219 repo and release verifier tests), TypeScript (274–276 per OS),
+  Rust (90–106 per OS; 112 across targets, with one test exercising all 111 catalog faults),
+  and the conformance harness (191), running on Linux, macOS, and Windows in CI.
+- **100% normative spec traceability:** All 43 `XF-*` requirements are mapped to 468
+  language-neutral JSON vectors (backed by 144 hand-worked goldens), 37 cross-language
+  black-box scenarios executed against packaged artifacts (36 on Linux and macOS, 32 on
+  Windows, with 6 declined by pure-Node TypeScript on Windows), 111 commit-boundary fault
+  injections per language, and seeded 3-way differential fuzzing of Layer 0 protocol
+  functions (2,000 cases per run).
+- **Live kernel and multi-host filesystem tests:** CI exercises Python and simultaneous
+  3-language (Python, Rust, and TypeScript) contention with `SIGKILL` crash stress on real
+  kernel **NFSv3, NFSv4.1, and NFSv4.2** (two distinct NFS clients), **SMB 3.0** (with and
+  without `serverino`, using operator token release under `XF-INS-05`), and **local disk
+  formats** (`btrfs`, `xfs`, `vfat`, `exfat`, `tmpfs`, and `overlayfs`; `ext4`, APFS, and
+  NTFS run the full unit and conformance suites in CI, with manual `ext4` `SIGKILL` and
+  power-cut stress). A weekly and pre-release Python multi-host QEMU VM lab exercises remote
+  crashes, server restarts, and network partitions.
+
+Each implementation is also compact (~4.3k–7.2k LOC) enough to inspect directly.
+
+### Why does `.<name>.locktmp/` stay behind after release?
+
+Removing and recreating the sidecar directory under contention triggers stale-handle and
+directory-delegation failures across NFS, SMB, macOS, and Windows. Keeping one empty hidden
+directory next to each lock avoids that entire failure class; use a fixed set of lock names
+and delete `.<name>.locktmp/` by hand only when no process uses the lock.
 
 ## Documentation
 
@@ -170,7 +328,7 @@ lock.
   rationale, lock selection, supported and unsupported filesystems, operational boundaries,
   and operator recovery
 - [docs/xflock-spec.md](docs/xflock-spec.md): Normative, language-neutral RFC 2119
-  `xflock f01` wire and interoperability specification
+  `xflock` wire and interoperability specification (format `f01`)
 - [docs/xflock-notes.md](docs/xflock-notes.md): Living non-normative implementation
   notes (CPython, Rust, TypeScript), verification boundary, and public API notes
 - [conformance/fs-policy-matrix.md](conformance/fs-policy-matrix.md): Layer 1 and Layer 2
