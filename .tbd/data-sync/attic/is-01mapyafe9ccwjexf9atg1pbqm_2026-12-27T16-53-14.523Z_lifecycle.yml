@@ -1,0 +1,19 @@
+entity_id: is-01mapyafe9ccwjexf9atg1pbqm
+timestamp: 2026-12-27T16:53:14.523Z
+field: lifecycle
+lost_value: '{"status":"closed","review":null,"review_changed_at":null,"closed_at":"2026-12-26T04:52:11.535Z","close_reason":"Merged
+  into main on 2026-12-26 with PRs #8 to #17; CI green at
+  0e3fe92.","resolution":null,"duplicate_of":null,"approval":null,"notes":"Decided for
+  v0.1. NFS: protocol as today, sidecar permanent, timestamp refresh stays (without it
+  one of six required lines failed in CI job 160198272837: an acquire timed out after 8
+  s; no wrong lock decision). SMB: in; waiters and release no longer list <lock> in the
+  ordinary cycle on Linux SMB; the final Python version is being built and measured
+  (stalls, false ENOENT, kernel hang xf-4n3p). FUSE and 9p: out; virtiofs with virtiofsd
+  planned."}'
+winner_source: local
+loser_source: remote
+context:
+  local_version: 11
+  remote_version: 11
+  local_updated_at: 2026-12-27T16:39:27.451Z
+  remote_updated_at: 2026-12-26T04:52:11.535Z

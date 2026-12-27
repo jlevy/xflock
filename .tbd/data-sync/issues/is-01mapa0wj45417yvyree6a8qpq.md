@@ -5,21 +5,21 @@ title: Measure Rust line coverage in CI (cargo-llvm-cov, 90% floor), as the plan
 kind: task
 status: closed
 priority: 3
-version: 7
+version: 8
 delegate: claude-code@vm
 labels: []
 dependencies: []
 parent_id: is-01maphkrncb2318m0q43jh5qbj
 hold: null
 hold_until: null
-review: null
 created_at: 2026-12-25T09:55:25.892Z
-updated_at: 2026-12-26T04:43:00.845Z
+updated_at: 2026-12-26T04:52:13.918Z
 started_at: 2026-12-25T12:09:42.842Z
-closed_at: 2026-12-26T04:43:00.845Z
-close_reason: "Merged on PR #15 (ea5fe10) as part of Stack #10 into main at 0e3fe92."
+closed_at: 2026-12-26T04:52:11.532Z
+close_reason: "Merged into main on 2026-12-26 with PRs #8 to #17; CI green at 0e3fe92."
 resolution: null
 duplicate_of: null
+review: null
 ---
 The plan names cargo llvm-cov with a 90% floor, but no Makefile target or workflow runs it. Needs a pinned tool under the 14-day rule.
 

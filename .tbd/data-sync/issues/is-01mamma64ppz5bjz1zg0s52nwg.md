@@ -5,7 +5,7 @@ title: "Layer 4a: Scaffold typescript/ package and implement Layer 0 protocol.ts
 kind: task
 status: closed
 priority: 1
-version: 5
+version: 6
 spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 delegate: antigravity-1138dfab@spud10.local
 labels: []
@@ -17,10 +17,10 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-24T18:16:47.509Z
-updated_at: 2026-12-27T16:39:34.843Z
+updated_at: 2026-12-27T16:53:13.603Z
 started_at: 2026-12-24T19:09:45.557Z
-closed_at: 2026-12-26T04:43:00.451Z
-close_reason: "Merged Stack #10 (#8, #9, #11, #12, #13, #15, #16, #17) atomically into main at 0e3fe92 (all reviews approved and CI green)."
+closed_at: 2026-12-26T04:52:11.515Z
+close_reason: "Merged into main on 2026-12-26 with PRs #8 to #17; CI green at 0e3fe92."
 resolution: null
 duplicate_of: null
 ---

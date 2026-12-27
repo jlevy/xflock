@@ -1,0 +1,13 @@
+entity_id: is-01maq7y6jc2zkaa5z1qxhawg7g
+timestamp: 2026-12-27T16:53:14.537Z
+field: lifecycle
+lost_value: '{"status":"closed","review":null,"review_changed_at":null,"closed_at":"2026-12-26T04:52:11.539Z","close_reason":"Merged
+  into main on 2026-12-26 with PRs #8 to #17; CI green at
+  0e3fe92.","resolution":null,"duplicate_of":null,"approval":null,"notes":null}'
+winner_source: local
+loser_source: remote
+context:
+  local_version: 2
+  remote_version: 2
+  local_updated_at: 2026-12-27T16:39:26.757Z
+  remote_updated_at: 2026-12-26T04:52:11.539Z

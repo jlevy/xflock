@@ -5,21 +5,21 @@ title: "TypeScript: refuse an unpaired surrogate in a parent directory name"
 kind: bug
 status: closed
 priority: 3
-version: 6
+version: 7
 delegate: claude-code@vm
 labels: []
 dependencies: []
 parent_id: is-01maphkrncb2318m0q43jh5qbj
 hold: null
 hold_until: null
-review: null
 created_at: 2026-12-25T09:55:26.131Z
-updated_at: 2026-12-26T04:43:00.850Z
+updated_at: 2026-12-26T04:52:13.935Z
 started_at: 2026-12-25T12:09:42.134Z
-closed_at: 2026-12-26T04:43:00.850Z
-close_reason: "Merged on PR #15 (ea5fe10) as part of Stack #10 into main at 0e3fe92."
+closed_at: 2026-12-26T04:52:11.529Z
+close_reason: "Merged into main on 2026-12-26 with PRs #8 to #17; CI green at 0e3fe92."
 resolution: null
 duplicate_of: null
+review: null
 ---
 validateLockPath accepts it; Node would encode it as U+FFFD, a different name. Rust refuses such a path on Windows. Found while fuzzing for PR #13.
 

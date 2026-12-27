@@ -5,21 +5,21 @@ title: "PR #8 B9: The earlier-boot wrapper now exists only for one test"
 kind: bug
 status: closed
 priority: 3
-version: 6
+version: 7
 delegate: claude-code@vm
 labels: []
 dependencies: []
 parent_id: is-01maphkrncb2318m0q43jh5qbj
 hold: null
 hold_until: null
-review: null
 created_at: 2026-12-25T06:41:04.841Z
-updated_at: 2026-12-26T04:43:00.830Z
+updated_at: 2026-12-26T04:52:13.861Z
 started_at: 2026-12-25T12:09:40.825Z
-closed_at: 2026-12-26T04:43:00.830Z
-close_reason: "Merged on PR #15 (ea5fe10) as part of Stack #10 into main at 0e3fe92."
+closed_at: 2026-12-26T04:52:11.527Z
+close_reason: "Merged into main on 2026-12-26 with PRs #8 to #17; CI green at 0e3fe92."
 resolution: null
 duplicate_of: null
+review: null
 ---
 Severity: Post-merge (simplify). Where: `python/src/xflock/_liveness.py:269`. PR #8, review https://github.com/jlevy/xflock/pull/8#pullrequestreview-6503011638
 

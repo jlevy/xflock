@@ -5,7 +5,7 @@ title: "Merge Stack #10 (#8, #9, #11, #12, #13, #15, #16, #17) (needs owner's ex
 kind: task
 status: closed
 priority: 1
-version: 7
+version: 8
 spec_path: docs/project/specs/done/plan-2026-12-24-cross-language-conformance-and-ports.md
 labels: []
 dependencies:
@@ -14,9 +14,9 @@ dependencies:
 parent_id: is-01makt5gyqdj4v474s33pvxn8k
 review: null
 created_at: 2026-12-25T12:08:05.730Z
-updated_at: 2026-12-27T16:39:31.661Z
-closed_at: 2026-12-26T04:43:00.404Z
-close_reason: "Merged Stack #10 (#8, #9, #11, #12, #13, #15, #16, #17) atomically into main at 0e3fe92 (all reviews approved and CI green)."
+updated_at: 2026-12-27T16:53:14.046Z
+closed_at: 2026-12-26T04:52:11.490Z
+close_reason: "Merged into main on 2026-12-26 with PRs #8 to #17; CI green at 0e3fe92."
 resolution: null
 duplicate_of: null
 ---
