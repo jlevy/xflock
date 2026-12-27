@@ -15,11 +15,12 @@ Portable file locking has been a brittle systems problem for decades, even on lo
 - **Ordinary paths span many platforms and mounts:** Code written for a local file ends up
   running across Linux, macOS, Windows, VMs, containers, removable drives, SMB shares, and
   NFS home directories.
-- **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) fail silently or inconsistently:**
+- **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) break, hang, or jam across mounts:**
   POSIX `fcntl` drops a process’s locks when *any* thread closes a file descriptor to the
-  same inode; `flock` suffers inode-unlink races, silently degrades to host-local locks on
-  network mounts, or wedges crashed NFSv3 clients; and Windows `LockFileEx` brings
-  mandatory-locking and sharing-violation traps.
+  same inode; `flock` suffers inode-unlink races locally, and on NFS can silently degrade to
+  host-local locks, hang callers in uninterruptible kernel waits (`lockd` / `statd` or
+  lease stalls), or leave locks jammed indefinitely after a client crash; and Windows
+  `LockFileEx` brings mandatory-locking and sharing-violation traps.
 - **`xflock` uses atomic directory operations instead:** Acquirers stage a complete owner
   record, flush it by default (`fsync=True`), publish the lock directory in one atomic
   rename, and retire only the token-named owner file on release or dead-owner reclaim. That

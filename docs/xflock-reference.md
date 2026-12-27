@@ -19,10 +19,11 @@ not get lost in the protocol details:
   removable media, and enterprise or cloud shared volumes are normal infrastructure—and
   code written for a “local” path rarely stays on one OS or one local disk as deployments
   evolve.
-- **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) fail silently or inconsistently:**
+- **OS advisory locks (`flock`, `fcntl`, `LockFileEx`) break, hang, or jam across mounts:**
   Even locally, `fcntl` drops locks across threads when any file descriptor closes and
-  `flock` has inode-unlink races; on shared mounts they degrade to host-local locks, wedge
-  when a client crashes, or break across mounts.
+  `flock` has inode-unlink races; on NFS and shared mounts they can silently degrade to
+  host-local locks, hang callers in uninterruptible kernel waits (`lockd` / `statd` or
+  lease stalls), or leave locks jammed indefinitely when a client crashes.
 - **Atomic directory operations (`xflock`) cover the common ground cleanly:** `xflock`
   provides a self-contained, `flock`-free mutex for everyday lower-bandwidth cross-process
   locking (CLIs, developer tools, coding-agent apps) across local disks (including
