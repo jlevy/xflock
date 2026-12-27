@@ -198,6 +198,44 @@ lock.
 
 ## FAQ
 
+### Is file locking really this complex?
+
+The locking protocol itself is small (stage, atomic directory rename, token-named retire).
+What takes ~4.3k LOC of Python—still just over a quarter of `tox-dev/filelock`’s ~16.1k LOC
+across 69 files—is handling real OS and filesystem behavior without cutting safety corners:
+
+- **Safe local crash recovery:** Proving a holder is truly dead across Linux (`/proc`,
+  PID/time namespaces, `hidepid=2`, authentic `boot_id`, zombie thread-group leaders),
+  macOS (`proc_pidinfo`, `gethostuuid`, `kern.bootsessionuuid`), and Windows (`OpenProcess`,
+  `WaitForSingleObject`, `GetProcessTimes`, `MachineGuid`, exclusive `FileRenameInfo`
+  handles without `FILE_SHARE_DELETE`, reparse points).
+- **Real network-filesystem failure modes:** Lost NFS `RENAME` replies, `ESTALE` and stale
+  directory delegations, `.nfsXXXX` silly-renames, delayed-allocation power-cut durability
+  (`fsync=True`), and Linux `cifs.ko` / Samba quirks.
+
+### How do other projects usually handle file locks?
+
+Most well-known projects either accept manual recovery, restrict themselves to local disks,
+or run into kernel-lock traps in production:
+
+- **Git (`lockfile.c`):** Avoids `flock` with single-file `O_CREAT | O_EXCL` `.lock` files
+  and does no automatic crash recovery at all—after a crash, users remove the stale `.lock`
+  file by hand.
+- **Astral `uv`:** Uses lock-free content-addressed files on hot paths and limits Rust’s
+  `flock` (`std::fs::File::lock`) to mutable cache and environment directories, yet still
+  hits the classic kernel-lock catalog in the wild: permanent `.lock` files left behind to
+  avoid the `flock` unlink race, NFSv4 read-only `EBADF`, silent mutual-exclusion breaks
+  between NFS clients and server-local processes, hard failures on Lustre and object-store
+  FUSE, and blocked waiters exhausting async thread pools (see
+  [primary-source evidence](docs/xflock-reference.md#why-kernel-locks-fail-on-shared-and-user-chosen-mounts)).
+- **SQLite:** Uses `fcntl` byte-range locks and explicitly restricts mutable databases to
+  local disks, not NFS or SMB.
+- **Standalone libraries:** For hot local regular files (~0.03 ms), `filelock.FileLock`
+  uses kernel advisory locks; among `flock`-free libraries, the closest alternatives are
+  `filelock.SoftFileLock` and `StrictSoftFileLock` (Python), `flufl.lock` (Python), and
+  `proper-lockfile` (Node.js). See the
+  [8-alternative comparison](docs/xflock-reference.md#comparison-with-alternative-locking-mechanisms).
+
 ### Why a directory lock instead of a single atomic lock file?
 
 Simple single-file operations each miss a critical guarantee:
@@ -216,17 +254,6 @@ Renaming a pre-populated directory onto `<lock>` avoids both traps: it fails ato
 `<lock>` is non-empty on every supported OS and filesystem, publishes complete owner
 metadata in one step, and lets release and reclaim target only `owner-<token>.json` by
 token name.
-
-### What are the main alternatives?
-
-For hot local state, use **SQLite (WAL mode)**, another transactional database, or a
-single-writer daemon; for fast host-local regular-file locking (~0.03 ms), use kernel
-advisory locks (`filelock.FileLock`). Among `flock`-free approaches, **Git** avoids
-`flock` internally with `O_CREAT | O_EXCL` `.lock` files and fail-closed manual recovery,
-and standalone libraries include `filelock.SoftFileLock` and `StrictSoftFileLock`
-(Python), `flufl.lock` (Python), and `proper-lockfile` (Node.js). See the
-[8-alternative comparison](docs/xflock-reference.md#comparison-with-alternative-locking-mechanisms)
-for the exact trade-offs.
 
 ### Why use `xflock` instead of those alternatives?
 
