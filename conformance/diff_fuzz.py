@@ -2,7 +2,7 @@
 """
 Seeded 3-way Layer 0 differential fuzzer across Python, Rust, and TypeScript.
 
-Deterministically generates mutated inputs across all `xflock f01` Layer 0 protocol families
+Deterministically generates mutated inputs across all `xflock` Layer 0 protocol families
 (`ALL_FAMILIES`), evaluates the identical JSONL batch through each selected implementation, and
 asserts canonical output agreement case-by-case.
 

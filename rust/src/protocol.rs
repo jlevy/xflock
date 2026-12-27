@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-//! Layer 0 (`xflock f01` wire protocol): public types, constants, owner record
+//! Layer 0 (`xflock` wire protocol): public types, constants, owner record
 //! reader and writer, token grammar, path/name validation, keyed HMAC-SHA256 `machine_id`, `/proc`
 //! and `mountinfo` parsers, and the two-stage lazy pure Rule 6 liveness evaluator.
 //!
@@ -824,7 +824,7 @@ pub(crate) fn encode_base36_96(rand_bytes: [u8; 12]) -> String {
     String::from_utf8(digits).expect("BASE36_CHARS is valid ASCII UTF-8")
 }
 
-/// Format a normative `xflock f01` token from UTC Unix seconds, microseconds, and 96 random bits.
+/// Format a normative `xflock` token from UTC Unix seconds, microseconds, and 96 random bits.
 pub(crate) fn format_token(unix_secs: i64, micros: u32, rand_bytes: [u8; 12]) -> String {
     // Clamp before civil_from_days so out-of-range synthetic clocks always emit a valid UTC date
     // in 1970-01-01T00:00:00Z..=9999-12-31T23:59:59Z (never e.g. 19700229 or 99990229).

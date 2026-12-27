@@ -1,5 +1,5 @@
 """
-Layer 0 (`xflock f01` wire protocol): public types/constants, token grammar, and record validation.
+Layer 0 (`xflock` wire protocol): public types/constants, token grammar, and record validation.
 
 Zero internal `xflock` imports and zero `ctypes` imports.
 """

@@ -22,12 +22,12 @@ behavior changes from `0.1.0`.
 
 ## [0.1.0] - 2026-12-27
 
-Initial multi-language release implementing the normative `xflock f01` wire protocol
+Initial multi-language release implementing the normative `xflock` wire protocol
 across Python, Rust, and TypeScript.
 
 ### Features
 
-- **Normative `xflock f01` directory mutex protocol:** Cross-platform, `flock`-free
+- **Normative `xflock` directory mutex protocol:** Cross-platform, `flock`-free
   advisory file locking safe across local disks (also in VMs and containers), SMB,
   FAT/exFAT, and default-option NFSv3/v4, using staged `owner-<token>.json` commits,
   token-named ABA-safe retirement, bounded sidecar pruning, and fail-closed local
@@ -87,7 +87,7 @@ See the [TypeScript README](typescript/README.md#platform-and-implementation-not
 
 ### Documentation
 
-- **Protocol and operations documentation:** Added the normative `xflock f01` wire
+- **Protocol and operations documentation:** Added the normative `xflock` wire
   specification (`docs/xflock-spec.md`), design rationale and operational boundaries
   (`docs/xflock-reference.md`), implementation notes (`docs/xflock-notes.md`),
   network-filesystem QA runbook (`docs/network-fs-qa.md`), and release publishing guide

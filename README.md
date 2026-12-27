@@ -328,7 +328,7 @@ and delete `.<name>.locktmp/` by hand only when no process uses the lock.
   rationale, lock selection, supported and unsupported filesystems, operational boundaries,
   and operator recovery
 - [docs/xflock-spec.md](docs/xflock-spec.md): Normative, language-neutral RFC 2119
-  `xflock` wire and interoperability specification (format `f01`)
+  `xflock` wire and interoperability specification
 - [docs/xflock-notes.md](docs/xflock-notes.md): Living non-normative implementation
   notes (CPython, Rust, TypeScript), verification boundary, and public API notes
 - [conformance/fs-policy-matrix.md](conformance/fs-policy-matrix.md): Layer 1 and Layer 2

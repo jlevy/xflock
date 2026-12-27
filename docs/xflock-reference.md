@@ -72,7 +72,7 @@ The `xflock` documentation is organized into three companion documents:
   design rationale, lock selection, shared-mount evidence, prior-art comparison,
   operational boundaries, durability, and operator recovery.
 - **[`xflock-spec.md`](xflock-spec.md):** Normative, language-neutral RFC 2119 wire and
-  interoperability specification (format `f01`) covering on-disk layout, naming and
+  interoperability specification covering on-disk layout, naming and
   token grammar, JSON owner schema, atomic state transitions, bounded sidecar pruning,
   and conservative process liveness.
 - **[`xflock-notes.md`](xflock-notes.md):** Living, non-normative implementation notes
@@ -492,7 +492,7 @@ runs).
 
 ## Semantics, Boundaries, and Intentional Omissions
 
-### Fail-Closed Local Scope and Intentional Omissions in `f01`
+### Fail-Closed Local Scope and Intentional Omissions
 
 - **Local-scope dead-owner recovery:** With `reclaim_dead=True` (default), automatic
   reclaim applies only to holders proven dead on **this machine** (`host` and
@@ -506,8 +506,8 @@ runs).
   remote host crash, or any crash of a holder on a Linux SMB mount remain held until an
   operator releases them by token—the same fail-closed end state as an NLM dead-client
   wedge, but visibly inspectable and cleared in one call.
-- **Intentional omissions in `f01` (no synthetic instance IDs, no timed leases):**
-  `f01` omits synthetic environment-variable instance IDs, explicit override IDs, and
+- **Intentional omissions (no synthetic instance IDs, no timed leases):**
+  `xflock` omits synthetic environment-variable instance IDs, explicit override IDs, and
   age-based expiry. Any override ID duplicated across replicas, shared during rolling
   updates, or inherited by a child entering a new PID namespace (sandbox, nested
   container, `unshare`) silently authorizes live-lock theft.

@@ -175,7 +175,7 @@ For design rationale, operational boundaries, normative wire rules, and port not
 the [xflock repository](https://github.com/jlevy/xflock),
 [lock reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md),
 [wire specification](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md), and
-[implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md#implementing-xflock-f01-in-typescript).
+[implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md#implementing-xflock-in-typescript).
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.

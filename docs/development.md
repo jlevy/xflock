@@ -95,9 +95,9 @@ dependencies in Python and TypeScript and OS-binding-only dependencies (`libc`,
   `typescript/package.json` each own their ecosystem lockfile, cool-off policy, and
   packaged distribution metadata cleanly without escaping `..`.
 - **One normative wire contract:** [xflock-spec.md](xflock-spec.md) is the single
-  language-neutral specification. Python and Rust verify full `xflock f01` conformance
+  language-neutral specification. Python and Rust verify full `xflock` conformance
   across Linux, macOS, Windows, NFS, and SMB; pure-Node TypeScript verifies full
-  `xflock f01` conformance and 3-way interop on Linux, macOS, NFS, and SMB and
+  `xflock` conformance and 3-way interop on Linux, macOS, NFS, and SMB and
   documents its limits on Windows (see
   [conformance/fs-policy-matrix.md](../conformance/fs-policy-matrix.md) and
   [typescript/README.md](../typescript/README.md#platform-and-implementation-notes)).
@@ -319,13 +319,13 @@ nothing worth simplifying.
 
 ## Cross-Language Maintenance Modes
 
-Use one of two maintenance modes depending on whether a change alters `xflock f01`
+Use one of two maintenance modes depending on whether a change alters `xflock`
 observable behavior:
 
 ### Mode A: Single-Language Stabilization
 
 For internal refactors, performance work, bug fixes restricted to one language's
-deviant behavior, or toolchain updates that leave `xflock f01` wire semantics
+deviant behavior, or toolchain updates that leave `xflock` wire semantics
 unchanged:
 
 1. Implement the change and add targeted native unit or regression tests in that
@@ -344,7 +344,7 @@ unchanged:
 
 ### Mode B: Cross-Language Spec or Behavioral Update
 
-For any change to `xflock f01` behavior, edge-case handling, or fault recovery across
+For any change to `xflock` behavior, edge-case handling, or fault recovery across
 implementations:
 
 1. Update [docs/xflock-spec.md](xflock-spec.md) (and assign or update `XF-*` IDs if
