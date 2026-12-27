@@ -1,7 +1,7 @@
 # `xflock` (TypeScript)
 
 Zero-dependency, `flock`-free advisory directory mutex for Node.js, wire-compatible
-with the Python and Rust `xflock f01` implementations on **Linux and macOS** across
+with the Python and Rust `xflock` implementations on **Linux and macOS** across
 local disks (also in VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4
 (see [Platform and Implementation Notes](#platform-and-implementation-notes) for its
 limits on Windows).
@@ -129,8 +129,8 @@ Top-level `xflock` exports:
 ## Platform and Implementation Notes
 
 - **Pure Node.js with zero native addons:** Runs out of the box without binary downloads or
-  install scripts. Conforms fully to `xflock f01` on **Linux and macOS**, and passes the
-  same vectors, scenarios, and fault tests as the Python and Rust packages there.
+  install scripts. Conforms fully to the `xflock` specification on **Linux and macOS**, and
+  passes the same vectors, scenarios, and fault tests as the Python and Rust packages there.
 - **What blocks the thread:** The synchronous API blocks the thread until it returns.
   The asynchronous API yields to the event loop between polls, also when `pollIntervalMs`
   is `0`, but each file-system call runs synchronously.

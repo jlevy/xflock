@@ -28,11 +28,11 @@ not get lost in the protocol details:
   provides a self-contained, `flock`-free mutex for everyday lower-bandwidth cross-process
   locking (CLIs, developer tools, coding-agent apps) across local disks (including
   block-device disks inside VMs and containers), SMB, FAT/exFAT, and default-option
-  NFSv3/v4, paired with the primary-source justification and language-neutral `xflock f01`
+  NFSv3/v4, paired with the primary-source justification and language-neutral `xflock`
   specification so humans and coding agents can validate or adapt it without rediscovering
   the same pitfalls.
 
-**Filesystem scope:** `xflock`’s goal is to support all common filesystems on Linux,
+**Filesystem scope:** `xflock`’s aim is to support all common filesystems on Linux,
 macOS, and Windows where reliable file locking is reasonably possible, and to be explicit
 about less common or non-POSIX filesystems where file locking is inherently difficult or
 unreliable. FUSE mounts (object-store mounts, `sshfs`, `fuse-overlayfs`, macOS and Windows
@@ -49,7 +49,7 @@ fail-closed until an operator explicitly releases its token via
 `release_xflock(path, token=...)`.
 
 Relative to the closest prior art (`filelock.SoftFileLock` 4.7.0, `flufl.lock` 10.0,
-`proper-lockfile` 4.1, Mercurial 7.2, and Git `lockfile.c`), `xflock f01` provides
+`proper-lockfile` 4.1, Mercurial 7.2, and Git `lockfile.c`), `xflock` provides
 three concrete advantages:
 
 1. **ABA-safe reclaim on shared mounts:** Retirement and dead-owner reclaim cannot fall
@@ -72,7 +72,7 @@ The `xflock` documentation is organized into three companion documents:
   design rationale, lock selection, shared-mount evidence, prior-art comparison,
   operational boundaries, durability, and operator recovery.
 - **[`xflock-spec.md`](xflock-spec.md):** Normative, language-neutral RFC 2119 wire and
-  interoperability specification (`xflock f01`) covering on-disk layout, naming and
+  interoperability specification (format `f01`) covering on-disk layout, naming and
   token grammar, JSON owner schema, atomic state transitions, bounded sidecar pruning,
   and conservative process liveness.
 - **[`xflock-notes.md`](xflock-notes.md):** Living, non-normative implementation notes
@@ -348,7 +348,7 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml`—see
 Directory `rename(2)` and `rmdir(2)` are server-atomic across Linux, macOS, Windows NTFS
 (`MoveFileExW` without replace), SMB, and NFSv3/v4, require no `link(2)`, and exclude
 threads in one process.
-Two missing OS primitives determine the `xflock f01` design:
+Two missing OS primitives determine the `xflock` design:
 
 ### 1. Born Non-Empty via Staged Directory Rename
 
@@ -376,7 +376,7 @@ Blocking that race under directory-rename release requires deterministic tombsto
 directories, hazard-pointer guard files, guard-owner liveness checks, and 300-second
 post-release clutter.
 
-`xflock f01` eliminates ABA **by construction** by **never renaming `<lock>` on
+`xflock` eliminates ABA **by construction** by **never renaming `<lock>` on
 release or dead-owner reclaim**. Every retirement moves **only** the token-named owner
 file out of `<lock>`, removes `<lock>` if empty, and deletes the receipt:
 
@@ -426,7 +426,7 @@ reasons:
 A full XFS or btrfs file system can refuse that rename with `ENOSPC`, because the new
 directory entry may need a block.
 It does not refuse an `unlink`, so xflock then unlinks `<lock>/owner-<token>.json` in
-place. That is equally ABA-safe and works with all `xflock f01` peers.
+place. That is equally ABA-safe and works with all `xflock` peers.
 It gives up only those two properties, so that a holder can still release its lock on a
 full disk. ext4 allowed the rename on a full disk in the same test.
 

@@ -3,7 +3,7 @@
 Cross-platform, `flock`-free advisory file locking for **Python**, **Rust**, and
 **TypeScript**.
 
-`xflock` implements one language-neutral wire specification (`xflock f01`) with zero
+`xflock` implements one language-neutral wire specification with zero
 third-party runtime dependencies. It works consistently across Linux, macOS, and Windows,
 on local disks (including VMs and containers), SMB, FAT/exFAT, and default-option
 NFSv3/v4.
@@ -29,17 +29,17 @@ Portable file locking has been a brittle systems problem for decades, even on lo
   proven-dead local crashes using tight same-machine identity checks, and stays
   **fail-closed** across hosts.
 - **Independently implemented and verified across three languages:** Python, Rust, and
-  TypeScript each implement `xflock f01` natively and are verified together with a shared
-  conformance suite, 3-way differential fuzzing, commit-boundary fault injection, and live
-  kernel tests on NFS, SMB, and local disk formats.
+  TypeScript each implement the `xflock` specification natively and are verified together
+  with a shared conformance suite, 3-way differential fuzzing, commit-boundary fault
+  injection, and live kernel tests on NFS, SMB, and local disk formats.
 
 For first-principles design rationale, kernel evidence, and an 8-alternative comparison,
-see the [lock reference](docs/xflock-reference.md); for the normative `xflock f01` wire
+see the [lock reference](docs/xflock-reference.md); for the normative `xflock` wire
 specification, see [docs/xflock-spec.md](docs/xflock-spec.md).
 
 ### Filesystem Scope
 
-`xflock`’s goal is to support all common filesystems on Linux, macOS, and Windows where
+`xflock`’s aim is to support all common filesystems on Linux, macOS, and Windows where
 reliable file locking is reasonably possible, and to be explicit about less common or
 non-POSIX filesystems where file locking is inherently difficult or unreliable.
 
@@ -82,9 +82,9 @@ state/
 
 | Language | Directory | Status | LOC | Runtime Dependencies |
 | --- | --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Implemented (`xflock f01`) | ~4.3k (~14.2k tests) | 0 (stdlib only) |
-| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Implemented (`xflock f01`) | ~7.2k (~9.0k tests) | OS bindings only (`libc`, `windows-sys`) |
-| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Implemented (`xflock f01` on Linux and macOS; limited on Windows) | ~5.2k (~12.9k tests) | 0 (Node.js built-ins only) |
+| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Full conformance | ~4.3k (~14.2k tests) | 0 (stdlib only) |
+| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Full conformance | ~7.2k (~9.0k tests) | OS bindings only (`libc`, `windows-sys`) |
+| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Full on Linux and macOS; limited on Windows | ~5.2k (~12.9k tests) | 0 (Node.js built-ins only) |
 | Conformance Suite | [conformance/](conformance/) | Active (vectors, scenarios, fault tests, 3-way interop) | ~4.9k harness (~2.4k tests, ~10.7k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification
@@ -92,7 +92,7 @@ All three implementations conform to one normative on-disk wire specification
 [conformance/](conformance/) vector, parity, differential-fuzzing, and live
 cross-language interoperability suite on Linux, macOS, and Windows:
 
-- **Python and Rust** conform fully to `xflock f01` on all three systems.
+- **Python and Rust** conform fully to the specification on all three systems.
 - **TypeScript** is pure Node.js and conforms fully on Linux and macOS.
   On Windows it is limited: it never reclaims the lock of a dead holder, two concurrent
   releases of one lock can both report success, a file or link that another program creates
@@ -179,7 +179,7 @@ lock.
 
 | Feature | `xflock` | `filelock.FileLock` | `filelock.SoftFileLock` | `filelock.StrictSoftFileLock` | SQLite WAL |
 | --- | --- | --- | --- | --- | --- |
-| Safe on local Linux, macOS, Windows | ✅ (Python and Rust full f01; TypeScript Linux/macOS full f01, Windows limited) | ✅ | ✅ | ✅ | ✅ |
+| Safe on local Linux, macOS, Windows | ✅ (Python and Rust full; TypeScript Linux/macOS full, Windows limited) | ✅ | ✅ | ✅ | ✅ |
 | Safe on default-option NFS (v3/v4) | ✅ | ❌ | ❌ | ⚠️ (`noac` only) | ❌ |
 | Safe on SMB and FAT/exFAT | ⚠️ (no break on Linux SMB) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
@@ -276,7 +276,7 @@ and delete `.<name>.locktmp/` by hand only when no process uses the lock.
   rationale, lock selection, supported and unsupported filesystems, operational boundaries,
   and operator recovery
 - [docs/xflock-spec.md](docs/xflock-spec.md): Normative, language-neutral RFC 2119
-  `xflock f01` wire and interoperability specification
+  `xflock` wire and interoperability specification (format `f01`)
 - [docs/xflock-notes.md](docs/xflock-notes.md): Living non-normative implementation
   notes (CPython, Rust, TypeScript), verification boundary, and public API notes
 - [conformance/fs-policy-matrix.md](conformance/fs-policy-matrix.md): Layer 1 and Layer 2
