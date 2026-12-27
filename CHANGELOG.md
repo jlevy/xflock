@@ -7,6 +7,19 @@ TypeScript packages.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-27
+
+Patch release validating end-to-end tokenless OIDC Trusted Publishing across PyPI,
+crates.io, and npm and updating release documentation. No protocol, API, or runtime
+behavior changes from `0.1.0`.
+
+### Documentation
+
+- **Steady-state publishing runbook:** Updated `docs/publishing.md` and `AGENTS.md` to
+  document the live `release` GitHub Environment, `Protect release tags` ruleset,
+  tokenless OIDC Trusted Publishing across all three registries, and post-`v0.1.0`
+  release verification.
+
 ## [0.1.0] - 2026-12-27
 
 Initial multi-language release implementing the normative `xflock f01` wire protocol
