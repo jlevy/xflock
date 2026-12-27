@@ -99,89 +99,105 @@ separate-host QEMU VM checks):
     the verified artifacts, immutable `release-manifest.json`, and extracted
     `CHANGELOG.md` notes.
 
-## Pre-`v0.1.0` Trusted-Publisher Bootstrap Checklist
+## Release Security and Trusted Publishing
 
-Complete these one-time registry bootstrap steps before cutting the first synchronized
-`v0.1.0` release:
+All four publication jobs in `.github/workflows/release.yml` run inside the protected
+GitHub **`release`** environment and publish via tokenless **OIDC Trusted Publishing**
+across all three registries:
 
-1. **GitHub `release` Environment and PyPI:**
-   - The repository owner configures the `release` GitHub Environment on `jlevy/xflock`
-     (Settings → Environments): add required reviewers, and under *Deployment branches
-     and tags* choose *Selected branches and tags* with one tag rule, `v*`. The four
-     publishing jobs in `release.yml` run in this environment, so each release waits for
-     a reviewer. The environment is the release gate, not the checks inside
-     `release.yml`: a tag runs the workflow file of the commit it points to.
-   - Name the environment `release` in the Trusted Publisher of every registry below, so
-     that a registry accepts only jobs that passed this gate.
-   - Sign in to [pypi.org](https://pypi.org/) and register `jlevy/xflock` under
-     [PyPI Trusted Publisher Management](https://pypi.org/manage/account/publishing/)
-     (Pending Publisher for project `xflock`, owner `jlevy`, repository `xflock`,
-     workflow `release.yml`, environment `release`).
-2. **crates.io:**
-   - Because crates.io requires a crate to exist before binding a Trusted Publisher,
-     store a short-lived crate-scoped `publish-new` bootstrap token as the
-     `CARGO_REGISTRY_TOKEN` secret on the `release` GitHub Environment for the initial
-     `v0.1.0` publish of `xflock`.
-   - Immediately bind the crates.io Trusted Publisher for `jlevy/xflock` (`release.yml`,
-     environment `release`) and revoke/delete `CARGO_REGISTRY_TOKEN`.
-   - `cargo-semver-checks` is gated automatically on an existing published crates.io
-     baseline so `v0.1.0` passes cleanly and subsequent releases enforce SemVer checks.
-3. **npm:**
-   - Because npm requires a package to exist before binding Trusted Publishing, store a
-     short-lived granular automation token as the `NPM_TOKEN` secret on the `release`
-     GitHub Environment for the initial `v0.1.0` publish of `xflock`.
-   - Immediately bind npm Trusted Publishing (OIDC with provenance) for `jlevy/xflock`
-     (`release.yml`, environment `release`) and revoke/delete `NPM_TOKEN`.
+1. **GitHub repository protections (`jlevy/xflock`):**
+   - **`release` GitHub Environment:** Required reviewer `jlevy`,
+     `prevent_self_review: false`, `can_admins_bypass: false`, and custom deployment
+     policy allowing only tags matching `v*`. Every publish run pauses for explicit
+     approval twice: first before the three parallel registry publish jobs, then before
+     creating the GitHub Release.
+   - **`Protect release tags` ruleset:** Protects `refs/tags/v*` against `update` and
+     `deletion` with no bypass actors so published tags stay immutable.
+   - **Zero stored secrets in steady state:** Neither PyPI, crates.io, nor npm requires a
+     long-lived secret on GitHub once Trusted Publishing is bound. Confirm zero secrets
+     remain with:
 
-## Pre-Release Checklist
+     ```shell
+     gh api repos/jlevy/xflock/environments/release/secrets
+     ```
 
-1. Confirm `main` is up to date, clean, and has aligned `VERSION`, manifests, and
-   `CHANGELOG.md`:
+2. **Registry Trusted Publishers (all bound to the same coordinates):**
+   - **Repository:** `jlevy/xflock`
+   - **Workflow:** `release.yml`
+   - **Environment:** `release`
+   - **PyPI:** [PyPI Trusted Publisher](https://pypi.org/manage/project/xflock/settings/publishing/)
+     (`uv publish --trusted-publishing always`)
+   - **crates.io:** [crates.io Trusted Publisher](https://crates.io/crates/xflock/settings)
+     (OIDC token exchange in `publish-crates`, automatically revoked at step exit;
+     `cargo-semver-checks` runs automatically against the published baseline on every
+     release after `v0.1.0`)
+   - **npm:** [npm Trusted Publisher](https://www.npmjs.com/package/xflock/access)
+     (`npm publish --provenance --access public`)
+3. **Temporary bootstrap or emergency token hygiene:**
+   `release.yml` falls back to `CARGO_REGISTRY_TOKEN` or `NPM_TOKEN` environment secrets
+   only when present (used once for initial `v0.1.0` crate/package creation before
+   crates.io and npm allow binding a Trusted Publisher, or in an emergency recovery).
+   Whenever a temporary token is ever added, delete it from GitHub immediately after the
+   run (`gh secret delete <NAME> --repo jlevy/xflock --env release`), revoke the token in
+   the registry UI, and verify `environments/release/secrets` reports `total_count: 0`.
+
+## End-to-End Release Procedure
+
+Every release (`v0.1.1+`) follows the same synchronized sequence across Python, Rust,
+TypeScript, and GitHub Releases:
+
+1. **Bump version and update `CHANGELOG.md` via PR:**
 
    ```shell
-   git checkout main
-   git pull origin main
-   git status
-   UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
-     python devtools/verify_release_plan.py --check-main-ancestry
+   python3 devtools/set_version.py X.Y.Z
+   # Add a dated `## [X.Y.Z] - YYYY-MM-DD` section to CHANGELOG.md.
    ```
 
-   Check that the READMEs in `python/`, `rust/`, and `typescript/` name the install
-   commands of the registries.
-   Until the first release, comments there say what to restore, and the release workflow
-   rejects a tag while one still says that there is no published release.
-
-2. Run the full local verification, 3-way conformance, differential fuzzing, and
-   offline packaged-artifact checks:
+   Run full local verification before opening the PR:
 
    ```shell
    make check
    make conformance
    make diff-fuzz
    make verify-package
+   UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
+     python devtools/verify_release_plan.py --expect-tag "v$(cat VERSION)"
    git diff --exit-code
    ```
 
-3. Rehearse the release on `main` and wait for the run to pass. This is required before
-   the first tag and after every change to `release.yml`, because the tests of that file
-   check its text and only a run executes it:
+   Open the PR, verify all CI checks pass across Linux, macOS, and Windows, and merge to
+   `main`.
+
+2. **Confirm `main` is clean, aligned, and green across all OSes:**
 
    ```shell
-   gh workflow run release.yml --ref main -f publish=false
+   git checkout main
+   git pull --ff-only origin main
+   git status
+   UV_CONFIG_FILE="$PWD/python/uv.toml" uv run --project python --locked \
+     python devtools/verify_release_plan.py \
+     --expect-tag "v$(cat VERSION)" --check-main-ancestry
+   gh run list --repo jlevy/xflock --branch main --workflow ci.yml --limit 3
+   gh api repos/jlevy/xflock/environments/release/secrets
    ```
 
-   The rehearsal includes the network-filesystem checks. When it is not required,
-   running those checks alone, as in
-   [network-fs-qa.md](network-fs-qa.md#before-a-release), is enough.
-4. Confirm CI is green on `main`. It runs the tests on macOS and Windows, which
-   `release.yml` does not:
+   `ci.yml` on `main` covers macOS and Windows (which `release.yml` does not), and
+   `verify_release_plan.py` verifies `VERSION`, manifests, `CHANGELOG.md`, `main`
+   ancestry, and that no package README contains `"no published release yet"`.
+
+3. **Rehearse `release.yml` when release tooling changed:**
+   Required after every change to `.github/workflows/release.yml`, `devtools/verify_*.py`,
+   or pinned release toolchains:
 
    ```shell
-   gh run list --branch main --limit 3
+   gh workflow run release.yml --repo jlevy/xflock --ref main -f publish=false
+   gh run watch --repo jlevy/xflock --exit-status
    ```
 
-5. Tag and push using [Semantic Versioning](https://semver.org/) matching `VERSION`
-   (beginning with `v0.1.0`):
+   When no rehearsal is required, confirm the network-filesystem checks are green on
+   `main` as described in [network-fs-qa.md](network-fs-qa.md#before-a-release).
+
+4. **Tag and push `vX.Y.Z` on `main`:**
 
    ```shell
    NEW_TAG="v$(cat VERSION)"
@@ -189,25 +205,79 @@ Complete these one-time registry bootstrap steps before cutting the first synchr
    git push origin "${NEW_TAG}"
    ```
 
-6. Watch `release.yml`, approve its deployments to the `release` environment (first the
-   three registry jobs, then the GitHub Release), and verify all three published
-   packages in clean isolated environments:
+5. **Monitor verification gates and approve the `release` environment:**
+   Check the triggered run (~5 minutes for `build-and-verify`; ~10–11 minutes for all
+   four `verify-network-fs` jobs including the multi-host QEMU VM lab):
 
    ```shell
-   gh run list --workflow=release.yml --limit 1
-   gh run watch
+   RUN_ID="$(gh run list --repo jlevy/xflock --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
+   gh run view "${RUN_ID}" --repo jlevy/xflock
+   gh api "repos/jlevy/xflock/actions/runs/${RUN_ID}/pending_deployments" \
+     --jq '.[] | {env: .environment.name, current_user_can_approve}'
+   ```
+
+   Once `build-and-verify` and `verify-network-fs` succeed and `release` is waiting,
+   approve **Gate 1** (PyPI, crates.io, and npm in parallel) either in the GitHub Actions
+   UI (**Review deployments → `release` → Approve and deploy**) or via `gh api` (agents
+   must have explicit owner confirmation in the current session before calling this):
+
+   ```shell
+   ENV_ID="$(gh api repos/jlevy/xflock/environments/release --jq '.id')"
+   gh api -X POST "repos/jlevy/xflock/actions/runs/${RUN_ID}/pending_deployments" --input - <<EOF
+   {
+     "environment_ids": [${ENV_ID}],
+     "state": "approved",
+     "comment": "Approved v$(cat VERSION) registry publish (PyPI, crates.io, npm)"
+   }
+   EOF
+   ```
+
+   When all three registry publish jobs finish (~10–20 seconds), `github-release` pauses
+   at **Gate 2** on the `release` environment; approve it the same way and watch the run
+   finish cleanly:
+
+   ```shell
+   gh api -X POST "repos/jlevy/xflock/actions/runs/${RUN_ID}/pending_deployments" --input - <<EOF
+   {
+     "environment_ids": [${ENV_ID}],
+     "state": "approved",
+     "comment": "Approved v$(cat VERSION) GitHub Release creation"
+   }
+   EOF
+   gh run watch "${RUN_ID}" --repo jlevy/xflock --exit-status
+   ```
+
+6. **Verify all four live channels:**
+
+   ```shell
+   VERSION="$(cat VERSION)"
 
    # Python (PyPI):
    uv run --isolated --no-project --exclude-newer-package xflock=false \
-     --with "xflock==$(cat VERSION)" \
+     --with "xflock==${VERSION}" \
      python -c "import xflock; print(xflock.__version__)"
 
    # Rust (crates.io):
    cargo info xflock
+   # or:
+   curl -sS -A 'xflock-release-verify (https://github.com/jlevy/xflock)' \
+     https://crates.io/api/v1/crates/xflock | \
+     python3 -c 'import json,sys; d=json.load(sys.stdin)["crate"]; print(d["max_version"])'
 
    # TypeScript (npm):
-   npm view xflock version
+   npm view xflock version dist.tarball
+
+   # GitHub Release:
+   gh release view "v${VERSION}" --repo jlevy/xflock \
+     --json tagName,url,assets --jq '{tagName, url, assets: [.assets[].name]}'
    ```
+
+7. **Post-release hygiene:**
+   - Confirm zero secrets remain on `release` (`gh api repos/jlevy/xflock/environments/release/secrets`
+     returns `total_count: 0`).
+   - Record or update cross-version wire-compatibility fixtures under `conformance/compat/`
+     when adding a new wire format or minor release.
+   - Close release tracking beads and run `tbd sync`.
 
 ## Recovery
 
