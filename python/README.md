@@ -5,18 +5,11 @@ disks (also in VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4.
 
 ## Installation
 
-There is no published release yet.
-Until the first release, install from a commit of this repository that you have looked at,
-because the branch can change (this needs Git, and builds the package on your machine):
-
 ```shell
-uv add "git+https://github.com/jlevy/xflock@<commit-sha>#subdirectory=python"
+uv add xflock
 # or:
-pip install "git+https://github.com/jlevy/xflock@<commit-sha>#subdirectory=python"
+pip install xflock
 ```
-
-<!-- Restore `uv add xflock` and `pip install xflock` here with the first release
-(xf-01ll). -->
 
 Requires Python 3.11 or newer.
 
