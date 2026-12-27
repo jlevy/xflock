@@ -7,7 +7,7 @@ TypeScript packages.
 
 ## [Unreleased]
 
-## [0.1.0]
+## [0.1.0] - 2026-12-27
 
 Initial multi-language release implementing the normative `xflock f01` wire protocol
 across Python, Rust, and TypeScript.

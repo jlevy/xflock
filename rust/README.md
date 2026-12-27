@@ -8,14 +8,9 @@ wire-interoperable with the Python and TypeScript implementations.
 
 ## Installation
 
-There is no published release yet.
-Until the first release, use a commit of this repository that you have looked at:
-
 ```shell
-cargo add xflock --git https://github.com/jlevy/xflock --rev <commit-sha>
+cargo add xflock
 ```
-
-<!-- Restore `cargo add xflock` here with the first release (xf-01ll). -->
 
 ## Requirements and Dependencies
 

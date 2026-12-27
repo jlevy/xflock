@@ -8,28 +8,11 @@ limits on Windows).
 
 ## Installation
 
-There is no published release yet.
-Until the first release, build the package from a checkout of this repository, which
-needs [pnpm](https://pnpm.io/installation):
-
 ```shell
-git clone https://github.com/jlevy/xflock.git
-cd xflock/typescript
-pnpm install --frozen-lockfile
-pnpm run build
-pnpm pack
-```
-
-This writes `xflock-0.1.0.tgz`. Install that file in your project:
-
-```shell
-pnpm add /path/to/xflock/typescript/xflock-0.1.0.tgz
+pnpm add xflock
 # or:
-npm install /path/to/xflock/typescript/xflock-0.1.0.tgz
+npm install xflock
 ```
-
-<!-- Restore `pnpm add xflock` and `npm install xflock` here with the first release
-(xf-01ll). -->
 
 Requires Node.js 20 or newer. Zero runtime dependencies (Node.js built-ins only).
 
