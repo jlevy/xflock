@@ -169,6 +169,44 @@ lock.
   consistent, `flock`-free locking across local disks (including VMs and containers), SMB,
   FAT/exFAT, or default-option NFSv3/v4.
 
+## FAQ
+
+### What are the main alternatives?
+
+For hot local state, use **SQLite (WAL mode)**, another transactional database, or a
+single-writer daemon; for fast host-local regular-file locking (~0.03 ms), use kernel
+advisory locks (`filelock.FileLock`). Among `flock`-free libraries, the closest
+alternatives are `filelock.SoftFileLock` and `StrictSoftFileLock` (Python), `flufl.lock`
+(Python), and `proper-lockfile` (Node.js). See the
+[8-alternative comparison](docs/xflock-reference.md#comparison-with-alternative-locking-mechanisms)
+for the exact trade-offs.
+
+### Why use `xflock` instead of those alternatives?
+
+Other `flock`-free libraries force a hard trade-off: timer-based leases that can evict a
+paused or sleeping holder (`flufl.lock`, `proper-lockfile`), hard-link or `noac`
+requirements that break on SMB, FAT/exFAT, or default NFS (`StrictSoftFileLock`), or
+single-language designs with empty-file or ABA-reclaim gaps (`SoftFileLock`). `xflock`
+avoids all of those under one language-neutral wire specification (`xflock f01`) shared by
+independent Python, Rust, and TypeScript packages, with zero third-party runtime
+dependencies (OS bindings only in Rust).
+
+### Is it mature?
+
+It is new (`v0.1.0`, December 2026), unlike `filelock.FileLock`, `flufl.lock`, or SQLite,
+which have over a decade of production use. To make up for that early on, `xflock` relies
+on a normative wire specification, a shared cross-language conformance suite, 3-way
+differential fuzzing, commit-boundary fault injection, and live kernel CI tests on
+NFSv3/v4.1/v4.2, SMB 3.0, and six local disk formats. Each implementation is also small
+enough (~4.3k–7.2k LOC) to inspect directly.
+
+### Why does `.<name>.locktmp/` stay behind after release?
+
+Removing and recreating the sidecar directory under contention triggers stale-handle and
+directory-delegation failures across NFS, SMB, macOS, and Windows. Keeping one empty hidden
+directory next to each lock avoids that entire failure class; use a fixed set of lock names
+and delete `.<name>.locktmp/` by hand only when no process uses the lock.
+
 ## Documentation
 
 - [docs/xflock-reference.md](docs/xflock-reference.md): First-principles design
