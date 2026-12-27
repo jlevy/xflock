@@ -21,13 +21,12 @@ Portable file locking has been a brittle systems problem for decades, even on lo
   network mounts, or wedges crashed NFSv3 clients; and Windows `LockFileEx` brings
   mandatory-locking and sharing-violation traps.
 - **`xflock` uses atomic directory operations instead:** Acquirers stage a complete owner
-  record in `.<name>.locktmp/stage-<token>/owner-<token>.json`, flush it by default
-  (`fsync=True`), publish `<lock>` in one atomic directory rename, and retire only
-  `owner-<token>.json` on release or dead-owner reclaim. That eliminates **ABA races**
-  (where a delayed actor deletes a successor’s live lock) by construction, never evicts a
-  paused or sleeping holder, recovers automatically from proven-dead local crashes using
-  tight same-machine identity checks, and stays **fail-closed** across hosts. One empty
-  hidden directory, `.<name>.locktmp/`, stays next to an unlocked lock.
+  record, flush it by default (`fsync=True`), publish the lock directory in one atomic
+  rename, and retire only the token-named owner file on release or dead-owner reclaim. That
+  eliminates **ABA races** (where a delayed actor deletes a successor’s live lock) by
+  construction, never evicts a paused or sleeping holder, recovers automatically from
+  proven-dead local crashes using tight same-machine identity checks, and stays
+  **fail-closed** across hosts.
 - **Independently implemented and verified across three languages:** Python, Rust, and
   TypeScript each implement `xflock f01` natively and are verified together with a shared
   conformance suite, 3-way differential fuzzing, commit-boundary fault injection, and live
@@ -50,6 +49,33 @@ object-store NFS/SMB gateways are not supported. On Linux, acquisition refuses
 `FUSE_SUPER_MAGIC` mounts (including `virtiofs`) with `ENOTSUP` (`Unsupported` in Rust) as
 a best-effort guardrail; other platforms and mount types are not refused automatically. See
 [Supported, Planned, and Unsupported Filesystems](docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
+
+## How It Works
+
+For a lock at `state/index.lock`, `xflock` uses two directories on disk:
+
+```text
+state/
+├── index.lock/                                      # Held lock directory (absent when unlocked)
+│   └── owner-20261219T143012Z-481920-k8f2x9q1….json # Flat JSON owner record (complete at birth)
+└── .index.lock.locktmp/                             # Hidden sidecar directory (empty when unlocked)
+    ├── stage-<token>/owner-<token>.json             # Staged before atomic publish rename
+    └── retire-<attempt_id>.json                     # Temporary retirement receipt, then unlinked
+```
+
+1. **Stage and flush:** Write the flat JSON owner record (`host`, `pid`, keyed
+   `machine_id`, `boot_id`, namespaces, and process start time) into
+   `.index.lock.locktmp/stage-<token>/owner-<token>.json` and flush it (`fsync=True` by
+   default).
+2. **Publish atomically:** Rename `stage-<token>/` onto `index.lock/`. Renaming onto an
+   existing non-empty directory fails atomically on POSIX, Windows, SMB, and NFS, so at
+   most one contender can acquire the lock and the lock is born with complete owner
+   metadata.
+3. **Retire by token:** On release or proven-dead local reclaim, move *only*
+   `index.lock/owner-<token>.json` into `.index.lock.locktmp/retire-<attempt_id>.json`,
+   call `rmdir(index.lock)`, and unlink the receipt. Because every retirement names an exact
+   token, a delayed actor can never remove a successor’s live lock. One empty hidden
+   directory, `.index.lock.locktmp/`, remains next to an unlocked lock.
 
 ## Multi-Language Repository
 
@@ -171,6 +197,25 @@ lock.
 
 ## FAQ
 
+### Why a directory lock instead of a single atomic lock file?
+
+Simple single-file operations each miss a critical guarantee:
+
+- **Atomic file rename (`os.replace` / `rename`):** Renaming a temporary file onto an
+  existing regular file silently *overwrites* it on POSIX, so it cannot provide mutual
+  exclusion. No-replace file renames (`RENAME_NOREPLACE` / `RENAME_EXCL`) are not portable
+  across all OSes, NFS, SMB, and exFAT.
+- **Exclusive file create (`O_CREAT | O_EXCL`):** The file is born empty, leaving a window
+  where a crashed process leaves a 0-byte file with no owner metadata. Releasing or
+  reclaiming by `unlink(lock)` also has an ABA race unless the filesystem supports
+  `RENAME_EXCHANGE` or hard links (`link(2)`), which break on SMB, FAT/exFAT, or default
+  NFS.
+
+Renaming a pre-populated directory onto `<lock>` avoids both traps: it fails atomically when
+`<lock>` is non-empty on every supported OS and filesystem, publishes complete owner
+metadata in one step, and lets release and reclaim target only `owner-<token>.json` by
+token name.
+
 ### What are the main alternatives?
 
 For hot local state, use **SQLite (WAL mode)**, another transactional database, or a
@@ -194,14 +239,28 @@ requirements that break on SMB, FAT/exFAT, or default NFS (`StrictSoftFileLock`)
 empty-file or ABA-reclaim gaps (`SoftFileLock`), with zero third-party runtime
 dependencies (OS bindings only in Rust).
 
-### Is it mature?
+### Is it mature, and how thoroughly is it tested?
 
 It is new (`v0.1.0`, December 2026), unlike `filelock.FileLock`, `flufl.lock`, or SQLite,
-which have over a decade of production use. To make up for that early on, `xflock` relies
-on a normative wire specification, a shared cross-language conformance suite, 3-way
-differential fuzzing, commit-boundary fault injection, and live kernel CI tests on
-NFSv3/v4.1/v4.2, SMB 3.0, and six local disk formats. Each implementation is also small
-enough (~4.3k–7.2k LOC) to inspect directly.
+which have over a decade of production use. To build confidence early, `xflock` pairs a
+normative specification with extensive multi-tier testing (~38.5k LOC of tests across the
+repository):
+
+- **1,150+ automated unit, integration, and conformance tests** across Python (586),
+  TypeScript (275), Rust (106+ test suites), and the conformance harness (191), running on
+  Linux, macOS, and Windows in CI.
+- **100% normative spec traceability:** All 43 `XF-*` requirements are mapped to 468
+  language-neutral JSON vectors (backed by 144 hand-worked goldens), 37 cross-language
+  black-box scenarios executed against packaged artifacts, 111 commit-boundary fault
+  injections per language, and seeded 3-way differential fuzzing (2,000 cases per run).
+- **Live kernel and multi-host filesystem tests:** CI exercises both Python and
+  simultaneous 3-language (Python, Rust, and TypeScript) contention with `SIGKILL` crash
+  stress on real kernel **NFSv3, NFSv4.1, and NFSv4.2** (two distinct NFS clients), **SMB
+  3.0** (with and without `serverino`), and **local disk formats** (`ext4`, `btrfs`,
+  `xfs`, `vfat`, `exfat`, `tmpfs`, and `overlayfs`), plus a multi-host QEMU VM lab for
+  remote crashes, server restarts, and network partitions.
+
+Each implementation is also compact (~4.3k–7.2k LOC) enough to inspect directly.
 
 ### Why does `.<name>.locktmp/` stay behind after release?
 
