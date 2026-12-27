@@ -31,12 +31,15 @@ should not get lost in the protocol details:
    language-neutral `xflock f01` specification so humans and coding agents can validate or
    adapt it without rediscovering the same pitfalls.
 
-> **Unsupported filesystems:** FUSE mounts in general (object-store mounts, `sshfs`,
-> `fuse-overlayfs`, macOS and Windows FUSE), closed or unverified host-to-VM/container
-> folder shares (including `virtiofs` in `v0.1`), `9p` (`v9fs`), NFS `soft`/`softerr`
-> mounts and `async` exports, and object-store NFS/SMB gateways are out of scope for
-> `xflock`. On Linux, `xflock` refuses `FUSE_SUPER_MAGIC` mounts (including `virtiofs`)
-> automatically as a guardrail (`ENOTSUP` / `Unsupported`). See
+> **Filesystem scope:** `xflock`’s goal is to support all common filesystems on Linux,
+> macOS, and Windows where reliable file locking is reasonably possible, and to be
+> explicit about less common or non-POSIX filesystems where file locking is inherently
+> difficult or unreliable. FUSE mounts (object-store mounts, `sshfs`, `fuse-overlayfs`,
+> macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
+> (including `virtiofs` in `v0.1`), `9p` (`v9fs`), NFS `soft`/`softerr` mounts and `async`
+> exports, and object-store NFS/SMB gateways are out of scope. On Linux, `xflock` refuses
+> `FUSE_SUPER_MAGIC` mounts (including `virtiofs`) automatically as a guardrail (`ENOTSUP`
+> / `Unsupported`). See
 > [Supported, Planned, and Unsupported Filesystems](#supported-planned-and-unsupported-filesystems).
 
 It intentionally chooses a **fail-closed** point in the design space (blocking rather

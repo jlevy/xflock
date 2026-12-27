@@ -29,7 +29,10 @@ Portable file locking has been a brittle systems problem for decades, even on lo
    crashes, and stays **fail-closed** across hosts. One empty hidden directory,
    `.<name>.locktmp/`, stays next to an unlocked lock.
 
-> **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
+> **Filesystem scope:** `xflock`’s goal is to support all common filesystems on Linux,
+> macOS, and Windows where reliable file locking is reasonably possible, and to be
+> explicit about less common or non-POSIX filesystems where file locking is inherently
+> difficult or unreliable. FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
 > macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
 > (including `virtiofs` in `v0.1`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
 > `soft`/`softerr` mounts and `async` exports, and object-store NFS/SMB gateways are not
