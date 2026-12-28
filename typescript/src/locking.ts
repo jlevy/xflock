@@ -1190,13 +1190,12 @@ function* retryDeletePendingGen<T>(ops: RuntimeOps, op: () => T): StepGen<T> {
  * name carries the token, so nothing needs to be listed or read to know the holder.
  */
 function isRecordInPlace(ops: RuntimeOps, lockPath: string, ownerName: string): boolean {
-  const win = ops.fs.platform === "win32";
   try {
     const dir = ops.fs.lstat(lockPath);
     if (isSymlinkOrReparsePoint(dir) || !dir.isDirectory) {
       return false;
     }
-    const record = ops.fs.lstat(joinChildPath(lockPath, ownerName, win));
+    const record = ops.fs.lstat(joinChildPath(lockPath, ownerName));
     return record.isFile && !isSymlinkOrReparsePoint(record);
   } catch (err) {
     rethrowIfNonFsError(err);
@@ -2736,7 +2735,6 @@ function inspectAfterChurn(ops: RuntimeOps, lockPath: string): LockInfo {
 
 function* inspectXflockGen(ops: RuntimeOps, lockPath: string): StepGen<LockInfo> {
   const path = validateLockPath(lockPath, () => anchoringCwd(ops));
-  const win = ops.fs.platform === "win32";
 
   for (let attempt = 1; attempt <= INSPECT_TRANSITION_RETRIES; attempt += 1) {
     let st: StatInfo;
@@ -2868,7 +2866,7 @@ function* inspectXflockGen(ops: RuntimeOps, lockPath: string): StepGen<LockInfo>
     let raw: Uint8Array;
     try {
       const readRes = yield* retryDeletePendingGen(ops, () =>
-        readRegularFile(ops, joinChildPath(path, entryName, win), MAX_OWNER_BYTES),
+        readRegularFile(ops, joinChildPath(path, entryName), MAX_OWNER_BYTES),
       );
       if (readRes.status === "ok") {
         isRegular = true;

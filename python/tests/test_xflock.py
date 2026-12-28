@@ -5438,7 +5438,7 @@ def test_astra_fork_real_nested_pidns_pid1_collision(tmp_path: Path) -> None:
         "    try:\n"
         "        lease.release()\n"
         "        os._exit(5)\n"
-        "    except RuntimeError:\n"
+        "    except ml.LockWrongProcessError:\n"
         "        os._exit(0)\n"
         "_, st = os.waitpid(pid, 0)\n"
         "assert os.waitstatus_to_exitcode(st) == 0\n"
@@ -7751,7 +7751,8 @@ def test_q5_release_handles_appledouble_sibling_entry(tmp_path: Path) -> None:
     """
     Review Q5: AppleDouble `._*` siblings never block retiring `owner-<token>.json`. On macOS,
     `rmdir()` removes orphaned `._*` entries automatically (self-healing to `True`); on other
-    filesystems, release retires the owner record, marks the handle released, and raises `OSError`.
+    filesystems, release retires the owner record, marks the handle released, and raises
+    `ForeignEntriesLeftoverError`.
     """
     lock_path = tmp_path / "appledouble.lock"
     lease = acquire_xflock(lock_path, timeout=0.5)
@@ -7760,8 +7761,10 @@ def test_q5_release_handles_appledouble_sibling_entry(tmp_path: Path) -> None:
 
     try:
         released = lease.release()
-    except OSError as exc:
+    except ForeignEntriesLeftoverError as exc:
         assert "._owner" in str(exc)
+        assert exc.token == lease.token
+        assert "._owner" in exc.entries
         assert lease.released is True
         assert not _owner_file(lock_path, lease.token).exists()
         ad_path.unlink()

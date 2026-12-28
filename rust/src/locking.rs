@@ -2386,10 +2386,9 @@ fn inspect_unlocked_info(path: &Path, fs: &dyn FsOps) -> LockInfo {
 }
 
 fn inspect_after_churn(path: &Path, fs: &dyn FsOps) -> LockInfo {
-    if let Err(err) = fs.lstat(path)
-        && err.kind() == ErrorKind::NotFound
-    {
-        return inspect_unlocked_info(path, fs);
+    match fs.lstat(path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => return inspect_unlocked_info(path, fs),
+        _ => {}
     }
     LockInfo {
         lock_path: path.to_path_buf(),
