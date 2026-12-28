@@ -150,16 +150,19 @@ def json_equal_strict(left: Any, right: Any) -> bool:
 
 def _match_diagnostic_message_text(hunk: ParityHunk) -> bool:
     """
-    Match ONLY free-text `message` differences on a step record when every semantic field
-    (`ok`, `error_kind`, `holder_state`, `holder_token`, `released`, `exit_code`, `tree`, ...)
-    is byte-for-byte identical and both messages are non-empty strings.
+    Match ONLY free-text `message`/`detail` differences on a step record when every semantic
+    field (`ok`, `error_kind`, `status`, `holder_state`, `holder_token`, `invalid_reason`,
+    `released`, `exit_code`, `tree`, ...) is byte-for-byte identical and every changed text
+    field is a non-empty string on both sides.
     """
     if hunk.kind != "step":
         return False
-    if hunk.changed_fields != frozenset({"message"}):
+    if not hunk.changed_fields or not hunk.changed_fields <= {"message", "detail"}:
         return False
-    return _is_nonempty_str(hunk.left_payload.get("message")) and _is_nonempty_str(
-        hunk.right_payload.get("message")
+    return all(
+        _is_nonempty_str(hunk.left_payload.get(field))
+        and _is_nonempty_str(hunk.right_payload.get(field))
+        for field in hunk.changed_fields
     )
 
 
@@ -176,17 +179,19 @@ def reads_process_times(surface: str) -> bool:
 def _match_no_process_times(hunk: ParityHunk) -> bool:
     """
     Match ONLY what follows if one surface cannot read when a process started: its records have
-    a null `start`, in otherwise identical trees, and it reports `unknown` for a holder
-    that the other surface calls `running` or `dead`. The message text may differ too.
+    a null `start`, in otherwise identical trees and `inspect` owner snapshots, and it reports
+    `unknown` for a holder that the other surface calls `running` or `dead`. Free-text
+    `message`/`detail` wording may differ too.
     """
-    fields = hunk.changed_fields - {"message"}
-    if hunk.kind != "step" or not fields or not fields <= {"tree", "holder_state"}:
+    fields = hunk.changed_fields - {"message", "detail"}
+    if hunk.kind != "step" or not fields or not fields <= {"tree", "holder_state", "owner"}:
         return False
-    if "message" in hunk.changed_fields and not (
-        _is_nonempty_str(hunk.left_payload.get("message"))
-        and _is_nonempty_str(hunk.right_payload.get("message"))
-    ):
-        return False
+    for text_field in hunk.changed_fields & {"message", "detail"}:
+        if not (
+            _is_nonempty_str(hunk.left_payload.get(text_field))
+            and _is_nonempty_str(hunk.right_payload.get(text_field))
+        ):
+            return False
     without, other = hunk.left_payload, hunk.right_payload
     if reads_process_times(hunk.left_surface):
         without, other = other, without
@@ -197,6 +202,18 @@ def _match_no_process_times(hunk: ParityHunk) -> bool:
         and other.get("holder_state") in {"running", "dead"}
     ):
         return False
+    if "owner" in hunk.changed_fields:
+        without_owner = without.get("owner")
+        other_owner = other.get("owner")
+        if not (isinstance(without_owner, dict) and isinstance(other_owner, dict)):
+            return False
+        without_owner_map = cast("dict[str, Any]", without_owner)
+        other_owner_map = cast("dict[str, Any]", other_owner)
+        filled_owner: dict[str, Any] = copy.deepcopy(without_owner_map)
+        if filled_owner.get("start", "") is None and other_owner_map.get("start") == "<START>":
+            filled_owner["start"] = "<START>"
+        if not json_equal_strict(filled_owner, other_owner_map):
+            return False
     other_tree = other["tree"]
     filled: dict[str, dict[str, Any]] = copy.deepcopy(without["tree"])
     for path, entry in filled.items():

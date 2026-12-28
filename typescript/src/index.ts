@@ -9,7 +9,15 @@ export {
   LOCK_OWNER_FILE_PREFIX,
   LockLostError,
   LockTimeoutError,
+  LockWrongProcessError,
+  XfLockError,
+  isValidLockName,
   type LockHolderState,
+  type LockInfo,
+  type LockInvalidReason,
+  type LockOwner,
+  type LockOwnerLiveness,
+  type LockStatus,
 } from "./protocol.js";
 
 export {
@@ -17,6 +25,8 @@ export {
   XfLock,
   acquireXflock,
   acquireXflockSync,
+  inspectXflock,
+  inspectXflockSync,
   releaseXflock,
   releaseXflockSync,
   withXflock,

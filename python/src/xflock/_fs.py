@@ -762,7 +762,7 @@ def _retry_win_permission(op: Callable[[], _T], *, deadline: float | None = None
             time.sleep(min(_WIN_RETRY_POLL_S, remaining))
 
 
-def _revalidate_parent_dir(parent: Path) -> None:
+def _revalidate_parent_dir(parent: Path, *, allow_utime: bool = True) -> None:
     """
     Make this client look at `parent` again on a network drive (best effort).
 
@@ -776,10 +776,11 @@ def _revalidate_parent_dir(parent: Path) -> None:
       the delegation lasts, and the server does not recall it when another mount on the same
       host makes the change. Listing or `fsync`ing the directory does not help, but setting
       its timestamp does. Lock operations already change the mtime of `parent`.
+      Read-only callers pass `allow_utime=False` so no metadata write occurs.
     """
     if _is_verified_local_filesystem(parent):
         return  # Always current, and listing a large directory is slow.
-    if sys.platform.startswith("linux"):
+    if allow_utime and sys.platform.startswith("linux"):
         with contextlib.suppress(OSError):
             _retry_eintr(os.utime, parent)
     with contextlib.suppress(OSError):
@@ -801,7 +802,9 @@ def _drop_stale_dir_cache(parent: Path, *children: Path) -> None:
     _revalidate_parent_dir(parent)
 
 
-def _lstat_dir_or_recheck_smb(path: Path, *, deadline: float = math.inf) -> os.stat_result:
+def _lstat_dir_or_recheck_smb(
+    path: Path, *, deadline: float = math.inf, read_only: bool = False
+) -> os.stat_result:
     """
     `os.lstat(path)` of a directory or link. Raises `NotADirectoryError` for anything else.
 
@@ -831,7 +834,7 @@ def _lstat_dir_or_recheck_smb(path: Path, *, deadline: float = math.inf) -> os.s
             )
             raise OSError(errno.EIO, detail, str(path)) from error
         time.sleep(min(5 * _WIN_RETRY_POLL_S, remaining))
-        _revalidate_parent_dir(path.parent)
+        _revalidate_parent_dir(path.parent, allow_utime=not read_only)
 
 
 def _touch_dir_nofollow(path: Path) -> bool:

@@ -15,6 +15,7 @@ export const DEFAULT_LOCK_POLL_INTERVAL_MS = 50;
 export const LOCK_OWNER_FILE_PREFIX = "owner-";
 export const SIDECAR_RETENTION_S = 3600.0;
 export const MAX_OWNER_BYTES = 4096;
+export const MAX_INSPECT_FOREIGN_ENTRIES = 64;
 
 export const RECORD_FORMAT = "f01";
 const RECORD_FORMAT_NUM = 1;
@@ -125,7 +126,12 @@ const MACOS_LOCAL_FS_TYPES: ReadonlySet<string> = new Set([
 
 export type PlatformOs = "linux" | "darwin" | "win32" | "other";
 export type PidIdentityVerdict = "verified" | "unverified" | "dead" | null;
+export type LivenessVerdict = "verified" | "unverified" | "dead" | "unknown";
 export type LockHolderState = "running" | "contended" | "unknown" | "dead" | "invalid";
+export type LockStatus = "unlocked" | "empty" | "locked" | "unlisted" | "contended" | "invalid";
+export type LockOwnerLiveness = "running" | "dead" | "unknown";
+export type LockInvalidReason =
+  "foreign_entries" | "unsupported_format" | "unreadable_record" | "multiple_owners" | "not_a_lock";
 
 export interface OwnerIdentity {
   readonly host: string | null;
@@ -139,8 +145,63 @@ export interface OwnerIdentity {
 }
 
 interface OwnerRecord {
+  readonly format: string;
   readonly token: string;
   readonly owner: OwnerIdentity;
+}
+
+export interface LockOwner {
+  readonly format: string;
+  readonly token: string;
+  readonly host: string | null;
+  readonly pid: number;
+  readonly machineId: string | null;
+  readonly bootId: string | null;
+  readonly pidns: string | null;
+  readonly timens: string | null;
+  readonly start: number | null;
+}
+
+export interface LockInfo {
+  readonly lockPath: string;
+  readonly status: LockStatus;
+  readonly holderState: LockOwnerLiveness | null;
+  readonly invalidReason: LockInvalidReason | null;
+  readonly token: string | null;
+  readonly recordToken: string | null;
+  readonly owner: LockOwner | null;
+  readonly foreignEntries: readonly string[];
+  readonly detail: string | null;
+}
+
+export function ownerRecordToPublic(rec: OwnerRecord): LockOwner {
+  return {
+    format: rec.format,
+    token: rec.token,
+    host: rec.owner.host,
+    pid: rec.owner.pid,
+    machineId: rec.owner.machine_id,
+    bootId: rec.owner.boot_id,
+    pidns: rec.owner.pidns,
+    timens: rec.owner.timens,
+    start: rec.owner.start,
+  };
+}
+
+/** Compare two strings in Unicode scalar-value (code point) order rather than UTF-16 code units. */
+export function compareUnicodeScalar(a: string, b: string): number {
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const cpA = a.codePointAt(i)!;
+    const cpB = b.codePointAt(j)!;
+    if (cpA !== cpB) {
+      return cpA - cpB;
+    }
+    i += cpA > 0xffff ? 2 : 1;
+    j += cpB > 0xffff ? 2 : 1;
+  }
+  return a.length - i - (b.length - j);
 }
 
 interface ParseOwnerRecordResult {
@@ -183,11 +244,30 @@ export function inspectionOwner(insp: LockInspection): OwnerIdentity | null {
 }
 
 /**
+ * Base class for `xflock` protocol errors.
+ */
+export class XfLockError extends Error {
+  override readonly name: string = "XfLockError";
+  readonly lockPath: string;
+
+  constructor(
+    message: string,
+    options: {
+      readonly lockPath: string;
+      readonly cause?: unknown;
+    },
+  ) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+    Object.setPrototypeOf(this, new.target.prototype);
+    this.lockPath = options.lockPath;
+  }
+}
+
+/**
  * Raised when a lock cannot be acquired within the requested timeout.
  */
-export class LockTimeoutError extends Error {
+export class LockTimeoutError extends XfLockError {
   override readonly name = "LockTimeoutError";
-  readonly lockPath: string;
   /** Always `null` on a Linux SMB mount. */
   readonly holderToken: string | null;
   readonly holderState: LockHolderState;
@@ -198,11 +278,15 @@ export class LockTimeoutError extends Error {
       readonly lockPath: string;
       readonly holderToken?: string | null;
       readonly holderState?: LockHolderState;
+      readonly cause?: unknown;
     },
   ) {
-    super(message);
-    Object.setPrototypeOf(this, new.target.prototype);
-    this.lockPath = options.lockPath;
+    super(
+      message,
+      options.cause !== undefined
+        ? { lockPath: options.lockPath, cause: options.cause }
+        : { lockPath: options.lockPath },
+    );
     this.holderToken = options.holderToken ?? null;
     this.holderState = options.holderState ?? "unknown";
   }
@@ -212,9 +296,8 @@ export class LockTimeoutError extends Error {
  * Raised on normal exit from `withXflock` / `withXflockSync` when the lock was
  * no longer held by this acquisition at release time.
  */
-export class LockLostError extends Error {
+export class LockLostError extends XfLockError {
   override readonly name = "LockLostError";
-  readonly lockPath: string;
   readonly token: string;
 
   constructor(
@@ -222,12 +305,42 @@ export class LockLostError extends Error {
     options: {
       readonly lockPath: string;
       readonly token: string;
+      readonly cause?: unknown;
     },
   ) {
-    super(message);
-    Object.setPrototypeOf(this, new.target.prototype);
-    this.lockPath = options.lockPath;
+    super(
+      message,
+      options.cause !== undefined
+        ? { lockPath: options.lockPath, cause: options.cause }
+        : { lockPath: options.lockPath },
+    );
     this.token = options.token;
+  }
+}
+
+/**
+ * Raised when `XfLock.release()` or `XfLock.releaseSync()` is called from a process other than
+ * the acquiring process.
+ */
+export class LockWrongProcessError extends XfLockError {
+  override readonly name = "LockWrongProcessError";
+  readonly token: string;
+  readonly ownerPid: number;
+  readonly currentPid: number;
+
+  constructor(
+    message: string,
+    options: {
+      readonly lockPath: string;
+      readonly token: string;
+      readonly ownerPid: number;
+      readonly currentPid: number;
+    },
+  ) {
+    super(message, { lockPath: options.lockPath });
+    this.token = options.token;
+    this.ownerPid = options.ownerPid;
+    this.currentPid = options.currentPid;
   }
 }
 
@@ -348,7 +461,8 @@ export function ownerFilename(token: string): string {
 
 export function locktmpDir(lockPath: string, win: boolean = HOST_WIN): string {
   const [parent, base] = splitParentAndBase(lockPath, win);
-  return joinChildPath(parent, `.${base}${LOCKTMP_SUFFIX}`, win);
+  const sidecar = base.startsWith(".") ? `${base}${LOCKTMP_SUFFIX}` : `.${base}${LOCKTMP_SUFFIX}`;
+  return joinChildPath(parent, sidecar, win);
 }
 
 export function newLockToken(): string {
@@ -441,8 +555,15 @@ export function parseTokenTimestampUtc(token: string): number | null {
 
 // ---- Bounded Text, Lock Name, and Path Validation ----
 
-/** A small alphabet that means the same name on every system and server (`XF-NAM-02`). */
+/**
+ * Return whether `raw` is a valid final lock filename component under `XF-NAM-02`.
+ *
+ * Validates a single filename component (not a path; `/` and `\` return `false`).
+ */
 export function isValidLockName(raw: string): boolean {
+  if (typeof raw !== "string") {
+    return false;
+  }
   return (
     LOCK_NAME_RE.test(raw) &&
     !WINDOWS_DEVICE_RE.test(raw) &&
@@ -611,7 +732,7 @@ export function parseOwnerRecordWithDetail(
     timens: text.timens!,
     start,
   };
-  return { info: { token, owner }, detail: "" };
+  return { info: { format: rawFormat, token, owner }, detail: "" };
 }
 
 function isIntegerFrom(min: number, value: unknown): value is number {
@@ -626,7 +747,13 @@ export function parseOwnerRecord(
 }
 
 /** Write an owner record. A value that does not fit its field is written as `null`. */
-export function serializeOwnerRecord({ token, owner }: OwnerRecord): Uint8Array {
+export function serializeOwnerRecord({
+  token,
+  owner,
+}: {
+  readonly token: string;
+  readonly owner: OwnerIdentity;
+}): Uint8Array {
   const field = (key: keyof typeof RECORD_TEXT_FIELDS): string | null => {
     const value = owner[key];
     return value !== null && RECORD_TEXT_FIELDS[key].test(value) ? value : null;

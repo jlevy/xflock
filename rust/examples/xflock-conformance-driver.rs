@@ -16,8 +16,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 use xflock::{
-    LockError, LockHolderState, LockOptions, WithLockError, XfLock, acquire_xflock, release_xflock,
-    with_xflock,
+    LockError, LockHolderState, LockOptions, WithLockError, XfLock, acquire_xflock, inspect_xflock,
+    is_valid_lock_name, release_xflock, with_xflock,
 };
 
 const BASE36_CHARS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
@@ -87,6 +87,8 @@ fn error_kind(err: &LockError) -> &'static str {
     match err {
         LockError::Timeout { .. } => "timeout",
         LockError::Lost { .. } => "lost",
+        LockError::ForeignEntriesLeftover { .. } => "foreign_entries_leftover",
+        LockError::WrongProcess { .. } => "wrong_process",
         LockError::InvalidInput { .. } => "invalid_input",
         LockError::ParentNotFound { .. } => "parent_not_found",
         LockError::NotADirectory { .. } => "not_a_directory",
@@ -117,6 +119,10 @@ fn error_payload(err: &LockError) -> Map<String, Value> {
     {
         map.insert(String::from("holder_state"), json!(holder_state.as_str()));
         map.insert(String::from("holder_token"), json!(holder_token));
+    }
+    if let LockError::ForeignEntriesLeftover { token, entries, .. } = err {
+        map.insert(String::from("token"), json!(token));
+        map.insert(String::from("foreign_entries"), json!(entries));
     }
     map
 }
@@ -577,6 +583,85 @@ fn cmd_release(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_inspect(args: &[String]) -> ExitCode {
+    let mut lock: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--lock" {
+            i += 1;
+            if let Some(p) = args.get(i) {
+                lock = Some(PathBuf::from(p));
+            }
+        }
+        i += 1;
+    }
+    let Some(lock_path) = lock else {
+        emit(&Value::Object(failure_payload(
+            "invalid_input",
+            "missing --lock",
+        )));
+        return ExitCode::FAILURE;
+    };
+    match inspect_xflock(&lock_path) {
+        Ok(info) => {
+            let owner_json = info.owner.as_ref().map(|o| {
+                json!({
+                    "format": o.format,
+                    "token": o.token,
+                    "host": o.host,
+                    "pid": o.pid,
+                    "machine_id": o.machine_id,
+                    "boot_id": o.boot_id,
+                    "pidns": o.pidns,
+                    "timens": o.timens,
+                    "start": o.start,
+                })
+            });
+            emit(&json!({
+                "ok": true,
+                "status": info.status.as_str(),
+                "holder_state": info.holder_state.map(xflock::LockOwnerLiveness::as_str),
+                "invalid_reason": info.invalid_reason.map(xflock::LockInvalidReason::as_str),
+                "token": info.token(),
+                "record_token": info.record_token,
+                "owner": owner_json,
+                "foreign_entries": info.foreign_entries,
+                "detail": info.detail,
+            }));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            emit(&Value::Object(error_payload(&e)));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_validate_name(args: &[String]) -> ExitCode {
+    let mut name: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(val) = args[i].strip_prefix("--name=") {
+            name = Some(val.to_owned());
+        } else if args[i] == "--name" {
+            i += 1;
+            if let Some(n) = args.get(i) {
+                name = Some(n.clone());
+            }
+        }
+        i += 1;
+    }
+    let Some(raw) = name else {
+        emit(&Value::Object(failure_payload(
+            "invalid_input",
+            "missing --name",
+        )));
+        return ExitCode::FAILURE;
+    };
+    emit(&json!({ "ok": true, "valid": is_valid_lock_name(&raw) }));
+    ExitCode::SUCCESS
+}
+
 fn run_with_lock_body(
     lk: &XfLock,
     body: Option<&str>,
@@ -753,6 +838,8 @@ fn main() -> ExitCode {
         "acquire" => cmd_acquire(rest),
         "hold" => cmd_hold(rest),
         "release" => cmd_release(rest),
+        "inspect" => cmd_inspect(rest),
+        "validate-name" => cmd_validate_name(rest),
         "with-lock" => cmd_with_lock(rest),
         "broken-hold" => cmd_broken_hold(),
         other => {

@@ -71,7 +71,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Generator, Iterable
+from collections.abc import Callable, Collection, Generator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypeVar
@@ -83,9 +83,18 @@ from xflock._protocol import (
     DEFAULT_LOCK_POLL_INTERVAL_S,
     DEFAULT_LOCK_TIMEOUT_S,
     LOCK_OWNER_FILE_PREFIX,
+    ForeignEntriesLeftoverError,
     LockHolderState,
+    LockInfo,
+    LockInvalidReason,
     LockLostError,
+    LockOwner,
+    LockOwnerLiveness,
+    LockStatus,
     LockTimeoutError,
+    LockWrongProcessError,
+    XfLockError,
+    is_valid_lock_name,
 )
 
 __all__ = (
@@ -94,10 +103,19 @@ __all__ = (
     "LOCK_OWNER_FILE_PREFIX",
     "ForeignEntriesLeftoverError",
     "LockHolderState",
+    "LockInfo",
+    "LockInvalidReason",
     "LockLostError",
+    "LockOwner",
+    "LockOwnerLiveness",
+    "LockStatus",
     "LockTimeoutError",
+    "LockWrongProcessError",
     "XfLock",
+    "XfLockError",
     "acquire_xflock",
+    "inspect_xflock",
+    "is_valid_lock_name",
     "release_xflock",
     "xflock",
 )
@@ -171,31 +189,7 @@ if hasattr(os, "register_at_fork"):
 
 
 #
-# ---- Handle & Exceptions ----
-
-
-class ForeignEntriesLeftoverError(OSError):
-    """
-    Raised when a release retired the owner record, but entries that `xflock` did not create
-    kept it from removing the `<lock>` directory.
-
-    The lock is released, and so is the handle. Nobody can acquire the lock until the listed
-    entries are gone, and `xflock` never deletes them itself.
-
-    Attributes:
-        lock_path: The absolute lock path.
-        entries: The names left inside `lock_path`, sorted.
-    """
-
-    def __init__(self, error: int | None, message: str, *, lock_path: Path, entries: Iterable[str]):
-        super().__init__(error, message, str(lock_path))
-        self.lock_path: Path = lock_path
-        self.entries: tuple[str, ...] = tuple(entries)
-
-    def __reduce__(self) -> tuple[object, ...]:
-        # `OSError` keeps only the error number and the message in `args`.
-        rebuild = functools.partial(type(self), lock_path=self.lock_path, entries=self.entries)
-        return rebuild, self.args, self.__dict__
+# ---- Handle ----
 
 
 @dataclass(frozen=True)
@@ -246,7 +240,7 @@ class XfLock:
             again is safe.
 
         Raises:
-            RuntimeError: If called from a process other than the acquiring process
+            LockWrongProcessError: If called from a process other than the acquiring process
                 (for example, a forked child).
             ForeignEntriesLeftoverError: If the lock was released, but foreign entries kept
                 `lock_path` from being removed.
@@ -254,11 +248,16 @@ class XfLock:
                 `release()` is safe.
         """
         if not self._is_acquiring_process():
-            raise RuntimeError(
-                f"refusing to release lock {self.lock_path} from pid {os.getpid()}: it was "
+            current_pid = os.getpid()
+            raise LockWrongProcessError(
+                f"refusing to release lock {self.lock_path} from pid {current_pid}: it was "
                 f"acquired by pid {self._owner_pid}, and a forked child never owns its parent's "
                 f"lock (use release_xflock(lock_path, token=...) for a deliberate "
-                f"cross-process release)"
+                f"cross-process release)",
+                lock_path=self.lock_path,
+                token=self.token,
+                owner_pid=self._owner_pid,
+                current_pid=current_pid,
             )
         with self._lock:
             if self._released:
@@ -999,18 +998,14 @@ def _judge_holder_at_timeout(insp: _protocol._LockInspection, lock_path: Path) -
         return "invalid"
     if (owner := insp.info) is None:
         return "contended"
-    liveness = _liveness._probe_owner_liveness(owner, lock_path=lock_path, token=insp.token)
-    if liveness is None:
-        return "unknown"
-    if liveness is False:
+    verdict = _liveness._probe_owner_liveness_verdict(owner, lock_path=lock_path, token=insp.token)
+    if verdict == "verified":
+        return "self" if owner["pid"] == os.getpid() else "running"
+    if verdict == "dead":
         return "dead"
-    pid = owner["pid"]
-    identity = _liveness._pid_identity(pid, owner["start"])
-    if identity == "verified":
-        return "self" if pid == os.getpid() else "running"
-    if identity == "dead":
-        return "dead"
-    return "unverified" if identity == "unverified" else "unknown"
+    if verdict == "unverified":
+        return "unverified"
+    return "unknown"
 
 
 def _format_timeout_message(
@@ -1160,7 +1155,7 @@ def _unlink_retire_receipt(locktmp: Path, retire_name: str) -> None:
 
 
 def _finalize_lock_dir_after_retire(
-    path: Path, *, owner_name: str, effective_deadline: float
+    path: Path, *, token: str, owner_name: str, effective_deadline: float
 ) -> None:
     """
     Remove `<lock>` after retiring `owner-<token>.json`, raising `ForeignEntriesLeftoverError`
@@ -1199,15 +1194,15 @@ def _finalize_lock_dir_after_retire(
         if any(_protocol._OWNER_FILE_RE.fullmatch(name) is not None for name in entries):
             # A successor legitimately acquired `<lock>` right after our retirement.
             return
-        shown = sorted(entries)
+        shown = sorted(_protocol._sanitize_display_name(n) for n in entries)
         listed = ", ".join(repr(n) for n in shown[:10])
         if len(shown) > 10:
             listed += f" (+{len(shown) - 10} more)"
         raise ForeignEntriesLeftoverError(
-            exc.errno,
             f"released lock {path} (retired {owner_name}), but could not remove {path} "
             f"because unexpected foreign entries remain: {listed}",
             lock_path=path,
+            token=token,
             entries=shown,
         ) from exc
 
@@ -1369,7 +1364,7 @@ def _retire_lock(
         leftover_error: ForeignEntriesLeftoverError | None = None
         try:
             _finalize_lock_dir_after_retire(
-                path, owner_name=owner_name, effective_deadline=effective_deadline
+                path, token=token, owner_name=owner_name, effective_deadline=effective_deadline
             )
         except ForeignEntriesLeftoverError as exc:
             leftover_error = exc
@@ -1401,7 +1396,7 @@ def _reclaim_dead_lock(
         return False
     try:
         _retire_lock(lock_path, token=token, retry_deadline=deadline)
-    except OSError as exc:
+    except (OSError, ForeignEntriesLeftoverError) as exc:
         log.debug("Could not retire dead lock %s (token=%s): %s", lock_path, token, exc)
         return False
     return True
@@ -1611,7 +1606,7 @@ def _rollback_token(path: Path, token: str, exc: BaseException, *, give_up_at: f
         try:
             return _release_checked(path, token=token, retry_deadline=give_up_at)
         except ForeignEntriesLeftoverError as leftover:
-            exc.add_note(leftover.strerror or str(leftover))
+            exc.add_note(str(leftover))
             return True
         except OSError as release_exc:
             cleanup_error = release_exc
@@ -1888,6 +1883,224 @@ def acquire_xflock(
                 _remove_flat_dir(state.stage_dir, owner_file=_protocol._owner_filename(state.token))
 
 
+def _inspect_unlocked_info(path: Path) -> LockInfo:
+    try:
+        _fs._retry_eintr(os.lstat, path.parent)
+    except FileNotFoundError:
+        return LockInfo(lock_path=path, status="unlocked", detail="parent directory does not exist")
+    except OSError:
+        pass
+    return LockInfo(lock_path=path, status="unlocked")
+
+
+def _inspect_after_churn(path: Path) -> LockInfo:
+    try:
+        _fs._retry_eintr(os.lstat, path)
+    except FileNotFoundError:
+        return _inspect_unlocked_info(path)
+    except OSError:
+        pass
+    return LockInfo(
+        lock_path=path,
+        status="contended",
+        detail="lock changed concurrently during inspection",
+    )
+
+
+def inspect_xflock(lock_path: str | os.PathLike[str]) -> LockInfo:
+    """
+    Inspect `lock_path` strictly read-only without mutating the filesystem.
+
+    Never creates parent or sidecar directories, never calls `rmdir`, `unlink`, `rename`,
+    or `utime` (including during Linux SMB parent rechecks), and never reclaims dead
+    holders. Obeys `XF-INS-05` unconditionally on Linux SMB mounts (returning
+    `status="unlisted"` without listing `<lock>` or opening owner files) and skips the
+    Linux FUSE acquire refusal (`XF-NAM-05`) so operators can inspect any lock path.
+
+    Note that on remote NFS mounts, a strictly read-only snapshot without timestamp
+    refresh can reflect a stale client cache view.
+
+    Args:
+        lock_path: Directory lock path to inspect.
+
+    Returns:
+        A `LockInfo` snapshot describing the directory state, parsed owner metadata,
+        evaluated Rule 6 liveness, `invalid_reason`, `record_token`, and any sorted
+        `foreign_entries` (capped at 64).
+
+    Raises:
+        ValueError: If `lock_path` fails `XF-NAM-02` or `XF-NAM-04`.
+        NotADirectoryError: If `lock_path` is a symlink, reparse point, or non-directory
+            (`XF-INS-01`).
+        OSError: On operational filesystem errors (`EACCES`, `EIO`, `EMFILE`, etc.)
+            (`XF-INS-04`).
+    """
+    path = _protocol._validate_lock_path(lock_path)
+    for attempt in range(_INSPECT_TRANSITION_RETRIES):
+        try:
+            st = _retry_delete_pending(
+                functools.partial(_fs._lstat_dir_or_recheck_smb, path, read_only=True)
+            )
+        except FileNotFoundError:
+            return _inspect_unlocked_info(path)
+        except NotADirectoryError:
+            raise
+        except OSError as exc:
+            if exc.errno in _fs._NOFOLLOW_ERRNOS:
+                raise NotADirectoryError(
+                    errno.ENOTDIR, "lock path is a symlink", str(path)
+                ) from exc
+            if exc.errno == errno.ESTALE:
+                if attempt + 1 < _INSPECT_TRANSITION_RETRIES:
+                    continue
+                return _inspect_after_churn(path)
+            raise
+        if _fs._is_symlink_or_reparse_point(st):
+            raise NotADirectoryError(
+                errno.ENOTDIR, "lock path is a symlink or reparse point", str(path)
+            )
+        if not _fs._may_look_into(path):
+            return LockInfo(
+                lock_path=path,
+                status="unlisted",
+                detail="cannot list lock directory on this mount (XF-INS-05)",
+            )
+        try:
+            entries = _retry_delete_pending(functools.partial(os.listdir, path))
+        except FileNotFoundError:
+            return _inspect_unlocked_info(path)
+        except OSError as exc:
+            if exc.errno == errno.ESTALE:
+                if attempt + 1 < _INSPECT_TRANSITION_RETRIES:
+                    continue
+                return _inspect_after_churn(path)
+            raise
+        if not entries:
+            return LockInfo(lock_path=path, status="empty")
+
+        owner_matches: list[tuple[str, str]] = []
+        raw_foreign: list[str] = []
+        for name in entries:
+            m = _protocol._OWNER_FILE_RE.fullmatch(name)
+            if m is not None:
+                owner_matches.append((name, m.group(1)))
+            else:
+                raw_foreign.append(name)
+
+        foreign_all = sorted(_protocol._sanitize_display_name(n) for n in raw_foreign)
+        foreign_capped = tuple(foreign_all[: _protocol._MAX_INSPECT_FOREIGN_ENTRIES])
+        truncated_note = (
+            f" (showing {len(foreign_capped)} of {len(foreign_all)} foreign entries)"
+            if len(foreign_all) > len(foreign_capped)
+            else ""
+        )
+
+        if not owner_matches:
+            noun = "entry" if len(foreign_all) == 1 else "entries"
+            return LockInfo(
+                lock_path=path,
+                status="invalid",
+                invalid_reason="not_a_lock",
+                foreign_entries=foreign_capped,
+                detail=(
+                    f"lock directory contains {len(foreign_all)} non-owner {noun} "
+                    f"with no owner record{truncated_note}"
+                ),
+            )
+        if len(owner_matches) > 1:
+            extra = ""
+            if foreign_all:
+                noun = "entry" if len(foreign_all) == 1 else "entries"
+                extra = f" and {len(foreign_all)} foreign {noun}"
+            return LockInfo(
+                lock_path=path,
+                status="invalid",
+                invalid_reason="multiple_owners",
+                foreign_entries=foreign_capped,
+                detail=(
+                    f"lock directory contains {len(owner_matches)} owner records"
+                    f"{extra}{truncated_note}"
+                ),
+            )
+
+        entry_name, entry_token = owner_matches[0]
+        try:
+            read_kind, raw = _retry_delete_pending(
+                functools.partial(
+                    _fs._read_regular_file, path / entry_name, _protocol._MAX_OWNER_BYTES
+                )
+            )
+        except OSError as exc:
+            if isinstance(exc, FileNotFoundError) or exc.errno == errno.ESTALE:
+                if attempt + 1 < _INSPECT_TRANSITION_RETRIES:
+                    continue
+                return _inspect_after_churn(path)
+            if exc.errno in _fs._NOFOLLOW_OR_NONREG_ERRNOS:
+                read_kind, raw = "invalid", None
+            else:
+                raise
+
+        is_regular = read_kind in {"ok", "oversized"}
+        record_token = entry_token if is_regular else None
+        aside = " alongside foreign entries" if foreign_all else ""
+
+        rec, parse_detail = _protocol._parse_owner_record_with_detail(
+            raw or b"", filename=entry_name, filename_token=entry_token
+        )
+        if rec is None:
+            reason: LockInvalidReason = (
+                "unsupported_format"
+                if parse_detail.startswith(_protocol._UNSUPPORTED_FORMAT_DETAIL)
+                else "unreadable_record"
+            )
+            return LockInfo(
+                lock_path=path,
+                status="invalid",
+                invalid_reason=reason,
+                record_token=record_token,
+                foreign_entries=foreign_capped,
+                detail=f"{parse_detail}{aside}{truncated_note}",
+            )
+
+        owner = _protocol._lock_owner_from_record(rec)
+        verdict = _liveness._probe_owner_liveness_verdict(rec, lock_path=path, token=entry_token)
+        if verdict == "dead":
+            # Guard against reporting `dead` when the holder released normally between read and probe.
+            if not _is_record_in_place(path, entry_name):
+                if attempt + 1 < _INSPECT_TRANSITION_RETRIES:
+                    continue
+                return _inspect_after_churn(path)
+            liveness_state: LockOwnerLiveness = "dead"
+        elif verdict == "verified":
+            liveness_state = "running"
+        else:
+            liveness_state = "unknown"
+
+        if foreign_all:
+            noun = "entry" if len(foreign_all) == 1 else "entries"
+            return LockInfo(
+                lock_path=path,
+                status="invalid",
+                holder_state=liveness_state,
+                invalid_reason="foreign_entries",
+                owner=owner,
+                record_token=entry_token,
+                foreign_entries=foreign_capped,
+                detail=(
+                    f"lock directory contains {len(foreign_all)} foreign {noun} "
+                    f"alongside owner record{truncated_note}"
+                ),
+            )
+        return LockInfo(
+            lock_path=path,
+            status="locked",
+            holder_state=liveness_state,
+            owner=owner,
+            record_token=entry_token,
+        )
+    return _inspect_after_churn(path)  # pragma: no cover
+
+
 def release_xflock(lock_path: str | os.PathLike[str], *, token: str) -> bool:
     """
     Release the acquisition of `lock_path` identified by `token`.
@@ -1999,7 +2212,7 @@ def xflock(
             released = lease._release_for_context_exit()  # pyright: ignore[reportPrivateUsage]
         except ForeignEntriesLeftoverError as exc:
             # The lock is released, so do not say that the release failed.
-            left = f"{exc.strerror}; nobody can acquire the lock until those entries are removed"
+            left = f"{exc}; nobody can acquire the lock until those entries are removed"
             log.warning("%s", left)
             body_exc.add_note(left)
         except OSError as exc:

@@ -5370,7 +5370,7 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
     }
 
     let dot_lock = dir.path().join(".app.lock");
-    let dot_sidecar = dir.path().join("..app.lock.locktmp");
+    let dot_sidecar = dir.path().join(".app.lock.locktmp");
     assert_eq!(protocol::locktmp_dir(&dot_lock), dot_sidecar);
     let held = acquire_xflock(&dot_lock, &opts_fast(0)).unwrap();
     assert!(
@@ -6009,4 +6009,106 @@ fn native_eintr_after_applied_retire_rename_reconciles_by_receipt() {
         .collect();
     assert_eq!(receipts.len(), 1, "{receipts:?}");
     assert_dir_empty(dir.path());
+}
+
+#[test]
+fn native_inspect_xflock_strictly_read_only_smb_fuse_estale_and_d9_recheck() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+
+    let assert_no_mutations = |fs: &FaultFs, label: &str| {
+        let mutating: Vec<String> = fs
+            .events()
+            .into_iter()
+            .filter(|e| {
+                e.starts_with("mkdir:")
+                    || e.starts_with("rmdir:")
+                    || e.starts_with("unlink:")
+                    || e.starts_with("rename:")
+                    || e.starts_with("retire_rename:")
+                    || e.starts_with("write:")
+                    || e.starts_with("utime:")
+            })
+            .collect();
+        assert!(mutating.is_empty(), "{label}: mutated fs: {mutating:?}");
+    };
+
+    // 1. XF-INS-05: Linux SMB returns Unlisted without calling listdir.
+    let smb_lock = dir.path().join("smb.lock");
+    std::fs::create_dir(&smb_lock).unwrap();
+    let fs_smb = FaultFs::linux_smb();
+    fs_smb.hooks.lock().unwrap().listdir = Some(Box::new(|p, _| {
+        panic!("XF-INS-05 forbade listdir on {p:?}")
+    }));
+    let info_smb = inspect_xflock_with_ops(&smb_lock, &fs_smb, &live, &clock).unwrap();
+    assert_eq!(info_smb.status, LockStatus::Unlisted);
+    assert_eq!(info_smb.holder_state, None);
+    assert!(
+        info_smb
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("XF-INS-05")
+    );
+    assert_no_mutations(&fs_smb, "smb unlisted");
+
+    // 2. XF-NAM-05: Linux FUSE refusal is skipped on read-only inspect_xflock.
+    let fs_fuse = FaultFs::new(PlatformOs::Linux);
+    *fs_fuse.linux_fuse.lock().unwrap() = Some(dir.path().to_path_buf());
+    let info_fuse = inspect_xflock_with_ops(&smb_lock, &fs_fuse, &live, &clock).unwrap();
+    assert_eq!(info_fuse.status, LockStatus::Empty);
+    assert_no_mutations(&fs_fuse, "fuse skip");
+
+    // 3. ESTALE churn during owner read returns Contended and never calls rmdir/utime.
+    let churn_lock = dir.path().join("churn.lock");
+    let _churn_tok = plant_lock(&churn_lock, &live.build_owner_identity());
+    let fs_churn = FaultFs::nfs();
+    fs_churn.hooks.lock().unwrap().read_regular = Some(Box::new(|_, _, _| Some(Err(err_estale()))));
+    let info_churn = inspect_xflock_with_ops(&churn_lock, &fs_churn, &live, &clock).unwrap();
+    assert_eq!(info_churn.status, LockStatus::Contended);
+    assert_eq!(info_churn.holder_state, None);
+    assert!(churn_lock.is_dir());
+    assert_no_mutations(&fs_churn, "estale churn");
+
+    // 4. Linux SMB non-dir recheck in read-only mode never calls utime(parent).
+    let smb_file = dir.path().join("smb_file.lock");
+    std::fs::write(&smb_file, b"file").unwrap();
+    let fs_smb_file = FaultFs::linux_smb();
+    let err = inspect_xflock_with_ops(&smb_file, &fs_smb_file, &live, &clock).unwrap_err();
+    assert!(matches!(err, LockError::NotADirectory { .. }), "{err:?}");
+    assert_no_mutations(&fs_smb_file, "smb non-dir recheck");
+
+    // 5. D9 false-dead recheck: owner disappears between read and lstat recheck -> retries -> Unlocked.
+    let d9_lock = dir.path().join("d9.lock");
+    let d9_tok = plant_lock(&d9_lock, &live.make_dead_owner());
+    let d9_owner_file = d9_lock.join(protocol::owner_filename(&d9_tok));
+    let fs_d9 = FaultFs::new(PlatformOs::Linux);
+    let live_d9 = FakeLiveness::new();
+    let probe_count = Arc::new(AtomicUsize::new(0));
+    let probe_count_hook = Arc::clone(&probe_count);
+    live_d9.set_probe(move |_, _, _| {
+        probe_count_hook.fetch_add(1, Ordering::AcqRel);
+        Some(false)
+    });
+    let probe_count_lstat = Arc::clone(&probe_count);
+    let d9_lock_c = d9_lock.clone();
+    let d9_owner_c = d9_owner_file.clone();
+    fs_d9.hooks.lock().unwrap().lstat = Some(Box::new(move |at, _| {
+        if probe_count_lstat.load(Ordering::Acquire) > 0 && (at == d9_owner_c || at == d9_lock_c) {
+            return Some(Err(err_enoent()));
+        }
+        None
+    }));
+    let info_d9 = inspect_xflock_with_ops(&d9_lock, &fs_d9, &live_d9, &clock).unwrap();
+    assert_eq!(probe_count.load(Ordering::Acquire), 1);
+    assert_eq!(info_d9.status, LockStatus::Unlocked);
+    assert_no_mutations(&fs_d9, "d9 recheck");
+
+    // 6. Operational EIO on listdir propagates directly as LockError::Io.
+    let fs_eio = FaultFs::new(PlatformOs::Linux);
+    fs_eio.hooks.lock().unwrap().listdir = Some(Box::new(|_, _| Some(Err(err_eio()))));
+    let err_io = inspect_xflock_with_ops(&smb_lock, &fs_eio, &live, &clock).unwrap_err();
+    assert!(matches!(err_io, LockError::Io { .. }), "{err_io:?}");
+    assert_no_mutations(&fs_eio, "eio");
 }

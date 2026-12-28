@@ -43,16 +43,21 @@ import {
   touchDirNofollow,
   touchOwnerFileBestEffort,
 } from "./fs.js";
-import { buildOwnerIdentity, pidIdentity, probeOwnerLiveness } from "./liveness.js";
+import { buildOwnerIdentity, probeOwnerLiveness, probeOwnerLivenessVerdict } from "./liveness.js";
 import {
   CLEAN_ENTRY_RE,
   CROSS_USER_HINT,
   DEFAULT_LOCK_POLL_INTERVAL_MS,
   DEFAULT_LOCK_TIMEOUT_MS,
   type LockHolderState,
+  type LockInfo,
   type LockInspection,
+  type LockInvalidReason,
   LockLostError,
+  type LockOwnerLiveness,
   LockTimeoutError,
+  LockWrongProcessError,
+  MAX_INSPECT_FOREIGN_ENTRIES,
   MAX_OWNER_BYTES,
   OWNER_FILE_RE,
   REFERENCE_URL,
@@ -60,7 +65,9 @@ import {
   SIDECAR_RETENTION_S,
   STAGE_ENTRY_RE,
   UNSUPPORTED_FORMAT_DETAIL,
+  XfLockError,
   baseNamePath,
+  compareUnicodeScalar,
   inspectionOwner,
   inspectionToken,
   isValidToken,
@@ -69,6 +76,7 @@ import {
   makeLockInspection,
   newLockToken,
   ownerFilename,
+  ownerRecordToPublic,
   parentDirPath,
   parseOwnerRecord,
   parseOwnerRecordWithDetail,
@@ -280,29 +288,35 @@ async function serializeInProcessReleaseAsync<T>(
  * The lock is released, and so is the handle. Nobody can acquire the lock until the listed entries
  * are gone, and `xflock` never deletes them itself.
  */
-export class ForeignEntriesLeftoverError extends Error implements XflockErrnoError {
+export class ForeignEntriesLeftoverError extends XfLockError implements XflockErrnoError {
   override readonly name = "ForeignEntriesLeftoverError";
   readonly code: string;
   /** Same as `lockPath`, under the name that Node.js file-system errors use. */
   readonly path: string;
-  readonly lockPath: string;
-  /** The names left inside `lockPath`, sorted. */
+  /** The token whose owner record was retired. */
+  readonly token: string;
+  /** The names left inside `lockPath`, sorted in Unicode scalar order. */
   readonly entries: readonly string[];
 
   constructor(
     message: string,
     options: {
       readonly lockPath: string;
+      readonly token: string;
       readonly entries: readonly string[];
       readonly code: string;
       readonly cause?: unknown;
     },
   ) {
-    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
-    Object.setPrototypeOf(this, new.target.prototype);
+    super(
+      message,
+      options.cause !== undefined
+        ? { lockPath: options.lockPath, cause: options.cause }
+        : { lockPath: options.lockPath },
+    );
     this.code = options.code;
     this.path = options.lockPath;
-    this.lockPath = options.lockPath;
+    this.token = options.token;
     this.entries = options.entries;
   }
 }
@@ -469,6 +483,7 @@ function* lstatDirOrRecheckSmbGen(
   ops: RuntimeOps,
   targetPath: string,
   deadlineMonoMs = Infinity,
+  readOnly = false,
 ): StepGen<StatInfo> {
   const giveUp = ops.clock.monotonicMs() + SMB_NOT_A_DIR_RECHECK_MS;
   for (;;) {
@@ -493,7 +508,7 @@ function* lstatDirOrRecheckSmbGen(
       throw makeErrnoError("EIO", detail, targetPath);
     }
     yield { sleepMs: Math.min(5 * WIN_RETRY_POLL_MS, remaining) };
-    revalidateParentDir(ops, parentDirPath(targetPath));
+    revalidateParentDir(ops, parentDirPath(targetPath), !readOnly);
   }
 }
 
@@ -1110,6 +1125,22 @@ type StatOrInspection =
   | { readonly st: StatInfo; readonly insp: null }
   | { readonly st: null; readonly insp: LockInspection };
 
+function* lstatDirWithDeletePendingGen(
+  ops: RuntimeOps,
+  lockPath: string,
+  deadlineMonoMs?: number,
+  readOnly = false,
+): StepGen<StatInfo> {
+  const giveUpAt = ops.clock.monotonicMs() + WIN_DELETE_PENDING_MS;
+  for (;;) {
+    try {
+      return yield* lstatDirOrRecheckSmbGen(ops, lockPath, deadlineMonoMs, readOnly);
+    } catch (err) {
+      yield* waitOutWinPermissionGen(ops, err, giveUpAt);
+    }
+  }
+}
+
 /**
  * `lstat` of `lockPath` if it is a real directory, otherwise the inspection that says what it is
  * (`"absent"`, `"not_a_dir"`, or `"io_error"`). Lists nothing.
@@ -1126,15 +1157,7 @@ function* lstatLockDirGen(
   });
   let st: StatInfo;
   try {
-    const giveUpAt = ops.clock.monotonicMs() + WIN_DELETE_PENDING_MS;
-    for (;;) {
-      try {
-        st = yield* lstatDirOrRecheckSmbGen(ops, lockPath, deadlineMonoMs);
-        break;
-      } catch (err) {
-        yield* waitOutWinPermissionGen(ops, err, giveUpAt);
-      }
-    }
+    st = yield* lstatDirWithDeletePendingGen(ops, lockPath, deadlineMonoMs);
   } catch (err) {
     rethrowIfNonFsError(err);
     if (isNotFoundError(err)) {
@@ -1167,12 +1190,13 @@ function* retryDeletePendingGen<T>(ops: RuntimeOps, op: () => T): StepGen<T> {
  * name carries the token, so nothing needs to be listed or read to know the holder.
  */
 function isRecordInPlace(ops: RuntimeOps, lockPath: string, ownerName: string): boolean {
+  const win = ops.fs.platform === "win32";
   try {
     const dir = ops.fs.lstat(lockPath);
     if (isSymlinkOrReparsePoint(dir) || !dir.isDirectory) {
       return false;
     }
-    const record = ops.fs.lstat(joinChildPath(lockPath, ownerName));
+    const record = ops.fs.lstat(joinChildPath(lockPath, ownerName, win));
     return record.isFile && !isSymlinkOrReparsePoint(record);
   } catch (err) {
     rethrowIfNonFsError(err);
@@ -1341,21 +1365,14 @@ function judgeHolderAtTimeout(
   if (owner === null) {
     return "unknown";
   }
-  const liveness = probeOwnerLiveness(ops, owner, { lockPath, token: tok });
-  if (liveness === null) {
-    return "unknown";
-  }
-  if (!liveness) {
-    return "dead";
-  }
-  const identity = pidIdentity(ops, owner);
-  if (identity === "verified") {
+  const verdict = probeOwnerLivenessVerdict(ops, owner, { lockPath, token: tok });
+  if (verdict === "verified") {
     return owner.pid === ops.fs.getPid() ? "self" : "running";
   }
-  if (identity === "dead") {
+  if (verdict === "dead") {
     return "dead";
   }
-  return identity === "unverified" ? "unverified" : "unknown";
+  return verdict === "unverified" ? "unverified" : "unknown";
 }
 
 function formatTimeoutMessage(params: {
@@ -1538,6 +1555,7 @@ function* unlinkRetireReceiptGen(
 function* finalizeLockDirAfterRetireGen(
   ops: RuntimeOps,
   lockPath: string,
+  token: string,
   ownerName: string,
   effectiveDeadlineMs: number,
 ): StepGen<void> {
@@ -1580,7 +1598,7 @@ function* finalizeLockDirAfterRetireGen(
       // A successor legitimately acquired `<lock>` right after our retirement.
       return;
     }
-    const shown = [...entries].sort();
+    const shown = [...entries].sort(compareUnicodeScalar);
     let listed = shown
       .slice(0, 10)
       .map((n) => reprString(n))
@@ -1591,7 +1609,7 @@ function* finalizeLockDirAfterRetireGen(
     throw new ForeignEntriesLeftoverError(
       `released lock ${lockPath} (retired ${ownerName}), but could not remove ${lockPath} ` +
         `because unexpected foreign entries remain: ${listed}`,
-      { lockPath, entries: shown, code: getErrnoCode(err) ?? "ENOTEMPTY", cause: err },
+      { lockPath, token, entries: shown, code: getErrnoCode(err) ?? "ENOTEMPTY", cause: err },
     );
   }
 }
@@ -1752,7 +1770,7 @@ function* retireLockGen(
 
   let leftoverError: ForeignEntriesLeftoverError | null = null;
   try {
-    yield* finalizeLockDirAfterRetireGen(ops, lockPath, ownerName, effectiveDeadline);
+    yield* finalizeLockDirAfterRetireGen(ops, lockPath, token, ownerName, effectiveDeadline);
   } catch (err) {
     if (err instanceof ForeignEntriesLeftoverError) {
       leftoverError = err;
@@ -1798,6 +1816,9 @@ function* reclaimDeadLockGen(
     yield* retireLockGen(ops, lockPath, token, deadlineMonoMs);
     return true;
   } catch (err) {
+    if (err instanceof ForeignEntriesLeftoverError) {
+      return false;
+    }
     rethrowIfNonFsError(err);
     return false;
   }
@@ -2425,10 +2446,16 @@ export class XfLock implements Disposable, AsyncDisposable {
   private assertOwningProcess(internal: XfLockInternals): void {
     const curPid = internal.ops.fs.getPid();
     if (curPid !== internal.ownerPid) {
-      throw new Error(
+      throw new LockWrongProcessError(
         `refusing to release lock ${this.lockPath} from pid ${curPid}: it was acquired by ` +
           `pid ${internal.ownerPid} (use releaseXflock(lockPath, { token }) for a deliberate ` +
           `cross-process release)`,
+        {
+          lockPath: this.lockPath,
+          token: this.token,
+          ownerPid: internal.ownerPid,
+          currentPid: curPid,
+        },
       );
     }
   }
@@ -2661,6 +2688,313 @@ export function releaseXflockSyncWithOps(
     throw new RangeError(`invalid lock token: ${reprString(String(token))}`);
   }
   return runSync(releaseCheckedGen(ops, validatedPath, token), ops);
+}
+
+function inspectUnlockedInfo(ops: RuntimeOps, lockPath: string): LockInfo {
+  const win = ops.fs.platform === "win32";
+  let detail: string | null = null;
+  try {
+    ops.fs.lstat(parentDirPath(lockPath, win));
+  } catch (err) {
+    if (isNotFoundError(err)) {
+      detail = "parent directory does not exist";
+    }
+  }
+  return {
+    lockPath,
+    status: "unlocked",
+    holderState: null,
+    invalidReason: null,
+    token: null,
+    recordToken: null,
+    owner: null,
+    foreignEntries: [],
+    detail,
+  };
+}
+
+function inspectAfterChurn(ops: RuntimeOps, lockPath: string): LockInfo {
+  try {
+    ops.fs.lstat(lockPath);
+  } catch (err) {
+    if (isNotFoundError(err)) {
+      return inspectUnlockedInfo(ops, lockPath);
+    }
+  }
+  return {
+    lockPath,
+    status: "contended",
+    holderState: null,
+    invalidReason: null,
+    token: null,
+    recordToken: null,
+    owner: null,
+    foreignEntries: [],
+    detail: "lock changed concurrently during inspection",
+  };
+}
+
+function* inspectXflockGen(ops: RuntimeOps, lockPath: string): StepGen<LockInfo> {
+  const path = validateLockPath(lockPath, () => anchoringCwd(ops));
+  const win = ops.fs.platform === "win32";
+
+  for (let attempt = 1; attempt <= INSPECT_TRANSITION_RETRIES; attempt += 1) {
+    let st: StatInfo;
+    try {
+      st = yield* lstatDirWithDeletePendingGen(ops, path, Infinity, true);
+    } catch (err) {
+      rethrowIfNonFsError(err);
+      if (isNotFoundError(err)) {
+        return inspectUnlockedInfo(ops, path);
+      }
+      if (isNotDirError(err)) {
+        throw err;
+      }
+      if (NOFOLLOW_CODES.has(getErrnoCode(err) ?? "")) {
+        throw makeErrnoError("ENOTDIR", `lock path is a symlink: ${path}`, path, err);
+      }
+      if (getErrnoCode(err) === "ESTALE") {
+        if (attempt < INSPECT_TRANSITION_RETRIES) {
+          continue;
+        }
+        return inspectAfterChurn(ops, path);
+      }
+      throw err;
+    }
+
+    if (isSymlinkOrReparsePoint(st)) {
+      throw makeErrnoError("ENOTDIR", `lock path is a symlink or reparse point: ${path}`, path);
+    }
+
+    if (!mayLookInto(ops, path)) {
+      return {
+        lockPath: path,
+        status: "unlisted",
+        holderState: null,
+        invalidReason: null,
+        token: null,
+        recordToken: null,
+        owner: null,
+        foreignEntries: [],
+        detail: "cannot list lock directory on this mount (XF-INS-05)",
+      };
+    }
+
+    let entries: string[];
+    try {
+      entries = yield* retryDeletePendingGen(ops, () => ops.fs.readdir(path));
+    } catch (err) {
+      rethrowIfNonFsError(err);
+      if (isNotFoundError(err)) {
+        return inspectUnlockedInfo(ops, path);
+      }
+      if (getErrnoCode(err) === "ESTALE") {
+        if (attempt < INSPECT_TRANSITION_RETRIES) {
+          continue;
+        }
+        return inspectAfterChurn(ops, path);
+      }
+      throw err;
+    }
+
+    if (entries.length === 0) {
+      return {
+        lockPath: path,
+        status: "empty",
+        holderState: null,
+        invalidReason: null,
+        token: null,
+        recordToken: null,
+        owner: null,
+        foreignEntries: [],
+        detail: null,
+      };
+    }
+
+    const ownerMatches: (readonly [string, string])[] = [];
+    const foreignAll: string[] = [];
+    for (const name of entries) {
+      const m = OWNER_FILE_RE.exec(name);
+      if (m?.[1] !== undefined) {
+        ownerMatches.push([name, m[1]]);
+      } else {
+        foreignAll.push(name);
+      }
+    }
+    foreignAll.sort(compareUnicodeScalar);
+    const foreignCapped = foreignAll.slice(0, MAX_INSPECT_FOREIGN_ENTRIES);
+    const truncatedNote =
+      foreignAll.length > foreignCapped.length
+        ? ` (showing ${foreignCapped.length} of ${foreignAll.length} foreign entries)`
+        : "";
+
+    if (ownerMatches.length === 0) {
+      const noun = foreignAll.length === 1 ? "entry" : "entries";
+      return {
+        lockPath: path,
+        status: "invalid",
+        holderState: null,
+        invalidReason: "not_a_lock",
+        token: null,
+        recordToken: null,
+        owner: null,
+        foreignEntries: foreignCapped,
+        detail:
+          `lock directory contains ${foreignAll.length} non-owner ${noun} ` +
+          `with no owner record${truncatedNote}`,
+      };
+    }
+
+    if (ownerMatches.length > 1) {
+      const extra =
+        foreignAll.length > 0
+          ? ` and ${foreignAll.length} foreign ${foreignAll.length === 1 ? "entry" : "entries"}`
+          : "";
+      return {
+        lockPath: path,
+        status: "invalid",
+        holderState: null,
+        invalidReason: "multiple_owners",
+        token: null,
+        recordToken: null,
+        owner: null,
+        foreignEntries: foreignCapped,
+        detail: `lock directory contains ${ownerMatches.length} owner records${extra}${truncatedNote}`,
+      };
+    }
+
+    const [entryName, entryToken] = ownerMatches[0]!;
+    let isRegular: boolean;
+    let raw: Uint8Array;
+    try {
+      const readRes = yield* retryDeletePendingGen(ops, () =>
+        readRegularFile(ops, joinChildPath(path, entryName, win), MAX_OWNER_BYTES),
+      );
+      if (readRes.status === "ok") {
+        isRegular = true;
+        raw = readRes.data ?? new Uint8Array(0);
+      } else if (readRes.status === "oversized") {
+        isRegular = true;
+        raw = new Uint8Array(0);
+      } else {
+        isRegular = false;
+        raw = new Uint8Array(0);
+      }
+    } catch (err) {
+      rethrowIfNonFsError(err);
+      if (isMissingError(err)) {
+        if (attempt < INSPECT_TRANSITION_RETRIES) {
+          continue;
+        }
+        return inspectAfterChurn(ops, path);
+      }
+      if (NOFOLLOW_OR_NONREG_CODES.has(getErrnoCode(err) ?? "")) {
+        isRegular = false;
+        raw = new Uint8Array(0);
+      } else {
+        throw err;
+      }
+    }
+
+    const recordToken = isRegular ? entryToken : null;
+    const aside = foreignAll.length > 0 ? " alongside foreign entries" : "";
+    const parsed = parseOwnerRecordWithDetail(raw, {
+      filename: entryName,
+      filenameToken: entryToken,
+    });
+    if (parsed.info === null) {
+      const reason: LockInvalidReason = parsed.detail.startsWith(UNSUPPORTED_FORMAT_DETAIL)
+        ? "unsupported_format"
+        : "unreadable_record";
+      return {
+        lockPath: path,
+        status: "invalid",
+        holderState: null,
+        invalidReason: reason,
+        token: null,
+        recordToken,
+        owner: null,
+        foreignEntries: foreignCapped,
+        detail: `${parsed.detail}${aside}${truncatedNote}`,
+      };
+    }
+
+    const verdict = probeOwnerLivenessVerdict(ops, parsed.info.owner, {
+      lockPath: path,
+      token: entryToken,
+    });
+    let livenessState: LockOwnerLiveness;
+    if (verdict === "dead") {
+      if (!isRecordInPlace(ops, path, entryName)) {
+        if (attempt < INSPECT_TRANSITION_RETRIES) {
+          continue;
+        }
+        return inspectAfterChurn(ops, path);
+      }
+      livenessState = "dead";
+    } else if (verdict === "verified") {
+      livenessState = "running";
+    } else {
+      livenessState = "unknown";
+    }
+
+    const publicOwner = ownerRecordToPublic(parsed.info);
+    if (foreignAll.length > 0) {
+      const noun = foreignAll.length === 1 ? "entry" : "entries";
+      return {
+        lockPath: path,
+        status: "invalid",
+        holderState: livenessState,
+        invalidReason: "foreign_entries",
+        token: entryToken,
+        recordToken: entryToken,
+        owner: publicOwner,
+        foreignEntries: foreignCapped,
+        detail:
+          `lock directory contains ${foreignAll.length} foreign ${noun} ` +
+          `alongside owner record${truncatedNote}`,
+      };
+    }
+
+    return {
+      lockPath: path,
+      status: "locked",
+      holderState: livenessState,
+      invalidReason: null,
+      token: entryToken,
+      recordToken: entryToken,
+      owner: publicOwner,
+      foreignEntries: [],
+      detail: null,
+    };
+  }
+
+  return inspectAfterChurn(ops, path);
+}
+
+export async function inspectXflockWithOps(lockPath: string, ops: RuntimeOps): Promise<LockInfo> {
+  return await runAsync(inspectXflockGen(ops, lockPath), ops);
+}
+
+export function inspectXflockSyncWithOps(lockPath: string, ops: RuntimeOps): LockInfo {
+  return runSync(inspectXflockGen(ops, lockPath), ops);
+}
+
+/**
+ * Inspect `lockPath` strictly read-only without mutating the filesystem.
+ *
+ * Pure-Node Windows caveats: `fs.Stats` lacks Win32 reparse-point attributes, regular-file
+ * reads fall back to check-then-open, and Windows PID liveness reports `"unknown"`. On
+ * remote NFS mounts, a read-only snapshot without timestamp refresh can reflect a stale
+ * client cache view.
+ */
+export async function inspectXflock(lockPath: string): Promise<LockInfo> {
+  return await inspectXflockWithOps(lockPath, defaultRuntimeOps);
+}
+
+/** Synchronous counterpart of `inspectXflock`. */
+export function inspectXflockSync(lockPath: string): LockInfo {
+  return inspectXflockSyncWithOps(lockPath, defaultRuntimeOps);
 }
 
 export async function acquireXflock(lockPath: string, options?: LockOptions): Promise<XfLock> {

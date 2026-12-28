@@ -24,9 +24,12 @@ cargo add xflock
 
 ```rust
 use std::time::Duration;
-use xflock::{LockOptions, acquire_xflock, with_xflock};
+use xflock::{
+    LockOptions, LockStatus, acquire_xflock, inspect_xflock, is_valid_lock_name, with_xflock,
+};
 
 fn example() -> Result<(), Box<dyn std::error::Error>> {
+    assert!(is_valid_lock_name("index.lock"));
     let opts = LockOptions::new()
         .timeout(Duration::from_secs(15))
         .make_parents(true);
@@ -34,6 +37,8 @@ fn example() -> Result<(), Box<dyn std::error::Error>> {
     // Scoped critical section with automatic release and lock-loss detection:
     with_xflock("state/index.lock", &opts, |held| -> std::io::Result<()> {
         assert!(!held.is_released());
+        let info = inspect_xflock("state/index.lock").unwrap();
+        assert_eq!(info.status, LockStatus::Locked);
         Ok(())
     })?;
 
@@ -50,7 +55,7 @@ fn example() -> Result<(), Box<dyn std::error::Error>> {
 
 The last component of a lock path is its name: up to 128 ASCII letters, digits, `_`, `-`,
 and `.`, not starting with `-`, not ending with `.` or `.locktmp`, and not a Windows device
-name such as `NUL`.
+name such as `NUL`. Check candidate names with `is_valid_lock_name()`.
 
 ## Public API
 
@@ -59,9 +64,20 @@ Top-level `xflock` exports:
 - `acquire_xflock(lock_path, &options) -> Result<XfLock, LockError>`
 - `release_xflock(lock_path, token) -> Result<bool, LockError>`
 - `with_xflock(lock_path, &options, f) -> Result<T, WithLockError<E>>`
+- `inspect_xflock(lock_path) -> Result<LockInfo, LockError>` (strictly read-only; never
+  creates sidecars, modifies timestamps, or reclaims)
+- `is_valid_lock_name(name) -> bool`
 - `XfLock` (`lock_path()`, `token()`, `is_released()`, `release()`, panic-safe `Drop`)
 - `LockOptions` (built with `LockOptions::new()` and the methods `timeout`,
   `poll_interval`, `reclaim_dead`, `make_parents`, `fsync`)
+- `LockInfo` (`lock_path`, `status`, `holder_state`, `invalid_reason`, `owner`, `token()`,
+  `record_token`, `foreign_entries`, `detail`)
+- `LockOwner` (`format`, `token`, `host`, `pid`, `machine_id`, `boot_id`, `pidns`,
+  `timens`, `start`)
+- `LockStatus` (`Unlocked`, `Empty`, `Locked`, `Unlisted`, `Contended`, `Invalid`)
+- `LockOwnerLiveness` (`Running`, `Dead`, `Unknown`)
+- `LockInvalidReason` (`ForeignEntries`, `UnsupportedFormat`, `UnreadableRecord`,
+  `MultipleOwners`, `NotALock`)
 - `LockHolderState` (`Running`, `Contended`, `Unknown`, `Dead`, `Invalid`)
 - `LockError` (`Timeout`, `Lost`, `InvalidInput`, `ParentNotFound`, `NotADirectory`,
   `WrongProcess`, `ForeignEntriesLeftover`, `Io`; methods `lock_path()` and `token()`)
@@ -88,8 +104,11 @@ Use `release()` or `with_xflock` when the result matters.
 
 ## Known Limits
 
-- **One hidden directory stays:** `.<name>.locktmp/` stays, empty, next to an unlocked lock.
-  Use a fixed set of lock names, not a new one for each job.
+- **One hidden directory stays:** `.<name>.locktmp/` (or `<name>.locktmp/` when `<name>`
+  already starts with `.`, such as `.settings.lock`) stays, empty, next to an unlocked
+  lock. Use a fixed set of distinct lock names (avoid confusingly similar names in the
+  same directory, such as `foo.lock` and `.foo.lock` at once, which share
+  `.foo.lock.locktmp/`), not a new one for each job.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
   (including `virtiofs` in `v0.1`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS

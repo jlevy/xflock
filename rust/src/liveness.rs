@@ -209,6 +209,18 @@ pub(crate) trait LivenessOps: Send + Sync {
         lock_path: Option<&Path>,
         token: Option<&str>,
     ) -> Option<bool>;
+    fn probe_owner_liveness_verdict(
+        &self,
+        owner: &OwnerIdentity,
+        lock_path: Option<&Path>,
+        token: Option<&str>,
+    ) -> PidIdentityVerdict {
+        match self.probe_owner_liveness(owner, lock_path, token) {
+            None => PidIdentityVerdict::Unknown,
+            Some(false) => PidIdentityVerdict::Dead,
+            Some(true) => self.pid_identity(owner),
+        }
+    }
     fn pid_identity(&self, owner: &OwnerIdentity) -> PidIdentityVerdict;
 }
 
@@ -947,7 +959,29 @@ pub(crate) fn get_local_process_identity() -> LocalProcessIdentity {
     ident
 }
 
+/// Single-probe Rule 6 verdict returning `Verified`, `Unverified`, `Dead`, or `Unknown`.
+fn probe_owner_liveness_verdict_with(
+    owner: &OwnerIdentity,
+    scope: &LocalLivenessScope<'_>,
+    token_utc: Option<f64>,
+    is_local_fs: impl FnOnce() -> bool,
+    boot_time_utc: impl FnOnce() -> Option<f64>,
+    pid_identity: impl FnOnce() -> PidIdentityVerdict,
+) -> PidIdentityVerdict {
+    match protocol::evaluate_liveness_scope(owner, scope, token_utc) {
+        LivenessAction::Unknown => PidIdentityVerdict::Unknown,
+        LivenessAction::NeedEarlierBootCheck => {
+            match protocol::evaluate_earlier_boot(is_local_fs(), boot_time_utc(), token_utc) {
+                EarlierBootVerdict::Dead => PidIdentityVerdict::Dead,
+                EarlierBootVerdict::Unknown => PidIdentityVerdict::Unknown,
+            }
+        }
+        LivenessAction::NeedPidProbe => pid_identity(),
+    }
+}
+
 /// Rule 6 for one owner: `Some(false)` is proven dead, `Some(true)` alive, `None` unknown.
+#[cfg(test)]
 fn probe_owner_liveness_with(
     owner: &OwnerIdentity,
     scope: &LocalLivenessScope<'_>,
@@ -956,19 +990,17 @@ fn probe_owner_liveness_with(
     boot_time_utc: impl FnOnce() -> Option<f64>,
     pid_identity: impl FnOnce() -> PidIdentityVerdict,
 ) -> Option<bool> {
-    match protocol::evaluate_liveness_scope(owner, scope, token_utc) {
-        LivenessAction::Unknown => None,
-        LivenessAction::NeedEarlierBootCheck => {
-            match protocol::evaluate_earlier_boot(is_local_fs(), boot_time_utc(), token_utc) {
-                EarlierBootVerdict::Dead => Some(false),
-                EarlierBootVerdict::Unknown => None,
-            }
-        }
-        LivenessAction::NeedPidProbe => match pid_identity() {
-            PidIdentityVerdict::Unknown => None,
-            PidIdentityVerdict::Dead => Some(false),
-            PidIdentityVerdict::Verified | PidIdentityVerdict::Unverified => Some(true),
-        },
+    match probe_owner_liveness_verdict_with(
+        owner,
+        scope,
+        token_utc,
+        is_local_fs,
+        boot_time_utc,
+        pid_identity,
+    ) {
+        PidIdentityVerdict::Unknown => None,
+        PidIdentityVerdict::Dead => Some(false),
+        PidIdentityVerdict::Verified | PidIdentityVerdict::Unverified => Some(true),
     }
 }
 
@@ -994,16 +1026,16 @@ impl LivenessOps for RealLiveness {
         }
     }
 
-    fn probe_owner_liveness(
+    fn probe_owner_liveness_verdict(
         &self,
         owner: &OwnerIdentity,
         lock_path: Option<&Path>,
         token: Option<&str>,
-    ) -> Option<bool> {
+    ) -> PidIdentityVerdict {
         let ident = get_local_process_identity();
         let token_utc = token.and_then(protocol::parse_token_timestamp_utc);
 
-        probe_owner_liveness_with(
+        probe_owner_liveness_verdict_with(
             owner,
             &LocalLivenessScope {
                 platform: PlatformOs::current(),
@@ -1018,6 +1050,19 @@ impl LivenessOps for RealLiveness {
             get_current_boot_time_utc,
             || self.pid_identity(owner),
         )
+    }
+
+    fn probe_owner_liveness(
+        &self,
+        owner: &OwnerIdentity,
+        lock_path: Option<&Path>,
+        token: Option<&str>,
+    ) -> Option<bool> {
+        match self.probe_owner_liveness_verdict(owner, lock_path, token) {
+            PidIdentityVerdict::Unknown => None,
+            PidIdentityVerdict::Dead => Some(false),
+            PidIdentityVerdict::Verified | PidIdentityVerdict::Unverified => Some(true),
+        }
     }
 
     fn pid_identity(&self, owner: &OwnerIdentity) -> PidIdentityVerdict {

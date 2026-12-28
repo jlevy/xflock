@@ -2,9 +2,11 @@
 Thin black-box conformance CLI adapter for the Python `xflock` package.
 
 Imports ONLY `xflock`'s public API (`xflock`, `acquire_xflock`, `release_xflock`,
-`LockTimeoutError`, `LockLostError`, `XfLock`, `__version__`) — never private
-`_protocol`, `_fs`, `_liveness`, or `locking` symbols — so executing this script from
-an isolated venv containing the built wheel exercises the real packaged artifact.
+`inspect_xflock`, `is_valid_lock_name`, `XfLockError`, `LockTimeoutError`,
+`LockLostError`, `ForeignEntriesLeftoverError`, `LockWrongProcessError`, `XfLock`,
+`__version__`) — never private `_protocol`, `_fs`, `_liveness`, or `locking` symbols —
+so executing this script from an isolated venv containing the built wheel exercises
+the real packaged artifact.
 """
 
 from __future__ import annotations
@@ -22,10 +24,15 @@ from typing import Any
 
 import xflock
 from xflock import (
+    ForeignEntriesLeftoverError,
     LockLostError,
     LockTimeoutError,
+    LockWrongProcessError,
     XfLock,
+    XfLockError,
     acquire_xflock,
+    inspect_xflock,
+    is_valid_lock_name,
     release_xflock,
 )
 
@@ -66,6 +73,10 @@ def _error_kind(exc: BaseException) -> str:
         return "timeout"
     if isinstance(exc, LockLostError):
         return "lost"
+    if isinstance(exc, ForeignEntriesLeftoverError):
+        return "foreign_entries_leftover"
+    if isinstance(exc, LockWrongProcessError):
+        return "wrong_process"
     if isinstance(exc, _BodyError):
         return "body_error"
     if isinstance(exc, ValueError):
@@ -85,13 +96,17 @@ def _error_payload(exc: BaseException) -> dict[str, Any]:
     if isinstance(exc, LockTimeoutError):
         holder_state = exc.holder_state
         holder_token = exc.holder_token
-    return {
+    payload: dict[str, Any] = {
         "ok": False,
         "error_kind": _error_kind(exc),
         "holder_state": holder_state,
         "holder_token": holder_token,
         "message": str(exc),
     }
+    if isinstance(exc, ForeignEntriesLeftoverError):
+        payload["token"] = exc.token
+        payload["foreign_entries"] = list(exc.entries)
+    return payload
 
 
 def _apply_umask(raw_umask: str | None) -> int | None:
@@ -196,7 +211,7 @@ def _cmd_acquire(args: argparse.Namespace) -> int:
         released = lease.release() if args.release_after else False
         _emit({"ok": True, "token": lease.token, "released": released})
         return 0
-    except (LockTimeoutError, LockLostError, ValueError, OSError) as exc:
+    except (XfLockError, ValueError, OSError) as exc:
         payload = _error_payload(exc)
         if lease is not None:
             payload["token"] = lease.token
@@ -218,7 +233,7 @@ def _cmd_hold(args: argparse.Namespace) -> int:
             make_parents=args.make_parents,
             fsync=args.fsync,
         )
-    except (LockTimeoutError, LockLostError, ValueError, OSError) as exc:
+    except (XfLockError, ValueError, OSError) as exc:
         _emit(_error_payload(exc))
         return 1
     finally:
@@ -233,7 +248,7 @@ def _cmd_hold(args: argparse.Namespace) -> int:
         if cmd == "release":
             try:
                 released = lease.release()
-            except (LockLostError, ValueError, OSError, RuntimeError) as exc:
+            except (XfLockError, ValueError, OSError, RuntimeError) as exc:
                 payload = _error_payload(exc)
                 payload["event"] = "released"
                 payload["released"] = lease.released
@@ -244,7 +259,7 @@ def _cmd_hold(args: argparse.Namespace) -> int:
         if cmd == "try-release":
             try:
                 released = lease.release()
-            except (LockLostError, ValueError, OSError, RuntimeError) as exc:
+            except (XfLockError, ValueError, OSError, RuntimeError) as exc:
                 payload = _error_payload(exc)
                 payload["event"] = "try_released"
                 payload["handle_released"] = lease.released
@@ -262,7 +277,7 @@ def _cmd_hold(args: argparse.Namespace) -> int:
         if cmd == "acquire-nested":
             try:
                 nested = acquire_xflock(lease.lock_path, timeout=0.05, poll_interval=0.01)
-            except (LockTimeoutError, LockLostError, ValueError, OSError) as exc:
+            except (XfLockError, ValueError, OSError) as exc:
                 payload = _error_payload(exc)
                 payload["event"] = "acquire_nested"
                 _emit(payload)
@@ -280,9 +295,49 @@ def _cmd_release(args: argparse.Namespace) -> int:
         released = release_xflock(args.lock, token=args.token)
         _emit({"ok": True, "released": released})
         return 0
-    except (LockTimeoutError, LockLostError, ValueError, OSError) as exc:
+    except (XfLockError, ValueError, OSError) as exc:
         _emit(_error_payload(exc))
         return 1
+
+
+def _cmd_inspect(args: argparse.Namespace) -> int:
+    try:
+        info = inspect_xflock(args.lock)
+    except (XfLockError, ValueError, OSError) as exc:
+        _emit(_error_payload(exc))
+        return 1
+    owner_payload: dict[str, Any] | None = None
+    if info.owner is not None:
+        owner_payload = {
+            "format": info.owner.format,
+            "token": info.owner.token,
+            "host": info.owner.host,
+            "pid": info.owner.pid,
+            "machine_id": info.owner.machine_id,
+            "boot_id": info.owner.boot_id,
+            "pidns": info.owner.pidns,
+            "timens": info.owner.timens,
+            "start": info.owner.start,
+        }
+    _emit(
+        {
+            "ok": True,
+            "status": info.status,
+            "holder_state": info.holder_state,
+            "invalid_reason": info.invalid_reason,
+            "token": info.token,
+            "record_token": info.record_token,
+            "owner": owner_payload,
+            "foreign_entries": list(info.foreign_entries),
+            "detail": info.detail,
+        }
+    )
+    return 0
+
+
+def _cmd_validate_name(args: argparse.Namespace) -> int:
+    _emit({"ok": True, "valid": is_valid_lock_name(args.name)})
+    return 0
 
 
 def _run_with_lock_body(
@@ -366,7 +421,7 @@ def _cmd_with_lock(args: argparse.Namespace) -> int:
         payload.update(extra)
         _emit(payload)
         return 1
-    except (LockTimeoutError, ValueError, OSError) as exc:
+    except (XfLockError, ValueError, OSError) as exc:
         payload = _error_payload(exc)
         payload["lock_lost"] = False
         if held_ref:
@@ -431,6 +486,14 @@ def build_parser() -> argparse.ArgumentParser:
     rel.add_argument("--lock", required=True)
     rel.add_argument("--token", required=True)
     rel.set_defaults(func=_cmd_release)
+
+    insp = subparsers.add_parser("inspect", help="Read-only lock inspection.")
+    insp.add_argument("--lock", required=True)
+    insp.set_defaults(func=_cmd_inspect)
+
+    vname = subparsers.add_parser("validate-name", help="Validate a single lock filename.")
+    vname.add_argument("--name", required=True)
+    vname.set_defaults(func=_cmd_validate_name)
 
     wl = subparsers.add_parser("with-lock", help="Run scoped context-manager lock.")
     _add_lock_opts(wl, default_timeout=0.5)

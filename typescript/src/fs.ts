@@ -858,11 +858,11 @@ export function touchOwnerFileBestEffort(
   return true;
 }
 
-export function revalidateParentDir(ops: RuntimeOps, parent: string): void {
+export function revalidateParentDir(ops: RuntimeOps, parent: string, allowUtime = true): void {
   if (isVerifiedLocalFilesystem(ops, parent)) {
     return;
   }
-  if (ops.fs.platform === "linux") {
+  if (allowUtime && ops.fs.platform === "linux") {
     try {
       const nowS = ops.clock.nowMs() / 1000.0;
       ops.fs.utimes(parent, nowS, nowS);

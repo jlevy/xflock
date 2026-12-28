@@ -755,10 +755,14 @@ where
 }
 
 pub(crate) fn revalidate_parent_dir(fs: &dyn FsOps, parent: &Path) {
+    revalidate_parent_dir_with_utime(fs, parent, true);
+}
+
+pub(crate) fn revalidate_parent_dir_with_utime(fs: &dyn FsOps, parent: &Path, allow_utime: bool) {
     if fs.is_verified_local_filesystem(parent) {
         return;
     }
-    if fs.platform_os() == PlatformOs::Linux {
+    if allow_utime && fs.platform_os() == PlatformOs::Linux {
         let _ = fs.utime_now(parent, true);
     }
     let _ = fs.listdir(parent);
@@ -788,6 +792,16 @@ pub(crate) fn lstat_dir_or_recheck_smb(
     path: &Path,
     deadline: f64,
 ) -> io::Result<StatInfo> {
+    lstat_dir_or_recheck_smb_mode(fs, clock, path, deadline, false)
+}
+
+pub(crate) fn lstat_dir_or_recheck_smb_mode(
+    fs: &dyn FsOps,
+    clock: &dyn ClockOps,
+    path: &Path,
+    deadline: f64,
+    read_only: bool,
+) -> io::Result<StatInfo> {
     let give_up = clock.monotonic_s() + SMB_NOT_A_DIR_RECHECK_S;
     loop {
         match fs.lstat(path) {
@@ -810,7 +824,11 @@ pub(crate) fn lstat_dir_or_recheck_smb(
             ))));
         }
         sleep_positive_secs(clock, (5.0 * WIN_RETRY_POLL_S).min(remaining));
-        revalidate_parent_dir(fs, path.parent().unwrap_or_else(|| Path::new("")));
+        revalidate_parent_dir_with_utime(
+            fs,
+            path.parent().unwrap_or_else(|| Path::new("")),
+            !read_only,
+        );
     }
 }
 

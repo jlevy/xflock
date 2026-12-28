@@ -1038,9 +1038,10 @@ def check_step_expect(
             if actual.get("released") is not True:
                 raise AssertionError(f"{prefix}: expected released=True on self-heal, got {actual}")
         elif ok_val is False:
-            if actual.get("error_kind") != "io_error":
+            if actual.get("error_kind") != "foreign_entries_leftover":
                 raise AssertionError(
-                    f"{prefix}: expected error_kind='io_error' on leftover ._* entry, got {actual}"
+                    f"{prefix}: expected error_kind='foreign_entries_leftover' on leftover ._* entry, "
+                    f"got {actual}"
                 )
         else:
             raise AssertionError(f"{prefix}: missing bool `ok` in {actual}")
@@ -1058,7 +1059,11 @@ def check_step_expect(
     for key in (
         "ok",
         "error_kind",
+        "status",
         "holder_state",
+        "invalid_reason",
+        "foreign_entries",
+        "valid",
         "released",
         "handle_released",
         "lock_lost",
@@ -1074,20 +1079,47 @@ def check_step_expect(
                 f"(present={key in actual}, full={actual})"
             )
 
-    if "holder_token_var" in expect:
-        want_tok = (vars_map or {})[str(expect["holder_token_var"])]
-        if "holder_token" not in actual or not parity_classes.json_equal_strict(
-            actual["holder_token"], want_tok
-        ):
+    for field_name, var_key, null_key in (
+        ("holder_token", "holder_token_var", "holder_token_is_null"),
+        ("token", "token_var", "token_is_null"),
+        ("record_token", "record_token_var", "record_token_is_null"),
+    ):
+        if var_key in expect:
+            want_tok = (vars_map or {})[str(expect[var_key])]
+            if field_name not in actual or not parity_classes.json_equal_strict(
+                actual[field_name], want_tok
+            ):
+                raise AssertionError(
+                    f"{prefix}: expected {field_name}={want_tok!r}, got {actual.get(field_name)!r}"
+                )
+        if expect.get(null_key):
+            if field_name not in actual or actual[field_name] is not None:
+                raise AssertionError(
+                    f"{prefix}: expected {field_name}=None, got {actual.get(field_name)!r} "
+                    f"(present={field_name in actual})"
+                )
+
+    if expect.get("owner_is_null"):
+        if "owner" not in actual or actual["owner"] is not None:
+            raise AssertionError(f"{prefix}: expected owner=None, got {actual.get('owner')!r}")
+    if "owner_format" in expect:
+        owner_obj = actual.get("owner")
+        if not isinstance(owner_obj, dict):
             raise AssertionError(
-                f"{prefix}: expected holder_token={want_tok!r}, got {actual.get('holder_token')!r}"
+                f"{prefix}: expected owner.format={expect['owner_format']!r}, got {owner_obj!r}"
             )
-    if expect.get("holder_token_is_null"):
-        if "holder_token" not in actual or actual["holder_token"] is not None:
+        owner_map = cast("dict[str, Any]", owner_obj)
+        if owner_map.get("format") != expect["owner_format"]:
             raise AssertionError(
-                f"{prefix}: expected holder_token=None, got {actual.get('holder_token')!r} "
-                f"(present={'holder_token' in actual})"
+                f"{prefix}: expected owner.format={expect['owner_format']!r}, got {owner_obj!r}"
             )
+    if expect.get("detail_is_null"):
+        if "detail" not in actual or actual["detail"] is not None:
+            raise AssertionError(f"{prefix}: expected detail=None, got {actual.get('detail')!r}")
+    if expect.get("detail_nonempty"):
+        detail_val = actual.get("detail")
+        if not isinstance(detail_val, str) or not detail_val.strip():
+            raise AssertionError(f"{prefix}: expected non-empty detail, got {detail_val!r}")
 
     msg = str(actual.get("message", ""))
     for needle in expect.get("message_contains", ()):
@@ -1119,18 +1151,31 @@ def _check_expect(
     )
 
 
+def _normalize_text(ctx: _ScenarioContext, text: str) -> str:
+    msg = text
+    for root_str in sorted({str(ctx.root), str(ctx.root.resolve())}, key=len, reverse=True):
+        msg = msg.replace(root_str, "<ROOT>")
+    msg = ctx.normalizer.norm_message(msg)
+    msg = _PID_IN_MSG_RE.sub("pid=<PID>", msg)
+    msg = _AGE_IN_MSG_RE.sub("age=<AGE>s", msg)
+    return msg
+
+
+def _normalize_optional_token(ctx: _ScenarioContext, value: object) -> Any:
+    return (
+        ctx.normalizer.norm_token(value)
+        if isinstance(value, str) and _TOKEN_RE.fullmatch(value)
+        else value
+    )
+
+
 def _normalize_step_payload(
     ctx: _ScenarioContext,
     raw: dict[str, Any],
     exit_code: int,
     tree: dict[str, Any],
 ) -> dict[str, Any]:
-    holder_tok = raw.get("holder_token")
-    norm_holder_tok = (
-        ctx.normalizer.norm_token(holder_tok)
-        if isinstance(holder_tok, str) and _TOKEN_RE.fullmatch(holder_tok)
-        else holder_tok
-    )
+    norm_holder_tok = _normalize_optional_token(ctx, raw.get("holder_token"))
     payload: dict[str, Any] = {
         "ok": raw.get("ok"),
         "error_kind": raw.get("error_kind"),
@@ -1144,14 +1189,37 @@ def _normalize_step_payload(
         payload["lock_lost"] = raw["lock_lost"]
     if "handle_released" in raw:
         payload["handle_released"] = raw["handle_released"]
+    if "foreign_entries" in raw:
+        payload["foreign_entries"] = raw["foreign_entries"]
+    if "valid" in raw:
+        payload["valid"] = raw["valid"]
+    if "status" in raw:
+        payload["status"] = raw["status"]
+        payload["invalid_reason"] = raw.get("invalid_reason")
+        payload["token"] = _normalize_optional_token(ctx, raw.get("token"))
+        payload["record_token"] = _normalize_optional_token(ctx, raw.get("record_token"))
+        raw_owner = raw.get("owner")
+        if isinstance(raw_owner, dict):
+            owner_map = cast("dict[str, Any]", raw_owner)
+            norm_owner: dict[str, Any] = {}
+            for k, v in sorted(owner_map.items()):
+                if k == "token" and isinstance(v, str) and _TOKEN_RE.fullmatch(v):
+                    norm_owner[k] = ctx.normalizer.norm_token(v)
+                elif k == "pid" and type(v) is int:
+                    norm_owner[k] = ctx.normalizer.norm_pid(v)
+                elif k == "start" and type(v) is int:
+                    norm_owner[k] = "<START>"
+                else:
+                    norm_owner[k] = v
+            payload["owner"] = norm_owner
+        else:
+            payload["owner"] = raw_owner
+        raw_detail = raw.get("detail")
+        payload["detail"] = (
+            _normalize_text(ctx, raw_detail) if isinstance(raw_detail, str) else raw_detail
+        )
     if "message" in raw and isinstance(raw["message"], str):
-        msg = raw["message"]
-        for root_str in sorted({str(ctx.root), str(ctx.root.resolve())}, key=len, reverse=True):
-            msg = msg.replace(root_str, "<ROOT>")
-        msg = ctx.normalizer.norm_message(msg)
-        msg = _PID_IN_MSG_RE.sub("pid=<PID>", msg)
-        msg = _AGE_IN_MSG_RE.sub("age=<AGE>s", msg)
-        payload["message"] = msg
+        payload["message"] = _normalize_text(ctx, raw["message"])
     return payload
 
 
@@ -1337,6 +1405,42 @@ def run_scenario(
                             "scenario_id": scenario_id,
                             "step_index": idx,
                             "step_op": "release",
+                            "payload": _normalize_step_payload(ctx, res, rc, tree),
+                        }
+                    )
+                    continue
+
+                if op == "inspect":
+                    lock_path = root / ctx.subst(str(step["lock"]))
+                    args = ["inspect", "--lock", str(lock_path)]
+                    rc, res = run_driver_json(driver, args)
+                    _check_expect(ctx, scenario_id, idx, res, dict(step.get("expect", {})))
+                    tree = capture_normalized_tree(root, ctx.normalizer)
+                    records.append(
+                        {
+                            "id": f"{scenario_id}#{idx}",
+                            "kind": "step",
+                            "scenario_id": scenario_id,
+                            "step_index": idx,
+                            "step_op": "inspect",
+                            "payload": _normalize_step_payload(ctx, res, rc, tree),
+                        }
+                    )
+                    continue
+
+                if op == "validate_name":
+                    raw_name = ctx.subst(str(step["name"]))
+                    args = ["validate-name", f"--name={raw_name}"]
+                    rc, res = run_driver_json(driver, args)
+                    _check_expect(ctx, scenario_id, idx, res, dict(step.get("expect", {})))
+                    tree = capture_normalized_tree(root, ctx.normalizer)
+                    records.append(
+                        {
+                            "id": f"{scenario_id}#{idx}",
+                            "kind": "step",
+                            "scenario_id": scenario_id,
+                            "step_index": idx,
+                            "step_op": "validate_name",
                             "payload": _normalize_step_payload(ctx, res, rc, tree),
                         }
                     )

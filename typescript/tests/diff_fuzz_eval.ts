@@ -21,6 +21,7 @@ import {
   isMacosLocalFs,
   isValidLockName,
   isValidToken,
+  locktmpDir,
   mountinfoCoversPath,
   normalizeBootId,
   normalizeLinuxMachineId,
@@ -111,8 +112,10 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
 
     case "name": {
       const raw = asString(inp.raw, "name.raw");
+      const valid = isValidLockName(raw);
       return {
-        valid_lock_name: isValidLockName(raw),
+        valid_lock_name: valid,
+        sidecar: valid ? path.posix.basename(locktmpDir(`d/${raw}`, false)) : null,
       };
     }
 

@@ -66,7 +66,7 @@ fn test_dotfile_lock_end_to_end_and_sidecar() {
     let now = LockOptions::new().timeout(Duration::ZERO).fsync(false);
 
     let dot_lock = dir.path().join(".app.lock");
-    let dot_sidecar = dir.path().join("..app.lock.locktmp");
+    let dot_sidecar = dir.path().join(".app.lock.locktmp");
     let held = acquire_xflock(&dot_lock, &opts).unwrap();
     assert!(
         dot_lock
@@ -105,7 +105,12 @@ fn test_dotfile_lock_end_to_end_and_sidecar() {
         });
         res.unwrap();
         assert!(!p.exists());
-        assert!(dir.path().join(format!(".{valid}.locktmp")).is_dir());
+        let expected_sidecar = if valid.starts_with('.') {
+            format!("{valid}.locktmp")
+        } else {
+            format!(".{valid}.locktmp")
+        };
+        assert!(dir.path().join(expected_sidecar).is_dir());
     }
 
     for invalid in [

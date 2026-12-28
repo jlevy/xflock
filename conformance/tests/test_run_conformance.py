@@ -96,6 +96,7 @@ from xflock import _liveness
 _liveness._platform_pid_info = lambda pid: (True, None)
 if sys.argv[1] != "identity":  # which reports a reclaim after a reboot as a local file system
     _liveness._probe_owner_liveness = lambda *a, **k: None
+    _liveness._probe_owner_liveness_verdict = lambda *a, **k: "unknown"
 sys.argv = [DRIVER, *sys.argv[1:]]
 if sys.argv[1] != "meta":
     runpy.run_path(DRIVER, run_name="__main__")

@@ -15,7 +15,7 @@ import os
 import re
 import secrets
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,9 +25,21 @@ __all__ = (
     "DEFAULT_LOCK_POLL_INTERVAL_S",
     "DEFAULT_LOCK_TIMEOUT_S",
     "LOCK_OWNER_FILE_PREFIX",
+    "ForeignEntriesLeftoverError",
     "LockHolderState",
+    "LockInfo",
+    "LockInvalidReason",
     "LockLostError",
+    "LockOwner",
+    "LockOwnerLiveness",
+    "LockStatus",
     "LockTimeoutError",
+    "LockWrongProcessError",
+    "XfLockError",
+    "is_valid_lock_name",
+    "_MAX_INSPECT_FOREIGN_ENTRIES",
+    "_lock_owner_from_record",
+    "_sanitize_display_name",
     "_CLEAN_ENTRY_RE",
     "_CROSS_USER_HINT",
     "_EARLIER_BOOT_MARGIN_S",
@@ -226,12 +238,50 @@ _PidIdentityVerdict = Literal["verified", "unverified", "dead"] | None
 LockHolderState = Literal["running", "contended", "unknown", "dead", "invalid"]
 """Diagnostic state of the lock path reported on `LockTimeoutError.holder_state`."""
 
+LockStatus = Literal["unlocked", "empty", "locked", "unlisted", "contended", "invalid"]
+"""Structural state of `<lock>` returned by `inspect_xflock()`."""
 
-class LockTimeoutError(RuntimeError):
+LockOwnerLiveness = Literal["running", "dead", "unknown"]
+"""Evaluated Rule 6 liveness of a parsed owner record returned by `inspect_xflock()`."""
+
+LockInvalidReason = Literal[
+    "foreign_entries",
+    "unsupported_format",
+    "unreadable_record",
+    "multiple_owners",
+    "not_a_lock",
+]
+"""Machine-readable cause when `inspect_xflock()` reports `status == "invalid"`."""
+
+_MAX_INSPECT_FOREIGN_ENTRIES = 64
+
+
+class XfLockError(Exception):
+    """
+    Base class for `xflock` protocol errors.
+
+    Operational OS/filesystem errors (`FileNotFoundError`, `NotADirectoryError`,
+    `PermissionError`, `OSError`) and invalid-input errors (`ValueError`) remain
+    standard Python exceptions; catch `(XfLockError, OSError)` when handling both.
+
+    Attributes:
+        lock_path: The absolute lock path involved in the error.
+    """
+
+    def __init__(self, message: str, *, lock_path: Path):
+        super().__init__(message)
+        self.lock_path: Path = lock_path
+
+    def __reduce__(self) -> tuple[object, ...]:
+        rebuild = functools.partial(type(self), lock_path=self.lock_path)
+        return rebuild, self.args, self.__dict__
+
+
+class LockTimeoutError(XfLockError):
     """
     Raised when a lock cannot be acquired within the requested timeout.
 
-    Inherits from `RuntimeError` rather than `OSError`/`TimeoutError` so internal
+    Inherits from `XfLockError` (not `OSError`/`TimeoutError`) so internal
     `except OSError:` handlers around filesystem calls never swallow a lock timeout.
 
     Attributes:
@@ -253,8 +303,7 @@ class LockTimeoutError(RuntimeError):
         holder_token: str | None = None,
         holder_state: LockHolderState = "unknown",
     ):
-        super().__init__(message)
-        self.lock_path: Path = lock_path
+        super().__init__(message, lock_path=lock_path)
         self.holder_token: str | None = holder_token
         self.holder_state: LockHolderState = holder_state
 
@@ -268,7 +317,7 @@ class LockTimeoutError(RuntimeError):
         return rebuild, self.args, self.__dict__
 
 
-class LockLostError(RuntimeError):
+class LockLostError(XfLockError):
     """
     Raised by `xflock()` on a normal exit from its `with` block when the lock was
     no longer held by this acquisition at release time.
@@ -286,13 +335,162 @@ class LockLostError(RuntimeError):
     """
 
     def __init__(self, message: str, *, lock_path: Path, token: str):
-        super().__init__(message)
-        self.lock_path: Path = lock_path
+        super().__init__(message, lock_path=lock_path)
         self.token: str = token
 
     def __reduce__(self) -> tuple[object, ...]:
         rebuild = functools.partial(type(self), lock_path=self.lock_path, token=self.token)
         return rebuild, self.args, self.__dict__
+
+
+class ForeignEntriesLeftoverError(XfLockError):
+    """
+    Raised when a release retired the owner record, but entries that `xflock` did not create
+    kept it from removing the `<lock>` directory.
+
+    The lock is released, and so is the handle. Nobody can acquire the lock until the listed
+    entries are gone, and `xflock` never deletes them itself.
+
+    Attributes:
+        lock_path: The absolute lock path.
+        token: The token whose owner record was retired.
+        entries: The names left inside `lock_path`, sorted in Unicode scalar order.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        lock_path: Path,
+        token: str,
+        entries: Iterable[str],
+    ):
+        super().__init__(message, lock_path=lock_path)
+        self.token: str = token
+        self.entries: tuple[str, ...] = tuple(entries)
+
+    def __reduce__(self) -> tuple[object, ...]:
+        rebuild = functools.partial(
+            type(self), lock_path=self.lock_path, token=self.token, entries=self.entries
+        )
+        return rebuild, self.args, self.__dict__
+
+
+class LockWrongProcessError(XfLockError):
+    """
+    Raised when `XfLock.release()` is called from a process other than the acquiring process
+    (for example, a forked child).
+
+    Attributes:
+        lock_path: The absolute lock path.
+        token: The token of the handle.
+        owner_pid: The PID that acquired the lock.
+        current_pid: The PID that attempted to release it.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        lock_path: Path,
+        token: str,
+        owner_pid: int,
+        current_pid: int,
+    ):
+        super().__init__(message, lock_path=lock_path)
+        self.token: str = token
+        self.owner_pid: int = owner_pid
+        self.current_pid: int = current_pid
+
+    def __reduce__(self) -> tuple[object, ...]:
+        rebuild = functools.partial(
+            type(self),
+            lock_path=self.lock_path,
+            token=self.token,
+            owner_pid=self.owner_pid,
+            current_pid=self.current_pid,
+        )
+        return rebuild, self.args, self.__dict__
+
+
+@dataclass(frozen=True, slots=True)
+class LockOwner:
+    """Parsed owner record snapshot returned inside `LockInfo.owner`."""
+
+    format: str
+    token: str
+    host: str | None
+    pid: int
+    machine_id: str | None
+    boot_id: str | None
+    pidns: str | None
+    timens: str | None
+    start: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class LockInfo:
+    """
+    Read-only diagnostic snapshot of a lock path returned by `inspect_xflock()`.
+
+    Attributes:
+        lock_path: Anchored absolute lock path.
+        status: One of `"unlocked"`, `"empty"`, `"locked"`, `"unlisted"`, `"contended"`,
+            or `"invalid"`.
+        holder_state: Rule 6 liveness (`"running"`, `"dead"`, `"unknown"`) when `owner`
+            was parsed, otherwise `None`.
+        invalid_reason: Structured reason when `status == "invalid"`, otherwise `None`.
+        owner: Parsed `LockOwner` record when a sole valid `owner-<token>.json` exists
+            (including `"foreign_entries"` dirty locks), otherwise `None`.
+        record_token: Filename token when `<lock>/` contains a sole regular
+            `owner-<token>.json`—even if unreadable or newer format (`f02+`)—so operators
+            can recover damaged regular records via `release_xflock()`. `None` for symlinks,
+            FIFOs, multiple owners, or non-lock directories.
+        foreign_entries: Sorted non-owner entry names (Unicode scalar order, capped at 64).
+        detail: Optional human-readable diagnostic detail.
+    """
+
+    lock_path: Path
+    status: LockStatus
+    holder_state: LockOwnerLiveness | None = None
+    invalid_reason: LockInvalidReason | None = None
+    owner: LockOwner | None = None
+    record_token: str | None = None
+    foreign_entries: tuple[str, ...] = ()
+    detail: str | None = None
+
+    @property
+    def token(self) -> str | None:
+        """Verified owner token (`owner.token` when `owner` is parsed, otherwise `None`)."""
+        return None if self.owner is None else self.owner.token
+
+
+def _lock_owner_from_record(rec: Mapping[str, Any]) -> LockOwner:
+    return LockOwner(
+        format=str(rec["xflock"]),
+        token=str(rec["token"]),
+        host=rec["host"],
+        pid=int(rec["pid"]),
+        machine_id=rec["machine_id"],
+        boot_id=rec["boot_id"],
+        pidns=rec["pidns"],
+        timens=rec["timens"],
+        start=rec["start"],
+    )
+
+
+def _sanitize_display_name(raw: str) -> str:
+    """Replace any lone surrogates with U+FFFD so strings are valid Unicode."""
+    try:
+        raw.encode("utf-8")
+        return raw
+    except UnicodeEncodeError:
+        if os.name != "nt":
+            try:
+                return os.fsencode(raw).decode("utf-8", errors="replace")
+            except UnicodeEncodeError:
+                pass
+        return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch for ch in raw)
 
 
 def _owner_filename(token: str) -> str:
@@ -301,7 +499,9 @@ def _owner_filename(token: str) -> str:
 
 
 def _locktmp_dir(lock_path: Path) -> Path:
-    return lock_path.parent / f".{lock_path.name}{_LOCKTMP_SUFFIX}"
+    name = lock_path.name
+    sidecar = f"{name}{_LOCKTMP_SUFFIX}" if name.startswith(".") else f".{name}{_LOCKTMP_SUFFIX}"
+    return lock_path.parent / sidecar
 
 
 def _new_lock_token() -> str:
@@ -341,13 +541,26 @@ def _is_valid_token(raw: object) -> bool:
     return isinstance(raw, str) and _GENERATED_TOKEN_RE.fullmatch(raw) is not None
 
 
-def _is_valid_lock_name(raw: str) -> bool:
+def _is_valid_lock_name(raw: object) -> bool:
     """A small alphabet that means the same name on every system and server (`XF-NAM-02`)."""
     return (
-        _LOCK_NAME_RE.fullmatch(raw) is not None
+        isinstance(raw, str)
+        and _LOCK_NAME_RE.fullmatch(raw) is not None
         and _WINDOWS_DEVICE_RE.match(raw) is None
         and not raw.lower().endswith(_LOCKTMP_SUFFIX)
     )
+
+
+def is_valid_lock_name(name: str) -> bool:
+    """
+    Return whether `name` is a valid final lock filename component under `XF-NAM-02`.
+
+    Validates a single filename component (not a path; `/` and `\\` return `False`):
+    1 to 128 ASCII letters, digits, `.`, `_`, or `-`, not starting with `-`, not ending
+    with `.` or `.locktmp` (any ASCII case), and whose stem before the first `.` is not
+    a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
+    """
+    return _is_valid_lock_name(name)
 
 
 def _win_split_root(path: str) -> tuple[str, str, str]:

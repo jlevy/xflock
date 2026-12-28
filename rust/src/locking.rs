@@ -22,12 +22,13 @@ use crate::fs::{
     drop_stale_dir_cache, is_ebusy_error, is_enotdir_error, is_estale_error,
     is_linux_smb_transient_error, is_missing_error, is_nofollow_errno, is_nofollow_or_nonreg_errno,
     is_not_empty_error, is_path_absent_error, is_permission_error, is_space_exhausted_errno,
-    lstat_dir_or_recheck_smb, retry_win_permission, revalidate_parent_dir, touch_dir_nofollow,
-    touch_owner_file_best_effort,
+    lstat_dir_or_recheck_smb, lstat_dir_or_recheck_smb_mode, retry_win_permission,
+    revalidate_parent_dir, touch_dir_nofollow, touch_owner_file_best_effort,
 };
 use crate::liveness::{ForkSafe, LivenessOps, RealLiveness, ReentrantLock, ReentrantLockGuard};
 use crate::protocol::{
-    self, CROSS_USER_HINT, InspectionKind, LockError, LockHolderState, LockInspection, LockOptions,
+    self, CROSS_USER_HINT, InspectionKind, LockError, LockHolderState, LockInfo, LockInspection,
+    LockInvalidReason, LockOptions, LockOwnerLiveness, LockStatus, MAX_INSPECT_FOREIGN_ENTRIES,
     MAX_OWNER_BYTES, PidIdentityVerdict, PlatformOs, REFERENCE_URL, SIDECAR_RETENTION_S,
     UNSUPPORTED_FORMAT_DETAIL, WithLockError,
 };
@@ -1173,21 +1174,17 @@ fn judge_holder_at_timeout(
             let (Some(token), Some(owner)) = (insp.token(), insp.owner()) else {
                 return TimeoutVerdict::Unknown;
             };
-            match liveness.probe_owner_liveness(owner, Some(lock_path), Some(token)) {
-                None => TimeoutVerdict::Unknown,
-                Some(false) => TimeoutVerdict::Dead,
-                Some(true) => match liveness.pid_identity(owner) {
-                    PidIdentityVerdict::Verified => {
-                        if owner.pid == liveness.current_pid() {
-                            TimeoutVerdict::SelfHeld
-                        } else {
-                            TimeoutVerdict::Running
-                        }
+            match liveness.probe_owner_liveness_verdict(owner, Some(lock_path), Some(token)) {
+                PidIdentityVerdict::Verified => {
+                    if owner.pid == liveness.current_pid() {
+                        TimeoutVerdict::SelfHeld
+                    } else {
+                        TimeoutVerdict::Running
                     }
-                    PidIdentityVerdict::Dead => TimeoutVerdict::Dead,
-                    PidIdentityVerdict::Unverified => TimeoutVerdict::Unverified,
-                    PidIdentityVerdict::Unknown => TimeoutVerdict::Unknown,
-                },
+                }
+                PidIdentityVerdict::Dead => TimeoutVerdict::Dead,
+                PidIdentityVerdict::Unverified => TimeoutVerdict::Unverified,
+                PidIdentityVerdict::Unknown => TimeoutVerdict::Unknown,
             }
         }
     }
@@ -2366,6 +2363,371 @@ pub fn acquire_xflock(
 ) -> Result<XfLock, LockError> {
     let clock = RealClock::new();
     acquire_xflock_with_ops(lock_path.as_ref(), options, &RealFs, &RealLiveness, &clock)
+}
+
+fn inspect_unlocked_info(path: &Path, fs: &dyn FsOps) -> LockInfo {
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    let detail = match fs.lstat(parent) {
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            Some(String::from("parent directory does not exist"))
+        }
+        _ => None,
+    };
+    LockInfo {
+        lock_path: path.to_path_buf(),
+        status: LockStatus::Unlocked,
+        holder_state: None,
+        invalid_reason: None,
+        owner: None,
+        record_token: None,
+        foreign_entries: Vec::new(),
+        detail,
+    }
+}
+
+fn inspect_after_churn(path: &Path, fs: &dyn FsOps) -> LockInfo {
+    if let Err(err) = fs.lstat(path)
+        && err.kind() == ErrorKind::NotFound
+    {
+        return inspect_unlocked_info(path, fs);
+    }
+    LockInfo {
+        lock_path: path.to_path_buf(),
+        status: LockStatus::Contended,
+        holder_state: None,
+        invalid_reason: None,
+        owner: None,
+        record_token: None,
+        foreign_entries: Vec::new(),
+        detail: Some(String::from("lock changed concurrently during inspection")),
+    }
+}
+
+struct ForeignSummary {
+    capped: Vec<String>,
+    total: usize,
+    truncated_note: String,
+}
+
+fn inspect_single_owner_entry(
+    path: &Path,
+    entry: (&str, &str),
+    foreign: ForeignSummary,
+    attempt: usize,
+    fs: &dyn FsOps,
+    liveness: &dyn LivenessOps,
+    clock: &dyn ClockOps,
+) -> Result<Option<LockInfo>, LockError> {
+    let (entry_name, entry_token) = entry;
+    let record_path = path.join(entry_name);
+    let read = retry_delete_pending(fs, clock, || {
+        fs.read_regular_file(&record_path, MAX_OWNER_BYTES)
+    });
+    let (is_regular, raw) = match read {
+        Ok(ReadRegularResult::Ok(bytes)) => (true, bytes),
+        Ok(ReadRegularResult::Oversized) => (true, Vec::new()),
+        Ok(ReadRegularResult::Invalid) => (false, Vec::new()),
+        Err(err) if err.kind() == ErrorKind::NotFound || is_estale_error(&err) => {
+            if attempt < INSPECT_TRANSITION_RETRIES {
+                return Ok(None);
+            }
+            return Ok(Some(inspect_after_churn(path, fs)));
+        }
+        Err(err) if is_nofollow_or_nonreg_errno(&err) => (false, Vec::new()),
+        Err(err) => return Err(LockError::io(err).with_lock_context(path, None)),
+    };
+
+    let record_token = is_regular.then(|| entry_token.to_owned());
+    let aside = if foreign.total > 0 {
+        " alongside foreign entries"
+    } else {
+        ""
+    };
+
+    let record = match protocol::parse_owner_record_with_detail(&raw, entry_name, Some(entry_token))
+    {
+        Ok(record) => record,
+        Err(parse_detail) => {
+            let reason = if parse_detail.starts_with(UNSUPPORTED_FORMAT_DETAIL) {
+                LockInvalidReason::UnsupportedFormat
+            } else {
+                LockInvalidReason::UnreadableRecord
+            };
+            return Ok(Some(LockInfo {
+                lock_path: path.to_path_buf(),
+                status: LockStatus::Invalid,
+                holder_state: None,
+                invalid_reason: Some(reason),
+                owner: None,
+                record_token,
+                foreign_entries: foreign.capped,
+                detail: Some(format!("{parse_detail}{aside}{}", foreign.truncated_note)),
+            }));
+        }
+    };
+
+    let liveness_state =
+        match liveness.probe_owner_liveness_verdict(&record.owner, Some(path), Some(entry_token)) {
+            PidIdentityVerdict::Dead => {
+                if !is_record_in_place(path, entry_name, fs) {
+                    if attempt < INSPECT_TRANSITION_RETRIES {
+                        return Ok(None);
+                    }
+                    return Ok(Some(inspect_after_churn(path, fs)));
+                }
+                LockOwnerLiveness::Dead
+            }
+            PidIdentityVerdict::Verified => LockOwnerLiveness::Running,
+            PidIdentityVerdict::Unverified | PidIdentityVerdict::Unknown => {
+                LockOwnerLiveness::Unknown
+            }
+        };
+
+    let public_owner = record.to_public();
+    if foreign.total > 0 {
+        let noun = if foreign.total == 1 {
+            "entry"
+        } else {
+            "entries"
+        };
+        return Ok(Some(LockInfo {
+            lock_path: path.to_path_buf(),
+            status: LockStatus::Invalid,
+            holder_state: Some(liveness_state),
+            invalid_reason: Some(LockInvalidReason::ForeignEntries),
+            owner: Some(public_owner),
+            record_token: Some(entry_token.to_owned()),
+            foreign_entries: foreign.capped,
+            detail: Some(format!(
+                "lock directory contains {} foreign {noun} alongside owner record{}",
+                foreign.total, foreign.truncated_note
+            )),
+        }));
+    }
+
+    Ok(Some(LockInfo {
+        lock_path: path.to_path_buf(),
+        status: LockStatus::Locked,
+        holder_state: Some(liveness_state),
+        invalid_reason: None,
+        owner: Some(public_owner),
+        record_token: Some(entry_token.to_owned()),
+        foreign_entries: Vec::new(),
+        detail: None,
+    }))
+}
+
+/// Inspect `lock_path` strictly read-only without mutating the filesystem.
+///
+/// Never creates parent or sidecar directories, never calls `rmdir`, `unlink`, `rename`, or
+/// `utime` (including during Linux SMB parent rechecks), and never reclaims dead holders. Obeys
+/// `XF-INS-05` unconditionally on Linux SMB mounts (returning [`LockStatus::Unlisted`]) and skips
+/// the Linux FUSE acquire refusal (`XF-NAM-05`).
+///
+/// Note that on remote NFS mounts, a strictly read-only snapshot without timestamp refresh can
+/// reflect a stale client cache view.
+///
+/// # Errors
+///
+/// Returns [`LockError::InvalidInput`] on invalid lock path syntax (`XF-NAM-02`, `XF-NAM-04`),
+/// [`LockError::NotADirectory`] if `lock_path` is a symlink, reparse point, or non-directory
+/// (`XF-INS-01`), or [`LockError::Io`] on operational filesystem errors (`XF-INS-04`).
+pub fn inspect_xflock(lock_path: impl AsRef<Path>) -> Result<LockInfo, LockError> {
+    let clock = RealClock::new();
+    inspect_xflock_with_ops(lock_path.as_ref(), &RealFs, &RealLiveness, &clock)
+}
+
+pub(crate) fn inspect_xflock_with_ops(
+    lock_path: &Path,
+    fs: &dyn FsOps,
+    liveness: &dyn LivenessOps,
+    clock: &dyn ClockOps,
+) -> Result<LockInfo, LockError> {
+    let fs: &dyn FsOps = &EintrRetry(fs);
+    let path = protocol::validate_lock_path(lock_path)?;
+
+    for attempt in 1..=INSPECT_TRANSITION_RETRIES {
+        let st = match retry_delete_pending(fs, clock, || {
+            lstat_dir_or_recheck_smb_mode(fs, clock, &path, f64::INFINITY, true)
+        }) {
+            Ok(st) => st,
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return Ok(inspect_unlocked_info(&path, fs));
+            }
+            Err(err) if is_enotdir_error(&err) => {
+                return Err(LockError::not_a_directory(
+                    path.clone(),
+                    format!("lock path is not a directory: {}", path.display()),
+                )
+                .with_lock_context(&path, None));
+            }
+            Err(err) if is_nofollow_errno(&err) => {
+                return Err(LockError::not_a_directory(
+                    path.clone(),
+                    format!("lock path is a symlink: {}", path.display()),
+                )
+                .with_lock_context(&path, None));
+            }
+            Err(err) if is_estale_error(&err) => {
+                if attempt < INSPECT_TRANSITION_RETRIES {
+                    continue;
+                }
+                return Ok(inspect_after_churn(&path, fs));
+            }
+            Err(err) => return Err(LockError::io(err).with_lock_context(&path, None)),
+        };
+
+        if st.is_symlink_or_reparse {
+            return Err(LockError::not_a_directory(
+                path.clone(),
+                format!(
+                    "lock path is a symlink or reparse point: {}",
+                    path.display()
+                ),
+            )
+            .with_lock_context(&path, None));
+        }
+
+        if !fs.may_look_into(&path) {
+            return Ok(LockInfo {
+                lock_path: path,
+                status: LockStatus::Unlisted,
+                holder_state: None,
+                invalid_reason: None,
+                owner: None,
+                record_token: None,
+                foreign_entries: Vec::new(),
+                detail: Some(String::from(
+                    "cannot list lock directory on this mount (XF-INS-05)",
+                )),
+            });
+        }
+
+        let entries = match retry_delete_pending(fs, clock, || fs.listdir(&path)) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return Ok(inspect_unlocked_info(&path, fs));
+            }
+            Err(err) if is_enotdir_error(&err) => {
+                return Err(LockError::not_a_directory(
+                    path.clone(),
+                    format!("lock path is not a directory: {}", path.display()),
+                )
+                .with_lock_context(&path, None));
+            }
+            Err(err) if is_estale_error(&err) => {
+                if attempt < INSPECT_TRANSITION_RETRIES {
+                    continue;
+                }
+                return Ok(inspect_after_churn(&path, fs));
+            }
+            Err(err) => return Err(LockError::io(err).with_lock_context(&path, None)),
+        };
+
+        if entries.is_empty() {
+            return Ok(LockInfo {
+                lock_path: path,
+                status: LockStatus::Empty,
+                holder_state: None,
+                invalid_reason: None,
+                owner: None,
+                record_token: None,
+                foreign_entries: Vec::new(),
+                detail: None,
+            });
+        }
+
+        let mut owner_matches: Vec<(String, String)> = Vec::new();
+        let mut foreign_all: Vec<String> = Vec::new();
+        for name in entries {
+            if let Some(tok) = protocol::match_owner_file(&name) {
+                let tok_owned = tok.to_owned();
+                owner_matches.push((name, tok_owned));
+            } else {
+                foreign_all.push(name);
+            }
+        }
+        foreign_all.sort();
+        let foreign_total = foreign_all.len();
+        let foreign_capped: Vec<String> = foreign_all
+            .into_iter()
+            .take(MAX_INSPECT_FOREIGN_ENTRIES)
+            .collect();
+        let truncated_note = if foreign_total > foreign_capped.len() {
+            format!(
+                " (showing {} of {foreign_total} foreign entries)",
+                foreign_capped.len()
+            )
+        } else {
+            String::new()
+        };
+
+        if owner_matches.is_empty() {
+            let noun = if foreign_total == 1 {
+                "entry"
+            } else {
+                "entries"
+            };
+            return Ok(LockInfo {
+                lock_path: path,
+                status: LockStatus::Invalid,
+                holder_state: None,
+                invalid_reason: Some(LockInvalidReason::NotALock),
+                owner: None,
+                record_token: None,
+                foreign_entries: foreign_capped,
+                detail: Some(format!(
+                    "lock directory contains {foreign_total} non-owner {noun} with no owner record{truncated_note}"
+                )),
+            });
+        }
+
+        if owner_matches.len() > 1 {
+            let extra = if foreign_total > 0 {
+                let noun = if foreign_total == 1 {
+                    "entry"
+                } else {
+                    "entries"
+                };
+                format!(" and {foreign_total} foreign {noun}")
+            } else {
+                String::new()
+            };
+            return Ok(LockInfo {
+                lock_path: path,
+                status: LockStatus::Invalid,
+                holder_state: None,
+                invalid_reason: Some(LockInvalidReason::MultipleOwners),
+                owner: None,
+                record_token: None,
+                foreign_entries: foreign_capped,
+                detail: Some(format!(
+                    "lock directory contains {} owner records{extra}{truncated_note}",
+                    owner_matches.len()
+                )),
+            });
+        }
+
+        let (entry_name, entry_token) = &owner_matches[0];
+        let foreign = ForeignSummary {
+            capped: foreign_capped,
+            total: foreign_total,
+            truncated_note,
+        };
+        if let Some(info) = inspect_single_owner_entry(
+            &path,
+            (entry_name, entry_token),
+            foreign,
+            attempt,
+            fs,
+            liveness,
+            clock,
+        )? {
+            return Ok(info);
+        }
+    }
+
+    Ok(inspect_after_churn(&path, fs))
 }
 
 /// Release the acquisition of `lock_path` identified by `token` (Rule 4 operator release).

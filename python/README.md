@@ -42,9 +42,43 @@ finally:
     lock.release()
 ```
 
+### Inspection, Error Handling, and Safe Lock Names
+
+```python
+import hashlib
+import re
+
+from xflock import (
+    XfLockError,
+    inspect_xflock,
+    is_valid_lock_name,
+    xflock,
+)
+
+
+def lock_name_for_key(key: str) -> str:
+    """Map a bounded application key onto a collision-resistant XF-NAM-02 lock name."""
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", key).strip(".-")[:64] or "key"
+    name = f"k_{stem}_{digest}.lock"
+    assert is_valid_lock_name(name)
+    return name
+
+
+lock_path = f"state/{lock_name_for_key('worker/job:42')}"
+try:
+    with xflock(lock_path, timeout=5.0, make_parents=True):
+        info = inspect_xflock(lock_path)
+        assert info.status == "locked"
+        assert info.holder_state == "running"
+        assert info.owner is not None
+except (XfLockError, OSError) as exc:
+    raise SystemExit(f"Lock operation failed: {exc}") from exc
+```
+
 The last component of a lock path is its name: up to 128 ASCII letters, digits, `_`, `-`,
 and `.`, not starting with `-`, not ending with `.` or `.locktmp`, and not a Windows device
-name such as `NUL`.
+name such as `NUL`. Check candidate names with `is_valid_lock_name()`.
 
 ## Public API
 
@@ -53,16 +87,32 @@ Top-level `xflock` exports:
 - `xflock(lock_path, *, timeout=30.0, poll_interval=0.05, reclaim_dead=True, make_parents=False, fsync=True)`
 - `acquire_xflock(...) -> XfLock`
 - `release_xflock(lock_path, *, token: str) -> bool`
+- `inspect_xflock(lock_path) -> LockInfo` (strictly read-only; never creates sidecars, modifies timestamps, or reclaims)
+- `is_valid_lock_name(name: str) -> bool`
 - `XfLock` (`lock_path`, `token`, `released`, `release()`)
-- `LockTimeoutError` (`lock_path`, `holder_token`, `holder_state`)
-- `LockLostError` (`lock_path`, `token`)
-- `ForeignEntriesLeftoverError` (`lock_path`, `entries`)
+- `XfLockError` (common base class for all protocol exceptions; carries `lock_path`)
+- `LockTimeoutError(XfLockError)` (`lock_path`, `holder_token`, `holder_state`)
+- `LockLostError(XfLockError)` (`lock_path`, `token`)
+- `ForeignEntriesLeftoverError(XfLockError)` (`lock_path`, `token`, `entries`)
+- `LockWrongProcessError(XfLockError)` (`lock_path`, `token`, `owner_pid`, `current_pid`)
+- `LockInfo` (`lock_path`, `status`, `holder_state`, `invalid_reason`, `owner`, `token`, `record_token`, `foreign_entries`, `detail`)
+- `LockOwner` (`format`, `token`, `host`, `pid`, `machine_id`, `boot_id`, `pidns`, `timens`, `start`)
 - `LockHolderState` (`Literal["running", "contended", "unknown", "dead", "invalid"]`)
+- `LockStatus` (`Literal["unlocked", "empty", "locked", "unlisted", "contended", "invalid"]`)
+- `LockOwnerLiveness` (`Literal["running", "dead", "unknown"]`)
+- `LockInvalidReason` (`Literal["foreign_entries", "unsupported_format", "unreadable_record", "multiple_owners", "not_a_lock"]`)
+
+All protocol exceptions inherit directly from `XfLockError(Exception)` rather than
+`RuntimeError` or `OSError`; catch `(XfLockError, OSError)` in teardown or retry code that
+handles both protocol failures and filesystem errors.
 
 ## Known Limits
 
-- **One hidden directory stays:** `.<name>.locktmp/` stays, empty, next to an unlocked lock.
-  Use a fixed set of lock names, not a new one for each job.
+- **One hidden directory stays:** `.<name>.locktmp/` (or `<name>.locktmp/` when `<name>`
+  already starts with `.`, such as `.settings.lock`) stays, empty, next to an unlocked
+  lock. Use a fixed set of distinct lock names (avoid confusingly similar names in the
+  same directory, such as `foo.lock` and `.foo.lock` at once, which share
+  `.foo.lock.locktmp/`), not a new one for each job.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
   (including `virtiofs` in `v0.1`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS

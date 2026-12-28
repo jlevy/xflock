@@ -111,7 +111,7 @@ describe("names of new locks", () => {
       }
 
       const dotLock = path.join(rt.rootDir, ".app.lock");
-      const dotSidecar = path.join(rt.rootDir, "..app.lock.locktmp");
+      const dotSidecar = path.join(rt.rootDir, ".app.lock.locktmp");
       expect(locktmpDir(dotLock)).toBe(dotSidecar);
       const held = acquireXflockSyncWithOps(dotLock, NOW, rt.ops);
       try {

@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from xflock import (
+    ForeignEntriesLeftoverError,
     LockTimeoutError,
     XfLock,
     acquire_xflock,
@@ -93,13 +94,15 @@ def test_foreign_sibling_in_lock_dir_contend_and_release(tmp_path: Path, foreign
     assert foreign_path.read_bytes() == sentinel
 
     # Release retires `owner-<token>.json` cleanly. On macOS APFS, kernel `rmdir()` auto-cleans
-    # AppleDouble `._*` entries; on all other combinations, release raises OSError naming the
-    # foreign sibling and leaves the foreign sibling intact.
+    # AppleDouble `._*` entries; on all other combinations, release raises
+    # ForeignEntriesLeftoverError naming the foreign sibling and leaves the foreign sibling intact.
     if sys.platform == "darwin" and foreign_name.startswith("._"):
         try:
             released = lease.release()
-        except OSError as exc:
+        except ForeignEntriesLeftoverError as exc:
             assert foreign_name in str(exc)
+            assert exc.token == lease.token
+            assert foreign_name in exc.entries
             assert lease.released is True
             assert not owner_file.exists()
             assert foreign_path.read_bytes() == sentinel
@@ -109,9 +112,11 @@ def test_foreign_sibling_in_lock_dir_contend_and_release(tmp_path: Path, foreign
             assert lease.released is True
             assert not lock_path.exists()
     else:
-        with pytest.raises(OSError) as rel_exc:
+        with pytest.raises(ForeignEntriesLeftoverError) as rel_exc:
             lease.release()
         assert foreign_name in str(rel_exc.value)
+        assert rel_exc.value.token == lease.token
+        assert rel_exc.value.entries == (foreign_name,)
         assert lease.released is True
         assert not owner_file.exists()
         assert foreign_path.read_bytes() == sentinel
@@ -156,8 +161,10 @@ def test_foreign_sibling_with_dead_holder_and_locktmp_sidecar(
     if sys.platform == "darwin" and foreign_name.startswith("._"):
         try:
             op_released = release_xflock(lock_a, token=dead_tok)
-        except OSError as exc:
+        except ForeignEntriesLeftoverError as exc:
             assert foreign_name in str(exc)
+            assert exc.token == dead_tok
+            assert foreign_name in exc.entries
             assert not dead_owner_file.exists()
             assert foreign_a.read_bytes() == sentinel
             foreign_a.unlink()
@@ -165,9 +172,11 @@ def test_foreign_sibling_with_dead_holder_and_locktmp_sidecar(
             assert op_released is True
             assert not lock_a.exists()
     else:
-        with pytest.raises(OSError) as op_exc:
+        with pytest.raises(ForeignEntriesLeftoverError) as op_exc:
             release_xflock(lock_a, token=dead_tok)
         assert foreign_name in str(op_exc.value)
+        assert op_exc.value.token == dead_tok
+        assert op_exc.value.entries == (foreign_name,)
         assert not dead_owner_file.exists()
         assert foreign_a.read_bytes() == sentinel
         foreign_a.unlink()

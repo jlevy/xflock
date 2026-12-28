@@ -20,7 +20,19 @@ Requires Node.js 20 or newer. Zero runtime dependencies (Node.js built-ins only)
 
 ```ts
 import fs from "node:fs";
-import { acquireXflock, withXflock, withXflockSync } from "xflock";
+import {
+  XfLockError,
+  acquireXflock,
+  inspectXflock,
+  isValidLockName,
+  withXflock,
+  withXflockSync,
+} from "xflock";
+
+// Check a lock filename before use:
+if (!isValidLockName("index.lock")) {
+  throw new Error("invalid lock name");
+}
 
 // Async scoped lock (recommended for event-loop applications; supports AbortSignal):
 await withXflock(
@@ -29,6 +41,10 @@ await withXflock(
   async (held) => {
     if (held.released) {
       throw new Error("lock already released");
+    }
+    const info = await inspectXflock("state/index.lock");
+    if (info.status !== "locked") {
+      throw new Error(`unexpected lock status: ${info.status}`);
     }
     const raw = fs.existsSync("state/index.json")
       ? fs.readFileSync("state/index.json", "utf8")
@@ -46,15 +62,22 @@ withXflockSync("state/index.lock", { timeoutMs: 15_000 }, () => {
 
 // Split acquire/release with a bound XfLock handle (supports AbortSignal and Disposable):
 const controller = new AbortController();
-const lock = await acquireXflock("state/index.lock", {
-  timeoutMs: 15_000,
-  reclaimDead: false,
-  signal: controller.signal,
-});
 try {
-  // Exclusive critical section.
-} finally {
-  await lock.release();
+  const lock = await acquireXflock("state/index.lock", {
+    timeoutMs: 15_000,
+    reclaimDead: false,
+    signal: controller.signal,
+  });
+  try {
+    // Exclusive critical section.
+  } finally {
+    await lock.release();
+  }
+} catch (err) {
+  if (err instanceof XfLockError) {
+    console.error(`Lock failure on ${err.lockPath}: ${err.message}`);
+  }
+  throw err;
 }
 ```
 
@@ -88,14 +111,20 @@ Top-level `xflock` exports:
   `acquireXflockSync(lockPath, options?)`
 - **Operator release:** `releaseXflock(lockPath, { token })` and
   `releaseXflockSync(lockPath, { token })`
+- **Read-only inspection:** `inspectXflock(lockPath)` and `inspectXflockSync(lockPath)`
+  (never creates sidecars, modifies timestamps, or reclaims)
+- **Lock-name validation:** `isValidLockName(name)`
 - **Handle:** `XfLock` (`lockPath`, `token`, `released`, `release()`, `releaseSync()`,
   `Symbol.dispose`, `Symbol.asyncDispose`)
-- **Errors:** `LockTimeoutError` (`lockPath`, `holderToken`, `holderState`),
-  `LockLostError` (`lockPath`, `token`), and `ForeignEntriesLeftoverError` (`lockPath`,
-  `entries`).
-  The last one means that the lock is released, but that nobody can acquire it until you
-  remove the listed entries, which `xflock` did not create.
-- **Types and constants:** `LockOptions`, `ReleaseOptions`, `LockHolderState`,
+- **Errors:** `XfLockError` (`lockPath`) base class, plus
+  `LockTimeoutError` (`lockPath`, `holderToken`, `holderState`),
+  `LockLostError` (`lockPath`, `token`),
+  `ForeignEntriesLeftoverError` (`lockPath`, `token`, `entries`), and
+  `LockWrongProcessError` (`lockPath`, `token`, `ownerPid`, `currentPid`).
+  `ForeignEntriesLeftoverError` means that the lock is released, but that nobody can
+  acquire it until you remove the listed entries, which `xflock` did not create.
+- **Types and constants:** `LockOptions`, `ReleaseOptions`, `LockInfo`, `LockOwner`,
+  `LockStatus`, `LockOwnerLiveness`, `LockInvalidReason`, `LockHolderState`,
   `DEFAULT_LOCK_TIMEOUT_MS`, `DEFAULT_LOCK_POLL_INTERVAL_MS`, `LOCK_OWNER_FILE_PREFIX`
 
 ### Options
@@ -125,8 +154,9 @@ Top-level `xflock` exports:
   abort, so release it as usual.
 - **Limited on Windows:** Pure Node.js cannot call the Win32 functions that these need, so
   on Windows:
-  - `holderState` is never `"running"` or `"dead"`, and a lock whose holder died is never
-    reclaimed. Release it with `releaseXflock`, or let a Python or Rust process reclaim it.
+  - `holderState` is never `"running"` or `"dead"` (both on timeout and in `inspectXflock`),
+    and a lock whose holder died is never reclaimed. Release it with `releaseXflock`, or
+    let a Python or Rust process reclaim it.
   - Two concurrent `releaseXflock` calls for one token in different processes can both
     return `true`.
   - A file or link at the lock path is refused, but the check and the rename are two steps.
@@ -143,8 +173,11 @@ Top-level `xflock` exports:
   See
   [conformance/fs-policy-matrix.md](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md)
   for the differences per system.
-- **One hidden directory stays:** `.<name>.locktmp/` stays, empty, next to an unlocked lock.
-  Use a fixed set of lock names, not a new one for each job.
+- **One hidden directory stays:** `.<name>.locktmp/` (or `<name>.locktmp/` when `<name>`
+  already starts with `.`, such as `.settings.lock`) stays, empty, next to an unlocked
+  lock. Use a fixed set of distinct lock names (avoid confusingly similar names in the
+  same directory, such as `foo.lock` and `.foo.lock` at once, which share
+  `.foo.lock.locktmp/`), not a new one for each job.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
   (including `virtiofs` in `v0.1`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS

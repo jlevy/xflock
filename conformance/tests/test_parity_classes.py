@@ -79,6 +79,8 @@ EXPECTED_SCENARIO_IDS = {
     "invalid-lock-message-never-advises-removal",
     "parent-directory-name-with-backslash",
     "hidden-procfs-live-foreign-uid-never-dead",
+    "inspect-readonly-all-states",
+    "validate-lock-name-public-api",
 }
 
 
@@ -307,6 +309,9 @@ def _pollutions_for_class(class_name: str, clean_hunk: ParityHunk) -> list[tuple
         mutate("altered_released", right_updates={"released": True})
         mutate("altered_tree", right_updates={"tree": {"extra.lock": {"type": "dir"}}})
         mutate("empty_message", right_updates={"message": ""})
+        mutate(
+            "null_vs_nonempty_detail", left_updates={"detail": None}, right_updates={"detail": "x"}
+        )
         return polluted
 
     if class_name == "no-process-times":
@@ -316,6 +321,11 @@ def _pollutions_for_class(class_name: str, clean_hunk: ParityHunk) -> list[tuple
         mutate("altered_holder_token", right_updates={"holder_token": "<TOKEN_2>"})
         mutate("empty_message", right_updates={"message": ""})
         mutate("other_member", right_updates={"tree": _owner_tree(None, pid="<PID_2>")})
+        mutate(
+            "owner_other_member_differs",
+            left_updates={"owner": {"format": "f01", "pid": "<PID_1>", "start": "<START>"}},
+            right_updates={"owner": {"format": "f01", "pid": "<PID_2>", "start": None}},
+        )
         mutate("invalid_start", left_updates={"tree": _owner_tree(True)})
         mutate("extra_entry", right_updates={"tree": {**_owner_tree(None), "b": {"type": "dir"}}})
         mutate("surface_that_can_read_it", right_surface="rust")

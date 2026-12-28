@@ -100,24 +100,25 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     fork-generation token and resetting per-path `RLock`s) with an `os.getpid()` check
     (guarding against native C `fork()` calls that bypass Python at-fork hooks).
     Inherited handles fail in forked children (`XfLock.release()` raises
-    `RuntimeError`; exiting `with xflock()` is a no-op) even when a PID-1 process
+    `LockWrongProcessError`; exiting `with xflock()` is a no-op) even when a PID-1 process
     forks into a new PID namespace where the child also has PID 1.
   - Normal `with` exit raises `LockLostError` if release returns `False` and propagates
     `OSError`, annotated (`exc.add_note(...)`) with `token` and `release_xflock(...)`.
     If the block raised, release loss or failure is logged as a warning, and a failure is
     annotated the same way on the propagating exception.
     Nested acquire of the same path times out with `holder_state == "running"`.
-  - Release raises `ForeignEntriesLeftoverError` (an `OSError`) if it retired the record
-    but foreign entries kept it from removing `<lock>`. The handle is then released, so no
-    note suggests `release_xflock(...)`. If the block raised, the note on its exception
-    says that the lock is released and which entries remain.
+  - Release raises `ForeignEntriesLeftoverError` (a subclass of `XfLockError`) if it
+    retired the record but foreign entries kept it from removing `<lock>`. The handle is
+    then released, so no note suggests `release_xflock(...)`. If the block raised, the
+    note on its exception says that the lock is released and which entries remain.
 - **Standard library only and pickling:** `import xflock` works without `_ctypes`.
   `ctypes` and the UTF-8 codec are loaded with the package and never inside a lock
   operation, because a fork during another thread’s import would hang the child at its
   next import. macOS `libc.gethostuuid` declares explicit `argtypes` and `restype`.
-  `LockTimeoutError` and `LockLostError` inherit from `RuntimeError` (not `OSError`).
-  They and `ForeignEntriesLeftoverError` implement `__reduce__` so attributes survive
-  `multiprocessing` and `concurrent.futures`.
+  All protocol errors (`LockTimeoutError`, `LockLostError`,
+  `ForeignEntriesLeftoverError`, and `LockWrongProcessError`) inherit from
+  `XfLockError(Exception)` (not `RuntimeError` or `OSError`) and implement `__reduce__` so
+  attributes survive `multiprocessing` and `concurrent.futures`.
 - **Network-mount dentry and Linux CIFS/SMB 3.0 resilience:**
   - On default-caching Linux NFSv3/v4.2 (`acdirmin` is 30 s), `_prepare_stage_dir()`,
     `_retire_lock()`, and `_try_commit_stage()` revalidate the parent directory
@@ -262,9 +263,11 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
 
 ### Public Python API Surface (`xflock`)
 
-- **Top-level `xflock` exports (8 symbols):** `xflock`, `acquire_xflock`,
-  `release_xflock`, `XfLock`, `LockTimeoutError`, `LockLostError`,
-  `ForeignEntriesLeftoverError`, `LockHolderState`.
+- **Top-level `xflock` exports (17 symbols):** `xflock`, `acquire_xflock`,
+  `release_xflock`, `inspect_xflock`, `is_valid_lock_name`, `XfLock`, `XfLockError`,
+  `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError`,
+  `LockWrongProcessError`, `LockInfo`, `LockOwner`, `LockHolderState`, `LockStatus`,
+  `LockOwnerLiveness`, `LockInvalidReason`.
 - **`xflock.locking` module constants:**
 
 ```python
@@ -277,6 +280,15 @@ DEFAULT_LOCK_POLL_INTERVAL_S: float = 0.05
 
 ```python
 LockHolderState = Literal["running", "contended", "unknown", "dead", "invalid"]
+LockStatus = Literal["unlocked", "empty", "locked", "unlisted", "contended", "invalid"]
+LockOwnerLiveness = Literal["running", "dead", "unknown"]
+LockInvalidReason = Literal[
+    "foreign_entries",
+    "unsupported_format",
+    "unreadable_record",
+    "multiple_owners",
+    "not_a_lock",
+]
 
 def xflock(
     lock_path: str | os.PathLike[str],
@@ -304,6 +316,9 @@ def release_xflock(
     token: str,
 ) -> bool: ...
 
+def inspect_xflock(lock_path: str | os.PathLike[str]) -> LockInfo: ...
+def is_valid_lock_name(name: str) -> bool: ...
+
 class XfLock:
     lock_path: Path
     token: str
@@ -311,18 +326,53 @@ class XfLock:
     def released(self) -> bool: ...
     def release(self) -> bool: ...
 
-class LockTimeoutError(RuntimeError):
+class XfLockError(Exception):
+    lock_path: Path
+
+class LockTimeoutError(XfLockError):
     lock_path: Path
     holder_token: str | None
     holder_state: LockHolderState
 
-class LockLostError(RuntimeError):
+class LockLostError(XfLockError):
     lock_path: Path
     token: str
 
-class ForeignEntriesLeftoverError(OSError):
+class ForeignEntriesLeftoverError(XfLockError):
     lock_path: Path
+    token: str
     entries: tuple[str, ...]
+
+class LockWrongProcessError(XfLockError):
+    lock_path: Path
+    token: str
+    owner_pid: int
+    current_pid: int
+
+@dataclass(frozen=True, slots=True)
+class LockOwner:
+    format: str
+    token: str
+    host: str | None
+    pid: int
+    machine_id: str | None
+    boot_id: str | None
+    pidns: str | None
+    timens: str | None
+    start: int | None
+
+@dataclass(frozen=True, slots=True)
+class LockInfo:
+    lock_path: Path
+    status: LockStatus
+    holder_state: LockOwnerLiveness | None = None
+    invalid_reason: LockInvalidReason | None = None
+    owner: LockOwner | None = None
+    record_token: str | None = None
+    foreign_entries: tuple[str, ...] = ()
+    detail: str | None = None
+    @property
+    def token(self) -> str | None: ...
 ```
 
 * * *
@@ -338,10 +388,11 @@ share lock directories safely on Linux, macOS, Windows, NFS, and SMB.
 `rust/src/` mirrors Python’s four-layer acyclic module layout:
 
 1. **`protocol.rs` (`#![forbid(unsafe_code)]`):** Wire constants, public types
-   (`LockOptions`, `LockHolderState`, `LockError`, `WithLockError`), token and path/name
-   validation, pure-Rust SHA-256 and HMAC-SHA256 `machine_id` derivation, a small reader
-   and writer for the flat owner record, Linux `/proc` and `mountinfo` parsers, and the
-   two-stage pure Rule 6 liveness evaluator.
+   (`LockOptions`, `LockHolderState`, `LockStatus`, `LockOwnerLiveness`,
+   `LockInvalidReason`, `LockOwner`, `LockInfo`, `LockError`, `WithLockError`), token and
+   path/name validation (`is_valid_lock_name`), pure-Rust SHA-256 and HMAC-SHA256
+   `machine_id` derivation, a small reader and writer for the flat owner record, Linux
+   `/proc` and `mountinfo` parsers, and the two-stage pure Rule 6 liveness evaluator.
 2. **`fs.rs` (scoped `#[expect(unsafe_code)]` FFI with `// SAFETY:` comments):**
    Narrow internal `FsOps` and `ClockOps` seams, OS CSPRNG, direct Unix and Win32
    filesystem primitives, `\\?\` verbatim long-path normalization, verified local-FS
@@ -351,7 +402,7 @@ share lock directories safely on Linux, macOS, Windows, NFS, and SMB.
    tracking, live host/machine-ID/boot-ID reads, and lazy OS process probes.
 4. **`locking.rs` (`#![forbid(unsafe_code)]`) and `lib.rs`:** Platform-neutral Rules 1–6
    state machine, non-generic public `XfLock` handle, `with_xflock`, `acquire_xflock`,
-   and `release_xflock`.
+   `release_xflock`, and read-only `inspect_xflock`.
 
 The only runtime dependencies are `libc` on Unix and a narrow feature set of
 `windows-sys` on Windows—zero other runtime crates.
@@ -461,10 +512,11 @@ in the tests as it runs in production.
 ### Shared Generator Step Machine, Aborts, and What Blocks the Thread
 
 - **Single step machine for sync and async APIs (`locking.ts`):** Both synchronous
-  (`withXflockSync`, `acquireXflockSync`, `releaseXflockSync`) and asynchronous
-  (`withXflock`, `acquireXflock`, `releaseXflock`) entry points execute one shared
-  generator (`StepGen<T>`) yielding `{ sleepMs }` effects, eliminating drift between
-  sync and async protocol state machines.
+  (`withXflockSync`, `acquireXflockSync`, `releaseXflockSync`, `inspectXflockSync`) and
+  asynchronous (`withXflock`, `acquireXflock`, `releaseXflock`, `inspectXflock`) entry
+  points execute one shared generator (`StepGen<T>`) yielding `{ sleepMs }` effects,
+  eliminating drift between sync and async protocol state machines. All protocol error
+  classes extend `XfLockError`.
 - **Aborts:** When an `AbortSignal` fires, `runSync` or `runAsync` throws a private
   `GeneratorAbort` into the steps, at most once and only at a sleep that may be
   interrupted.
