@@ -1,0 +1,37 @@
+diff --git a/python/src/xflock/locking.py b/python/src/xflock/locking.py
+index ac8f56c..9a1daa8 100644
+--- a/python/src/xflock/locking.py
++++ b/python/src/xflock/locking.py
+@@ -716,6 +716,23 @@ def _prune_expired_entries(
+     return pruned_any
+ 
+ 
++def _smb_prune_due(held: Path, now_s: float) -> bool:
++    """
++    Whether to prune now. On Linux SMB, pruning lists `<lock>`, which can stall other clients, so
++    there the processes that use a lock share one throttle: the timestamp of the marker.
++    """
++    if _fs._may_look_into(held):
++        return True
++    marker = held.parent / _SMB_MARKER
++    try:
++        if now_s - _fs._retry_eintr(os.lstat, marker).st_mtime < _REFRESH_INTERVAL_S:
++            return False
++        _fs._retry_eintr(os.utime, marker, None)
++    except OSError:
++        pass  # Without the marker, each process has its own throttle.
++    return True
++
++
+ def _maybe_prune_expired_entries(state: _AcquireState) -> bool:
+     """
+     Throttle post-commit pruning to at most once per quarter of the retention per
+@@ -744,6 +761,8 @@ def _maybe_prune_expired_entries(state: _AcquireState) -> bool:
+     now_s: float | None = None
+     with contextlib.suppress(OSError):
+         now_s = _fs._retry_eintr(os.lstat, state.path).st_mtime
++    if now_s is not None and not _smb_prune_due(state.path, now_s):
++        return False
+     try:
+         return _prune_expired_entries(state.path, now_s=now_s)
+     except BaseException:

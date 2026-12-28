@@ -6,11 +6,12 @@ of its directories.
         --tree v0.2.0=/trees/v0.2.0 --tree container=. \\
         --case v0.2.0 --case container:lock --case container:lock@1 --samba
 
-Each `--case NAME[:TARGET[@INTERVAL]]` runs `--contenders` processes of build NAME (`NAME=PATH`
+Each `--case NAME[+short][:TARGET[@INTERVAL]]` runs `--contenders` processes of build NAME (`NAME=PATH`
 as in `bench.py`), spread over two mounts, that cycle one lock for `--seconds`. With a TARGET,
 one more process per mount lists it for the same time: as fast as it can, or once every
 INTERVAL seconds. Without one, the contenders run alone, so any stall comes from the lock's own
-calls. Targets:
+calls. With `+short`, each contender stands for a series of programs that lock once and exit
+(see `_contender.py`). Targets:
 
 - `lock`: the lock path P. In the container layout it holds `held`, the stages and the
   receipts. In today's layout it is `<lock>` itself, which XF-INS-05 forbids listing on SMB.
@@ -103,15 +104,17 @@ def sudo(*cmd: str, timeout: float = 30, stdin: str | None = None) -> tuple[int,
 @dataclass
 class Case:
     tree: common.Tree
+    short: bool
     target: str | None
     interval: float
 
     @property
     def name(self) -> str:
+        tree = self.tree.name + ("+short" if self.short else "")
         if self.target is None:
-            return f"{self.tree.name} (no lister)"
+            return f"{tree} (no lister)"
         every = f" every {self.interval:g} s" if self.interval > 0 else ""
-        return f"{self.tree.name}:{self.target}{every}"
+        return f"{tree}:{self.target}{every}"
 
 
 @final
@@ -349,7 +352,7 @@ def run_case(
             cmd = [sys.executable, "-I", "-S", str(CONTENDER), str(case.tree.src)]
             cmd += [str(d / rel / "job.lock"), str(args.seconds), str(args.hold_ms)]
             cmd += [str(args.gap_ms), "0.005", str(args.acquire_timeout), str(start_at)]
-            cmd += [str(stop_dir / "stop")]
+            cmd += [str(stop_dir / "stop"), "1" if case.short else "0"]
             children.append(spawn(cmd, f"contender {i} on {letter}", False))
         time.sleep(max(0.0, start_at - time.time()))
         t0 = time.monotonic()
@@ -633,18 +636,21 @@ def report(args: argparse.Namespace, results: list[dict[str, Any]], verdict: str
 def parse_case(spec: str, trees: dict[str, common.Tree]) -> Case:
     name, _, rest = spec.partition(":")
     target, _, every = rest.partition("@")
-    if name not in trees or (target and target not in TARGETS):
+    name, plus, kind = name.partition("+")
+    if name not in trees or (plus and kind != "short") or (target and target not in TARGETS):
         raise argparse.ArgumentTypeError(
-            f"--case {spec}: expected NAME[:TARGET[@SECONDS]], NAME in {list(trees)}, "
+            f"--case {spec}: expected NAME[+short][:TARGET[@SECONDS]], NAME in {list(trees)}, "
             f"TARGET in {TARGETS}"
         )
-    return Case(trees[name], target or None, float(every) if every else 0.0)
+    return Case(trees[name], bool(plus), target or None, float(every) if every else 0.0)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--tree", type=common.parse_tree, action="append", required=True)
-    ap.add_argument("--case", action="append", required=True, help="NAME[:TARGET[@SECONDS]]")
+    ap.add_argument(
+        "--case", action="append", required=True, help="NAME[+short][:TARGET[@SECONDS]]"
+    )
     ap.add_argument("--samba", action="store_true", help="a private Samba server per case")
     ap.add_argument("--samba-port", type=int, default=1501, help="port of the first case")
     ap.add_argument("--mount", action="append", default=[], help="without --samba: 1-2 dirs")
