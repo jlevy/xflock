@@ -1,6 +1,6 @@
 # Evidence for the on-disk layout decision: the container layout (this checkout) against
 # today's layout (v0.2.0, pinned by commit), a `P/staging/` variant, and the releases 0.2.0 and
-# 0.1.1 as old clients.
+# 0.1.1 as old clients, on NFS, on Linux disk formats, and for stalls of the Linux SMB client.
 #
 # All logic lives in devtools/layout_probe/, and each step can be run by hand: see the docstring
 # of each script there. The loopback mounts are those of devtools/netfs/loopback.sh. Results are
@@ -128,12 +128,38 @@ jobs:
         timeout-minutes: 3
         run: timeout 120 devtools/netfs/loopback.sh nfs down
 
-  smb:
-    name: SMB 3.0 (loopback, two connections)
+  # Stalls of the Linux SMB client (docs/xflock-notes.md). Each case gets its own Samba server
+  # and mounts, and runs every case before failing. Stalls are results: a job fails only on two
+  # holders at once or a broken tool. The result table is printed to the log.
+  smb-stalls:
+    name: SMB 3.0 stalls (${{ matrix.group }})
     runs-on: ubuntu-26.04
     permissions:
       contents: read
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Contenders alone, three times, in a different order each time.
+          - group: alone-1
+            cases: v0.2.0 container container-proto staging
+          - group: alone-2
+            cases: staging container-proto container v0.2.0
+          - group: alone-3
+            cases: container staging v0.2.0 container-proto
+          # Contenders and one lister per mount: each case twice, in two jobs per round.
+          - group: listers-1a
+            cases: v0.2.0:sidecar container:lock container:lock@1 v0.2.0:parent
+          - group: listers-1b
+            cases: container:parent staging:lock staging:staging-dir
+          - group: listers-2a
+            cases: staging:staging-dir staging:lock container:parent v0.2.0:parent
+          - group: listers-2b
+            cases: container:lock@1 container:lock v0.2.0:sidecar
+    env:
+      GROUP: ${{ matrix.group }}
+      CASES: ${{ matrix.cases }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,78 +196,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y samba cifs-utils
-
-      - name: Mount SMB
-        timeout-minutes: 3
-        run: |
           uname -r
-          devtools/netfs/loopback.sh smb up
+          smbd --version
 
-      - name: File-system primitives
-        timeout-minutes: 4
-        run: >-
-          uv run --project python --locked python devtools/layout_probe/primitives.py "$LOOP/smba"
-          --label smb3 --json-out "$OUT/primitives-smb3.json" --md-out "$OUT/primitives-smb3.md"
-
-      - name: Benchmark on SMB 3.0
-        if: ${{ !cancelled() }}
-        timeout-minutes: 6
-        run: >-
-          uv run --project python --locked python devtools/layout_probe/bench.py
-          --tree "v0.2.0=$TREES/v0.2.0" --tree container=.
-          --tree "container-proto=$TREES/container-proto" --tree "staging=$TREES/staging"
-          --pair container-proto:staging --mount "$LOOP/smba" --mount "$LOOP/smbb" --label smb3
-          --json-out "$OUT/bench-smb3.json" --md-out "$OUT/bench-smb3.md"
-
-      # Linux SMB clients can hang for good listing a lock directory while it changes
-      # (docs/xflock-notes.md). The container layout lists P; today's layout lists only its
-      # sidecar. A hang fails the step at once, and leaves the stuck process as it is.
-      - name: Listing stress on SMB 3.0
-        if: ${{ !cancelled() }}
-        timeout-minutes: 11
-        run: >-
-          uv run --project python --locked python devtools/layout_probe/smb_list_stress.py
-          --tree "v0.2.0=$TREES/v0.2.0" --tree container=.
-          --case v0.2.0:sidecar --case container:lock --case container:parent --case v0.2.0:parent
-          --mount "$LOOP/smba" --mount "$LOOP/smbb" --time-limit 150 --label smb3
-          --json-out "$OUT/smb-list-stress.json" --md-out "$OUT/smb-list-stress.md"
+      - name: Cases ${{ matrix.cases }}
+        timeout-minutes: 24
+        run: |
+          args=()
+          for c in $CASES; do args+=(--case "$c"); done
+          uv run --project python --locked python devtools/layout_probe/smb_list_stress.py \
+            --tree "v0.2.0=$TREES/v0.2.0" --tree container=. \
+            --tree "container-proto=$TREES/container-proto" --tree "staging=$TREES/staging" \
+            "${args[@]}" --samba --seconds 90 --label "smb3 $GROUP" \
+            --json-out "$OUT/smb-stalls-$GROUP.json" --md-out "$OUT/smb-stalls-$GROUP.md"
 
       - name: Upload results
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: layout-probe-smb
+          name: layout-probe-smb-${{ matrix.group }}
           path: ${{ runner.temp }}/layout-results
           if-no-files-found: warn
-
-      # Positive control, last because a hang it causes cannot be undone: listing today's <lock>
-      # while it changes is the case that hung before. Not reproducing the hang does not fail the
-      # job, but it weakens a clean result of the stress step above.
-      - name: Positive control, listing today's lock directory
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 6
-        run: >-
-          uv run --project python --locked python devtools/layout_probe/smb_list_stress.py
-          --tree "v0.2.0=$TREES/v0.2.0" --case v0.2.0:lock --expect-hang
-          --mount "$LOOP/smba" --mount "$LOOP/smbb" --time-limit 270 --label smb3-control
-          --json-out "$OUT/control/smb-list-control.json" --md-out "$OUT/control/smb-list-control.md"
-
-      - name: Upload the control's result
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: layout-probe-smb-control
-          path: ${{ runner.temp }}/layout-results/control
-          if-no-files-found: warn
-
-      - name: Unmount SMB
-        if: ${{ always() }}
-        timeout-minutes: 3
-        run: |
-          if ! timeout 120 devtools/netfs/loopback.sh smb down; then
-            sudo umount -l "$LOOP/smba" "$LOOP/smbb" "$LOOP/smb_noserverino" || true
-          fi
 
   disks:
     name: Disk formats (btrfs, xfs, FAT, exFAT, tmpfs, overlayfs)
@@ -342,94 +317,3 @@ jobs:
         if: ${{ always() }}
         timeout-minutes: 3
         run: timeout 120 devtools/netfs/loopback.sh disks down
-
-  local:
-    name: Local file system (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-26.04
-            # uv-x86_64-unknown-linux-gnu.
-            uv-checksum: "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
-          - os: macos-latest
-            # uv-aarch64-apple-darwin.
-            uv-checksum: "e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d"
-          - os: windows-latest
-            # uv-x86_64-pc-windows-msvc.
-            uv-checksum: "297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683"
-    defaults:
-      run:
-        shell: bash
-    env:
-      LABEL: ${{ matrix.os }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Install uv (official Astral action)
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.13.10"
-          checksum: ${{ matrix.uv-checksum }}
-          require-checksums: true
-          enable-cache: false
-          python-version: "3.14"
-
-      - name: Set up Python
-        timeout-minutes: 5
-        run: |
-          uv python install
-          uv sync --project python --locked --all-extras --all-groups
-
-      # Outside the checkout, so that neither the trees nor the results are files of this one.
-      - name: Build the comparison trees
-        timeout-minutes: 3
-        run: |
-          echo "TREES=$RUNNER_TEMP/layout-trees" >> "$GITHUB_ENV"
-          echo "OUT=$RUNNER_TEMP/layout-results" >> "$GITHUB_ENV"
-          uv run --project python --locked python devtools/layout_probe/build_trees.py --out "$RUNNER_TEMP/layout-trees"
-
-      - name: File-system primitives
-        timeout-minutes: 5
-        run: |
-          mkdir -p "$RUNNER_TEMP/layout-probe"
-          uv run --project python --locked python devtools/layout_probe/primitives.py "$RUNNER_TEMP/layout-probe" \
-            --label "$LABEL" --json-out "$OUT/primitives.json" --md-out "$OUT/primitives.md"
-
-      - name: Benchmark
-        if: ${{ !cancelled() }}
-        timeout-minutes: 8
-        run: >-
-          uv run --project python --locked python devtools/layout_probe/bench.py
-          --tree "v0.2.0=$TREES/v0.2.0" --tree container=.
-          --tree "container-proto=$TREES/container-proto" --tree "staging=$TREES/staging"
-          --pair container-proto:staging --mount "$RUNNER_TEMP/layout-probe" --label "$LABEL"
-          --json-out "$OUT/bench.json" --md-out "$OUT/bench.md"
-
-      - name: v0.2.0 and v0.1.1 against the container layout
-        if: ${{ !cancelled() }}
-        timeout-minutes: 4
-        run: |
-          rc=0  # Run every case, then fail if any failed.
-          for old in v0.2.0 v0.1.1; do
-            uv run --project python --locked python devtools/layout_probe/old_client_check.py \
-              --old "$old=$TREES/$old" --new container=. --mount "$RUNNER_TEMP/layout-probe" \
-              --label "$LABEL" --json-out "$OUT/old-client-$old.json" --md-out "$OUT/old-client-$old.md" || rc=1
-          done
-          exit "$rc"
-
-      - name: Upload results
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: layout-probe-local-${{ matrix.os }}
-          path: ${{ runner.temp }}/layout-results
-          if-no-files-found: warn

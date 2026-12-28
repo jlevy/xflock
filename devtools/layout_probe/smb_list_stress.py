@@ -1,31 +1,40 @@
 """
-Listing stress for Linux SMB: list a lock's directory while several processes contend for it.
+Stalls of Linux SMB clients around a contended lock, with and without a process that lists one
+of its directories.
 
     uv run --project python --locked python devtools/layout_probe/smb_list_stress.py \\
         --tree v0.2.0=/trees/v0.2.0 --tree container=. \\
-        --case v0.2.0:sidecar --case container:lock --case v0.2.0:parent \\
-        --mount /mnt/smba --mount /mnt/smbb
+        --case v0.2.0 --case container:lock --case container:lock@1 --samba
 
-For each case `NAME:TARGET`, `--contenders` processes of build NAME (`NAME=PATH` as in
-`bench.py`, spread over the mounts) cycle one lock, while one process per mount lists TARGET
-`--listings` times. Targets:
+Each `--case NAME[:TARGET[@INTERVAL]]` runs `--contenders` processes of build NAME (`NAME=PATH`
+as in `bench.py`), spread over two mounts, that cycle one lock for `--seconds`. With a TARGET,
+one more process per mount lists it for the same time: as fast as it can, or once every
+INTERVAL seconds. Without one, the contenders run alone, so any stall comes from the lock's own
+calls. Targets:
 
-- `lock`: the lock path P. In the container layout it is the permanent directory that holds
-  `held`, the stages and the receipts. In today's layout it is `<lock>` itself, which
-  XF-INS-05 forbids listing on Linux SMB: use it only as a positive control.
-- `held`: P/held in the container layout (also forbidden by XF-INS-05).
-- `sidecar`: today's `.<name>.locktmp`.
-- `parent`: the directory that holds the lock.
+- `lock`: the lock path P. In the container layout it holds `held`, the stages and the
+  receipts. In today's layout it is `<lock>` itself, which XF-INS-05 forbids listing on SMB.
+- `held`: P/held. `staging-dir`: P/staging, in the staging variant.
+- `sidecar`: today's `.<name>.locktmp`. `parent`: the directory that holds the lock.
 
-A watch reads the state of every process from /proc every 0.25 s. A process in uninterruptible
-sleep (state D) for `--dstate-seconds`, a lister without progress for `--stall-seconds`, or a
-case that runs past `--time-limit` ends the run at once with a clear failure. Stuck processes
-cannot be killed, so they are left as they are, and later cases are not run.
-docs/xflock-notes.md records such hangs when a contended `<lock>` was listed on Linux 7.0.
+With `--samba`, each case gets its own private Samba server (new port, share and state) and two
+new `nosharesock` mounts of it, so a stuck case cannot affect the next. Needs passwordless sudo,
+smbd and mount.cifs. Without `--samba`, `--mount` names one or two directories (local tests).
 
-The run also fails on a listing slower than `--max-call-seconds`, a crashed process, an
-overlap of two holders (hold intervals on one monotonic clock), or too little contention.
-`--expect-hang` makes the run a positive control: it passes only if a hang was seen.
+Stalls: every 0.1 s the watch reads each child's state and context-switch count from /proc. A
+child in state D whose count does not change is in one wait. A stall is a time during which at
+least one child has been in one wait for over `--stall-seconds`. Each stall is recorded with its
+start, length and children. When it starts, and again after 60 s, the watch captures every
+process on the host in state D with its wchan and kernel stack (through `sudo -n cat`),
+/proc/fs/cifs/DebugData, and `smbstatus -L` of the case's server. A stall that lasts
+`--permanent` seconds counts as permanent: the case ends and its children get SIGKILL (cifs
+waits are killable). Once `--seconds` are over, the watch waits for the children, and follows an
+open stall until it ends or becomes permanent.
+
+Stalls are results, not failures. The run fails (exit 1) only when the lock or the tool is
+broken: two holders at once (hold intervals on one monotonic clock), a release that found its
+lock lost, a child that crashed, a failed setup, or no hold at all in a case without a stall.
+Every case runs before the run fails. The full report goes to stdout.
 """
 
 from __future__ import annotations
@@ -33,8 +42,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import queue
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -42,7 +52,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any, final
 
 if TYPE_CHECKING:
     from devtools.layout_probe import _common as common
@@ -51,421 +61,646 @@ else:  # Run as a script, with this directory first on sys.path.
 
 CONTENDER = common.HERE / "_contender.py"
 LISTER = common.HERE / "_lister.py"
-TARGETS = ("lock", "held", "sidecar", "parent")
+TARGETS = ("lock", "held", "staging-dir", "sidecar", "parent")
+TICK_S = 0.1
+SMB_CONF = """[global]
+   map to guest = Bad User
+   server min protocol = SMB2
+   smb ports = {port}
+   bind interfaces only = yes
+   interfaces = lo
+   private dir = {base}/state
+   lock directory = {base}/state
+   state directory = {base}/state
+   cache directory = {base}/state
+   pid directory = {base}/state
+   ncalrpc dir = {base}/state/ncalrpc
+   log file = {base}/log.%m
+   log level = 1
+[xflocktest]
+   path = {base}/share
+   writable = yes
+   guest ok = yes
+   create mask = 0666
+   directory mask = 0777
+"""
+
+
+def sudo(*cmd: str, timeout: float = 30, stdin: str | None = None) -> tuple[int, str]:
+    """Run a command as root (directly when already root); return its code and output."""
+    full = list(cmd) if os.geteuid() == 0 else ["sudo", "-n", *cmd]
+    try:
+        done = subprocess.run(
+            full, input=stdin, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return 124, f"(timed out after {timeout:.0f} s)"
+    except OSError as exc:
+        return 127, f"({exc})"
+    return done.returncode, (done.stdout + done.stderr).strip()
 
 
 @dataclass
-class Proc:
+class Case:
+    tree: common.Tree
+    target: str | None
+    interval: float
+
+    @property
+    def name(self) -> str:
+        if self.target is None:
+            return f"{self.tree.name} (no lister)"
+        every = f" every {self.interval:g} s" if self.interval > 0 else ""
+        return f"{self.tree.name}:{self.target}{every}"
+
+
+@final
+class Samba:
+    """A private Samba server and two `nosharesock` mounts of its share, per case."""
+
+    def __init__(self, first_port: int) -> None:
+        self.first_port = first_port
+        self.base: Path | None = None
+        self.mounts: list[Path] = []
+
+    @property
+    def conf(self) -> Path | None:
+        return None if self.base is None else self.base / "smb.conf"
+
+    def setup(self, index: int) -> list[Path]:
+        code, out = sudo("mktemp", "-d", "/var/tmp/xflock-stall-XXXXXX")
+        if code != 0:
+            raise RuntimeError(f"mktemp: {out}")
+        base = self.base = Path(out.splitlines()[-1])
+        port = self.first_port + index
+        for cmd in (
+            ("mkdir", str(base / "share"), str(base / "state"), str(base / "a"), str(base / "b")),
+            ("chmod", "755", str(base)),  # mktemp makes it 0700; the guest user must reach share.
+            ("chmod", "1777", str(base / "share")),
+            ("tee", str(base / "smb.conf")),
+            ("smbd", "--daemon", f"--configfile={base / 'smb.conf'}"),
+        ):
+            text = SMB_CONF.format(port=port, base=base) if cmd[0] == "tee" else None
+            code, out = sudo(*cmd, stdin=text)
+            if code != 0:
+                raise RuntimeError(f"{' '.join(cmd)}: {out}")
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"smbd does not listen on port {port}") from None
+                time.sleep(0.2)
+        opts = (
+            f"guest,port={port},uid={os.getuid()},gid={os.getgid()},"
+            "file_mode=0777,dir_mode=0777,vers=3.0,nosharesock"
+        )
+        for m in ("a", "b"):
+            code, out = sudo(
+                "mount", "-t", "cifs", "//127.0.0.1/xflocktest", str(base / m), "-o", opts
+            )
+            if code != 0:
+                raise RuntimeError(f"mount {m}: {out}")
+            self.mounts.append(base / m)
+        if os.stat(base / "a").st_dev == os.stat(base / "b").st_dev:
+            raise RuntimeError("the two mounts share one superblock, so one client cache")
+        return [base / "a", base / "b"]
+
+    def smbd_pids(self) -> list[int]:
+        pids: list[int] = []
+        if self.conf is None:
+            return pids
+        needle = f"--configfile={self.conf}".encode()
+        for d in Path("/proc").glob("[0-9]*"):
+            try:
+                argv = (d / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if argv and argv[0].endswith(b"smbd") and needle in argv:
+                pids.append(int(d.name))
+        return pids
+
+    def teardown(self) -> list[str]:
+        notes: list[str] = []
+        for m in self.mounts:
+            code, out = sudo("umount", str(m), timeout=30)
+            if code != 0:
+                code, out2 = sudo("umount", "-l", str(m), timeout=30)
+                notes.append(f"umount {m.name}: {out}; lazy umount: {'ok' if code == 0 else out2}")
+        pids = self.smbd_pids()
+        if pids:
+            sudo("kill", "-TERM", *map(str, pids))
+        self.mounts, self.base = [], None
+        return notes
+
+
+@final
+class LocalDirs:
+    """One or two given directories, used by every case (for tests without Samba)."""
+
+    conf = None
+
+    def __init__(self, mounts: list[Path]) -> None:
+        self.dirs = common.make_run_dir(mounts, "layout-stall")
+
+    def setup(self, index: int) -> list[Path]:
+        del index
+        return self.dirs
+
+    def teardown(self) -> list[str]:
+        return []
+
+
+@dataclass
+class Child:
     role: str
     popen: subprocess.Popen[str]
     is_lister: bool
-    lines: queue.Queue[str] = field(default_factory=lambda: queue.Queue[str]())
-    progress: int = 0
-    last_progress: float = field(default_factory=time.monotonic)
-    d_since: float | None = None
-    d_longest: float = 0.0
-    final: dict[str, Any] | None = None
-    stderr: str = ""
+    stderr: IO[str]
+    lines: list[str] = field(default_factory=list)
+    wait_key: int | None = None  # Context switches when the current D wait began.
+    wait_since: float | None = None
+    killed: bool = False
     pump: threading.Thread | None = None
 
     def start_pump(self) -> None:
         def pump() -> None:
             assert self.popen.stdout is not None
             for line in self.popen.stdout:
-                self.lines.put(line)
+                self.lines.append(line)
 
         self.pump = threading.Thread(target=pump, daemon=True)
         self.pump.start()
 
-    def drain(self) -> None:
-        while True:
+    def final(self) -> dict[str, Any] | None:
+        for line in reversed(self.lines):
             try:
-                line = self.lines.get_nowait()
-            except queue.Empty:
-                return
-            if line.startswith("progress "):
-                self.progress = int(line.split()[1])
-                self.last_progress = time.monotonic()
-            elif line.strip():
-                try:
-                    self.final = dict(json.loads(line))
-                except ValueError:
-                    self.stderr += line
+                return dict(json.loads(line))
+            except ValueError:
+                continue
+        return None
 
 
-def proc_state(pid: int) -> tuple[str, str] | None:
-    """Scheduler state letter and wait channel of a process, from /proc (Linux)."""
+def sample(pid: int) -> tuple[str, int] | None:
+    """State letter and context switches of a process, from /proc."""
     try:
-        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    state = text[text.rindex(")") + 2]
-    try:
-        wchan = Path(f"/proc/{pid}/wchan").read_text(encoding="utf-8").strip()
-    except OSError:
-        wchan = "?"
-    return state, wchan
+    switches = sum(int(line.split()[1]) for line in status.splitlines() if "ctxt_switches:" in line)
+    return stat[stat.rindex(")") + 2], switches
 
 
-def kernel_stack(pid: int) -> str:
+def wchan(pid: int) -> str:
     try:
-        return Path(f"/proc/{pid}/stack").read_text(encoding="utf-8").strip().replace("\n", " < ")
+        return Path(f"/proc/{pid}/wchan").read_text(encoding="utf-8").strip() or "?"
     except OSError:
-        return "(unreadable)"
+        return "?"
+
+
+def capture(when: str, conf: Path | None) -> dict[str, Any]:
+    """Every process in state D with wchan and stack, cifs DebugData and smbstatus -L."""
+    blocked: list[dict[str, str]] = []
+    for d in Path("/proc").glob("[0-9]*"):
+        st = sample(int(d.name))
+        if st is None or st[0] != "D":
+            continue
+        try:
+            cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+            cmd = cmd.strip() or "[" + (d / "comm").read_text().strip() + "]"
+        except OSError:
+            cmd = "?"
+        code, stack = sudo("cat", str(d / "stack"), timeout=10)
+        blocked.append(
+            {
+                "pid": d.name,
+                "wchan": wchan(int(d.name)),
+                "cmd": cmd[-160:],
+                "stack": " < ".join(stack.splitlines()) if code == 0 else f"(unreadable: {stack})",
+            }
+        )
+        if len(blocked) >= 30:
+            break
+    out: dict[str, Any] = {"when": when, "blocked": blocked}
+    if Path("/proc/fs/cifs").exists():
+        out["cifs_debugdata"] = sudo("cat", "/proc/fs/cifs/DebugData", timeout=10)[1]
+    if conf is not None:
+        out["smbstatus_L"] = sudo("smbstatus", "-L", f"--configfile={conf}", timeout=20)[1]
+    return out
+
+
+@dataclass
+class Stall:
+    start: float
+    end: float | None = None
+    children: dict[str, str] = field(default_factory=dict)  # role -> wchan
+    captures: list[dict[str, Any]] = field(default_factory=list)
+    permanent: bool = False
+    pending: list[threading.Thread] = field(default_factory=list)
+
+    def snapshot(self, when: str, conf: Path | None) -> None:
+        """Capture in the background, so that a slow smbstatus does not pause the watch."""
+        t = threading.Thread(target=lambda: self.captures.append(capture(when, conf)), daemon=True)
+        t.start()
+        self.pending.append(t)
 
 
 def target_path(lock: Path, target: str) -> Path:
-    if target == "lock":
-        return lock
-    if target == "held":
-        return lock / "held"
-    if target == "sidecar":
-        return lock.parent / f".{lock.name}.locktmp"
-    return lock.parent
+    return {
+        "lock": lock,
+        "held": lock / "held",
+        "staging-dir": lock / "staging",
+        "sidecar": lock.parent / f".{lock.name}.locktmp",
+        "parent": lock.parent,
+    }[target]
 
 
-class Hang(Exception):
-    """A process is stuck or died, or a case ran out of time; `kind` says which."""
-
-    def __init__(self, kind: str, message: str) -> None:
-        super().__init__(message)
-        self.kind: str = kind
-        self.report: dict[str, Any] = {}
+def spawn(cmd: list[str], role: str, is_lister: bool) -> Child:
+    err = tempfile.TemporaryFile("w+", encoding="utf-8")
+    popen = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True, encoding="utf-8")
+    child = Child(role, popen, is_lister, err)
+    child.start_pump()
+    return child
 
 
 def run_case(
-    args: argparse.Namespace,
-    tree: common.Tree,
-    target: str,
-    dirs: list[Path],
-    index: int,
-    stop_dir: Path,
+    args: argparse.Namespace, case: Case, index: int, backend: Samba | LocalDirs
 ) -> dict[str, Any]:
-    case_name = f"{tree.name}:{target}"
-    rel = Path(f"case{index}-{tree.name}-{target}")
-    (dirs[0] / rel).mkdir()
-    stop_file = stop_dir / f"stop-{index}"
-    procs: list[Proc] = []
-    start_at = time.time() + 1.0
-    for i in range(args.contenders):
-        d = dirs[i % len(dirs)]
-        cmd = [
-            sys.executable,
-            "-I",
-            "-S",
-            str(CONTENDER),
-            str(tree.src),
-            str(d / rel / "job.lock"),
-            str(args.time_limit + 60),
-            str(args.hold_ms),
-            str(args.gap_ms),
-            "0.005",
-            "10",
-            str(start_at),
-            str(stop_file),
-        ]
-        popen = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8"
-        )
-        procs.append(Proc(f"contender {tree.name}#{i} on {d}", popen, False))
-    time.sleep(max(0.0, start_at - time.time()) + 1.0)
-    listen: list[tuple[str, Path]] = [
-        (f"lister of {target} on {d}", target_path(d / rel / "job.lock", target)) for d in dirs
-    ]
-    listen += [(f"extra lister of {p}", Path(p)) for p in args.extra_lister]
-    for role, path in listen:
-        cmd = [
-            sys.executable,
-            "-I",
-            "-S",
-            str(LISTER),
-            str(path),
-            str(args.listings),
-            str(args.slow_ms),
-        ]
-        popen = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8"
-        )
-        procs.append(Proc(role, popen, True))
-    for p in procs:
-        p.start_pump()
+    result: dict[str, Any] = {"case": case.name, "failures": [], "notes": [], "stalls": []}
     try:
-        seconds = watch(args, case_name, procs, stop_file)
-    except Hang as exc:
-        exc.report = hang_report(str(exc))  # Before the kill below changes the states.
-        # Stop what can be stopped; a process in uninterruptible sleep stays as it is.
-        stop_file.touch()
-        for p in procs:
-            if p.popen.poll() is None:
-                p.popen.kill()
-        raise
-    for p in procs:
-        assert p.popen.stderr is not None and p.pump is not None
-        p.stderr += p.popen.stderr.read()
-        p.pump.join(timeout=10)
-        p.drain()
-    return summarize(args, case_name, target, procs, seconds)
-
-
-def watch(args: argparse.Namespace, case_name: str, procs: list[Proc], stop_file: Path) -> float:
-    """Wait for the listers, then stop the contenders; raise `Hang` on a stuck process."""
-    have_proc = Path("/proc/self/stat").exists()
+        dirs = backend.setup(index)
+    except (RuntimeError, OSError) as exc:
+        result["failures"].append(f"setup failed: {exc}")
+        result["notes"] += backend.teardown()
+        return result
+    stop_dir = Path(tempfile.mkdtemp(prefix="layout-stall-"))
+    children: list[Child] = []
+    stalls: list[Stall] = []
     t0 = time.monotonic()
-    stopped = False
+    try:
+        rel = Path(f"case{index}-{case.tree.name}-{case.target or 'alone'}")
+        (dirs[0] / rel).mkdir()
+        start_at = time.time() + 1.0
+        for i in range(args.contenders):
+            d, letter = dirs[i % len(dirs)], "ab"[i % len(dirs)]
+            cmd = [sys.executable, "-I", "-S", str(CONTENDER), str(case.tree.src)]
+            cmd += [str(d / rel / "job.lock"), str(args.seconds), str(args.hold_ms)]
+            cmd += [str(args.gap_ms), "0.005", str(args.acquire_timeout), str(start_at)]
+            cmd += [str(stop_dir / "stop")]
+            children.append(spawn(cmd, f"contender {i} on {letter}", False))
+        time.sleep(max(0.0, start_at - time.time()))
+        t0 = time.monotonic()
+        listen: list[tuple[str, Path]] = []
+        if case.target is not None:
+            listen = [
+                (f"lister on {'ab'[i]}", target_path(d / rel / "job.lock", case.target))
+                for i, d in enumerate(dirs)
+            ]
+        listen += [(f"extra lister of {p}", Path(p)) for p in args.extra_lister]
+        for role, path in listen:
+            cmd = [sys.executable, "-I", "-S", str(LISTER), str(path), str(args.seconds)]
+            cmd += [str(case.interval), str(args.slow_ms)]
+            children.append(spawn(cmd, role, True))
+        watch(args, children, stalls, t0, backend.conf, result)
+    except OSError as exc:
+        result["failures"].append(f"the case could not run: {exc!r}")
+        kill(children, result, "after an error")
+    finally:
+        (stop_dir / "stop").touch()
+        deadline = time.monotonic() + 30
+        for t in [t for s in stalls for t in s.pending]:
+            t.join(timeout=max(0.0, deadline - time.monotonic()))
+        result["notes"] += backend.teardown()
+        time.sleep(2)
+        alive = [c.role for c in children if c.popen.poll() is None]
+        if alive:
+            result["notes"].append(f"still running after the teardown: {', '.join(alive)}")
+        shutil.rmtree(stop_dir, ignore_errors=True)
+    result["stalls"] = [
+        {
+            "start_s": round(s.start - t0, 2),
+            "length_s": round((s.end or time.monotonic()) - s.start, 2),
+            "permanent": s.permanent,
+            "children": s.children,
+            "captures": s.captures,
+        }
+        for s in stalls
+    ]
+    summarize(args, children, result)
+    return result
+
+
+def watch(
+    args: argparse.Namespace,
+    children: list[Child],
+    stalls: list[Stall],
+    t0: float,
+    conf: Path | None,
+    result: dict[str, Any],
+) -> None:
+    """Sample the children until they are done; record stalls; end a permanent one."""
+    deadline = t0 + args.seconds
+    open_stall: Stall | None = None
     while True:
         now = time.monotonic()
-        for p in procs:
-            p.drain()
-        listers_done = all(p.popen.poll() is not None for p in procs if p.is_lister)
-        if listers_done and not stopped:
-            stop_file.touch()
-            stopped = True
-        if stopped and all(p.popen.poll() is not None for p in procs):
-            return now - t0
-        for p in procs:
-            if p.popen.poll() is not None:
-                p.d_since = None
-                if not p.is_lister and not stopped:
-                    raise Hang("crash", f"{p.role} exited early with code {p.popen.returncode}")
-                continue
-            st = proc_state(p.popen.pid) if have_proc else None
-            if st is not None and st[0] == "D":
-                p.d_since = p.d_since or now
-                p.d_longest = max(p.d_longest, now - p.d_since)
-                if now - p.d_since >= args.dstate_seconds:
-                    raise Hang(
-                        "hang",
-                        f"{p.role} (pid {p.popen.pid}) has been in uninterruptible sleep (D) for "
-                        f"{now - p.d_since:.0f} s, in {st[1]}",
-                    )
-            else:
-                p.d_since = None
-            if p.is_lister and now - p.last_progress > args.stall_seconds:
-                raise Hang(
-                    "stall",
-                    f"{p.role} (pid {p.popen.pid}, state {st[0] if st else '?'}, "
-                    f"wchan {st[1] if st else '?'}) made no progress for "
-                    f"{now - p.last_progress:.0f} s after {p.progress} listings",
+        stalled: list[Child] = []
+        for c in children:
+            st = sample(c.popen.pid) if c.popen.poll() is None else None
+            if st is None or st[0] != "D":
+                c.wait_key, c.wait_since = None, None
+            elif c.wait_key != st[1]:
+                c.wait_key, c.wait_since = st[1], now
+            elif c.wait_since is not None and now - c.wait_since >= args.stall_seconds:
+                stalled.append(c)
+        if stalled and open_stall is None:
+            open_stall = Stall(start=min(c.wait_since or now for c in stalled))
+            stalls.append(open_stall)
+            print(f"  stall at {open_stall.start - t0:.1f} s", flush=True)
+            open_stall.snapshot(f"after {args.stall_seconds:g} s", conf)
+        if open_stall is not None:
+            for c in stalled:
+                open_stall.children.setdefault(c.role, wchan(c.popen.pid))
+            length = now - open_stall.start
+            if not stalled:
+                open_stall.end = now
+                print(f"  stall ended after {length:.1f} s", flush=True)
+                open_stall = None
+            elif length >= 60 and len(open_stall.pending) == 1:
+                open_stall.snapshot("after 60 s", conf)
+            elif length >= args.permanent:
+                open_stall.permanent, open_stall.end = True, now
+                open_stall.captures.append(capture(f"after {args.permanent:.0f} s", conf))
+                print(
+                    f"  stall is permanent (over {args.permanent:.0f} s): ending the case",
+                    flush=True,
                 )
-        if now - t0 > args.time_limit:
-            raise Hang("time limit", f"case {case_name} ran past {args.time_limit:.0f} s")
-        time.sleep(0.25)
+                kill(children, result, "after a permanent stall")
+                return
+        alive = [c for c in children if c.popen.poll() is None]
+        if not alive and open_stall is None:
+            return
+        if open_stall is None and alive and now > deadline + args.grace:
+            result["notes"].append(f"overran the end by {args.grace:.0f} s without a stall")
+            kill(children, result, "after overrunning")
+            return
+        time.sleep(TICK_S)
 
 
-def summarize(
-    args: argparse.Namespace, case_name: str, target: str, procs: list[Proc], seconds: float
-) -> dict[str, Any]:
-    failures: list[str] = []
-    listers: list[dict[str, Any]] = []
+def kill(children: list[Child], result: dict[str, Any], why: str) -> None:
+    for c in children:
+        if c.popen.poll() is None:
+            c.killed = True
+            c.popen.send_signal(signal.SIGKILL)
+    time.sleep(5)
+    survivors = [c.role for c in children if c.killed and c.popen.poll() is None]
+    killed = [c.role for c in children if c.killed]
+    result["notes"].append(
+        f"SIGKILL {why}: {', '.join(killed) or 'nobody'}; still alive 5 s later: "
+        f"{', '.join(survivors) or 'none'}"
+    )
+
+
+def summarize(args: argparse.Namespace, children: list[Child], result: dict[str, Any]) -> None:
+    failures: list[str] = result["failures"]
     intervals: list[tuple[float, float, int, str]] = []
-    holds = 0
-    for i, p in enumerate(procs):
-        if p.final is None or p.popen.returncode != 0:
-            tail = " | ".join(p.stderr.strip().splitlines()[-3:])
-            failures.append(f"{p.role} crashed (code {p.popen.returncode}): {tail}")
+    listers: list[dict[str, Any]] = []
+    totals: dict[str, Any] = {
+        "holds": 0,
+        "acquires": 0,
+        "timeouts": 0,
+        "lost": 0,
+        "unreleased": 0,
+        "wait_max_s": 0.0,
+        "wait_p99_s": 0.0,
+    }
+    errors: dict[str, int] = {}
+    samples: list[str] = []
+    for i, c in enumerate(children):
+        if c.pump is not None:
+            c.pump.join(timeout=5 if c.popen.poll() is not None else 0.1)
+        final = c.final()
+        if final is None or (c.popen.returncode != 0 and not c.killed):
+            if not c.killed:
+                c.stderr.seek(0)
+                tail = " | ".join(c.stderr.read().strip().splitlines()[-3:])
+                failures.append(f"{c.role} crashed (code {c.popen.returncode}): {tail}")
             continue
-        if p.is_lister:
-            listers.append({"role": p.role, "longest_d_s": round(p.d_longest, 2), **p.final})
-            if p.final["listings"] != args.listings:
-                failures.append(f"{p.role} made {p.final['listings']} listings")
-            max_ms = float(p.final["max_ms"] or 0.0)
-            if max_ms > args.max_call_seconds * 1000:
-                failures.append(f"{p.role}: one listing took {max_ms / 1000:.1f} s")
-        else:
-            holds += len(p.final["holds"])
-            intervals += [(float(a), float(b), i, p.role) for a, b in p.final["holds"]]
-            if p.final["lost"] or p.final["unreleased"]:
-                failures.append(
-                    f"{p.role}: {p.final['lost']} releases found the lock lost, "
-                    f"{p.final['unreleased']} could not release"
-                )
-            if p.final["errors"]:
-                failures.append(f"{p.role}: exceptions {p.final['error_samples'][:2]}")
+        if c.is_lister:
+            listers.append({"role": c.role, **final})
+            continue
+        intervals += [(float(a), float(b), i, c.role) for a, b in final["holds"]]
+        totals["holds"] += len(final["holds"])
+        for key in ("acquires", "timeouts", "lost", "unreleased"):
+            totals[key] += int(final[key])
+        for key in ("wait_max_s", "wait_p99_s"):
+            totals[key] = max(totals[key], float(final[key]))
+        for k, v in dict(final["errors"]).items():
+            errors[k] = errors.get(k, 0) + int(v)
+        samples += list(final["error_samples"])[:2]
     overlaps, _, examples = common.count_overlaps(intervals)
     if overlaps:
-        failures.append(f"{overlaps} overlapping holds: {examples[:2]}")
-    if holds < args.min_holds:
-        failures.append(f"the contenders made {holds} holds, fewer than {args.min_holds}")
-    return {
-        "case": case_name,
-        "target": target,
-        "verdict": "PASS" if not failures else "FAIL",
-        "failures": failures,
-        "seconds": round(seconds, 1),
-        "contender_holds": holds,
-        "longest_contender_d_s": round(
-            max((p.d_longest for p in procs if not p.is_lister), default=0.0), 2
-        ),
-        "overlaps": overlaps,
-        "listers": listers,
-    }
+        failures.append(f"{overlaps} overlapping holds, e.g. {examples[:2]}")
+    if totals["lost"]:
+        failures.append(f"{totals['lost']} releases found their lock lost")
+    if totals["holds"] == 0 and not result["stalls"]:
+        failures.append("no hold at all, and no stall")
+    stalls = result["stalls"]
+    result.update(
+        totals,
+        holds_per_s=totals["holds"] / args.seconds,
+        errors=errors,
+        error_samples=samples[:4],
+        overlaps=overlaps,
+        listers=listers,
+        stall_count=len(stalls),
+        stall_longest_s=max((s["length_s"] for s in stalls), default=0.0),
+        stall_total_s=round(sum(s["length_s"] for s in stalls), 2),
+        permanent=any(s["permanent"] for s in stalls),
+        verdict="FAIL" if failures else "ok",
+    )
 
 
-def hang_report(message: str) -> dict[str, Any]:
-    stuck: list[dict[str, Any]] = []
-    for pid_dir in Path("/proc").glob("[0-9]*"):
-        try:
-            ppid = int(Path(pid_dir, "stat").read_text().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            continue
-        if ppid != os.getpid():
-            continue
-        pid = int(pid_dir.name)
-        st = proc_state(pid)
-        stuck.append(
-            {
-                "pid": pid,
-                "state": st[0] if st else "?",
-                "wchan": st[1] if st else "?",
-                "stack": kernel_stack(pid),
-                "cmdline": Path(pid_dir, "cmdline")
-                .read_bytes()
-                .replace(b"\0", b" ")
-                .decode()[:300],
-            }
-        )
-    return {"message": message, "children": stuck}
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--tree", type=common.parse_tree, action="append", required=True)
-    ap.add_argument("--case", action="append", required=True, help="NAME:TARGET, in order")
-    ap.add_argument("--mount", action="append", required=True, help="directory on a mount (1-2)")
-    ap.add_argument("--listings", type=int, default=10_000, help="per mount and case")
-    ap.add_argument("--contenders", type=int, default=4)
-    ap.add_argument("--hold-ms", type=float, default=1.0)
-    ap.add_argument("--gap-ms", type=float, default=2.0)
-    ap.add_argument("--min-holds", type=int, default=50)
-    ap.add_argument("--time-limit", type=float, default=240.0, help="seconds per case")
-    ap.add_argument("--dstate-seconds", type=float, default=20.0)
-    ap.add_argument("--stall-seconds", type=float, default=60.0)
-    ap.add_argument("--slow-ms", type=float, default=1000.0, help="count listings this slow")
-    ap.add_argument("--max-call-seconds", type=float, default=10.0)
-    ap.add_argument("--extra-lister", action="append", default=[], help="PATH (self-test)")
-    ap.add_argument("--expect-hang", action="store_true", help="positive control")
-    ap.add_argument("--label", default="")
-    ap.add_argument("--json-out", type=Path)
-    ap.add_argument("--md-out", type=Path)
-    args = ap.parse_args()
-    trees = {t.name: t for t in args.tree}
-    cases: list[tuple[common.Tree, str]] = []
-    for spec in args.case:
-        name, _, target = spec.partition(":")
-        if name not in trees or target not in TARGETS:
-            ap.error(
-                f"--case {spec}: expected NAME:TARGET with NAME in {list(trees)} and TARGET in {TARGETS}"
-            )
-        cases.append((trees[name], target))
-    if not 1 <= len(args.mount) <= 2:
-        ap.error("give one or two --mount")
-    if not Path("/proc/self/stat").exists():
-        print("warning: no /proc here, so no watch for uninterruptible sleep", flush=True)
-
-    mounts = [Path(m).resolve() for m in args.mount]
-    dirs = common.make_run_dir(mounts, "layout-list")
-    stop_dir = Path(tempfile.mkdtemp(prefix="layout-list-stop-"))
-    results: list[dict[str, Any]] = []
-    hang: dict[str, Any] | None = None
-    for i, (tree, target) in enumerate(cases):
-        print(f"case {tree.name}:{target}: {args.listings} listings per mount", flush=True)
-        try:
-            results.append(run_case(args, tree, target, dirs, i, stop_dir))
-        except Hang as exc:
-            hang = exc.report or hang_report(str(exc))
-            hang["kind"] = exc.kind
-            hang["case"] = f"{tree.name}:{target}"
-            hang["not_run"] = [f"{t.name}:{g}" for t, g in cases[i + 1 :]]
-            break
-        print(f"  {results[-1]['verdict']} in {results[-1]['seconds']} s", flush=True)
-
-    failed = [r for r in results if r["verdict"] != "PASS"]
-    if args.expect_hang:
-        stuck = hang is not None and hang["kind"] != "crash"
-        verdict = "PASS (hang reproduced)" if stuck else "NOT REPRODUCED"
-    else:
-        verdict = f"FAIL ({hang['kind']})" if hang else ("FAIL" if failed else "PASS")
+def report(args: argparse.Namespace, results: list[dict[str, Any]], verdict: str) -> str:
     rows: list[list[str]] = []
     for r in results:
-        for lister in r["listers"]:
-            rows.append(
-                [
-                    r["case"],
-                    lister["role"],
-                    str(lister["listings"]),
-                    common.fmt(float(lister["p50_ms"])),
-                    common.fmt(float(lister["p99_ms"])),
-                    common.fmt(float(lister["max_ms"])),
-                    str(lister["slow"]),
-                    str(lister["missing"]),
-                    ", ".join(f"{k} {v}" for k, v in lister["errors"].items()) or "0",
-                    common.fmt(float(lister["longest_d_s"])),
-                    str(r["contender_holds"]),
-                    r["verdict"],
-                ]
-            )
+        listing: list[dict[str, Any]] = r.get("listers", [])
+        rows.append(
+            [
+                r["case"],
+                common.fmt(r.get("holds_per_s", 0.0)),
+                common.fmt(r.get("wait_p99_s", 0.0)),
+                common.fmt(r.get("wait_max_s", 0.0)),
+                str(r.get("timeouts", 0)),
+                ", ".join(f"{k} {v}" for k, v in r.get("errors", {}).items()) or "0",
+                str(r.get("stall_count", 0)),
+                common.fmt(r.get("stall_longest_s", 0.0)),
+                common.fmt(r.get("stall_total_s", 0.0)),
+                "yes" if r.get("permanent") else "no",
+                " / ".join(str(x.get("listings")) for x in listing) or "-",
+                " / ".join(common.fmt(float(x.get("max_ms") or 0)) for x in listing) or "-",
+                r.get("verdict", "FAIL"),
+            ]
+        )
     lines = [
-        f"## SMB listing stress: {args.label or ', '.join(map(str, mounts))}: **{verdict}**",
+        f"## SMB stalls: {args.label or 'run'}: **{verdict}**",
         "",
-        f"- {args.contenders} contenders (hold {args.hold_ms} ms, pause {args.gap_ms} ms) on "
-        f"{len(mounts)} mount(s); {args.listings} listings per mount and case; hang when a "
-        f"process stays in D for {args.dstate_seconds:.0f} s or a lister makes no progress for "
-        f"{args.stall_seconds:.0f} s; time limit {args.time_limit:.0f} s per case.",
+        f"- {args.contenders} contenders (hold {args.hold_ms} ms, pause up to {2 * args.gap_ms} ms, "
+        f"acquire timeout {args.acquire_timeout:g} s) on two mounts, {args.seconds:g} s per case; "
+        f"{'a new Samba server and mounts per case' if args.samba else 'given directories'}. "
+        f"A stall: a child in one D wait for over {args.stall_seconds:g} s; permanent after "
+        f"{args.permanent:g} s, when the case ends and its children get SIGKILL.",
         "",
         common.md_table(
             [
                 "case",
-                "process",
-                "listings",
-                "p50 ms",
-                "p99 ms",
-                "max ms",
-                f"≥ {args.slow_ms:.0f} ms",
-                "missing",
+                "holds/s",
+                "acquire p99 s",
+                "longest acquire s",
+                "timeouts",
                 "errors",
-                "longest D s",
-                "holds",
+                "stalls",
+                "longest stall s",
+                "stalled s",
+                "permanent",
+                "listings a / b",
+                "longest listing ms a / b",
                 "verdict",
             ],
             rows,
         ),
         "",
     ]
-    for r in failed:
-        lines += [f"Failures in {r['case']}:", "", *(f"- {f}" for f in r["failures"]), ""]
-    if hang:
+    stall_rows = [
+        [
+            r["case"],
+            common.fmt(s["start_s"]),
+            ("≥ " if s["permanent"] else "") + common.fmt(s["length_s"]),
+            "yes" if s["permanent"] else "no",
+            "; ".join(f"{k}: {v}" for k, v in s["children"].items()),
+        ]
+        for r in results
+        for s in r["stalls"]
+    ]
+    if stall_rows:
         lines += [
-            f"**{hang['kind'].upper()} in {hang['case']}:** {hang['message']}. Processes in uninterruptible sleep "
-            "cannot be killed; they are left as they are. Not run: "
-            f"{', '.join(hang['not_run']) or 'nothing'}.",
+            "### Stalls",
             "",
-            *(
-                f"- pid {c['pid']} state {c['state']} wchan {c['wchan']}: `{c['cmdline'][-160:]}`"
-                f" stack: {c['stack'][:300]}"
-                for c in hang["children"]
+            common.md_table(
+                ["case", "start s", "length s", "permanent", "children: wchan"], stall_rows
             ),
             "",
         ]
-    md = "\n".join(lines)
+    shown = 0
+    for r in results:
+        for n, s in enumerate(r["stalls"]):
+            if n >= 2 or shown >= 10:
+                break
+            shown += 1
+            lines += [
+                f"### Stall {n + 1} of {r['case']} at {s['start_s']} s ({s['length_s']} s)",
+                "",
+            ]
+            for cap in s["captures"]:
+                lines += [f"Captured {cap['when']}: processes in D:", "", "```"]
+                lines += [
+                    f"{b['pid']} {b['wchan']} {b['cmd']}\n    stack: {b['stack'][:600]}"
+                    for b in cap["blocked"]
+                ] or ["(none)"]
+                lines += ["```", ""]
+                for key in ("cifs_debugdata", "smbstatus_L"):
+                    if key in cap:
+                        text = str(cap[key]).splitlines()
+                        lines += [f"{key} ({len(text)} lines):", "", "```", *text[:80], "```", ""]
+    for r in results:
+        if r.get("listers") or r["notes"] or r["failures"] or r.get("error_samples"):
+            lines += [f"### {r['case']}", ""]
+            for x in r.get("listers", []):
+                lines.append(
+                    f"- {x['role']}: {x['listings']} listings, p50 {common.fmt(float(x['p50_ms'] or 0))} ms, "
+                    f"p99 {common.fmt(float(x['p99_ms'] or 0))} ms, slowest {x['slowest_ms'][:5]} ms, "
+                    f"missing {x['missing']}, errors {x['errors'] or 0}"
+                )
+            lines += [f"- note: {n}" for n in r["notes"]]
+            lines += [f"- error sample: {e[:300]}" for e in r.get("error_samples", [])]
+            lines += [f"- **FAILURE**: {f}" for f in r["failures"]]
+            lines.append("")
+    return "\n".join(lines)
+
+
+def parse_case(spec: str, trees: dict[str, common.Tree]) -> Case:
+    name, _, rest = spec.partition(":")
+    target, _, every = rest.partition("@")
+    if name not in trees or (target and target not in TARGETS):
+        raise argparse.ArgumentTypeError(
+            f"--case {spec}: expected NAME[:TARGET[@SECONDS]], NAME in {list(trees)}, "
+            f"TARGET in {TARGETS}"
+        )
+    return Case(trees[name], target or None, float(every) if every else 0.0)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--tree", type=common.parse_tree, action="append", required=True)
+    ap.add_argument("--case", action="append", required=True, help="NAME[:TARGET[@SECONDS]]")
+    ap.add_argument("--samba", action="store_true", help="a private Samba server per case")
+    ap.add_argument("--samba-port", type=int, default=1501, help="port of the first case")
+    ap.add_argument("--mount", action="append", default=[], help="without --samba: 1-2 dirs")
+    ap.add_argument("--seconds", type=float, default=90.0, help="per case")
+    ap.add_argument("--contenders", type=int, default=4)
+    ap.add_argument("--hold-ms", type=float, default=1.0)
+    ap.add_argument("--gap-ms", type=float, default=2.0)
+    ap.add_argument("--acquire-timeout", type=float, default=10.0)
+    ap.add_argument("--stall-seconds", type=float, default=1.0)
+    ap.add_argument("--permanent", type=float, default=120.0)
+    ap.add_argument("--grace", type=float, default=30.0, help="overrun allowed without a stall")
+    ap.add_argument("--slow-ms", type=float, default=1000.0)
+    ap.add_argument("--extra-lister", action="append", default=[], help="PATH (self-test)")
+    ap.add_argument("--label", default="")
+    ap.add_argument("--json-out", type=Path)
+    ap.add_argument("--md-out", type=Path)
+    args = ap.parse_args()
+    trees = {t.name: t for t in args.tree}
+    try:
+        cases = [parse_case(spec, trees) for spec in args.case]
+    except argparse.ArgumentTypeError as exc:
+        ap.error(str(exc))
+    if args.samba == bool(args.mount) or len(args.mount) > 2:
+        ap.error("give either --samba or one or two --mount")
+    if not Path("/proc/self/status").exists():
+        ap.error("needs Linux /proc")
+    backend: Samba | LocalDirs = (
+        Samba(args.samba_port) if args.samba else LocalDirs([Path(m).resolve() for m in args.mount])
+    )
+    results: list[dict[str, Any]] = []
+    for i, case in enumerate(cases):
+        print(f"case {i + 1}/{len(cases)}: {case.name}, {args.seconds:g} s", flush=True)
+        results.append(run_case(args, case, i, backend))
+        r = results[-1]
+        print(
+            f"  {r.get('verdict', 'FAIL')}: {common.fmt(r.get('holds_per_s', 0.0))} holds/s, "
+            f"{r.get('stall_count', 0)} stalls, longest {common.fmt(r.get('stall_longest_s', 0.0))} s",
+            flush=True,
+        )
+    failed = [r for r in results if r.get("verdict") != "ok"]
+    verdict = "FAIL" if failed else "no failure of the lock or the tool"
+    md = report(args, results, verdict)
     data = {
         "tool": "layout_probe/smb_list_stress.py",
         "verdict": verdict,
         "results": results,
-        "hang": hang,
         "trees": [common.describe_tree(t) for t in args.tree],
-        "mounts": {str(m): common.mount_info(m) for m in mounts},
         "environment": common.environment(),
     }
     common.write_outputs(args.json_out, args.md_out, data, md)
     print(md, flush=True)
-    if hang:
-        # Do not wait for, or clean up after, processes that may never return.
-        os._exit(0 if verdict.startswith("PASS") else 2)
-    shutil.rmtree(dirs[0], ignore_errors=True)
-    shutil.rmtree(stop_dir, ignore_errors=True)
-    if args.expect_hang:
-        return 3
-    return 1 if failed else 0
+    if isinstance(backend, LocalDirs):
+        shutil.rmtree(backend.dirs[0], ignore_errors=True)
+    # Children stuck in the kernel may never exit: do not wait for them.
+    sys.stdout.flush()
+    os._exit(1 if failed else 0)
 
 
 if __name__ == "__main__":

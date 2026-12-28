@@ -6,7 +6,8 @@ SRC goes first on `sys.path`, so `import xflock` loads the build under test. The
 acquires, holds, and releases LOCK in a loop until SECONDS pass or STOP_FILE exists, and
 records each hold as `(enter, leave)` in `time.monotonic()`, which is one clock for all
 processes of a host. The driver finds overlaps in these intervals, so this witness needs
-nothing from the lock or from the file system. Standard library only.
+nothing from the lock or from the file system. It also reports how long acquire calls took,
+whatever their outcome (`wait_max_s`, `wait_p99_s`). Standard library only.
 """
 
 from __future__ import annotations
@@ -39,7 +40,11 @@ def main() -> int:
         "unreleased": 0,
         "errors": {},
         "error_samples": [],
+        "acquires": 0,
+        "wait_max_s": 0.0,
+        "wait_p99_s": 0.0,
     }
+    waits: list[float] = []
     holds: list[tuple[float, float]] = out["holds"]
     errors: dict[str, int] = out["errors"]
     samples: list[str] = out["error_samples"]
@@ -57,16 +62,20 @@ def main() -> int:
         time.sleep(delay)
     end = time.monotonic() + SECONDS
     while time.monotonic() < end and not os.path.exists(STOP_FILE):
+        t0 = time.monotonic()
         try:
             handle = xflock.acquire_xflock(LOCK, timeout=TIMEOUT, poll_interval=POLL, fsync=False)
         except xflock.LockTimeoutError:
+            waits.append(time.monotonic() - t0)
             out["timeouts"] += 1
             continue
         except Exception as exc:  # noqa: BLE001 - counted and reported by the driver
+            waits.append(time.monotonic() - t0)
             error("acquire", exc)
             time.sleep(0.01)
             continue
         enter = time.monotonic()
+        waits.append(enter - t0)
         time.sleep(HOLD_MS / 1000.0 * rng.uniform(0.5, 1.5))
         leave = time.monotonic()
         holds.append((enter, leave))
@@ -81,6 +90,11 @@ def main() -> int:
                 if attempt == 4:
                     out["unreleased"] += 1
         time.sleep(rng.uniform(0.0, 2.0 * GAP_MS / 1000.0))
+    waits.sort()
+    if waits:
+        out["acquires"] = len(waits)
+        out["wait_max_s"] = waits[-1]
+        out["wait_p99_s"] = waits[min(len(waits) - 1, (99 * len(waits)) // 100)]
     sys.stdout.write(json.dumps(out) + "\n")
     sys.stdout.flush()
     return 0
