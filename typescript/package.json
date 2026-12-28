@@ -1,6 +1,6 @@
 {
   "name": "xflock",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Better cross-platform, flock-free file locking for Node.js (full on Linux/macOS, limited on Windows; local disks, FAT/exFAT, Linux SMB, and default-option NFSv3/v4; interoperable with Python and Rust)",
   "homepage": "https://github.com/jlevy/xflock#readme",
   "bugs": {
