@@ -524,51 +524,6 @@ function lockDirOf(held: string): string {
   return parentDirPath(held);
 }
 
-/** The owners of a sticky `<parent>` and of the record of a stage that this process just wrote. */
-interface StickyOwners {
-  readonly parentUid: number;
-  readonly recordUid: number;
-}
-
-/**
- * The owners that rule 10 compares the lock directory `lockDir` with, or `null` if its parent is
- * not sticky. `fd` is the still open record of the new stage: its owner is the user that the file
- * system makes of this process, which on an NFS server that maps users is not the effective uid.
- */
-function stickyOwners(ops: RuntimeOps, lockDir: string, fd: number): StickyOwners | null {
-  if (ops.fs.platform === "win32") {
-    return null;
-  }
-  const parent = ops.fs.lstat(parentDirPath(lockDir));
-  if ((parent.mode & STICKY_BIT) === 0) {
-    return null;
-  }
-  return { parentUid: parent.uid, recordUid: ops.fs.fstat(fd).uid };
-}
-
-/**
- * Refuse the lock directory `lockPath` in a sticky directory if another user made it.
- *
- * Like the kernel's `fs.protected_regular` for files: in a sticky directory, use what another user
- * made only if the owner of that sticky directory made it. Otherwise that user could control the
- * lock.
- */
-function refuseForeignLockDir(ops: RuntimeOps, lockPath: string, owners: StickyOwners): void {
-  const { uid } = ops.fs.lstat(lockPath);
-  if (uid === owners.parentUid || uid === owners.recordUid) {
-    return;
-  }
-  const parent = parentDirPath(lockPath);
-  throw makeErrnoError(
-    "EPERM",
-    `refusing to use lock directory ${lockPath}: user ${uid} made it in ${parent}, which has the ` +
-      `sticky bit, and that is neither the owner of ${parent} (user ${owners.parentUid}) nor ` +
-      `this process (user ${owners.recordUid}): use a directory that only the programs that ` +
-      `share this lock can write, or let the owner of ${parent} create ${lockPath} for them`,
-    lockPath,
-  );
-}
-
 /**
  * Create the lock directory `<lock>` of `held` if it is missing (refusing symlinks/non-dirs).
  *
@@ -1085,7 +1040,7 @@ function* prepareStageDirGen(
   token: string,
   fsync: boolean,
   deadlineMonoMs: number,
-): StepGen<{ readonly stageDir: string; readonly sticky: StickyOwners | null }> {
+): StepGen<{ readonly stageDir: string; readonly recordUid: number | null }> {
   const encoded = serializeOwnerRecord({ token, owner: buildOwnerIdentity(ops) });
   const ownerName = ownerFilename(token);
   const lockDir = lockDirOf(held);
@@ -1146,7 +1101,9 @@ function* prepareStageDirGen(
     if (fsync) {
       fsyncIfSupported(ops, fd);
     }
-    const sticky = stickyOwners(ops, lockDir, fd);
+    // Rule 10 needs the user that the file system makes of this process, which on an NFS server
+    // that maps users is not the effective uid.
+    const recordUid = ops.fs.platform === "win32" ? null : ops.fs.fstat(fd).uid;
     // Detach fd before close() so NFS close-time flush errors are never double-closed.
     const fdToClose = fd;
     fd = -1;
@@ -1157,7 +1114,7 @@ function* prepareStageDirGen(
         makeErrnoError("ENOENT", `stage directory vanished before fsync: ${stageDir}`, stageDir),
       );
     }
-    return { stageDir, sticky };
+    return { stageDir, recordUid };
   } catch (err) {
     if (fd >= 0) {
       try {
@@ -1926,11 +1883,11 @@ function* stageForAcquireGen(
 ): StepGen<{
   readonly token: string;
   readonly stageDir: string;
-  readonly sticky: StickyOwners | null;
+  readonly recordUid: number | null;
 } | null> {
   const stageToken = newLockToken();
   try {
-    const { stageDir, sticky } = yield* prepareStageDirGen(
+    const { stageDir, recordUid } = yield* prepareStageDirGen(
       ops,
       state.path,
       stageToken,
@@ -1938,7 +1895,7 @@ function* stageForAcquireGen(
       state.deadlineMonoMs,
     );
     state.stageError = null;
-    return { token: stageToken, stageDir, sticky };
+    return { token: stageToken, stageDir, recordUid };
   } catch (err) {
     if (err instanceof StageVanishedError) {
       if (!isParentDir(ops, state.lockPath)) {
@@ -1966,6 +1923,61 @@ function firstOldRecord(names: readonly string[]): string | null {
 }
 
 /**
+ * Whether a failed lookup of `<parent>` or `<lock>` after staging means that the stage is gone, or
+ * that the answer is missing for a moment: then stage again. Records the error as the stage error.
+ */
+function mayStageAgainAfter(ops: RuntimeOps, state: AcquireState, err: unknown): boolean {
+  if (!isMissingError(err) && !isLinuxSmbTransientError(ops, err, state.lockPath)) {
+    return false;
+  }
+  state.stageError = err;
+  return true;
+}
+
+/**
+ * Refuse the lock directory in a sticky `<parent>` if another user made it (POSIX only). Returns
+ * `false` if a lookup failed in a way that means: stage again.
+ *
+ * Like the kernel's `fs.protected_regular` for files: in a sticky directory, use what another user
+ * made only if the owner of that sticky directory made it. Otherwise that user could control the
+ * lock. `recordUid` owns the record that this process has just staged; `<parent>` is looked at
+ * with `stat`, because it may be a link, as `/tmp` is on macOS.
+ */
+function refuseForeignLockDir(
+  ops: RuntimeOps,
+  state: AcquireState,
+  recordUid: number | null,
+): boolean {
+  if (recordUid === null) {
+    return true;
+  }
+  const { lockPath } = state;
+  const parent = parentDirPath(lockPath);
+  try {
+    const parentSt = ops.fs.stat(parent);
+    if ((parentSt.mode & STICKY_BIT) === 0) {
+      return true;
+    }
+    const { uid } = ops.fs.lstat(lockPath);
+    if (uid === parentSt.uid || uid === recordUid) {
+      return true;
+    }
+  } catch (err) {
+    if (mayStageAgainAfter(ops, state, err)) {
+      return false;
+    }
+    throw err;
+  }
+  throw makeErrnoError(
+    "EPERM",
+    `refusing to use lock directory ${lockPath}: it belongs to another user, and ${parent} has ` +
+      `the sticky bit: use a directory that only the programs that share this lock can write, ` +
+      `or let the owner of ${parent} create ${lockPath}`,
+    lockPath,
+  );
+}
+
+/**
  * Refuse a lock of xflock 0.2 or earlier at once. Such a version publishes its record directly in
  * `<lock>`, but only while `<lock>` is missing or empty, and a stage keeps `<lock>` from being
  * empty: one listing after the stage is made, before its first publish, is enough. Returns `false`
@@ -1976,8 +1988,7 @@ function refuseOldLock(ops: RuntimeOps, state: AcquireState): boolean {
   try {
     record = firstOldRecord(ops.fs.readdir(state.lockPath));
   } catch (err) {
-    if (isMissingError(err) || isLinuxSmbTransientError(ops, err, state.lockPath)) {
-      state.stageError = err;
+    if (mayStageAgainAfter(ops, state, err)) {
       return false;
     }
     throw err;
@@ -2000,10 +2011,7 @@ function* ensureFreshStageGen(ops: RuntimeOps, state: AcquireState): StepGen<Sta
     state.stageDir = staged.stageDir;
     state.lastRefreshMonoMs = ops.clock.monotonicMs();
     // The acquisition removes its stage when one of these throws.
-    if (staged.sticky !== null) {
-      refuseForeignLockDir(ops, state.lockPath, staged.sticky);
-    }
-    if (!refuseOldLock(ops, state)) {
+    if (!refuseForeignLockDir(ops, state, staged.recordUid) || !refuseOldLock(ops, state)) {
       // Nothing published this stage.
       try {
         yield* removeFlatDirGen(ops, state.stageDir, ownerFilename(state.token));

@@ -256,31 +256,68 @@ describe("a lock directory in a sticky directory", () => {
   const PARENT_UID = EUID + 2000;
   const OTHER_UID = EUID + 3000;
 
-  /** A machine on which `<parent>` belongs to PARENT_UID, and `x.lock` to `lockUid`. */
-  function stickyRuntime(lockUid: number, parentMode = 0o1777): FaultRuntime {
+  /**
+   * A machine on which `<parent>` (`stat`, which follows a link) belongs to PARENT_UID, and
+   * `x.lock` to `lockUid`. `fails` holds errors for the lookups after a stage: `stat` of
+   * `<parent>` or `lstat` of `x.lock`.
+   */
+  function stickyRuntime(
+    lockUid: number,
+    options: {
+      readonly parentMode?: number;
+      readonly linkedParent?: boolean;
+      readonly fails?: { stat?: string[]; lstat?: string[] };
+    } = {},
+  ): { readonly rt: FaultRuntime; readonly lockPath: string } {
     let parent = "";
+    let staged = false;
+    const failOnce = (call: "stat" | "lstat", p: string): void => {
+      const code = staged ? options.fails?.[call]?.shift() : undefined;
+      if (code !== undefined) {
+        staged = false;
+        throw makeErrnoError(code, `${call} failed`, p);
+      }
+    };
     const rt = createFaultRuntime({
       fsOverrides: (baseFs) => ({
-        fstat: (fd): StatInfo => patchStat(baseFs.fstat(fd), { uid: RECORD_UID }),
+        fstat(fd): StatInfo {
+          staged = true;
+          return patchStat(baseFs.fstat(fd), { uid: RECORD_UID });
+        },
+        stat(p): StatInfo {
+          const st = baseFs.stat(p);
+          if (p !== parent) {
+            return st;
+          }
+          failOnce("stat", p);
+          const mode = (st.mode & ~0o7777) | (options.parentMode ?? 0o1777);
+          return patchStat(st, { uid: PARENT_UID, mode });
+        },
         lstat(p): StatInfo {
           const st = baseFs.lstat(p);
-          if (p === parent) {
-            return patchStat(st, { uid: PARENT_UID, mode: (st.mode & ~0o7777) | parentMode });
+          if (p !== path.join(parent, "x.lock")) {
+            return st;
           }
-          return p === path.join(parent, "x.lock") ? patchStat(st, { uid: lockUid }) : st;
+          failOnce("lstat", p);
+          return patchStat(st, { uid: lockUid });
         },
       }),
     });
     parent = rt.rootDir;
-    return rt;
+    if (options.linkedParent === true) {
+      fs.mkdirSync(path.join(rt.rootDir, "real"));
+      parent = path.join(rt.rootDir, "link");
+      fs.symlinkSync(path.join(rt.rootDir, "real"), parent);
+    }
+    const lockPath = path.join(parent, "x.lock");
+    fs.mkdirSync(lockPath);
+    return { rt, lockPath };
   }
 
   /** Acquire and release `x.lock`, made before by `lockUid`. */
   function acquireMadeBy(lockUid: number, parentMode?: number): void {
-    const rt = stickyRuntime(lockUid, parentMode);
+    const { rt, lockPath } = stickyRuntime(lockUid, parentMode === undefined ? {} : { parentMode });
     try {
-      const lockPath = path.join(rt.rootDir, "x.lock");
-      fs.mkdirSync(lockPath);
       const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
       expect(held.releaseSync()).toBe(true);
     } finally {
@@ -292,30 +329,32 @@ describe("a lock directory in a sticky directory", () => {
     if (!POSIX) {
       return;
     }
-    const rt = stickyRuntime(OTHER_UID);
-    try {
-      const lockPath = path.join(rt.rootDir, "x.lock");
-      fs.mkdirSync(lockPath);
-      const err = errorOf(() =>
-        acquireXflockSyncWithOps(lockPath, { timeoutMs: 1000, fsync: false }, rt.ops),
-      );
-      expect(err).toMatchObject({ code: "EPERM", path: lockPath });
-      expect((err as Error).message).toBe(
-        `refusing to use lock directory ${lockPath}: user ${OTHER_UID} made it in ` +
-          `${rt.rootDir}, which has the sticky bit, and that is neither the owner of ` +
-          `${rt.rootDir} (user ${PARENT_UID}) nor this process (user ${RECORD_UID}): use a ` +
-          `directory that only the programs that share this lock can write, or let the owner ` +
-          `of ${rt.rootDir} create ${lockPath} for them`,
-      );
-      expect(rt.clock.sleeps).toEqual([]);
-      expect(fs.readdirSync(lockPath)).toEqual([]);
+    for (const linkedParent of [false, true]) {
+      const { rt, lockPath } = stickyRuntime(OTHER_UID, { linkedParent });
+      try {
+        const parent = path.dirname(lockPath);
+        const err = errorOf(() =>
+          acquireXflockSyncWithOps(lockPath, { timeoutMs: 1000, fsync: false }, rt.ops),
+        );
+        expect(err).toMatchObject({ code: "EPERM", path: lockPath });
+        expect((err as Error).message).toBe(
+          `refusing to use lock directory ${lockPath}: it belongs to another user, and ` +
+            `${parent} has the sticky bit: use a directory that only the programs that share ` +
+            `this lock can write, or let the owner of ${parent} create ${lockPath}`,
+        );
+        expect(rt.clock.sleeps).toEqual([]);
+        expect(fs.readdirSync(lockPath)).toEqual([]);
 
-      // Release and inspection do not apply the rule.
-      const token = writeOwnerFile(lockPath);
-      expect(inspectXflockSyncWithOps(lockPath, rt.ops)).toMatchObject({ status: "locked", token });
-      expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
-    } finally {
-      rt.cleanup();
+        // Release and inspection do not apply the rule.
+        const token = writeOwnerFile(lockPath);
+        expect(inspectXflockSyncWithOps(lockPath, rt.ops)).toMatchObject({
+          status: "locked",
+          token,
+        });
+        expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
+      } finally {
+        rt.cleanup();
+      }
     }
   });
 
@@ -333,5 +372,25 @@ describe("a lock directory in a sticky directory", () => {
     }
     expect(RECORD_UID).not.toBe(EUID);
     acquireMadeBy(RECORD_UID);
+  });
+
+  it("is staged again after a lookup that fails for a moment, and refused after another", () => {
+    if (!POSIX) {
+      return;
+    }
+    const fails = { stat: ["ESTALE"], lstat: ["ENOENT"] };
+    const { rt, lockPath } = stickyRuntime(PARENT_UID, { fails });
+    try {
+      const options = { timeoutMs: 1000, fsync: false };
+      const held = acquireXflockSyncWithOps(lockPath, options, rt.ops);
+      expect(fails).toEqual({ stat: [], lstat: [] });
+      expect(held.releaseSync()).toBe(true);
+      fails.lstat.push("EACCES");
+      const err = errorOf(() => acquireXflockSyncWithOps(lockPath, options, rt.ops));
+      expect(err).toMatchObject({ code: "EACCES" });
+      expect(fs.readdirSync(lockPath)).toEqual([]);
+    } finally {
+      rt.cleanup();
+    }
   });
 });
