@@ -5,7 +5,7 @@ title: v0.3.0 f02 container format, safe cleanup, and cross-OS SMB QA
 kind: epic
 status: in_progress
 priority: 1
-version: 9
+version: 10
 spec_path: docs/project/specs/active/plan-2026-12-28-v03-f02-container-format.md
 delegate: antigravity-d1e04d4b@spud10.local
 labels: []
@@ -18,9 +18,10 @@ child_order_hints:
   - is-01maz5x7rzwxsr7wf28ney96fj
   - is-01maz5x8axdtv5v2x8zj7rybmp
   - is-01maz5x8wnxa1nec9by9q9z4j1
+  - is-01maz77syyapttane7ac4cbzv6
 hold: null
 hold_until: null
 created_at: 2026-12-28T20:36:38.359Z
-updated_at: 2026-12-28T20:36:50.290Z
+updated_at: 2026-12-28T20:59:56.749Z
 started_at: 2026-12-28T20:36:50.286Z
 ---
