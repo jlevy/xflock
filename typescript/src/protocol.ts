@@ -22,6 +22,11 @@ const RECORD_FORMAT_NUM = 1;
 const RECORD_FORMAT_RE = /^f(0[1-9]|[1-9][0-9]{1,3})$/;
 const LOCKTMP_SUFFIX = ".locktmp";
 export const HELD_DIR_NAME = "held";
+/**
+ * The empty file `<lock>/.xflock`, made on Linux SMB only: `<lock>` was listed once while a stage was
+ * in it, and held no record of xflock 0.2 or earlier then (XF-LAY-07).
+ */
+export const OLD_LOCK_MARKER_NAME = ".xflock";
 export const UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format";
 export const CROSS_USER_HINT =
   "every process sharing a lock must run as the same user, or share a group with " +
@@ -470,25 +475,20 @@ export function heldDirPath(lockPath: string, win: boolean = HOST_WIN): string {
 
 /**
  * What to do about the record `recordName` that xflock 0.2 or earlier published directly in the lock
- * directory `lockPath`. Those versions kept their other entries in a directory next to it.
+ * directory `lockPath`. The message never says to delete `lockPath`: a later version may hold the
+ * lock by then, and deleting it would give the lock two holders.
  */
 export function oldLockMessage(
   lockPath: string,
   recordName: string,
   win: boolean = HOST_WIN,
 ): string {
-  const [parent, base] = splitParentAndBase(lockPath, win);
   const record = joinChildPath(lockPath, recordName, win);
-  const oldDir = joinChildPath(
-    parent,
-    `${base.startsWith(".") ? "" : "."}${base}${LOCKTMP_SUFFIX}`,
-    win,
-  );
   return (
     `lock ${lockPath} is held by xflock 0.2 or earlier (${record} names its process), and this ` +
     `version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on ` +
-    `this lock, delete ${lockPath} and, if present, ${oldDir}, upgrade those programs to xflock ` +
-    `0.3 or later, and run this again`
+    `this lock, delete ${record} if it is still there, upgrade those programs to xflock 0.3 or ` +
+    `later, and run this again`
   );
 }
 

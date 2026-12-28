@@ -1453,8 +1453,8 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
         ...rt.ops,
         fs: {
           ...rt.ops.fs,
-          mkdir(p: string) {
-            throw makeErrnoError("EROFS", "read-only filesystem", p);
+          rename(src: string) {
+            throw makeErrnoError("EROFS", "read-only filesystem", src);
           },
         },
       };

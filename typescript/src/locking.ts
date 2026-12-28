@@ -60,6 +60,7 @@ import {
   LockWrongProcessError,
   MAX_INSPECT_FOREIGN_ENTRIES,
   MAX_OWNER_BYTES,
+  OLD_LOCK_MARKER_NAME,
   OWNER_FILE_RE,
   REFERENCE_URL,
   RETIRE_ENTRY_RE,
@@ -97,6 +98,7 @@ const MAX_PRUNE_SCAN_MULTIPLIER = 16;
 const MAX_LAST_PRUNE_ENTRIES = 4096;
 const LOCK_DIR_MODE = 0o775;
 const STICKY_BIT = 0o1000;
+const OTHERS_WRITE_BIT = 0o002;
 const OWNER_FILE_MODE = 0o664;
 /** How often a waiter refreshes its stage, and how often one process prunes the entries of a lock. */
 const ENTRY_INTERVAL_MS = (ENTRY_RETENTION_S / 4.0) * 1000.0;
@@ -532,26 +534,71 @@ function lockDirOf(held: string): string {
  */
 function* ensureLockDirGen(ops: RuntimeOps, held: string, deadlineMonoMs?: number): StepGen<void> {
   const lockDir = lockDirOf(held);
+  if (!(yield* retryWinPermissionGen(ops, () => makeLockDir(ops, lockDir)))) {
+    return;
+  }
+  let st: StatInfo;
   try {
-    yield* retryWinPermissionGen(ops, () => {
-      ops.fs.mkdir(lockDir, LOCK_DIR_MODE);
-    });
+    st = yield* lstatDirOrRecheckSmbGen(ops, lockDir, deadlineMonoMs);
   } catch (err) {
-    if (!isExistsError(err)) {
+    throw isNotDirError(err) ? notALockDirError(lockDir, false) : err;
+  }
+  if (isSymlinkOrReparsePoint(st)) {
+    throw notALockDirError(lockDir, true);
+  }
+}
+
+/**
+ * Make the lock directory `lockDir`. Returns whether something is there already.
+ *
+ * In a parent directory that this user cannot write, Windows and some network file systems refuse
+ * `mkdir` with a permission error rather than `EEXIST`, also when an administrator has made the lock
+ * directory for its users.
+ */
+function makeLockDir(ops: RuntimeOps, lockDir: string): boolean {
+  try {
+    ops.fs.mkdir(lockDir, LOCK_DIR_MODE);
+    return false;
+  } catch (err) {
+    if (isExistsError(err)) {
+      return true;
+    }
+    if (!isPermissionError(err)) {
       throw err;
     }
-    let st: StatInfo | null = null;
     try {
-      st = yield* lstatDirOrRecheckSmbGen(ops, lockDir, deadlineMonoMs);
+      ops.fs.lstat(lockDir);
     } catch (lstatErr) {
-      if (!isNotDirError(lstatErr)) {
-        throw lstatErr;
-      }
+      rethrowIfNonFsError(lstatErr);
+      throw err;
     }
-    if (st === null || isSymlinkOrReparsePoint(st)) {
-      const what = st === null ? "not a directory" : "a symlink or reparse point";
-      throw makeErrnoError("ENOTDIR", `lock path is ${what}: ${lockDir}`, lockDir);
+    return true;
+  }
+}
+
+function notALockDirError(lockDir: string, symlink: boolean): Error {
+  const what = symlink ? "a symlink or reparse point" : "not a directory";
+  return makeErrnoError("ENOTDIR", `lock path is ${what}: ${lockDir}`, lockDir);
+}
+
+/**
+ * Refuse a lock directory `lockDir` that is a link or no directory, before a release changes
+ * anything: `lstat` of `<lock>/held` and of the record in it follows a link at `<lock>`. Any other
+ * answer is left to the release.
+ */
+function* refuseLockDirThatIsNotOneGen(ops: RuntimeOps, lockDir: string): StepGen<void> {
+  let st: StatInfo;
+  try {
+    st = yield* lstatDirOrRecheckSmbGen(ops, lockDir);
+  } catch (err) {
+    rethrowIfNonFsError(err);
+    if (isNotDirError(err)) {
+      throw notALockDirError(lockDir, false);
     }
+    return;
+  }
+  if (isSymlinkOrReparsePoint(st)) {
+    throw notALockDirError(lockDir, true);
   }
 }
 
@@ -1303,12 +1350,12 @@ export function* inspectLockPathGen(
         return makeLockInspection("absent");
       }
       if (names.length > 1) {
-        return bad(`lock directory contains ${names.length} entries`);
+        return bad(`the held directory contains ${names.length} entries`);
       }
     }
     const filenameToken = OWNER_FILE_RE.exec(entry)?.[1];
     if (filenameToken === undefined) {
-      return bad(`unexpected entry ${reprString(entry)} in lock directory`);
+      return bad(`unexpected entry ${reprString(entry)} in the held directory`);
     }
 
     let raw: Uint8Array;
@@ -1474,8 +1521,8 @@ function formatTimeoutMessage(params: {
     action = "retry, or pass a longer timeout";
     if (insp.kind === "unlisted") {
       action +=
-        `; xflock does not look for the holder on a Linux SMB mount, but the lock ` +
-        `directory shows it (see Operator Recovery in ${REFERENCE_URL})`;
+        `; xflock does not look for the holder on a Linux SMB mount, but the held ` +
+        `directory of the lock shows it (see Operator Recovery in ${REFERENCE_URL})`;
     }
   }
 
@@ -1650,7 +1697,7 @@ function* retireLockGen(
   let inPlace = false;
   let touched = false;
   let lossRechecks = 0;
-  let lookFirst = false; // Inspect `<lock>` although `lstat` shows the record in place.
+  let lookFirst = false; // Inspect `<lock>/held` although `lstat` shows the record in place.
 
   const confirmLoss = (): boolean => {
     if (lossRechecks >= LOSS_RECHECKS) {
@@ -1670,15 +1717,13 @@ function* retireLockGen(
     return yield* verifyRetireReceiptGen(ops, lockDir, retireName, token);
   }
 
+  yield* refuseLockDirThatIsNotOneGen(ops, lockDir);
   for (;;) {
     if (lookFirst || !isRecordInPlace(ops, held, ownerName)) {
       lookFirst = false;
       let insp: LockInspection;
       try {
-        // `lstat` of `<lock>/held` follows a link at `<lock>`, so look at that first.
-        insp =
-          (yield* lstatLockDirGen(ops, lockDir, true)).insp ??
-          (yield* inspectLockPathGen(ops, held, { raiseOnError: true, tokens: [token] }));
+        insp = yield* inspectLockPathGen(ops, held, { raiseOnError: true, tokens: [token] });
       } catch (err) {
         const remaining = effectiveDeadline - ops.clock.monotonicMs();
         if (remaining > 0 && isLinuxSmbTransientError(ops, err, held)) {
@@ -1714,7 +1759,6 @@ function* retireLockGen(
           effectiveDeadline,
         );
       } else {
-        yield* ensureLockDirGen(ops, held);
         renameTried = true;
         renameNoReplace(
           ops,
@@ -1726,8 +1770,9 @@ function* retireLockGen(
     } catch (err) {
       // No errno proves that the rename did not run, but this attempt's receipt proves that it
       // did, so look for that before anything else. A failed rename also makes an NFS client
-      // cache our owner file as missing, so refresh `<lock>/held` as well as `<lock>` first.
-      dropStaleDirCache(ops, lockDir, held);
+      // cache our owner file as missing, so refresh `<lock>/held` as well as `<lock>`, which can
+      // look absent itself, first.
+      dropStaleDirCache(ops, parentDirPath(lockDir), lockDir, held);
       if (renameTried && (yield* verifyRetireReceiptGen(ops, lockDir, retireName, token))) {
         break;
       }
@@ -1829,12 +1874,12 @@ function* releaseCheckedGen(
  */
 function* reclaimDeadLockGen(
   ops: RuntimeOps,
-  lockPath: string,
+  held: string,
   token: string,
   deadlineMonoMs: number,
 ): StepGen<boolean> {
   try {
-    yield* retireLockGen(ops, lockPath, token, deadlineMonoMs);
+    yield* retireLockGen(ops, held, token, deadlineMonoMs);
     return true;
   } catch (err) {
     if (err instanceof ForeignEntriesLeftoverError) {
@@ -1935,13 +1980,14 @@ function mayStageAgainAfter(ops: RuntimeOps, state: AcquireState, err: unknown):
 }
 
 /**
- * Refuse the lock directory in a sticky `<parent>` if another user made it (POSIX only). Returns
- * `false` if a lookup failed in a way that means: stage again.
+ * Refuse the lock directory in a sticky `<parent>` that others can write if another user made it
+ * (POSIX only). Returns `false` if a lookup failed in a way that means: stage again.
  *
- * Like the kernel's `fs.protected_regular` for files: in a sticky directory, use what another user
- * made only if the owner of that sticky directory made it. Otherwise that user could control the
- * lock. `recordUid` owns the record that this process has just staged; `<parent>` is looked at
- * with `stat`, because it may be a link, as `/tmp` is on macOS.
+ * Like the kernel's `fs.protected_regular=1` for files: in a sticky directory that others can write,
+ * use what another user made only if the owner of that directory made it. Otherwise that user could
+ * control the lock. A sticky directory of a group, mode 1770, is for that group to share.
+ * `recordUid` owns the record that this process has just staged; `<parent>` is looked at with
+ * `stat`, because it may be a link, as `/tmp` is on macOS.
  */
 function refuseForeignLockDir(
   ops: RuntimeOps,
@@ -1955,7 +2001,7 @@ function refuseForeignLockDir(
   const parent = parentDirPath(lockPath);
   try {
     const parentSt = ops.fs.stat(parent);
-    if ((parentSt.mode & STICKY_BIT) === 0) {
+    if ((parentSt.mode & STICKY_BIT) === 0 || (parentSt.mode & OTHERS_WRITE_BIT) === 0) {
       return true;
     }
     const { uid } = ops.fs.lstat(lockPath);
@@ -1978,15 +2024,26 @@ function refuseForeignLockDir(
 }
 
 /**
- * Refuse a lock of xflock 0.2 or earlier at once. Such a version publishes its record directly in
- * `<lock>`, but only while `<lock>` is missing or empty, and a stage keeps `<lock>` from being
- * empty: one listing after the stage is made, before its first publish, is enough. Returns `false`
- * if `<lock>` is gone or cannot be listed for a moment: then stage again.
+ * Refuse a lock of xflock 0.2 or earlier at once. Returns `false` if `<lock>` is gone or cannot be
+ * looked at for a moment: then stage again.
+ *
+ * Such a version publishes its record directly in `<lock>`, but only while `<lock>` is missing or
+ * empty, and a stage keeps `<lock>` from being empty: one listing after the stage is made, before
+ * its first publish, is enough. On Linux SMB, listing a directory that others change can stall
+ * them for seconds, so the first clean listing leaves the marker `<lock>/.xflock`, which keeps
+ * `<lock>` from being empty from then on, and the next stages look for it instead (XF-LAY-07).
  */
 function refuseOldLock(ops: RuntimeOps, state: AcquireState): boolean {
+  const { lockPath } = state;
+  const marker = !mayLookInto(ops, state.path)
+    ? joinChildPath(lockPath, OLD_LOCK_MARKER_NAME)
+    : null;
   let record: string | null;
   try {
-    record = firstOldRecord(ops.fs.readdir(state.lockPath));
+    if (marker !== null && hasEntry(ops, marker)) {
+      return true;
+    }
+    record = firstOldRecord(ops.fs.readdir(lockPath));
   } catch (err) {
     if (mayStageAgainAfter(ops, state, err)) {
       return false;
@@ -1994,12 +2051,67 @@ function refuseOldLock(ops: RuntimeOps, state: AcquireState): boolean {
     throw err;
   }
   if (record !== null) {
-    throw new XfLockError(oldLockMessage(state.lockPath, record), { lockPath: state.lockPath });
+    throw new XfLockError(oldLockMessage(lockPath, record), { lockPath });
+  }
+  if (marker !== null) {
+    const flags =
+      ops.fs.osConstants.O_WRONLY | ops.fs.osConstants.O_CREAT | ops.fs.osConstants.O_EXCL;
+    try {
+      ops.fs.close(ops.fs.open(marker, flags, OWNER_FILE_MODE));
+    } catch (err) {
+      rethrowIfNonFsError(err);
+      // The next stage lists `<lock>` again.
+    }
   }
   return true;
 }
 
+/** Whether `lstat` finds an entry at `targetPath`, of any type. Throws any error but `ENOENT`. */
+function hasEntry(ops: RuntimeOps, targetPath: string): boolean {
+  try {
+    ops.fs.lstat(targetPath);
+    return true;
+  } catch (err) {
+    if (isNotFoundError(err)) {
+      return false;
+    }
+    throw err;
+  }
+}
+
 type StageReadiness = "ready" | "restage";
+
+/**
+ * Check `<lock>` once for a new stage, before its first publish: rule 10, then rule 9. Nothing has
+ * published the stage yet, so remove it before staging again, and before throwing a refusal.
+ */
+function* vetNewStageGen(
+  ops: RuntimeOps,
+  state: AcquireState,
+  recordUid: number | null,
+): StepGen<StageReadiness> {
+  let refusal: { readonly err: unknown } | null = null;
+  try {
+    if (refuseForeignLockDir(ops, state, recordUid) && refuseOldLock(ops, state)) {
+      return "ready";
+    }
+  } catch (err) {
+    refusal = { err };
+  }
+  if (state.stageDir !== null) {
+    try {
+      yield* removeFlatDirGen(ops, state.stageDir, ownerFilename(state.token));
+    } catch (err) {
+      rethrowIfNonFsError(err);
+      // An expired stage is pruned.
+    }
+    state.stageDir = null;
+  }
+  if (refusal !== null) {
+    throw refusal.err;
+  }
+  return "restage";
+}
 
 function* ensureFreshStageGen(ops: RuntimeOps, state: AcquireState): StepGen<StageReadiness> {
   if (state.stageDir === null) {
@@ -2010,19 +2122,7 @@ function* ensureFreshStageGen(ops: RuntimeOps, state: AcquireState): StepGen<Sta
     state.token = staged.token;
     state.stageDir = staged.stageDir;
     state.lastRefreshMonoMs = ops.clock.monotonicMs();
-    // The acquisition removes its stage when one of these throws.
-    if (!refuseForeignLockDir(ops, state, staged.recordUid) || !refuseOldLock(ops, state)) {
-      // Nothing published this stage.
-      try {
-        yield* removeFlatDirGen(ops, state.stageDir, ownerFilename(state.token));
-      } catch (err) {
-        rethrowIfNonFsError(err);
-        // An expired stage is pruned.
-      }
-      state.stageDir = null;
-      return "restage";
-    }
-    return "ready";
+    return yield* vetNewStageGen(ops, state, staged.recordUid);
   }
   if (ops.clock.monotonicMs() - state.lastRefreshMonoMs >= ENTRY_INTERVAL_MS) {
     if (!touchDirNofollow(ops, state.stageDir)) {
@@ -2955,7 +3055,7 @@ function* inspectXflockGen(ops: RuntimeOps, lockPath: string): StepGen<LockInfo>
         recordToken: null,
         owner: null,
         foreignEntries: [],
-        detail: "cannot list lock directory on this mount (XF-INS-05)",
+        detail: "cannot list the held directory on this mount (XF-INS-05)",
       };
     }
 
@@ -3019,7 +3119,7 @@ function* inspectXflockGen(ops: RuntimeOps, lockPath: string): StepGen<LockInfo>
         owner: null,
         foreignEntries: foreignCapped,
         detail:
-          `lock directory contains ${foreignAll.length} non-owner ${noun} ` +
+          `the held directory contains ${foreignAll.length} non-owner ${noun} ` +
           `with no owner record${truncatedNote}`,
       };
     }
@@ -3038,7 +3138,7 @@ function* inspectXflockGen(ops: RuntimeOps, lockPath: string): StepGen<LockInfo>
         recordToken: null,
         owner: null,
         foreignEntries: foreignCapped,
-        detail: `lock directory contains ${ownerMatches.length} owner records${extra}${truncatedNote}`,
+        detail: `the held directory contains ${ownerMatches.length} owner records${extra}${truncatedNote}`,
       };
     }
 
@@ -3130,7 +3230,7 @@ function* inspectXflockGen(ops: RuntimeOps, lockPath: string): StepGen<LockInfo>
         owner: publicOwner,
         foreignEntries: foreignCapped,
         detail:
-          `lock directory contains ${foreignAll.length} foreign ${noun} ` +
+          `the held directory contains ${foreignAll.length} foreign ${noun} ` +
           `alongside owner record${truncatedNote}`,
       };
     }

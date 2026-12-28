@@ -120,6 +120,76 @@ describe("the lock directory", () => {
     });
   });
 
+  it("is used if it exists, though making it is refused for want of permission", () => {
+    // Windows and some network file systems answer so in a parent that only an administrator can
+    // write, who made the lock directory for others.
+    for (const platform of ["linux", "win32"] as const) {
+      let refused = "";
+      const rt = createFaultRuntime({
+        platform,
+        fsOverrides: (baseFs) => ({
+          mkdir(p, mode, recursive): void {
+            if (p === refused) {
+              throw makeErrnoError("EACCES", "permission denied", p);
+            }
+            baseFs.mkdir(p, mode, recursive);
+          },
+        }),
+      });
+      try {
+        const options = { timeoutMs: 0, fsync: false };
+        const lockPath = path.join(rt.rootDir, "x.lock");
+        refused = lockPath;
+        expect(errorOf(() => acquireXflockSyncWithOps(lockPath, options, rt.ops))).toMatchObject({
+          code: "EACCES",
+        });
+        fs.writeFileSync(lockPath, "data");
+        expect(errorOf(() => acquireXflockSyncWithOps(lockPath, options, rt.ops))).toMatchObject({
+          code: "ENOTDIR",
+          message: `lock path is not a directory: ${lockPath}`,
+        });
+        fs.unlinkSync(lockPath);
+        if (POSIX) {
+          fs.symlinkSync(rt.rootDir, lockPath);
+          expect(errorOf(() => acquireXflockSyncWithOps(lockPath, options, rt.ops))).toMatchObject({
+            code: "ENOTDIR",
+            message: `lock path is a symlink or reparse point: ${lockPath}`,
+          });
+          fs.unlinkSync(lockPath);
+        }
+        fs.mkdirSync(lockPath);
+        rt.clock.sleeps.length = 0;
+        const held = acquireXflockSyncWithOps(lockPath, options, rt.ops);
+        expect(rt.clock.sleeps).toEqual([]);
+        expect(held.releaseSync()).toBe(true);
+      } finally {
+        rt.cleanup();
+      }
+    }
+  });
+
+  it("is looked at before a release changes anything, so a link at it changes nothing", () => {
+    if (!POSIX) {
+      return;
+    }
+    withRuntime((rt) => {
+      const target = path.join(rt.rootDir, "target");
+      const token = writeOwnerFile(target);
+      const record = path.join(heldOf(target), ownerFilename(token));
+      const oldS = rt.clock.nowMs() / 1000 - 600;
+      fs.utimesSync(record, oldS, oldS);
+      const lockPath = path.join(rt.rootDir, "link.lock");
+      fs.symlinkSync(target, lockPath);
+      expect(errorOf(() => releaseXflockSyncWithOps(lockPath, { token }, rt.ops))).toMatchObject({
+        code: "ENOTDIR",
+        message: `lock path is a symlink or reparse point: ${lockPath}`,
+      });
+      expect(fs.readdirSync(target)).toEqual(["held"]);
+      expect(fs.readdirSync(heldOf(target))).toEqual([ownerFilename(token)]);
+      expect(fs.statSync(record).mtimeMs).toBe(oldS * 1000);
+    });
+  });
+
   it("may hold foreign entries, which block nothing and which xflock leaves alone", async () => {
     const rt = createFaultRuntime();
     try {
@@ -177,14 +247,16 @@ describe("a lock of xflock 0.2 or earlier", () => {
       const rt = createFaultRuntime();
       try {
         const lockPath = path.join(rt.rootDir, name);
-        const token = writeRecordIn(lockPath);
-        const record = path.join(lockPath, ownerFilename(token));
-        const oldDir = path.join(rt.rootDir, `${name.startsWith(".") ? "" : "."}${name}.locktmp`);
+        // Two records: the message names the first in sorted order.
+        const tokens = [writeRecordIn(lockPath), writeRecordIn(lockPath)].sort();
+        const record = path.join(lockPath, ownerFilename(tokens[0] ?? ""));
+        const oldS = rt.clock.nowMs() / 1000 - 600;
+        fs.utimesSync(record, oldS, oldS);
         const text =
           `lock ${lockPath} is held by xflock 0.2 or earlier (${record} names its process), and ` +
           `this version cannot share a lock with it: stop every program that uses xflock 0.2 or ` +
-          `earlier on this lock, delete ${lockPath} and, if present, ${oldDir}, upgrade those ` +
-          `programs to xflock 0.3 or later, and run this again`;
+          `earlier on this lock, delete ${record} if it is still there, upgrade those programs ` +
+          `to xflock 0.3 or later, and run this again`;
         const options = { timeoutMs: 60_000, fsync: false };
         for (const err of [
           errorOf(() => acquireXflockSyncWithOps(lockPath, options, rt.ops)),
@@ -194,9 +266,23 @@ describe("a lock of xflock 0.2 or earlier", () => {
           expect(err).not.toBeInstanceOf(LockTimeoutError);
           expect(err).toMatchObject({ message: text, lockPath });
         }
+        // No stage is left, and nothing else changed.
         expect(rt.clock.sleeps).toEqual([]);
         expect(fs.readdirSync(rt.rootDir)).toEqual([name]);
-        expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(token)]);
+        expect(fs.readdirSync(lockPath).sort()).toEqual(tokens.map(ownerFilename));
+        expect(fs.statSync(record).mtimeMs).toBe(oldS * 1000);
+
+        // Once the old programs have stopped, deleting the record that the message names is
+        // enough, until none is left.
+        fs.unlinkSync(record);
+        const second = path.join(lockPath, ownerFilename(tokens[1] ?? ""));
+        expect(errorOf(() => acquireXflockSyncWithOps(lockPath, options, rt.ops))).toMatchObject({
+          message: text.replaceAll(record, second),
+        });
+        fs.unlinkSync(second);
+        const held = await acquireXflockWithOps(lockPath, options, rt.ops);
+        expect(fs.readdirSync(lockPath)).toEqual(["held"]);
+        expect(await held.release()).toBe(true);
       } finally {
         rt.cleanup();
       }
@@ -366,6 +452,14 @@ describe("a lock directory in a sticky directory", () => {
     acquireMadeBy(OTHER_UID, 0o777);
   });
 
+  it("is used in a sticky directory of a group, which others cannot write", () => {
+    if (!POSIX) {
+      return;
+    }
+    acquireMadeBy(OTHER_UID, 0o1770);
+    acquireMadeBy(OTHER_UID, 0o1775);
+  });
+
   it("is used if it has the owner of this process's records, though that is not the euid", () => {
     if (!POSIX) {
       return;
@@ -391,6 +485,169 @@ describe("a lock directory in a sticky directory", () => {
       expect(fs.readdirSync(lockPath)).toEqual([]);
     } finally {
       rt.cleanup();
+    }
+  });
+});
+
+describe("the marker of a lock directory on Linux SMB", () => {
+  /**
+   * A Linux SMB mount (unless `config` says otherwise) with the lock `x.lock`. `calls` gets `list`
+   * with the number of stages in it for each listing of `x.lock`, and `mark` for each attempt to
+   * make the marker. `faults` holds errors for `lstat` or `open` of the marker.
+   */
+  function markerRuntime(config: {
+    readonly linuxSmb?: boolean;
+    readonly verifiedLocal?: boolean;
+  }): {
+    readonly rt: FaultRuntime;
+    readonly lockPath: string;
+    readonly marker: string;
+    readonly calls: string[];
+    readonly faults: { lstat: string[]; open: string[] };
+  } {
+    let lockPath = "";
+    let marker = "";
+    const calls: string[] = [];
+    const faults = { lstat: [] as string[], open: [] as string[] };
+    const rt = createFaultRuntime({
+      linuxSmb: config.linuxSmb ?? true,
+      ...(config.verifiedLocal === undefined ? {} : { verifiedLocal: config.verifiedLocal }),
+      fsOverrides: (baseFs) => ({
+        readdir(p): string[] {
+          const names = baseFs.readdir(p);
+          if (p === lockPath) {
+            calls.push(`list ${names.filter((n) => n.startsWith("stage-")).length}`);
+          }
+          return names;
+        },
+        lstat(p): StatInfo {
+          const code = p === marker ? faults.lstat.shift() : undefined;
+          if (code !== undefined) {
+            throw makeErrnoError(code, "lstat failed", p);
+          }
+          return baseFs.lstat(p);
+        },
+        open(p, flags, mode): number {
+          if (p === marker) {
+            calls.push("mark");
+            const code = faults.open.shift();
+            if (code !== undefined) {
+              throw makeErrnoError(code, "open failed", p);
+            }
+          }
+          return baseFs.open(p, flags, mode);
+        },
+      }),
+    });
+    lockPath = path.join(rt.rootDir, "x.lock");
+    marker = path.join(lockPath, ".xflock");
+    return { rt, lockPath, marker, calls, faults };
+  }
+
+  // No pruning with a timeout of 0, which would list `x.lock` too.
+  const options = { timeoutMs: 0, fsync: false };
+
+  it("is made after the first listing that finds no old record, and spares the next ones", async () => {
+    const { rt, lockPath, marker, calls } = markerRuntime({});
+    try {
+      const held = acquireXflockSyncWithOps(lockPath, options, rt.ops);
+      // Listed while the stage was there, then marked.
+      expect(calls).toEqual(["list 1", "mark"]);
+      const st = fs.lstatSync(marker);
+      expect(st.isFile() && st.size === 0).toBe(true);
+      const record = fs.statSync(path.join(heldOf(lockPath), ownerFilename(held.token)));
+      expect(st.mode).toBe(record.mode);
+      expect(held.releaseSync()).toBe(true);
+      expect(fs.readdirSync(lockPath)).toEqual([".xflock"]);
+
+      // No listing while it is there, in the sync and in the async path.
+      expect(acquireXflockSyncWithOps(lockPath, options, rt.ops).releaseSync()).toBe(true);
+      expect(await (await acquireXflockWithOps(lockPath, options, rt.ops)).release()).toBe(true);
+      expect(calls).toEqual(["list 1", "mark"]);
+
+      // Made again after someone deletes it.
+      fs.unlinkSync(marker);
+      expect(await (await acquireXflockWithOps(lockPath, options, rt.ops)).release()).toBe(true);
+      expect(calls).toEqual(["list 1", "mark", "list 1", "mark"]);
+      expect(fs.readdirSync(lockPath)).toEqual([".xflock"]);
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("is not made when a record of xflock 0.2 or earlier is there", () => {
+    const { rt, lockPath, calls } = markerRuntime({});
+    try {
+      const token = writeRecordIn(lockPath);
+      expect(errorOf(() => acquireXflockSyncWithOps(lockPath, options, rt.ops))).toBeInstanceOf(
+        XfLockError,
+      );
+      expect(calls).toEqual(["list 1"]);
+      expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(token)]);
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("is made on a best effort, and a failed look for it is a failed listing", () => {
+    const { rt, lockPath, marker, calls, faults } = markerRuntime({});
+    try {
+      // An error when making it is ignored, and the next stage lists again.
+      faults.open.push("EACCES");
+      expect(acquireXflockSyncWithOps(lockPath, options, rt.ops).releaseSync()).toBe(true);
+      expect(fs.existsSync(marker)).toBe(false);
+      expect(acquireXflockSyncWithOps(lockPath, options, rt.ops).releaseSync()).toBe(true);
+      expect(calls).toEqual(["list 1", "mark", "list 1", "mark"]);
+
+      // A stale answer makes the acquire stage again; any other error is raised.
+      faults.lstat.push("ESTALE");
+      const longer = { timeoutMs: 1000, fsync: false };
+      expect(acquireXflockSyncWithOps(lockPath, longer, rt.ops).releaseSync()).toBe(true);
+      expect(faults.lstat).toEqual([]);
+      faults.lstat.push("EACCES");
+      expect(errorOf(() => acquireXflockSyncWithOps(lockPath, longer, rt.ops))).toMatchObject({
+        code: "EACCES",
+      });
+      expect(fs.readdirSync(lockPath)).toEqual([".xflock"]);
+      expect(calls).toEqual(["list 1", "mark", "list 1", "mark"]);
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("is left alone by pruning, release and inspection", () => {
+    const { rt, lockPath, marker } = markerRuntime({});
+    try {
+      expect(acquireXflockSyncWithOps(lockPath, options, rt.ops).releaseSync()).toBe(true);
+      const oldS = rt.clock.nowMs() / 1000 - 7200;
+      fs.utimesSync(marker, oldS, oldS);
+      const nowS = rt.clock.nowMs() / 1000;
+      expect(pruneExpiredEntriesSync(lockPath, { nowS, ops: rt.ops })).toBe(false);
+      expect(inspectXflockSyncWithOps(lockPath, rt.ops)).toMatchObject({
+        status: "unlocked",
+        foreignEntries: [],
+      });
+      const held = acquireXflockSyncWithOps(lockPath, options, rt.ops);
+      expect(inspectXflockSyncWithOps(lockPath, rt.ops)).toMatchObject({ status: "unlisted" });
+      expect(held.releaseSync()).toBe(true);
+      expect(fs.readdirSync(lockPath)).toEqual([".xflock"]);
+      expect(fs.statSync(marker).mtimeMs).toBe(oldS * 1000);
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("is never made elsewhere, where each stage lists the lock directory", () => {
+    for (const verifiedLocal of [true, false]) {
+      const { rt, lockPath, calls } = markerRuntime({ linuxSmb: false, verifiedLocal });
+      try {
+        expect(acquireXflockSyncWithOps(lockPath, options, rt.ops).releaseSync()).toBe(true);
+        expect(acquireXflockSyncWithOps(lockPath, options, rt.ops).releaseSync()).toBe(true);
+        expect(calls).toEqual(["list 1", "list 1"]);
+        expect(fs.readdirSync(lockPath)).toEqual([]);
+      } finally {
+        rt.cleanup();
+      }
     }
   });
 });

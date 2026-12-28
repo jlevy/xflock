@@ -179,15 +179,18 @@ Top-level `xflock` exports:
   while processes wait for it or release it, it also contains entries named `stage-*`,
   `retire-*`, and `clean-*`, which `xflock` prunes. It ignores other files in it, such as
   `.DS_Store`. Use a fixed set of lock names, not a new one for each job.
-  In a directory with the sticky bit, such as `/tmp`, an acquire refuses with `EPERM` a lock
-  directory that a user made who owns neither that directory nor the files of this process.
+  In a directory with the sticky bit that all users can write, such as `/tmp`, an acquire
+  refuses with `EPERM` a lock directory that a user made who owns neither that directory nor
+  the files of this process. The sticky directory of a group (mode `1770`) is not refused.
 - **Locks of xflock 0.2 and earlier:** Those versions keep `owner-<token>.json` directly in
-  the lock path, and their other entries next to it in `.<name>.locktmp/` (`<name>.locktmp/`
-  for a name that starts with `.`). This version cannot share a lock with them: an acquire
-  that finds such a record fails at once with an `XfLockError` that says how to clean up,
-  and `inspectXflock` reports the lock as `invalid` with `invalidReason`
-  `"unsupported_format"`. Upgrade every program that uses a lock together. Such a directory
-  left behind is ignored, and you can delete it.
+  the lock path. This version cannot share a lock with them: an acquire that finds such a
+  record fails at once with an `XfLockError` that says what to do: stop those programs,
+  delete that record if it is still there, and upgrade them. `inspectXflock` reports the lock
+  as `invalid` with `invalidReason` `"unsupported_format"`. Never delete the lock directory
+  itself, as a program of this version may hold the lock by then. Upgrade every program that
+  uses a lock together. Those versions also kept entries in `.<name>.locktmp/` next to the
+  lock (`<name>.locktmp/` for a name that starts with `.`): this version ignores it, and you
+  can delete it afterwards.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
   (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
@@ -200,6 +203,11 @@ Top-level `xflock` exports:
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
   the holder. An operator finds the token and releases the lock with `releaseXflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
+  The lock directory there also keeps an empty `.xflock` file, so that acquiring need not
+  list the directory: a listing while another client changes it can stall that client for
+  5 to 9 seconds, and a program that lists the lock directory itself can still do so. To
+  remove an unused lock, delete `.xflock` first, then the directory, and never delete a lock
+  that may be in use.
 - **Paths on Windows:** A path relative to a drive (`C:name`, `\name`) or on a drive that is
   not a letter from A to Z (`1:\name`) is refused.
 - **Paths that are not UTF-8:** Node.js has only text for paths, so you cannot lock a path

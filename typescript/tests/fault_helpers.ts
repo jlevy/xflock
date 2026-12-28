@@ -17,6 +17,7 @@ import {
 import {
   HELD_DIR_NAME,
   INITIAL_PIDNS,
+  OLD_LOCK_MARKER_NAME,
   type OwnerIdentity,
   type PlatformOs,
   newLockToken,
@@ -30,8 +31,10 @@ export function heldOf(lockPath: string): string {
 }
 
 /**
- * What is in `dir`. A lock directory stays after its release, so an empty directory is left out. A
- * directory with `held` in it is a held lock, which must hold nothing else.
+ * What is in `dir`. A lock directory stays after its release, and so does its marker on Linux SMB,
+ * so a directory with nothing else in it is left out. A directory with `held` in it is a held lock,
+ * which must hold nothing else. `cleanup()` of a fault runtime checks that only Linux SMB makes the
+ * marker.
  */
 export function entriesOf(dir: string): string[] {
   return fs
@@ -42,7 +45,7 @@ export function entriesOf(dir: string): string[] {
       if (!fs.lstatSync(full).isDirectory()) {
         return true;
       }
-      const inside = fs.readdirSync(full);
+      const inside = fs.readdirSync(full).filter((n) => n !== OLD_LOCK_MARKER_NAME);
       if (inside.includes(HELD_DIR_NAME)) {
         expect(inside, name).toEqual([HELD_DIR_NAME]);
       }
@@ -517,10 +520,23 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
     baseFs,
     rootDir,
     cleanup(): void {
+      const markers = linuxSmb ? [] : markersIn(rootDir);
       fs.rmSync(rootDir, { recursive: true, force: true });
+      expect(markers, "markers made off Linux SMB").toEqual([]);
       expect(looks, "calls that looked into the lock").toEqual([]);
     },
   };
+}
+
+/** The lock markers in `dir` and below it, without following links. */
+function markersIn(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      return markersIn(full);
+    }
+    return entry.name === OLD_LOCK_MARKER_NAME ? [full] : [];
+  });
 }
 
 /** Identity of a process on the emulated machine. No process runs under its default PID. */
