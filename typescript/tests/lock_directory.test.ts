@@ -258,7 +258,7 @@ describe("a lock directory in a sticky directory", () => {
 
   /**
    * A machine on which `<parent>` (`stat`, which follows a link) belongs to PARENT_UID, and
-   * `x.lock` to `lockUid`. `fails` holds errors for the lookups after a stage: `stat` of
+   * `x.lock` to `lockUid`. `failures` holds errors for the lookups after a stage: `stat` of
    * `<parent>` or `lstat` of `x.lock`.
    */
   function stickyRuntime(
@@ -266,13 +266,13 @@ describe("a lock directory in a sticky directory", () => {
     options: {
       readonly parentMode?: number;
       readonly linkedParent?: boolean;
-      readonly fails?: { stat?: string[]; lstat?: string[] };
+      readonly failures?: { stat?: string[]; lstat?: string[] };
     } = {},
   ): { readonly rt: FaultRuntime; readonly lockPath: string } {
     let parent = "";
     let staged = false;
     const failOnce = (call: "stat" | "lstat", p: string): void => {
-      const code = staged ? options.fails?.[call]?.shift() : undefined;
+      const code = staged ? options.failures?.[call]?.shift() : undefined;
       if (code !== undefined) {
         staged = false;
         throw makeErrnoError(code, `${call} failed`, p);
@@ -378,14 +378,14 @@ describe("a lock directory in a sticky directory", () => {
     if (!POSIX) {
       return;
     }
-    const fails = { stat: ["ESTALE"], lstat: ["ENOENT"] };
-    const { rt, lockPath } = stickyRuntime(PARENT_UID, { fails });
+    const failures = { stat: ["ESTALE"], lstat: ["ENOENT"] };
+    const { rt, lockPath } = stickyRuntime(PARENT_UID, { failures });
     try {
       const options = { timeoutMs: 1000, fsync: false };
       const held = acquireXflockSyncWithOps(lockPath, options, rt.ops);
-      expect(fails).toEqual({ stat: [], lstat: [] });
+      expect(failures).toEqual({ stat: [], lstat: [] });
       expect(held.releaseSync()).toBe(true);
-      fails.lstat.push("EACCES");
+      failures.lstat.push("EACCES");
       const err = errorOf(() => acquireXflockSyncWithOps(lockPath, options, rt.ops));
       expect(err).toMatchObject({ code: "EACCES" });
       expect(fs.readdirSync(lockPath)).toEqual([]);

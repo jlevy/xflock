@@ -151,10 +151,7 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       expected: { valid: boolean; anchored?: string };
     }
     const doc = loadVectorFile("names_and_paths.json");
-    // `sidecar_dir_cases` named a directory that this layout does not have.
-    const families = Object.keys(doc).filter(
-      (key) => Array.isArray(doc[key]) && key !== "sidecar_dir_cases",
-    );
+    const families = Object.keys(doc).filter((key) => Array.isArray(doc[key]));
     expect(families.sort(), "a new family needs a loop below").toEqual([
       "lock_name_cases",
       "lock_path_cases",

@@ -783,7 +783,7 @@ describe("xflock native mapped tests", () => {
     }
   });
 
-  it("prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes", () => {
+  it("prune_expired_entries_caps_work_per_acquire_and_drains_across_passes", () => {
     const rt = createFaultRuntime();
     try {
       const lockPath = path.join(rt.rootDir, "cap.lock");

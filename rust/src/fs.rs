@@ -2180,7 +2180,7 @@ mod tests {
                 &std::fs::metadata(&f).unwrap()
             ))
         );
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         assert_eq!(owner, None);
         assert!(fs.write_exclusive_file(&f, b"dup", 0o664, false).is_err());
         assert_eq!(

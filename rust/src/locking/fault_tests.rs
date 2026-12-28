@@ -4870,7 +4870,7 @@ fn native_timeout_zero_no_disk_probe() {
 }
 
 #[test]
-fn native_prune_expired_sidecars_caps_work_and_drains() {
+fn native_prune_expired_entries_caps_work_and_drains() {
     let fs = FaultFs::new(PlatformOs::Linux);
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();

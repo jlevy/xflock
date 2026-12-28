@@ -1175,6 +1175,8 @@ def _check_expect(
         if text_field == "message":
             # Python prints an `OSError` with its errno first, as in `[Errno 1] refusing to ...`.
             got = re.sub(r"\A\[Errno \d+\] ", "", got)
+            # Rust prints the lock path after the message, as in `... again (lock /tmp/x.lock)`.
+            got = re.sub(r" \(lock [^()]*\)\Z", "", got)
         for root_str in sorted({str(ctx.root), str(ctx.root.resolve())}, key=len, reverse=True):
             got = got.replace(root_str, "<ROOT>")
         if sys.platform == "win32":

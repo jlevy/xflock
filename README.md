@@ -315,16 +315,15 @@ which have over a decade of production use. To build confidence early, `xflock` 
 normative specification with extensive multi-tier testing (~38.5k LOC of tests across the
 repository):
 
-- **~1,150 automated unit, integration, and conformance tests** across Python (586 total:
-  367 library tests plus 219 repo and release verifier tests), TypeScript (274–276 per OS),
-  Rust (90–106 per OS; 112 across targets, with one test exercising all 111 catalog faults),
-  and the conformance harness (191), running on Linux, macOS, and Windows in CI.
-- **100% normative spec traceability:** All 46 `XF-*` requirements are mapped to 468
-  language-neutral JSON vectors (backed by 144 hand-worked goldens), 37 cross-language
-  black-box scenarios executed against packaged artifacts (36 on Linux and macOS, 32 on
-  Windows, with 6 declined by pure-Node TypeScript on Windows), 111 commit-boundary fault
-  injections per language, and seeded 3-way differential fuzzing of Layer 0 protocol
-  functions (2,000 cases per run).
+- **~1,230 automated unit, integration, and conformance tests** across Python (636 total:
+  409 library tests plus 227 repo and release verifier tests), TypeScript (289), Rust (108
+  on Linux, with one test exercising all 111 catalog faults), and the conformance harness
+  (199), running on Linux, macOS, and Windows in CI.
+- **100% normative spec traceability:** All 46 `XF-*` requirements are mapped to 470
+  language-neutral JSON vectors (backed by 144 hand-worked goldens), 42 cross-language
+  black-box scenarios executed against packaged artifacts (each platform runs those that
+  apply to it), 111 commit-boundary fault injections per language, and seeded 3-way
+  differential fuzzing of Layer 0 protocol functions (2,000 cases per run).
 - **Live kernel and multi-host filesystem tests:** CI exercises Python and simultaneous
   3-language (Python, Rust, and TypeScript) contention with `SIGKILL` crash stress on real
   kernel **NFSv3, NFSv4.1, and NFSv4.2** (two distinct NFS clients), **SMB 3.0** (with and

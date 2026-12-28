@@ -540,10 +540,10 @@
     "test_prune_expired_entries_caps_work_per_acquire_and_drains_across_passes": {
       "native": {
         "typescript": [
-          "typescript/tests/xflock.test.ts::prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes"
+          "typescript/tests/xflock.test.ts::prune_expired_entries_caps_work_per_acquire_and_drains_across_passes"
         ],
         "rust": [
-          "rust/src/locking/fault_tests.rs::native_prune_expired_sidecars_caps_work_and_drains"
+          "rust/src/locking/fault_tests.rs::native_prune_expired_entries_caps_work_and_drains"
         ]
       }
     },

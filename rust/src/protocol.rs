@@ -2248,14 +2248,12 @@ mod tests {
             );
         }
 
-        // A new list of cases must be read above, and must not pass unseen. Vectors of the old
-        // layout also list the sidecar directory of each name, which no lock has any more.
+        // A new list of cases must be read above, and must not pass unseen.
         let lists: Vec<&str> = doc
             .as_object()
             .unwrap()
             .iter()
             .filter_map(|(key, value)| value.is_array().then_some(key.as_str()))
-            .filter(|&key| key != "sidecar_dir_cases")
             .collect();
         assert_eq!(
             BTreeSet::from_iter(lists),
