@@ -244,7 +244,8 @@ jobs:
   multi-host:
     name: Multi-host NFS and 9p (separate VMs)
     # Slow, so not part of PR CI. Runs before releases, weekly, and on demand.
-    if: github.event_name != 'pull_request'
+    # This branch is evidence for the layout decision and is not merged, so it runs the job too.
+    if: github.event_name != 'pull_request' || github.head_ref == 'claude/layout-evidence'
     runs-on: ubuntu-26.04
     permissions:
       contents: read
