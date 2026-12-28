@@ -14,7 +14,9 @@ which a process of a round has been in one wait for over `--stall-seconds`. For 
 and those over 5 s, it captures the kernel stacks of all processes in state D and of the NFS
 server threads, and the pending RPC tasks (through `sudo -n cat`).
 
-Stalls, and workers that did not stop within the 10 s that the kill test allows, are results.
+Stalls, and workers that did not stop within the time that the kill test allows, are results.
+Compare the waits, not the stuck workers: the kill test of v0.2.0 allows 10 s, and that of this
+checkout allows 30 s on NFSv4. (Both allowed 10 s in the run that the research document quotes.)
 The run fails (exit 1) only on two holders at once, any other error of the kill test, or if a
 build never ran. Linux only.
 """
