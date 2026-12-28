@@ -709,12 +709,19 @@ class _Normalizer:
 
 
 def leftovers(directory: Path) -> list[str]:
-    """What is in `directory`, but for the empty `.<name>.locktmp` that every used lock keeps."""
-    return sorted(
-        name
-        for name in os.listdir(directory)
-        if not (name.endswith(".locktmp") and not os.listdir(directory / name))
-    )
+    """
+    What is in `directory`, but for the empty lock directory that every used lock keeps.
+
+    A directory whose name ends in `.locktmp` is no lock directory (`XF-NAM-02`): xflock 0.2
+    and earlier kept their stages there, and an empty one is a leftover too.
+    """
+
+    def is_left(name: str) -> bool:
+        path = directory / name
+        empty_dir = stat.S_ISDIR(os.lstat(path).st_mode) and not os.listdir(path)
+        return not empty_dir or name.lower().endswith(".locktmp")
+
+    return sorted(filter(is_left, os.listdir(directory)))
 
 
 def capture_normalized_tree(root: Path, normalizer: _Normalizer) -> dict[str, Any]:
@@ -797,6 +804,7 @@ class _ForeignProcess:
         with contextlib.suppress(KeyError):
             while pwd.getpwuid(uid):
                 uid += 1
+        self.uid: int = uid
         self._sudo: subprocess.Popen[str] = subprocess.Popen(
             [
                 *("sudo", "-n", "setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups"),
@@ -816,6 +824,20 @@ class _ForeignProcess:
         # `comm`, field 2, is in parentheses and may itself contain any character.
         fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()
         return {"pid": pid, "start": int(fields[22 - 3])}
+
+    def run(self, argv: Sequence[str], *, cwd: Path) -> None:
+        """Run `argv` in `cwd` under the uid of this process, and fail if it fails."""
+        subprocess.run(
+            [
+                *("sudo", "-n", "setpriv", f"--reuid={self.uid}", f"--regid={self.uid}"),
+                *("--clear-groups", *argv),
+            ],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+            check=True,
+        )
 
     def end(self) -> None:
         # `sudo` ends after its command, whose PID is free by then.
@@ -1143,12 +1165,23 @@ def _check_expect(
     actual: dict[str, Any],
     expect: dict[str, Any],
 ) -> None:
-    check_step_expect(
-        f"[{ctx.driver.name}] {scenario_id}#{step_idx}",
-        actual,
-        expect,
-        vars_map=ctx.vars,
-    )
+    prefix = f"[{ctx.driver.name}] {scenario_id}#{step_idx}"
+    check_step_expect(prefix, actual, expect, vars_map=ctx.vars)
+    for text_field in ("message", "detail"):
+        if f"{text_field}_is" not in expect:
+            continue
+        # The whole text, which every language must word alike, with `<ROOT>` for the workspace.
+        got = str(actual.get(text_field))
+        if text_field == "message":
+            # Python prints an `OSError` with its errno first, as in `[Errno 1] refusing to ...`.
+            got = re.sub(r"\A\[Errno \d+\] ", "", got)
+        for root_str in sorted({str(ctx.root), str(ctx.root.resolve())}, key=len, reverse=True):
+            got = got.replace(root_str, "<ROOT>")
+        if sys.platform == "win32":
+            got = got.replace("\\", "/")
+        want = ctx.subst(str(expect[f"{text_field}_is"]))
+        if got != want:
+            raise AssertionError(f"{prefix}: expected {text_field} {want!r}, got {got!r}")
 
 
 def _normalize_text(ctx: _ScenarioContext, text: str) -> str:
@@ -1247,7 +1280,7 @@ def _build_lock_cli_args(
 
 
 def _assert_owner_schema(lock_path: Path, token: str) -> None:
-    owner_file = lock_path / f"owner-{token}.json"
+    owner_file = lock_path / "held" / f"owner-{token}.json"
     raw = owner_file.read_bytes()
     if len(raw) > 4096:
         raise AssertionError(f"owner record exceeds 4096 bytes: {len(raw)}")
@@ -1331,6 +1364,12 @@ def run_scenario(
 
                 if op == "foreign_process_kill":
                     ctx.foreign.pop(str(step["handle"])).end()
+                    continue
+
+                if op == "foreign_run":
+                    ctx.foreign[str(step["handle"])].run(
+                        [ctx.subst(str(arg)) for arg in step["argv"]], cwd=root
+                    )
                     continue
 
                 if op == "acquire":
@@ -1506,7 +1545,7 @@ def run_scenario(
                         ctx.vars[str(step["save_token_as"])] = tok
                     if "save_owner_as" in step:
                         rec = json.loads(
-                            (lock_path / f"owner-{tok}.json").read_text(encoding="utf-8")
+                            (lock_path / "held" / f"owner-{tok}.json").read_text(encoding="utf-8")
                         )
                         ctx.owners[str(step["save_owner_as"])] = rec
                     tree = capture_normalized_tree(root, ctx.normalizer)
@@ -1676,6 +1715,12 @@ def run_scenario(
                         if left := leftovers(target):
                             raise AssertionError(
                                 f"[{driver.name}] {scenario_id}#{idx}: left in {target}: {left}"
+                            )
+                    for rel, allowed in step.get("only", {}).items():
+                        target = root / ctx.subst(str(rel))
+                        if extra := sorted(set(os.listdir(target)) - {str(a) for a in allowed}):
+                            raise AssertionError(
+                                f"[{driver.name}] {scenario_id}#{idx}: unexpected in {rel!r}: {extra}"
                             )
                     continue
 

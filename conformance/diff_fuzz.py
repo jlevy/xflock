@@ -1185,11 +1185,7 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
 
     if family == "name":
         raw = str(inp["raw"])
-        valid = _proto._is_valid_lock_name(raw)
-        return {
-            "valid_lock_name": valid,
-            "sidecar": _proto._locktmp_dir(Path("d") / raw).name if valid else None,
-        }
+        return {"valid_lock_name": _proto._is_valid_lock_name(raw)}
 
     if family == "file_name":
         recognizers = {

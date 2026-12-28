@@ -58,7 +58,7 @@ def exited_cleanly(pid: int) -> bool:
 def try_to_leak(dir_a: Path, dir_b: Path, name: str, delay_ms: float) -> xflock.XfLock:
     """Take a lock through one mount and kill a process that opens its record in the other."""
     lock = xflock.acquire_xflock(dir_a / name, timeout=30)
-    record = f"{name}/owner-{lock.token}.json"
+    record = f"{name}/held/owner-{lock.token}.json"
     # An open for writing makes the server ask this client before it answers the other one.
     fd = os.open(dir_a / record, os.O_RDWR)
     ready, tell = os.pipe()

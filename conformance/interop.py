@@ -428,17 +428,19 @@ def run_pair_matrix(
                 raise AssertionError(f"[{label}] mixed-case left clutter: {left}")
             results["mixed_case_aliasing"] = "pass"
 
-    # 6. Dotfile lock single-dot sidecar interop (`.app.lock.locktmp`, never `..app.lock.locktmp`)
+    # 6. Dotfile lock: one lock directory `.app.lock/`, with the record in `.app.lock/held/`
     with tempfile.TemporaryDirectory(prefix="xflock-interop-dotfile-") as tmp:
         root = Path(tmp)
         lock = root / ".app.lock"
         proc, ev = _start_hold(holder, lock)
         try:
             tok = str(ev["token"])
-            if not (root / ".app.lock.locktmp").is_dir():
-                raise AssertionError(f"[{label}] missing single-dot sidecar .app.lock.locktmp")
-            if (root / "..app.lock.locktmp").exists():
-                raise AssertionError(f"[{label}] unexpected double-dot sidecar ..app.lock.locktmp")
+            if not (lock / "held" / f"owner-{tok}.json").is_file():
+                raise AssertionError(f"[{label}] no record in .app.lock/held/")
+            if sorted(os.listdir(root)) != [".app.lock"]:
+                raise AssertionError(
+                    f"[{label}] dotfile hold expected only .app.lock, got {os.listdir(root)}"
+                )
             rc_insp, res_insp = run_driver_json(contender, ["inspect", "--lock", str(lock)])
             if (
                 rc_insp != 0
@@ -470,11 +472,12 @@ def run_pair_matrix(
         )
         if rc_ac != 0 or res_ac.get("released") is not True:
             raise AssertionError(f"[{label}] dotfile contender handoff failed: {res_ac}")
-        if sorted(os.listdir(root)) != [".app.lock.locktmp"]:
+        if sorted(os.listdir(root)) != [".app.lock"] or os.listdir(lock):
             raise AssertionError(
-                f"[{label}] dotfile handoff expected only .app.lock.locktmp, got {os.listdir(root)}"
+                f"[{label}] dotfile handoff expected only an empty .app.lock, got "
+                f"{os.listdir(root)}"
             )
-        results["dotfile_single_dot_sidecar"] = "pass"
+        results["dotfile_lock_directory"] = "pass"
 
     return results
 

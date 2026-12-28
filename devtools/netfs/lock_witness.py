@@ -352,6 +352,9 @@ def ask(conn: TextIO, message: str) -> str:
     return reply.strip()
 
 
+_SMB_FSTYPES = frozenset({"cifs", "smb3"})
+
+
 def mount_fstype(path: Path) -> str:
     """Return the filesystem type of the mount that holds ``path``."""
     mountinfo = Path("/proc/self/mountinfo")
@@ -606,11 +609,15 @@ def cmd_info(args: argparse.Namespace) -> int:
         if rc != 0:
             raise RuntimeError(f"driver identity failed: {id_res}")
         verified_local = bool(id_res.get("is_verified_local_fs"))
+    fstype = mount_fstype(parent)
+    held = lock / "held"
     info: dict[str, object] = {
         "impl": args.impl,
-        "fstype": mount_fstype(parent),
+        "fstype": fstype,
         "verified_local": verified_local,
         "entries": sorted(os.listdir(lock)) if lock.exists() else None,
+        # A look into `held` through a Linux SMB mount could block the kernel (XF-INS-05).
+        "held": sorted(os.listdir(held)) if fstype not in _SMB_FSTYPES and held.is_dir() else None,
     }
     print(json.dumps(info))
     return 0

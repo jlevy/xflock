@@ -60,9 +60,9 @@
         ]
       }
     },
-    "test_sidecar_retention_and_flat_sidecar_pruning": {
+    "test_entry_retention_and_flat_entry_pruning": {
       "covered_by": [
-        "scenario:sidecar-retention-and-pruning"
+        "scenario:lock-dir-retention-and-pruning"
       ]
     },
     "test_xflock_threaded_and_multiprocess_mutual_exclusion_counter_oracle": {
@@ -151,9 +151,9 @@
     "test_readme_read_modify_write_example_preserves_state_on_read_io_error": {
       "excluded": "Runs a code example of the Python README. Each port tests its own README."
     },
-    "test_locktmp_stays_and_must_be_a_directory": {
+    "test_lock_dir_stays_and_must_be_a_directory": {
       "covered_by": [
-        "scenario:locktmp-stays-and-symlink-refusal"
+        "scenario:lock-dir-stays-and-symlink-refusal"
       ]
     },
     "test_forked_child_never_releases_parents_lock": {
@@ -529,7 +529,7 @@
         ]
       }
     },
-    "test_lock_and_locktmp_dirs_are_never_world_writable_under_umask_000": {
+    "test_lock_and_held_dirs_are_never_world_writable_under_umask_000": {
       "covered_by": [
         "scenario:dirs-mode-0775-never-world-writable"
       ]
@@ -537,7 +537,7 @@
     "test_timing_rejects_bool_and_timeout_max_and_does_not_mutate_global_random": {
       "excluded": "bool is a subclass of int, threading.TIMEOUT_MAX, and the global random state exist only in Python."
     },
-    "test_prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes": {
+    "test_prune_expired_entries_caps_work_per_acquire_and_drains_across_passes": {
       "native": {
         "typescript": [
           "typescript/tests/xflock.test.ts::prune_expired_sidecars_caps_work_per_acquire_and_drains_across_passes"
@@ -714,7 +714,7 @@
         "scenario:release-handles-appledouble-sibling"
       ]
     },
-    "test_foreign_sibling_with_dead_holder_and_locktmp_sidecar": {
+    "test_foreign_sibling_with_dead_holder_and_beside_held": {
       "covered_by": [
         "scenario:release-retires-owner-with-foreign-siblings",
         "scenario:pruner-preserves-foreign-and-live-locks"
@@ -733,7 +733,7 @@
     "test_windows_native_ntfs_junction_and_verbatim_long_path": {
       "native": {
         "typescript": [
-          "typescript/tests/paths.test.ts::refuses a junction as the lock and as its .locktmp directory",
+          "typescript/tests/paths.test.ts::refuses a junction as the lock and as its held directory",
           "typescript/tests/paths.test.ts::locks a path of more than 260 characters with and without a prefix"
         ],
         "rust": [

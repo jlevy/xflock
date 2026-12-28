@@ -3,8 +3,14 @@
   "scenarios": [
     {
       "id": "basic-lifecycle-and-make-parents",
-      "description": "Missing parent fails without make_parents; make_parents creates parent, publishes born-non-empty lock, and leaves only an empty .locktmp in the parent on release.",
-      "spec_ids": ["XF-LAY-01", "XF-LAY-02", "XF-NAM-04", "XF-PUB-01", "XF-RET-01"],
+      "description": "Missing parent fails without make_parents; make_parents creates parent, publishes born-non-empty lock in <lock>/held/, and leaves only the empty lock directory in the parent on release.",
+      "spec_ids": [
+        "XF-LAY-01",
+        "XF-LAY-02",
+        "XF-NAM-04",
+        "XF-PUB-01",
+        "XF-RET-01"
+      ],
       "setup": [],
       "steps": [
         {
@@ -32,10 +38,8 @@
         },
         {
           "op": "assert_exists",
-          "present": [
-            "nested/resource.lock/owner-{{TOK1}}.json",
-            "nested/.resource.lock.locktmp"
-          ]
+          "present": ["nested/resource.lock/held/owner-{{TOK1}}.json"],
+          "absent": ["nested/.resource.lock.locktmp"]
         },
         {
           "op": "hold_cmd",
@@ -47,7 +51,9 @@
         },
         {
           "op": "assert_exists",
-          "clean_dir": "nested"
+          "clean_dir": "nested",
+          "present": ["nested/resource.lock"],
+          "absent": ["nested/resource.lock/held"]
         },
         {
           "op": "with_lock",
@@ -81,7 +87,7 @@
         },
         {
           "op": "assert_exists",
-          "present": ["resource.lock/owner-{{TOK1}}.json"]
+          "present": ["resource.lock/held/owner-{{TOK1}}.json"]
         },
         {
           "op": "hold_cmd",
@@ -116,7 +122,7 @@
     },
     {
       "id": "timeout-holder-diagnostics-matrix",
-      "description": "Timeout holder_state accurately distinguishes running (self/live), unknown (remote), dead (reclaim_dead=false), and invalid (foreign dir).",
+      "description": "Timeout holder_state accurately distinguishes running (self/live), unknown (remote), dead (reclaim_dead=false), and invalid (foreign directory in place of held/).",
       "spec_ids": ["XF-PUB-07", "XF-INS-01", "XF-LIV-01"],
       "setup": [],
       "steps": [
@@ -148,7 +154,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "resource.lock",
+          "dir": "resource.lock/held",
           "owner_preset": "remote",
           "save_token_as": "REMOTE_TOK"
         },
@@ -175,7 +181,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "resource.lock",
+          "dir": "resource.lock/held",
           "owner_preset": "local_dead",
           "save_token_as": "DEAD_TOK"
         },
@@ -203,11 +209,11 @@
         },
         {
           "op": "mkdir",
-          "path": "foreign.lock"
+          "path": "foreign.lock/held"
         },
         {
           "op": "write_file",
-          "path": "foreign.lock/foreign.txt",
+          "path": "foreign.lock/held/foreign.txt",
           "text": "not a lock record"
         },
         {
@@ -251,7 +257,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "unverified.lock",
+          "dir": "unverified.lock/held",
           "owner_preset": "live_from_var",
           "live_owner_var": "LIVE_OWNER",
           "record_overrides": {
@@ -333,7 +339,7 @@
         },
         {
           "op": "assert_exists",
-          "present": ["resource.lock/owner-{{TOK2}}.json"]
+          "present": ["resource.lock/held/owner-{{TOK2}}.json"]
         },
         {
           "op": "acquire",
@@ -362,7 +368,7 @@
     },
     {
       "id": "refuse-symlink-file-and-foreign-dir",
-      "description": "Symlinks and regular files at lock_path fail loudly as not_a_directory; non-empty foreign dirs fail closed without touching contents.",
+      "description": "Symlinks and regular files at lock_path fail loudly as not_a_directory; a non-empty foreign directory in place of <lock>/held/ fails closed without touching its contents.",
       "spec_ids": ["XF-PUB-03", "XF-INS-01"],
       "requires_capabilities": ["symlink"],
       "setup": [
@@ -388,11 +394,11 @@
         },
         {
           "op": "mkdir",
-          "path": "nested.lock/foreign_subdir"
+          "path": "nested.lock/held/foreign_subdir"
         },
         {
           "op": "write_file",
-          "path": "nested.lock/foreign_subdir/data.txt",
+          "path": "nested.lock/held/foreign_subdir/data.txt",
           "text": "intact"
         }
       ],
@@ -464,20 +470,27 @@
             "target_dir/keep.txt",
             "symlink.lock",
             "file.lock",
-            "nested.lock/foreign_subdir/data.txt"
+            "nested.lock/held/foreign_subdir/data.txt"
           ]
         }
       ]
     },
     {
       "id": "live-process-reclaim-zombie-recycled-scope",
-      "description": "Crashed local holder is proven dead and reclaimed when reclaim_dead=true, left intact when reclaim_dead=false; out-of-scope remote/boot mismatches wait; empty lock dir self-heals.",
-      "spec_ids": ["XF-PUB-06", "XF-PUB-07", "XF-LIV-01", "XF-LIV-05", "XF-LIV-06", "XF-LIV-07"],
+      "description": "Crashed local holder is proven dead and reclaimed when reclaim_dead=true, left intact when reclaim_dead=false; out-of-scope remote/boot mismatches wait; an empty held/ self-heals.",
+      "spec_ids": [
+        "XF-PUB-06",
+        "XF-PUB-07",
+        "XF-LIV-01",
+        "XF-LIV-05",
+        "XF-LIV-06",
+        "XF-LIV-07"
+      ],
       "setup": [],
       "steps": [
         {
           "op": "write_owner",
-          "dir": "remote.lock",
+          "dir": "remote.lock/held",
           "owner_preset": "local_dead",
           "record_overrides": {
             "host": "other-host.invalid"
@@ -507,7 +520,7 @@
         },
         {
           "op": "mkdir",
-          "path": "empty.lock"
+          "path": "empty.lock/held"
         },
         {
           "op": "acquire",
@@ -560,32 +573,32 @@
       ]
     },
     {
-      "id": "sidecar-retention-and-pruning",
-      "description": "The holder prunes entries that are older than 1 h and keeps younger ones. It ignores siblings outside .locktmp and never follows symlinks.",
+      "id": "lock-dir-retention-and-pruning",
+      "description": "The holder prunes entries of the lock directory that are older than 1 h and keeps younger ones. It ignores siblings outside the lock directory and never follows symlinks.",
       "spec_ids": ["XF-PRN-01", "XF-PRN-02", "XF-PRN-03"],
       "requires_capabilities": ["symlink"],
       "setup": [
         {
           "op": "mkdir",
-          "path": ".resource.lock.locktmp"
+          "path": "resource.lock"
         },
         {
           "op": "write_owner",
-          "dir": ".resource.lock.locktmp/stage-20260101T000000Z-000000-expstage001",
+          "dir": "resource.lock/stage-20260101T000000Z-000000-expstage001",
           "token": "20260101T000000Z-000000-expstage001",
           "owner_preset": "local_dead",
           "age_seconds": 7200
         },
         {
           "op": "write_owner",
-          "dir": ".resource.lock.locktmp/clean-20260101T000000Z-000000-expclean001",
+          "dir": "resource.lock/clean-20260101T000000Z-000000-expclean001",
           "token": "20260101T000000Z-000000-cleanown001",
           "owner_preset": "local_dead",
           "age_seconds": 7200
         },
         {
           "op": "write_owner",
-          "dir": ".resource.lock.locktmp/stage-20260101T000000Z-000000-freshstg001",
+          "dir": "resource.lock/stage-20260101T000000Z-000000-freshstg001",
           "token": "20260101T000000Z-000000-freshstg001",
           "owner_preset": "local_dead",
           "age_seconds": 3000
@@ -608,7 +621,7 @@
         },
         {
           "op": "symlink",
-          "path": ".resource.lock.locktmp/stage-20260101T000000Z-000000-symstage001",
+          "path": "resource.lock/stage-20260101T000000Z-000000-symstage001",
           "target": "../external_target",
           "target_is_directory": true
         }
@@ -627,12 +640,12 @@
         {
           "op": "assert_exists",
           "absent": [
-            ".resource.lock.locktmp/stage-20260101T000000Z-000000-expstage001",
-            ".resource.lock.locktmp/clean-20260101T000000Z-000000-expclean001"
+            "resource.lock/stage-20260101T000000Z-000000-expstage001",
+            "resource.lock/clean-20260101T000000Z-000000-expclean001"
           ],
           "present": [
-            ".resource.lock.locktmp/stage-20260101T000000Z-000000-freshstg001",
-            ".resource.lock.locktmp/stage-20260101T000000Z-000000-symstage001",
+            "resource.lock/stage-20260101T000000Z-000000-freshstg001",
+            "resource.lock/stage-20260101T000000Z-000000-symstage001",
             "external_target/keep.txt",
             ".resource.lock.rel-oldrel/owner-20260101T000000Z-000000-sibling0001.json"
           ]
@@ -641,12 +654,12 @@
     },
     {
       "id": "timed-out-acquire-prunes-nothing",
-      "description": "Only the holder of a lock prunes the entries of its sidecar: an acquire that waits and times out leaves an expired stage in place.",
+      "description": "Only the holder of a lock prunes the entries of its lock directory: an acquire that waits and times out leaves an expired stage in place.",
       "spec_ids": ["XF-PRN-05"],
       "setup": [
         {
           "op": "write_owner",
-          "dir": ".busy.lock.locktmp/stage-20260101T000000Z-000000-expstage001",
+          "dir": "busy.lock/stage-20260101T000000Z-000000-expstage001",
           "token": "20260101T000000Z-000000-expstage001",
           "owner_preset": "local_dead",
           "age_seconds": 7200
@@ -671,9 +684,7 @@
         },
         {
           "op": "assert_exists",
-          "present": [
-            ".busy.lock.locktmp/stage-20260101T000000Z-000000-expstage001"
-          ]
+          "present": ["busy.lock/stage-20260101T000000Z-000000-expstage001"]
         },
         {
           "op": "hold_cmd",
@@ -695,9 +706,7 @@
         },
         {
           "op": "assert_exists",
-          "absent": [
-            ".busy.lock.locktmp/stage-20260101T000000Z-000000-expstage001"
-          ]
+          "absent": ["busy.lock/stage-20260101T000000Z-000000-expstage001"]
         }
       ]
     },
@@ -708,7 +717,7 @@
       "setup": [
         {
           "op": "mkdir",
-          "path": ".data.lock.locktmp"
+          "path": "data.lock"
         },
         {
           "op": "mkdir",
@@ -727,39 +736,39 @@
         },
         {
           "op": "write_owner",
-          "dir": ".data.lock.locktmp/stage-20260101T000000Z-000000-extrapay001",
+          "dir": "data.lock/stage-20260101T000000Z-000000-extrapay001",
           "token": "20260101T000000Z-000000-extrapay001",
           "owner_preset": "local_dead"
         },
         {
           "op": "write_file",
-          "path": ".data.lock.locktmp/stage-20260101T000000Z-000000-extrapay001/payload.txt",
+          "path": "data.lock/stage-20260101T000000Z-000000-extrapay001/payload.txt",
           "text": "keep me"
         },
         {
           "op": "utime",
-          "path": ".data.lock.locktmp/stage-20260101T000000Z-000000-extrapay001",
+          "path": "data.lock/stage-20260101T000000Z-000000-extrapay001",
           "age_seconds": 7200
         },
         {
           "op": "write_file",
-          "path": ".data.lock.locktmp/.nfs0000000000abcdef00000001",
+          "path": "data.lock/.nfs0000000000abcdef00000001",
           "text": "in-use-by-reader",
           "age_seconds": 7200
         },
         {
           "op": "mkdir",
-          "path": ".data.lock.locktmp/stale-20260101T000000Z-000000-unknown0001",
+          "path": "data.lock/stale-20260101T000000Z-000000-unknown0001",
           "age_seconds": 7200
         },
         {
           "op": "mkdir",
-          "path": ".data.lock.locktmp/stage-20260101T000000Z-000000-emptystg001",
+          "path": "data.lock/stage-20260101T000000Z-000000-emptystg001",
           "age_seconds": 7200
         },
         {
           "op": "mkdir",
-          "path": ".data.lock.locktmp/clean-20260101T000000Z-000000-emptycln001",
+          "path": "data.lock/clean-20260101T000000Z-000000-emptycln001",
           "age_seconds": 7200
         }
       ],
@@ -789,14 +798,14 @@
           "op": "assert_exists",
           "present": [
             ".data.lock.stage-report/payload.txt",
-            ".data.lock.locktmp/stage-20260101T000000Z-000000-extrapay001/payload.txt",
-            ".data.lock.locktmp/.nfs0000000000abcdef00000001",
-            ".data.lock.locktmp/stale-20260101T000000Z-000000-unknown0001",
+            "data.lock/stage-20260101T000000Z-000000-extrapay001/payload.txt",
+            "data.lock/.nfs0000000000abcdef00000001",
+            "data.lock/stale-20260101T000000Z-000000-unknown0001",
             "data.lock.rel-orders"
           ],
           "absent": [
-            ".data.lock.locktmp/stage-20260101T000000Z-000000-emptystg001",
-            ".data.lock.locktmp/clean-20260101T000000Z-000000-emptycln001"
+            "data.lock/stage-20260101T000000Z-000000-emptystg001",
+            "data.lock/clean-20260101T000000Z-000000-emptycln001"
           ]
         },
         {
@@ -817,19 +826,19 @@
       "setup": [
         {
           "op": "mkdir",
-          "path": "fifo.lock"
+          "path": "fifo.lock/held"
         },
         {
           "op": "mkfifo",
-          "path": "fifo.lock/owner-20260101T000000Z-000000-fifoown0001.json"
+          "path": "fifo.lock/held/owner-20260101T000000Z-000000-fifoown0001.json"
         },
         {
           "op": "mkdir",
-          "path": ".other.lock.locktmp"
+          "path": "other.lock"
         },
         {
           "op": "mkfifo",
-          "path": ".other.lock.locktmp/retire-20260101T000000Z-000000-fiforet0001.json",
+          "path": "other.lock/retire-20260101T000000Z-000000-fiforet0001.json",
           "age_seconds": 7200
         }
       ],
@@ -859,8 +868,8 @@
         {
           "op": "assert_exists",
           "present": [
-            "fifo.lock/owner-20260101T000000Z-000000-fifoown0001.json",
-            ".other.lock.locktmp/retire-20260101T000000Z-000000-fiforet0001.json"
+            "fifo.lock/held/owner-20260101T000000Z-000000-fifoown0001.json",
+            "other.lock/retire-20260101T000000Z-000000-fiforet0001.json"
           ]
         }
       ]
@@ -927,7 +936,7 @@
     },
     {
       "id": "lock-name-rule",
-      "description": "The longest lock name, leading-underscore, and dotfile lock names work end-to-end with single-dot sidecars. One more character, a .locktmp suffix, trailing dots, or a Windows device name fails with invalid_input and creates nothing.",
+      "description": "The longest lock name, leading-underscore, and dotfile lock names work end-to-end, each in one lock directory that stays, with no sibling directory. One more character, a .locktmp suffix, trailing dots, or a Windows device name fails with invalid_input and creates nothing.",
       "spec_ids": ["XF-NAM-02", "XF-LAY-02"],
       "steps": [
         {
@@ -993,16 +1002,28 @@
         {
           "op": "assert_exists",
           "present": [
-            ".app.lock.locktmp",
-            ".xflock.locktmp",
-            ".NUL.locktmp",
-            "._job.lock.locktmp",
-            "..job.lock.locktmp"
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            ".app.lock",
+            ".xflock",
+            ".NUL",
+            "_job.lock",
+            "..job.lock"
           ],
           "absent": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/held",
+            ".app.lock/held",
+            ".xflock/held",
+            ".NUL/held",
+            "_job.lock/held",
+            "..job.lock/held",
+            ".app.lock.locktmp",
             "..app.lock.locktmp",
+            ".xflock.locktmp",
             "..xflock.locktmp",
+            ".NUL.locktmp",
             "..NUL.locktmp",
+            "._job.lock.locktmp",
+            "..job.lock.locktmp",
             "...job.lock.locktmp"
           ]
         },
@@ -1064,7 +1085,7 @@
       "setup": [
         {
           "op": "mkdir",
-          "path": ".data.lock.locktmp"
+          "path": "data.lock"
         },
         {
           "op": "write_owner",
@@ -1075,28 +1096,28 @@
         },
         {
           "op": "write_owner",
-          "dir": ".data.lock.locktmp/stage-report",
+          "dir": "data.lock/stage-report",
           "token": "20260101T000000Z-000000-innrep00001",
           "owner_preset": "local_dead",
           "age_seconds": 7200
         },
         {
           "op": "write_owner",
-          "dir": ".data.lock.locktmp/stage-20260101T000000Z-000000-forjson0001",
+          "dir": "data.lock/stage-20260101T000000Z-000000-forjson0001",
           "token": "20260101T000000Z-000000-forjson0001",
           "raw_json": "{\"not_a_lock\": true}",
           "age_seconds": 7200
         },
         {
           "op": "write_owner",
-          "dir": ".data.lock.locktmp/clean-20260101T000000Z-000000-clnjson0001",
+          "dir": "data.lock/clean-20260101T000000Z-000000-clnjson0001",
           "token": "20260101T000000Z-000000-clnjson0001",
           "raw_json": "{\"not_a_lock\": true}",
           "age_seconds": 7200
         },
         {
           "op": "write_owner",
-          "dir": ".data.lock.locktmp/stage-20260101T000000Z-000000-expired0001",
+          "dir": "data.lock/stage-20260101T000000Z-000000-expired0001",
           "token": "20260101T000000Z-000000-expired0001",
           "owner_preset": "local_dead",
           "age_seconds": 7200
@@ -1117,13 +1138,181 @@
           "op": "assert_exists",
           "present": [
             ".data.lock.stage-report/owner-20260101T000000Z-000000-sibrep00001.json",
-            ".data.lock.locktmp/stage-report/owner-20260101T000000Z-000000-innrep00001.json",
-            ".data.lock.locktmp/stage-20260101T000000Z-000000-forjson0001/owner-20260101T000000Z-000000-forjson0001.json",
-            ".data.lock.locktmp/clean-20260101T000000Z-000000-clnjson0001/owner-20260101T000000Z-000000-clnjson0001.json"
+            "data.lock/stage-report/owner-20260101T000000Z-000000-innrep00001.json",
+            "data.lock/stage-20260101T000000Z-000000-forjson0001/owner-20260101T000000Z-000000-forjson0001.json",
+            "data.lock/clean-20260101T000000Z-000000-clnjson0001/owner-20260101T000000Z-000000-clnjson0001.json"
           ],
-          "absent": [
-            ".data.lock.locktmp/stage-20260101T000000Z-000000-expired0001"
-          ]
+          "absent": ["data.lock/stage-20260101T000000Z-000000-expired0001"]
+        }
+      ]
+    },
+    {
+      "id": "foreign-entries-in-lock-dir-never-block",
+      "description": "Entries that other programs leave directly in <lock>/, beside held/, never block: inspection reports the lock unlocked or locked without foreign entries, an acquirer takes the free lock or waits for the running holder, and release reports no leftovers. Nothing touches those entries.",
+      "spec_ids": ["XF-LAY-03", "XF-LAY-05"],
+      "setup": [
+        {
+          "op": "write_file",
+          "path": "quiet.lock/.DS_Store",
+          "text": "finder"
+        },
+        {
+          "op": "write_file",
+          "path": "quiet.lock/Thumbs.db",
+          "text": "explorer"
+        },
+        {
+          "op": "write_file",
+          "path": "quiet.lock/notes.txt",
+          "text": "a person's notes"
+        },
+        {
+          "op": "write_file",
+          "path": "quiet.lock/stage-report/payload.txt",
+          "text": "keep",
+          "age_seconds": 7200
+        },
+        {
+          "op": "utime",
+          "path": "quiet.lock/stage-report",
+          "age_seconds": 7200
+        },
+        {
+          "op": "write_file",
+          "path": "quiet.lock/.nfs0000000000abcdef00000002",
+          "text": "in-use-by-reader",
+          "age_seconds": 7200
+        },
+        {
+          "op": "write_file",
+          "path": "quiet.lock/owner.json",
+          "text": "{}"
+        },
+        {
+          "op": "mkdir",
+          "path": "quiet.lock/heldx"
+        }
+      ],
+      "steps": [
+        {
+          "op": "inspect",
+          "lock": "quiet.lock",
+          "expect": {
+            "ok": true,
+            "status": "unlocked",
+            "holder_state": null,
+            "invalid_reason": null,
+            "token_is_null": true,
+            "record_token_is_null": true,
+            "owner_is_null": true,
+            "foreign_entries": [],
+            "detail_is_null": true
+          }
+        },
+        {
+          "op": "hold_start",
+          "handle": "h1",
+          "lock": "quiet.lock",
+          "timeout": 0.5,
+          "save_token_as": "TOK1"
+        },
+        {
+          "op": "inspect",
+          "lock": "quiet.lock",
+          "expect": {
+            "ok": true,
+            "status": "locked",
+            "holder_state": "running",
+            "invalid_reason": null,
+            "token_var": "TOK1",
+            "record_token_var": "TOK1",
+            "foreign_entries": []
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": "quiet.lock",
+          "timeout": 0.0,
+          "expect": {
+            "ok": false,
+            "error_kind": "timeout",
+            "holder_state": "running",
+            "holder_token_var": "TOK1"
+          }
+        },
+        {
+          "op": "hold_cmd",
+          "handle": "h1",
+          "cmd": "try-release",
+          "expect": {
+            "ok": true,
+            "released": true,
+            "handle_released": true
+          }
+        },
+        {
+          "op": "hold_cmd",
+          "handle": "h1",
+          "cmd": "exit"
+        },
+        {
+          "op": "assert_exists",
+          "present": [
+            "quiet.lock/.DS_Store",
+            "quiet.lock/Thumbs.db",
+            "quiet.lock/notes.txt",
+            "quiet.lock/stage-report/payload.txt",
+            "quiet.lock/.nfs0000000000abcdef00000002",
+            "quiet.lock/owner.json",
+            "quiet.lock/heldx"
+          ],
+          "absent": ["quiet.lock/held"],
+          "only": {
+            "quiet.lock": [
+              ".DS_Store",
+              "Thumbs.db",
+              "notes.txt",
+              "stage-report",
+              ".nfs0000000000abcdef00000002",
+              "owner.json",
+              "heldx"
+            ]
+          }
+        },
+        {
+          "op": "with_lock",
+          "lock": "quiet.lock",
+          "timeout": 0.5,
+          "body": "ok",
+          "expect": {
+            "ok": true,
+            "lock_lost": false,
+            "released": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": [
+            "quiet.lock/.DS_Store",
+            "quiet.lock/Thumbs.db",
+            "quiet.lock/notes.txt",
+            "quiet.lock/stage-report/payload.txt",
+            "quiet.lock/.nfs0000000000abcdef00000002",
+            "quiet.lock/owner.json",
+            "quiet.lock/heldx"
+          ],
+          "absent": ["quiet.lock/held"],
+          "only": {
+            "quiet.lock": [
+              ".DS_Store",
+              "Thumbs.db",
+              "notes.txt",
+              "stage-report",
+              ".nfs0000000000abcdef00000002",
+              "owner.json",
+              "heldx"
+            ]
+          }
         }
       ]
     },
@@ -1134,12 +1323,12 @@
       "setup": [
         {
           "op": "write_owner",
-          "dir": "v1.lock",
+          "dir": "v1.lock/held",
           "owner_preset": "local_dead"
         },
         {
           "op": "write_owner",
-          "dir": "v2.lock",
+          "dir": "v2.lock/held",
           "token": "20260101T000000Z-000000-v2dead00001",
           "owner_preset": "local_dead",
           "record_overrides": {
@@ -1149,11 +1338,11 @@
         },
         {
           "op": "mkdir",
-          "path": ".v2prune.lock.locktmp"
+          "path": "v2prune.lock"
         },
         {
           "op": "write_owner",
-          "dir": ".v2prune.lock.locktmp/stage-20260101T000000Z-000000-v2stage0001",
+          "dir": "v2prune.lock/stage-20260101T000000Z-000000-v2stage0001",
           "token": "20260101T000000Z-000000-v2stage0001",
           "owner_preset": "local_dead",
           "record_overrides": {
@@ -1163,7 +1352,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "bare.lock",
+          "dir": "bare.lock/held",
           "owner_preset": "local_dead",
           "omit_member": "xflock"
         }
@@ -1195,8 +1384,8 @@
         {
           "op": "assert_exists",
           "present": [
-            "v2.lock/owner-20260101T000000Z-000000-v2dead00001.json",
-            ".v2prune.lock.locktmp/stage-20260101T000000Z-000000-v2stage0001/owner-20260101T000000Z-000000-v2stage0001.json"
+            "v2.lock/held/owner-20260101T000000Z-000000-v2dead00001.json",
+            "v2prune.lock/stage-20260101T000000Z-000000-v2stage0001/owner-20260101T000000Z-000000-v2stage0001.json"
           ]
         },
         {
@@ -1224,14 +1413,108 @@
         },
         {
           "op": "assert_exists",
-          "absent": ["v1.lock"]
+          "present": ["v1.lock"],
+          "absent": ["v1.lock/held"]
         }
       ]
     },
     {
-      "id": "locktmp-stays-and-symlink-refusal",
-      "description": ".locktmp stays after acquire and release, and is refused if a symlink or regular file is in its place.",
-      "spec_ids": ["XF-LAY-02", "XF-PUB-03", "XF-TOK-01", "XF-TOK-03"],
+      "id": "lock-of-xflock-0.2-fails-at-once",
+      "description": "A record of xflock 0.2 or earlier, directly in <lock>/, makes an acquire fail at once with the same text in every language, whatever its timeout and even when the holder is dead, and change nothing; inspection reports it invalid (unsupported_format) with that text. The sibling directory of xflock 0.2 is left alone. Its name for a lock whose name starts with a dot has no second dot.",
+      "spec_ids": ["XF-LAY-06"],
+      "setup": [
+        {
+          "op": "write_owner",
+          "dir": "old.lock",
+          "token": "20260101T000000Z-000000-oldlayout001",
+          "owner_preset": "local_dead"
+        },
+        {
+          "op": "mkdir",
+          "path": ".old.lock.locktmp"
+        },
+        {
+          "op": "write_owner",
+          "dir": ".app.lock",
+          "token": "20260101T000000Z-000000-oldlayout001",
+          "owner_preset": "remote"
+        }
+      ],
+      "steps": [
+        {
+          "op": "acquire",
+          "lock": "old.lock",
+          "timeout": 5.0,
+          "reclaim_dead": true,
+          "max_elapsed_seconds": 2.5,
+          "retry_on_failure": true,
+          "expect": {
+            "ok": false,
+            "error_kind": "io_error",
+            "message_is": "lock <ROOT>/old.lock is held by xflock 0.2 or earlier (<ROOT>/old.lock/owner-20260101T000000Z-000000-oldlayout001.json names its process), and this version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on this lock, delete <ROOT>/old.lock and, if present, <ROOT>/.old.lock.locktmp, upgrade those programs to xflock 0.3 or later, and run this again"
+          }
+        },
+        {
+          "op": "with_lock",
+          "lock": "old.lock",
+          "timeout": 5.0,
+          "body": "ok",
+          "expect": {
+            "ok": false,
+            "error_kind": "io_error"
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "old.lock",
+          "expect": {
+            "ok": true,
+            "status": "invalid",
+            "holder_state": null,
+            "invalid_reason": "unsupported_format",
+            "token_is_null": true,
+            "owner_is_null": true,
+            "foreign_entries": [],
+            "detail_is": "lock <ROOT>/old.lock is held by xflock 0.2 or earlier (<ROOT>/old.lock/owner-20260101T000000Z-000000-oldlayout001.json names its process), and this version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on this lock, delete <ROOT>/old.lock and, if present, <ROOT>/.old.lock.locktmp, upgrade those programs to xflock 0.3 or later, and run this again"
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": ".app.lock",
+          "timeout": 5.0,
+          "max_elapsed_seconds": 2.5,
+          "expect": {
+            "ok": false,
+            "error_kind": "io_error",
+            "message_is": "lock <ROOT>/.app.lock is held by xflock 0.2 or earlier (<ROOT>/.app.lock/owner-20260101T000000Z-000000-oldlayout001.json names its process), and this version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on this lock, delete <ROOT>/.app.lock and, if present, <ROOT>/.app.lock.locktmp, upgrade those programs to xflock 0.3 or later, and run this again"
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": [
+            "old.lock/owner-20260101T000000Z-000000-oldlayout001.json",
+            ".old.lock.locktmp",
+            ".app.lock/owner-20260101T000000Z-000000-oldlayout001.json"
+          ],
+          "only": {
+            "old.lock": ["owner-20260101T000000Z-000000-oldlayout001.json"],
+            ".old.lock.locktmp": [],
+            ".app.lock": ["owner-20260101T000000Z-000000-oldlayout001.json"]
+          },
+          "absent": ["..app.lock.locktmp"]
+        }
+      ]
+    },
+    {
+      "id": "lock-dir-stays-and-symlink-refusal",
+      "description": "The lock directory stays after acquire and release, and rmdir removes it when unused. A symlink in place of the lock directory or of held/, and a regular file in place of held/, are refused as not_a_directory, and what they point to is left alone.",
+      "spec_ids": [
+        "XF-LAY-01",
+        "XF-LAY-02",
+        "XF-PUB-03",
+        "XF-TOK-01",
+        "XF-TOK-03"
+      ],
       "requires_capabilities": ["symlink"],
       "setup": [],
       "steps": [
@@ -1244,7 +1527,8 @@
         },
         {
           "op": "assert_exists",
-          "present": ["kept.lock/owner-{{TOK1}}.json", ".kept.lock.locktmp"]
+          "present": ["kept.lock/held/owner-{{TOK1}}.json"],
+          "absent": [".kept.lock.locktmp"]
         },
         {
           "op": "hold_cmd",
@@ -1257,11 +1541,12 @@
         {
           "op": "assert_exists",
           "clean_dir": ".",
-          "present": [".kept.lock.locktmp"]
+          "present": ["kept.lock"],
+          "absent": ["kept.lock/held"]
         },
         {
-          "op": "rmtree",
-          "path": ".kept.lock.locktmp"
+          "op": "rmdir",
+          "path": "kept.lock"
         },
         {
           "op": "mkdir",
@@ -1274,7 +1559,7 @@
         },
         {
           "op": "symlink",
-          "path": ".kept.lock.locktmp",
+          "path": "kept.lock",
           "target": "victim_dir",
           "target_is_directory": true
         },
@@ -1289,10 +1574,30 @@
           }
         },
         {
+          "op": "unlink",
+          "path": "kept.lock"
+        },
+        {
           "op": "write_owner",
-          "dir": "kept.lock",
+          "dir": "real_held",
           "owner_preset": "local_dead",
           "save_token_as": "DEAD_TOK"
+        },
+        {
+          "op": "symlink",
+          "path": "kept.lock/held",
+          "target": "../real_held",
+          "target_is_directory": true
+        },
+        {
+          "op": "acquire",
+          "lock": "kept.lock",
+          "timeout": 0.5,
+          "retry_on_failure": true,
+          "expect": {
+            "ok": false,
+            "error_kind": "not_a_directory"
+          }
         },
         {
           "op": "release",
@@ -1305,11 +1610,23 @@
         },
         {
           "op": "assert_exists",
-          "present": ["victim_dir/precious.txt", ".kept.lock.locktmp"]
+          "present": [
+            "victim_dir/precious.txt",
+            "kept.lock/held",
+            "real_held/owner-{{DEAD_TOK}}.json"
+          ],
+          "only": {
+            "kept.lock": ["held"]
+          }
         },
         {
           "op": "unlink",
-          "path": ".kept.lock.locktmp"
+          "path": "kept.lock/held"
+        },
+        {
+          "op": "rename",
+          "src": "real_held",
+          "dst": "kept.lock/held"
         },
         {
           "op": "release",
@@ -1321,12 +1638,8 @@
           }
         },
         {
-          "op": "rmtree",
-          "path": ".kept.lock.locktmp"
-        },
-        {
           "op": "write_file",
-          "path": ".kept.lock.locktmp",
+          "path": "kept.lock/held",
           "text": "not a dir"
         },
         {
@@ -1341,7 +1654,10 @@
         },
         {
           "op": "assert_exists",
-          "present": [".kept.lock.locktmp"]
+          "present": ["kept.lock/held"],
+          "only": {
+            "kept.lock": ["held"]
+          }
         }
       ]
     },
@@ -1396,7 +1712,7 @@
         },
         {
           "op": "assert_exists",
-          "present": ["split.lock/owner-{{TOK1}}.json"]
+          "present": ["split.lock/held/owner-{{TOK1}}.json"]
         },
         {
           "op": "hold_cmd",
@@ -1453,22 +1769,22 @@
       "setup": [
         {
           "op": "write_file",
-          "path": "empty.lock/owner-20260101T000000Z-000000-unreadempt1.json",
+          "path": "empty.lock/held/owner-20260101T000000Z-000000-unreadempt1.json",
           "text": ""
         },
         {
           "op": "write_file",
-          "path": "cut.lock/owner-20260101T000000Z-000000-unreadcut01.json",
+          "path": "cut.lock/held/owner-20260101T000000Z-000000-unreadcut01.json",
           "text": "{\"xflock\":\"f01\",\"token\":\"20260101T000000Z-000000-unreadcut01\",\"host\":null,\"pid\":42,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens"
         },
         {
           "op": "write_file",
-          "path": "large.lock/owner-20260101T000000Z-000000-unreadlrg01.json",
+          "path": "large.lock/held/owner-20260101T000000Z-000000-unreadlrg01.json",
           "text": "{\"xflock\":\"f01\",\"token\":\"20260101T000000Z-000000-unreadlrg01\",\"host\":null,\"pid\":42,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                "
         },
         {
           "op": "write_file",
-          "path": "member.lock/owner-20260101T000000Z-000000-unreadmem01.json",
+          "path": "member.lock/held/owner-20260101T000000Z-000000-unreadmem01.json",
           "text": "{\"xflock\":\"f01\",\"token\":\"20260101T000000Z-000000-unreadmem01\",\"host\":null,\"pid\":\"42\",\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}"
         }
       ],
@@ -1524,10 +1840,10 @@
         {
           "op": "assert_exists",
           "present": [
-            "empty.lock/owner-20260101T000000Z-000000-unreadempt1.json",
-            "cut.lock/owner-20260101T000000Z-000000-unreadcut01.json",
-            "large.lock/owner-20260101T000000Z-000000-unreadlrg01.json",
-            "member.lock/owner-20260101T000000Z-000000-unreadmem01.json"
+            "empty.lock/held/owner-20260101T000000Z-000000-unreadempt1.json",
+            "cut.lock/held/owner-20260101T000000Z-000000-unreadcut01.json",
+            "large.lock/held/owner-20260101T000000Z-000000-unreadlrg01.json",
+            "member.lock/held/owner-20260101T000000Z-000000-unreadmem01.json"
           ]
         }
       ]
@@ -1547,7 +1863,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "malformed_neg.lock",
+          "dir": "malformed_neg.lock/held",
           "owner_preset": "live_from_var",
           "live_owner_var": "LIVE_OWNER",
           "record_overrides": {
@@ -1566,7 +1882,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "malformed_bool.lock",
+          "dir": "malformed_bool.lock/held",
           "owner_preset": "live_from_var",
           "live_owner_var": "LIVE_OWNER",
           "record_overrides": {
@@ -1585,7 +1901,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "future.lock",
+          "dir": "future.lock/held",
           "owner_preset": "live_from_var",
           "live_owner_var": "LIVE_OWNER",
           "start_delta": 2000,
@@ -1613,7 +1929,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "recycled.lock",
+          "dir": "recycled.lock/held",
           "owner_preset": "live_from_var",
           "live_owner_var": "LIVE_OWNER",
           "start_delta": -2000
@@ -1646,7 +1962,7 @@
       "setup": [
         {
           "op": "write_owner",
-          "dir": "host_ctrl.lock",
+          "dir": "host_ctrl.lock/held",
           "owner_preset": "local_dead",
           "record_overrides": {
             "host": "db01\n\u001b[2J\u001b[H"
@@ -1654,15 +1970,15 @@
         },
         {
           "op": "write_owner",
-          "dir": "host_bidi.lock",
+          "dir": "host_bidi.lock/held",
           "owner_preset": "local_dead",
           "record_overrides": {
-            "host": "\u202eevil"
+            "host": "‮evil"
           }
         },
         {
           "op": "write_owner",
-          "dir": "host_huge.lock",
+          "dir": "host_huge.lock/held",
           "owner_preset": "local_dead",
           "record_overrides": {
             "host": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
@@ -1670,7 +1986,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "version_hostile.lock",
+          "dir": "version_hostile.lock/held",
           "owner_preset": "local_dead",
           "record_overrides": {
             "xflock": "f02\n\u001b[2J"
@@ -1735,46 +2051,46 @@
       "setup": [
         {
           "op": "mkdir",
-          "path": ".crash.lock.locktmp/stage-20260101T000000Z-000000-zstg0000001"
+          "path": "crash.lock/stage-20260101T000000Z-000000-zstg0000001"
         },
         {
           "op": "write_file",
-          "path": ".crash.lock.locktmp/stage-20260101T000000Z-000000-zstg0000001/owner-20260101T000000Z-000000-zstg0000001.json",
+          "path": "crash.lock/stage-20260101T000000Z-000000-zstg0000001/owner-20260101T000000Z-000000-zstg0000001.json",
           "text": "",
           "age_seconds": 7200
         },
         {
           "op": "utime",
-          "path": ".crash.lock.locktmp/stage-20260101T000000Z-000000-zstg0000001",
+          "path": "crash.lock/stage-20260101T000000Z-000000-zstg0000001",
           "age_seconds": 7200
         },
         {
           "op": "mkdir",
-          "path": ".crash.lock.locktmp/clean-20260101T000000Z-000000-zcln0000001"
+          "path": "crash.lock/clean-20260101T000000Z-000000-zcln0000001"
         },
         {
           "op": "write_file",
-          "path": ".crash.lock.locktmp/clean-20260101T000000Z-000000-zcln0000001/owner-20260101T000000Z-000000-zclnown0001.json",
+          "path": "crash.lock/clean-20260101T000000Z-000000-zcln0000001/owner-20260101T000000Z-000000-zclnown0001.json",
           "text": "",
           "age_seconds": 7200
         },
         {
           "op": "utime",
-          "path": ".crash.lock.locktmp/clean-20260101T000000Z-000000-zcln0000001",
+          "path": "crash.lock/clean-20260101T000000Z-000000-zcln0000001",
           "age_seconds": 7200
         },
         {
           "op": "mkdir",
-          "path": ".crash.lock.locktmp/stage-20260101T000000Z-000000-zfresh00001"
+          "path": "crash.lock/stage-20260101T000000Z-000000-zfresh00001"
         },
         {
           "op": "write_file",
-          "path": ".crash.lock.locktmp/stage-20260101T000000Z-000000-zfresh00001/owner-20260101T000000Z-000000-zfresh00001.json",
+          "path": "crash.lock/stage-20260101T000000Z-000000-zfresh00001/owner-20260101T000000Z-000000-zfresh00001.json",
           "text": ""
         },
         {
           "op": "write_file",
-          "path": ".crash.lock.locktmp/retire-20260101T000000Z-000000-junkret0001.json",
+          "path": "crash.lock/retire-20260101T000000Z-000000-junkret0001.json",
           "text": "not a retire record",
           "age_seconds": 7200
         }
@@ -1793,12 +2109,12 @@
         {
           "op": "assert_exists",
           "absent": [
-            ".crash.lock.locktmp/stage-20260101T000000Z-000000-zstg0000001",
-            ".crash.lock.locktmp/clean-20260101T000000Z-000000-zcln0000001"
+            "crash.lock/stage-20260101T000000Z-000000-zstg0000001",
+            "crash.lock/clean-20260101T000000Z-000000-zcln0000001"
           ],
           "present": [
-            ".crash.lock.locktmp/stage-20260101T000000Z-000000-zfresh00001/owner-20260101T000000Z-000000-zfresh00001.json",
-            ".crash.lock.locktmp/retire-20260101T000000Z-000000-junkret0001.json"
+            "crash.lock/stage-20260101T000000Z-000000-zfresh00001/owner-20260101T000000Z-000000-zfresh00001.json",
+            "crash.lock/retire-20260101T000000Z-000000-junkret0001.json"
           ]
         }
       ]
@@ -1861,7 +2177,7 @@
       "steps": [
         {
           "op": "write_owner",
-          "dir": "reboot.lock",
+          "dir": "reboot.lock/held",
           "token_prefix": "ancient",
           "owner_preset": "earlier_boot"
         },
@@ -1878,7 +2194,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "reboot.lock",
+          "dir": "reboot.lock/held",
           "token_prefix": "ancient",
           "owner_preset": "earlier_boot",
           "record_overrides": {
@@ -1907,7 +2223,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "reboot.lock",
+          "dir": "reboot.lock/held",
           "token_prefix": "ancient",
           "owner_preset": "earlier_boot",
           "record_overrides": {
@@ -1936,7 +2252,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "reboot.lock",
+          "dir": "reboot.lock/held",
           "token_prefix": "ancient",
           "owner_preset": "earlier_boot",
           "record_overrides": {
@@ -1965,7 +2281,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "reboot.lock",
+          "dir": "reboot.lock/held",
           "token_prefix": "now",
           "owner_preset": "earlier_boot",
           "save_token_as": "T_RECENT"
@@ -1991,7 +2307,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "reboot.lock",
+          "dir": "reboot.lock/held",
           "token": "20001301T000000Z-000000-badmonth001",
           "owner_preset": "earlier_boot",
           "save_token_as": "T_IMPOSSIBLE_UTC"
@@ -2028,7 +2344,7 @@
       "setup": [
         {
           "op": "write_owner",
-          "dir": "twin.lock",
+          "dir": "twin.lock/held",
           "owner_preset": "local_dead",
           "record_overrides": {
             "machine_id": "ffffffffffffffffffffffffffffffff"
@@ -2134,7 +2450,7 @@
     },
     {
       "id": "release-empty-vs-unreadable-record",
-      "description": "Release of an empty lock directory returns false (or LockLostError in a scoped block), whereas a record that its holder can no longer read does not stop the release.",
+      "description": "Release of an empty held/ returns false (or LockLostError in a scoped block), whereas a record that its holder can no longer read does not stop the release.",
       "spec_ids": ["XF-LAY-01", "XF-INS-01", "XF-RET-01"],
       "setup": [],
       "steps": [
@@ -2147,7 +2463,7 @@
         },
         {
           "op": "unlink",
-          "path": "same_empty.lock/owner-{{TOK_EMPTY}}.json"
+          "path": "same_empty.lock/held/owner-{{TOK_EMPTY}}.json"
         },
         {
           "op": "hold_cmd",
@@ -2159,7 +2475,7 @@
         },
         {
           "op": "rmdir",
-          "path": "same_empty.lock"
+          "path": "same_empty.lock/held"
         },
         {
           "op": "with_lock",
@@ -2174,7 +2490,7 @@
         },
         {
           "op": "rmdir",
-          "path": "same_ctx.lock"
+          "path": "same_ctx.lock/held"
         },
         {
           "op": "hold_start",
@@ -2185,7 +2501,7 @@
         },
         {
           "op": "write_file",
-          "path": "same_corrupt.lock/owner-{{TOK_CORRUPT}}.json",
+          "path": "same_corrupt.lock/held/owner-{{TOK_CORRUPT}}.json",
           "text": "{corrupt"
         },
         {
@@ -2229,7 +2545,7 @@
     },
     {
       "id": "dirs-mode-0775-never-world-writable",
-      "description": "Under umask 000, lock directories are created mode 0775 and owner files mode 0664 (never world-writable).",
+      "description": "Under umask 000, the lock directory and held/ are created mode 0775 and owner files mode 0664 (never world-writable).",
       "spec_ids": ["XF-LAY-04"],
       "requires_capabilities": ["posix_mode"],
       "setup": [],
@@ -2250,7 +2566,13 @@
         },
         {
           "op": "assert_mode",
-          "path": "umask_zero.lock/owner-{{TOK1}}.json",
+          "path": "umask_zero.lock/held",
+          "not_world_writable": true,
+          "expected_mode": "0775"
+        },
+        {
+          "op": "assert_mode",
+          "path": "umask_zero.lock/held/owner-{{TOK1}}.json",
           "not_world_writable": true,
           "expected_mode": "0664"
         },
@@ -2270,7 +2592,7 @@
     },
     {
       "id": "release-retires-owner-with-foreign-siblings",
-      "description": "Foreign siblings (.DS_Store, Thumbs.db, .nfs*) inside <lock>/ never block retiring owner-<token>.json, are preserved untouched, and surface foreign_entries_leftover listing them.",
+      "description": "Foreign siblings (.DS_Store, Thumbs.db, .nfs*) inside <lock>/held/ never block retiring owner-<token>.json, are preserved untouched, and surface foreign_entries_leftover listing them.",
       "spec_ids": ["XF-INS-02", "XF-RET-01", "XF-RET-04"],
       "setup": [],
       "steps": [
@@ -2283,7 +2605,7 @@
         },
         {
           "op": "write_file",
-          "path": "split_ds.lock/.DS_Store",
+          "path": "split_ds.lock/held/.DS_Store",
           "text": "junk"
         },
         {
@@ -2310,9 +2632,11 @@
         },
         {
           "op": "assert_exists",
-          "present": ["split_ds.lock/.DS_Store"],
-          "absent": ["split_ds.lock/owner-{{TOK_DS}}.json"],
-          "clean_dir": ".split_ds.lock.locktmp"
+          "present": ["split_ds.lock/held/.DS_Store"],
+          "absent": ["split_ds.lock/held/owner-{{TOK_DS}}.json"],
+          "only": {
+            "split_ds.lock": ["held"]
+          }
         },
         {
           "op": "hold_cmd",
@@ -2324,7 +2648,7 @@
         },
         {
           "op": "unlink",
-          "path": "split_ds.lock/.DS_Store"
+          "path": "split_ds.lock/held/.DS_Store"
         },
         {
           "op": "acquire",
@@ -2345,7 +2669,7 @@
         },
         {
           "op": "write_file",
-          "path": "op_thumbs.lock/Thumbs.db",
+          "path": "op_thumbs.lock/held/Thumbs.db",
           "text": "junk"
         },
         {
@@ -2361,8 +2685,8 @@
         },
         {
           "op": "assert_exists",
-          "present": ["op_thumbs.lock/Thumbs.db"],
-          "absent": ["op_thumbs.lock/owner-{{TOK_THUMBS}}.json"]
+          "present": ["op_thumbs.lock/held/Thumbs.db"],
+          "absent": ["op_thumbs.lock/held/owner-{{TOK_THUMBS}}.json"]
         },
         {
           "op": "hold_cmd",
@@ -2388,7 +2712,7 @@
         },
         {
           "op": "assert_exists",
-          "present": ["ctx_nfs.lock/.nfs000000000001"]
+          "present": ["ctx_nfs.lock/held/.nfs000000000001"]
         },
         {
           "op": "rmtree",
@@ -2415,7 +2739,7 @@
         },
         {
           "op": "write_file",
-          "path": "appledouble.lock/._owner",
+          "path": "appledouble.lock/held/._owner",
           "text": "appledouble"
         },
         {
@@ -2429,8 +2753,10 @@
         },
         {
           "op": "assert_exists",
-          "absent": ["appledouble.lock/owner-{{TOK_AD}}.json"],
-          "clean_dir": ".appledouble.lock.locktmp"
+          "absent": ["appledouble.lock/held/owner-{{TOK_AD}}.json"],
+          "only": {
+            "appledouble.lock": ["held"]
+          }
         },
         {
           "op": "hold_cmd",
@@ -2492,7 +2818,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "dead_a.lock",
+          "dir": "dead_a.lock/held",
           "owner_preset": "local_dead"
         },
         {
@@ -2570,21 +2896,21 @@
     },
     {
       "id": "invalid-lock-message-never-advises-removal",
-      "description": "Timeout diagnostics for unexpected foreign directories never advise removing the directory, and a record of a newer version makes it say not to remove it.",
+      "description": "Timeout diagnostics for an unexpected foreign directory in place of held/ never advise removing it, and a record of a newer version makes it say not to remove it.",
       "spec_ids": ["XF-INS-01", "XF-PUB-07"],
       "setup": [
         {
           "op": "mkdir",
-          "path": "project-data"
+          "path": "project-data/held"
         },
         {
           "op": "write_file",
-          "path": "project-data/important.db",
+          "path": "project-data/held/important.db",
           "text": "x"
         },
         {
           "op": "write_owner",
-          "dir": "v2.lock",
+          "dir": "v2.lock/held",
           "owner_preset": "local_dead",
           "record_overrides": {
             "xflock": "f02"
@@ -2620,7 +2946,7 @@
     },
     {
       "id": "parent-directory-name-with-backslash",
-      "description": "A backslash in a parent directory name is an ordinary character on POSIX: the owner record lives inside <lock>/ and a second acquirer waits.",
+      "description": "A backslash in a parent directory name is an ordinary character on POSIX: the owner record lives inside <lock>/held/ and a second acquirer waits.",
       "spec_ids": ["XF-LAY-01", "XF-LAY-02"],
       "requires_capabilities": ["backslash_in_names"],
       "setup": [],
@@ -2638,7 +2964,7 @@
         },
         {
           "op": "assert_exists",
-          "present": ["we\\ird/app.lock/owner-{{TOK}}.json"]
+          "present": ["we\\ird/app.lock/held/owner-{{TOK}}.json"]
         },
         {
           "op": "acquire",
@@ -2678,7 +3004,7 @@
         },
         {
           "op": "write_owner",
-          "dir": "hidden.lock",
+          "dir": "hidden.lock/held",
           "owner_preset": "foreign_live",
           "foreign_handle": "other",
           "save_token_as": "HID_TOK"
@@ -2710,7 +3036,7 @@
         },
         {
           "op": "assert_exists",
-          "present": ["hidden.lock/owner-{{HID_TOK}}.json"]
+          "present": ["hidden.lock/held/owner-{{HID_TOK}}.json"]
         },
         {
           "op": "foreign_process_kill",
@@ -2735,39 +3061,160 @@
       ]
     },
     {
+      "id": "sticky-parent-refuses-lock-dir-of-another-user",
+      "description": "POSIX, two uids: in a sticky directory, an acquire refuses a lock directory that belongs neither to its user nor to the owner of that directory, with EPERM and the same text in every language, and removes its stage; inspection still reads that lock. A lock directory that the owner of the sticky directory made, and one of its own, are used.",
+      "spec_ids": ["XF-PUB-08"],
+      "requires_capabilities": ["linux_hidepid_two_uid"],
+      "setup": [
+        {
+          "op": "chmod",
+          "path": ".",
+          "mode": "1777"
+        },
+        {
+          "op": "mkdir",
+          "path": "tmp",
+          "mode": "1777"
+        }
+      ],
+      "steps": [
+        {
+          "op": "foreign_process_start",
+          "handle": "other"
+        },
+        {
+          "op": "foreign_run",
+          "handle": "other",
+          "argv": ["mkdir", "-m", "0777", "tmp/theirs.lock"]
+        },
+        {
+          "op": "acquire",
+          "lock": "tmp/theirs.lock",
+          "timeout": 5.0,
+          "max_elapsed_seconds": 2.5,
+          "retry_on_failure": true,
+          "expect": {
+            "ok": false,
+            "error_kind": "io_error",
+            "message_is": "refusing to use lock directory <ROOT>/tmp/theirs.lock: it belongs to another user, and <ROOT>/tmp has the sticky bit: use a directory that only the programs that share this lock can write, or let the owner of <ROOT>/tmp create <ROOT>/tmp/theirs.lock"
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "tmp/theirs.lock",
+          "expect": {
+            "ok": true,
+            "status": "unlocked",
+            "holder_state": null,
+            "invalid_reason": null,
+            "token_is_null": true,
+            "record_token_is_null": true,
+            "owner_is_null": true,
+            "foreign_entries": [],
+            "detail_is_null": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": ["tmp/theirs.lock"],
+          "only": {
+            "tmp/theirs.lock": []
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": "tmp/mine.lock",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "foreign_run",
+          "handle": "other",
+          "argv": ["mkdir", "-m", "1777", "theirs"]
+        },
+        {
+          "op": "foreign_run",
+          "handle": "other",
+          "argv": ["mkdir", "-m", "0777", "theirs/admin.lock"]
+        },
+        {
+          "op": "acquire",
+          "lock": "theirs/admin.lock",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": ["theirs/admin.lock"],
+          "only": {
+            "theirs/admin.lock": [],
+            "tmp": ["theirs.lock", "mine.lock"]
+          }
+        },
+        {
+          "op": "foreign_run",
+          "handle": "other",
+          "argv": ["rmdir", "tmp/theirs.lock", "theirs/admin.lock", "theirs"]
+        },
+        {
+          "op": "foreign_process_kill",
+          "handle": "other"
+        }
+      ]
+    },
+    {
       "id": "inspect-readonly-all-states",
-      "description": "inspect_xflock is strictly read-only across unlocked, empty, live/dead/remote locked, every invalid_reason, and regular-file non-directory errors without creating sidecars.",
-      "spec_ids": ["XF-INS-01", "XF-INS-02", "XF-INS-04", "XF-INS-05", "XF-LIV-01"],
+      "description": "inspect_xflock is strictly read-only across unlocked (no lock directory, or one without held/), empty, live/dead/remote locked, every invalid_reason, and regular-file non-directory errors, and creates nothing.",
+      "spec_ids": [
+        "XF-INS-01",
+        "XF-INS-02",
+        "XF-INS-04",
+        "XF-INS-05",
+        "XF-LAY-02",
+        "XF-LIV-01"
+      ],
       "setup": [
         {
           "op": "mkdir",
-          "path": "empty.lock"
+          "path": "empty.lock/held"
+        },
+        {
+          "op": "mkdir",
+          "path": "idle.lock"
         },
         {
           "op": "write_owner",
-          "dir": "dead.lock",
+          "dir": "dead.lock/held",
           "owner_preset": "local_dead",
           "save_token_as": "DEAD_TOK"
         },
         {
           "op": "write_owner",
-          "dir": "dirty.lock",
+          "dir": "dirty.lock/held",
           "owner_preset": "remote",
           "save_token_as": "DIRTY_TOK"
         },
         {
           "op": "write_file",
-          "path": "dirty.lock/.DS_Store",
+          "path": "dirty.lock/held/.DS_Store",
           "text": "junk"
         },
         {
           "op": "write_file",
-          "path": "dirty.lock/Thumbs.db",
+          "path": "dirty.lock/held/Thumbs.db",
           "text": "junk"
         },
         {
           "op": "write_owner",
-          "dir": "newer.lock",
+          "dir": "newer.lock/held",
           "owner_preset": "remote",
           "record_overrides": {
             "xflock": "f02"
@@ -2776,32 +3223,41 @@
         },
         {
           "op": "write_owner",
-          "dir": "corrupt.lock",
+          "dir": "corrupt.lock/held",
           "raw_json": "{truncated",
           "save_token_as": "CORRUPT_TOK"
         },
         {
           "op": "write_owner",
-          "dir": "multi.lock",
+          "dir": "multi.lock/held",
           "owner_preset": "remote"
         },
         {
           "op": "write_owner",
-          "dir": "multi.lock",
+          "dir": "multi.lock/held",
           "owner_preset": "remote"
         },
         {
           "op": "mkdir",
-          "path": "notlock.lock"
+          "path": "notlock.lock/held"
         },
         {
           "op": "write_file",
-          "path": "notlock.lock/notes.txt",
+          "path": "notlock.lock/held/notes.txt",
           "text": "ordinary dir"
         },
         {
           "op": "write_file",
           "path": "file.lock",
+          "text": "regular file"
+        },
+        {
+          "op": "mkdir",
+          "path": "heldfile.lock"
+        },
+        {
+          "op": "write_file",
+          "path": "heldfile.lock/held",
           "text": "regular file"
         }
       ],
@@ -2834,6 +3290,21 @@
             "owner_is_null": true,
             "foreign_entries": [],
             "detail_nonempty": true
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "idle.lock",
+          "expect": {
+            "ok": true,
+            "status": "unlocked",
+            "holder_state": null,
+            "invalid_reason": null,
+            "token_is_null": true,
+            "record_token_is_null": true,
+            "owner_is_null": true,
+            "foreign_entries": [],
+            "detail_is_null": true
           }
         },
         {
@@ -2975,6 +3446,14 @@
         },
         {
           "op": "inspect",
+          "lock": "heldfile.lock",
+          "expect": {
+            "ok": false,
+            "error_kind": "not_a_directory"
+          }
+        },
+        {
+          "op": "inspect",
           "lock": "CON.lock",
           "expect": {
             "ok": false,
@@ -2984,7 +3463,11 @@
         {
           "op": "assert_exists",
           "absent": [
+            "absent.lock",
+            "no_such_parent",
+            "idle.lock/held",
             ".absent.lock.locktmp",
+            ".idle.lock.locktmp",
             ".empty.lock.locktmp",
             ".dead.lock.locktmp",
             ".dirty.lock.locktmp",
@@ -2992,9 +3475,20 @@
             ".corrupt.lock.locktmp",
             ".multi.lock.locktmp",
             ".notlock.lock.locktmp",
-            ".file.lock.locktmp",
-            "no_such_parent"
-          ]
+            ".heldfile.lock.locktmp",
+            ".file.lock.locktmp"
+          ],
+          "only": {
+            "idle.lock": [],
+            "empty.lock": ["held"],
+            "dead.lock": ["held"],
+            "dirty.lock": ["held"],
+            "newer.lock": ["held"],
+            "corrupt.lock": ["held"],
+            "multi.lock": ["held"],
+            "notlock.lock": ["held"],
+            "heldfile.lock": ["held"]
+          }
         }
       ]
     },

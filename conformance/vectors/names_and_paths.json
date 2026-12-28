@@ -3,7 +3,7 @@
   "generator": "devtools/generate_vectors.py",
   "source_commit": "xflock f01",
   "domain": "names_and_paths",
-  "description": "Lock name rules that are the same on every system, sidecar names, and raw path validation.",
+  "description": "Lock name rules that are the same on every system, and raw path validation.",
   "lock_name_cases": [
     {
       "id": "name-valid-typical",
@@ -403,88 +403,6 @@
       "input": "com1.lock",
       "expected": {
         "valid": false
-      }
-    }
-  ],
-  "sidecar_dir_cases": [
-    {
-      "id": "sidecar-ordinary",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": "index.lock",
-      "expected": {
-        "sidecar_name": ".index.lock.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-leading-underscore",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": "_job.lock",
-      "expected": {
-        "sidecar_name": "._job.lock.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-dotfile",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": ".settings.lock",
-      "expected": {
-        "sidecar_name": ".settings.lock.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-dotfile-short",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": ".xflock",
-      "expected": {
-        "sidecar_name": ".xflock.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-dotfile-device",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": ".NUL",
-      "expected": {
-        "sidecar_name": ".NUL.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-double-dot",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": "..job.lock",
-      "expected": {
-        "sidecar_name": "..job.lock.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-max-128-ordinary",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "expected": {
-        "sidecar_name": ".xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-max-128-dotfile",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": ".xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "expected": {
-        "sidecar_name": ".xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.locktmp"
       }
     }
   ],

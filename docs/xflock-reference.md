@@ -924,6 +924,8 @@ message that names what to delete, and `xflock inspect` reports it as `invalid`
 (`unsupported_format`) with the same message as `detail`. A program of the earlier
 version takes an empty lock directory for a free lock, and otherwise waits and times out,
 naming an unexpected entry. So mixed use does not work, and it does not fail silently.
+A lock path that is an existing directory with other files in it was refused as
+`not_a_lock` before, and is now used as the lock directory. Its files are left alone.
 
 To upgrade the programs that use a lock:
 

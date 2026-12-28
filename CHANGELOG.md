@@ -22,6 +22,8 @@ The `f01` owner record format is unchanged.
     holders.
   - Files such as `.DS_Store` directly in `job.lock/` no longer block the lock. In
     `job.lock/held/` they still do.
+  - A lock path that is an existing directory with other files in it was refused as
+    `not_a_lock`, and is now used as the lock directory. Its files are left alone.
   - The recommended `.gitignore` is `*.lock/` alone.
   - On Linux SMB mounts, xflock lists `job.lock/` once for each stage and when it prunes,
     and never lists `job.lock/held/`.

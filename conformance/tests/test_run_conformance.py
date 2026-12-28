@@ -486,9 +486,9 @@ def test_a_runner_ended_by_sigterm_leaves_nothing_behind(tmp_path: Path) -> None
         f"""
 import os, sys, time
 if "acquire" in sys.argv:
-    lock = sys.argv[sys.argv.index("--lock") + 1]
+    held = sys.argv[sys.argv.index("--lock") + 1] + "/held"
     with open({str(pids)!r} + ".new", "w") as fh:
-        fh.write(f"{{os.getpid()}} {{open(lock + '/' + os.listdir(lock)[0]).read()}}")
+        fh.write(f"{{os.getpid()}} {{open(held + '/' + os.listdir(held)[0]).read()}}")
     os.rename({str(pids)!r} + ".new", {str(pids)!r})
     time.sleep(60)
 os.execv(sys.executable, [*{shlex.split(DRIVER)!r}, *sys.argv[1:]])
@@ -549,7 +549,8 @@ def test_the_owner_schema_check_holds_a_record_to_4096_bytes(tmp_path: Path) -> 
         f'{{"xflock":"f01","token":"{token}","host":"worker-01","pid":1,"machine_id":null,'
         f'"boot_id":null,"pidns":null,"timens":null,"start":null}}'
     )
-    owner_file = tmp_path / f"owner-{token}.json"
+    (tmp_path / "held").mkdir()
+    owner_file = tmp_path / "held" / f"owner-{token}.json"
     owner_file.write_text(record.ljust(4096), encoding="ascii")
     run_conformance._assert_owner_schema(tmp_path, token)  # pyright: ignore[reportPrivateUsage]
     owner_file.write_text(record.ljust(4097), encoding="ascii")

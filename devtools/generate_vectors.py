@@ -436,32 +436,11 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
             }
         )
 
-    raw_sidecar_specs: list[tuple[str, str]] = [
-        ("sidecar-ordinary", "index.lock"),
-        ("sidecar-leading-underscore", "_job.lock"),
-        ("sidecar-dotfile", ".settings.lock"),
-        ("sidecar-dotfile-short", ".xflock"),
-        ("sidecar-dotfile-device", ".NUL"),
-        ("sidecar-double-dot", "..job.lock"),
-        ("sidecar-max-128-ordinary", "x" * 128),
-        ("sidecar-max-128-dotfile", "." + "x" * 127),
-    ]
-    sidecar_dir_cases: list[dict[str, Any]] = [
-        {
-            "id": case_id,
-            "spec_ids": ["XF-LAY-02"],
-            "input": name,
-            "expected": {"sidecar_name": proto._locktmp_dir(Path("d") / name).name},
-        }
-        for case_id, name in raw_sidecar_specs
-    ]
-
     return _envelope(
         "names_and_paths",
-        "Lock name rules that are the same on every system, sidecar names, and raw path validation.",
+        "Lock name rules that are the same on every system, and raw path validation.",
         {
             "lock_name_cases": lock_name_cases,
-            "sidecar_dir_cases": sidecar_dir_cases,
             "lock_path_cases": lock_path_cases,
             "win_lock_path_cases": _win_lock_path_cases(),
         },

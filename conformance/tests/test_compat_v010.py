@@ -1,9 +1,11 @@
 """Frozen v0.1.0 wire-compatibility regression tests (xf-5dn3).
 
 Verifies that current xflock implementations keep reading every v0.1.0 `f01` owner record,
-matching v0.1.0 tokens and `machine_id` digests, accepting every v0.1.0 valid lock name
-for exact-token recovery, and contending/releasing cleanly alongside v0.1.0 dotfile
-sidecars (`..<name>.locktmp/`).
+matching v0.1.0 tokens and `machine_id` digests, and accepting every v0.1.0 valid lock name.
+
+The one intended break is the layout of the lock directory (`XF-LAY-06`): v0.1.0 published its
+record directly in `<lock>/` and staged in a sibling directory (`..<name>.locktmp/` for a dotfile
+lock). The current version refuses such a lock at once instead of sharing it.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -82,9 +85,15 @@ def test_v010_valid_lock_names_remain_valid_for_recovery() -> None:
             )
 
 
-def test_v010_dotfile_lock_interoperates_with_current_version(tmp_path: Path) -> None:
-    """A dotfile lock staged under v0.1.0's `..app.lock.locktmp/` layout can be contended
-    against and exact-token-released by the current version."""
+def test_v010_lock_layout_is_the_one_intended_break(tmp_path: Path) -> None:
+    """
+    A dotfile lock that v0.1.0 holds, staged in its `..app.lock.locktmp/` and published as
+    `.app.lock/owner-<token>.json`, is not shared: the current version fails at once, whatever
+    the timeout, and inspection reports it invalid. Nothing of it changes.
+
+    The message names the sibling directory as xflock 0.2 names it (`.app.lock.locktmp`); the
+    one of v0.1.0 is left alone too.
+    """
     lock_path = tmp_path / ".app.lock"
     v010_sidecar = tmp_path / "..app.lock.locktmp"
     v010_sidecar.mkdir()
@@ -103,26 +112,36 @@ def test_v010_dotfile_lock_interoperates_with_current_version(tmp_path: Path) ->
         "timens": None,
         "start": None,
     }
-    (stage / f"owner-{token}.json").write_text(
-        json.dumps(owner_payload, separators=(",", ":")) + "\n", encoding="utf-8"
-    )
+    record = json.dumps(owner_payload, separators=(",", ":")) + "\n"
+    (stage / f"owner-{token}.json").write_text(record, encoding="utf-8")
     os.rename(stage, lock_path)
 
+    # The record of v0.1.0 is still a valid `f01` record: only where it is has changed.
+    rec, detail = proto._parse_owner_record_with_detail(
+        record.encode("utf-8"), filename=f"owner-{token}.json", filename_token=token
+    )
+    assert rec is not None, detail
+    assert rec["host"] == "remote-v010-peer.example"
+
+    message = (
+        f"lock {lock_path} is held by xflock 0.2 or earlier ({lock_path / f'owner-{token}.json'} "
+        "names its process), and this version cannot share a lock with it: stop every program that "
+        f"uses xflock 0.2 or earlier on this lock, delete {lock_path} and, if present, "
+        f"{tmp_path / '.app.lock.locktmp'}, upgrade those programs to xflock 0.3 or later, and "
+        "run this again"
+    )
     info = xflock.inspect_xflock(lock_path)
-    assert info.status == "locked"
-    assert info.holder_state == "unknown"
-    assert info.token == token
-    assert info.owner is not None and info.owner.host == "remote-v010-peer.example"
+    assert info.status == "invalid"
+    assert info.invalid_reason == "unsupported_format"
+    assert info.detail == message
 
-    with pytest.raises(xflock.LockTimeoutError) as exc_info:
-        xflock.acquire_xflock(lock_path, timeout=0)
-    assert exc_info.value.holder_token == token
-    assert exc_info.value.holder_state == "unknown"
+    started = time.monotonic()
+    with pytest.raises(xflock.XfLockError) as exc_info:
+        xflock.acquire_xflock(lock_path, timeout=10, reclaim_dead=True)
+    assert time.monotonic() - started < 5
+    assert type(exc_info.value) is xflock.XfLockError
+    assert str(exc_info.value) == message
 
-    assert xflock.release_xflock(lock_path, token=token) is True
-    assert not lock_path.exists()
-
-    # Re-acquiring succeeds cleanly and does not disturb the v0.1.0 sidecar directory.
-    with xflock.xflock(lock_path, timeout=0) as lease:
-        assert lease.lock_path == lock_path
-    assert v010_sidecar.is_dir()
+    assert sorted(os.listdir(tmp_path)) == ["..app.lock.locktmp", ".app.lock"]
+    assert os.listdir(lock_path) == [f"owner-{token}.json"]
+    assert os.listdir(v010_sidecar) == []

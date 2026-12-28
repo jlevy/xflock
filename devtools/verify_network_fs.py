@@ -556,13 +556,7 @@ def run_overlap_oracle(
     completed = sum(len(intervals) for intervals in per_worker)
     overlaps = count_overlaps(per_worker)
 
-    # Best-effort cleanup of any leftover lock dir or locktmp on failure.
-    locktmp = mounts[0] / f".{lock_name}.locktmp"
-    if locktmp.exists():
-        shutil.rmtree(locktmp, ignore_errors=True)
-    leftover = mounts[0] / lock_name
-    if leftover.exists():
-        shutil.rmtree(leftover, ignore_errors=True)
+    _remove_lock(mounts[0] / lock_name)
 
     return OverlapResult(
         mounts=[str(m) for m in mounts],
@@ -737,11 +731,8 @@ def _describe_stall(
     lines += [f"    slow {call}" for call in sorted(trace, key=lambda c: -c[1])[:6]]
     lines += [f"    first {call}" for call in trace[:12]]
     lines += [f"    last {call}" for call in trace[-12:]]
-    for mount in mounts:
-        lines.append(
-            f"  {mount}: lock={listing(mount / lock_name)} "
-            f"locktmp={listing(mount / f'.{lock_name}.locktmp')}"
-        )
+    # Only the lock directory: a look into `held` through a Linux SMB mount could block the kernel.
+    lines += [f"  {mount}: lock={listing(mount / lock_name)}" for mount in mounts]
     return "\n".join(lines)
 
 
@@ -835,11 +826,30 @@ def _release_by_token(lock_path: Path, token: str, driver: tuple[str, ...] | Non
         raise RuntimeError(f"release by the token {token} did not find the lock")
 
 
+def _remove_lock(lock: Path, *foreign: str) -> None:
+    """
+    Remove what a run left of `lock`, best effort. Through a Linux SMB mount, `held` is not listed,
+    because a look into it could block the kernel (XF-INS-05): only the names in `foreign` are
+    removed from it, and a `held` that is still left stays, with the lock directory. Each run uses
+    a new lock name.
+    """
+    held = lock / "held"
+    if os.path.lexists(held) and _fs._is_linux_smb_filesystem(lock.parent):
+        for name in foreign:
+            with contextlib.suppress(OSError):
+                os.unlink(held / name)
+        with contextlib.suppress(OSError):
+            os.rmdir(held)
+        if os.path.lexists(held):
+            return
+    shutil.rmtree(lock, ignore_errors=True)
+
+
 def _find_dead_holder(lock_on_server: Path) -> str | None:
     """The token of the lock if its holder ran on this machine and has exited."""
     try:
         # Up to Python 3.12, `glob()` itself raises if the lock is released while it starts.
-        for record in lock_on_server.glob("owner-*.json"):
+        for record in (lock_on_server / "held").glob("owner-*.json"):
             try:
                 os.kill(json.loads(record.read_text(encoding="utf-8"))["pid"], 0)
             except ProcessLookupError:
@@ -1074,13 +1084,8 @@ def run_sigkill_stress(
         finally:
             recovery_ms = max(recovery_ms, (time.monotonic() - recovery_start) * 1000.0)
 
-    # Clean up locktmp directory left over from killed stagers/retirers.
-    locktmp = mounts[0] / f".{lock_name}.locktmp"
-    if locktmp.exists():
-        shutil.rmtree(locktmp, ignore_errors=True)
-    leftover = mounts[0] / lock_name
-    if leftover.exists():
-        shutil.rmtree(leftover, ignore_errors=True)
+    # Also removes the stages that killed stagers left.
+    _remove_lock(mounts[0] / lock_name)
 
     return SigkillResult(
         mounts=[str(m) for m in mounts],
@@ -1194,9 +1199,9 @@ def run_invariant_checks(
             )
             try:
                 tok = str(ev["token"])
-                (drv_lock / ".DS_Store").write_bytes(b"junk")
+                (drv_lock / "held" / ".DS_Store").write_bytes(b"junk")
                 rel = _release_driver_hold(proc)
-                owner_file = drv_lock / f"owner-{tok}.json"
+                owner_file = drv_lock / "held" / f"owner-{tok}.json"
                 foreign_retired = not owner_file.exists() and bool(rel.get("released", False))
                 if not foreign_retired and drv_error is None:
                     drv_error = (
@@ -1205,8 +1210,7 @@ def run_invariant_checks(
                     )
             finally:
                 _cleanup_driver_proc(proc)
-                if drv_lock.exists():
-                    shutil.rmtree(drv_lock, ignore_errors=True)
+                _remove_lock(drv_lock, ".DS_Store")
             all_foreign_retired = all_foreign_retired and foreign_retired
 
             op_ok = False
@@ -1224,12 +1228,12 @@ def run_invariant_checks(
                 _release_driver_hold(op_proc)
             finally:
                 _cleanup_driver_proc(op_proc)
-                if drv_lock.exists():
-                    shutil.rmtree(drv_lock, ignore_errors=True)
+                _remove_lock(drv_lock)
             all_op_ok = all_op_ok and op_ok
 
             fsync_true_samples.append(_measure_driver_cycle_ms(drv, drv_lock, fsync=True))
             fsync_false_samples.append(_measure_driver_cycle_ms(drv, drv_lock, fsync=False))
+            _remove_lock(drv_lock)  # A lock directory stays after its release.
 
         return InvariantResult(
             mount=str(mount),
@@ -1260,23 +1264,22 @@ def run_invariant_checks(
     if expect_non_local and is_local:
         error = f"Q3 violation: expected non-local filesystem for {mount}, got local=True"
 
-    # Q5: Foreign sibling inside <lock>/ must NOT block owner-<token>.json retirement.
+    # Q5: Foreign sibling inside <lock>/held/ must NOT block owner-<token>.json retirement.
     foreign_retired = False
     handle = xflock.acquire_xflock(probe_lock, timeout=10.0)
-    foreign_file = probe_lock / ".DS_Store"
+    foreign_file = probe_lock / "held" / ".DS_Store"
     foreign_file.write_bytes(b"junk")
     try:
         try:
             handle.release()
         except (xflock.ForeignEntriesLeftoverError, OSError):
             pass
-        owner_file = probe_lock / f"owner-{handle.token}.json"
+        owner_file = probe_lock / "held" / f"owner-{handle.token}.json"
         foreign_retired = not owner_file.exists() and handle.released
         if not foreign_retired and error is None:
             error = "Q5 violation: foreign sibling prevented owner-<token>.json retirement"
     finally:
-        if probe_lock.exists():
-            shutil.rmtree(probe_lock, ignore_errors=True)
+        _remove_lock(probe_lock, ".DS_Store")
 
     # Operator token release.
     op_ok = False
@@ -1286,12 +1289,12 @@ def run_invariant_checks(
         if not op_ok and error is None:
             error = "Operator release_xflock(token=...) returned False"
     finally:
-        if probe_lock.exists():
-            shutil.rmtree(probe_lock, ignore_errors=True)
+        _remove_lock(probe_lock)
 
     # Latency measurement (fsync=True vs fsync=False).
     fsync_true_ms = _measure_cycle_ms(probe_lock, fsync=True)
     fsync_false_ms = _measure_cycle_ms(probe_lock, fsync=False)
+    _remove_lock(probe_lock)  # A lock directory stays after its release.
 
     return InvariantResult(
         mount=str(mount),

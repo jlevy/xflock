@@ -398,7 +398,7 @@ def network_partition(lab: Lab) -> None:
 
 
 def stale_directory(lab: Lab) -> None:
-    """The sidecar of an unused lock is replaced through another mount; this one has it cached."""
+    """The directory of an unused lock is replaced through another mount; this one has it cached."""
     second = "/mnt/nfs4b"
     lab.sh(
         "c1",
@@ -407,7 +407,7 @@ def stale_directory(lab: Lab) -> None:
     )
 
     name = f"stale-{uuid.uuid4().hex[:8]}"
-    cached, other = f"{NFS4}/{name}/.x.locktmp", f"{second}/{name}/.x.locktmp"
+    cached, other = f"{NFS4}/{name}/x", f"{second}/{name}/x"
     lab.sh(
         "c1",
         f"mkdir -p {cached}; "

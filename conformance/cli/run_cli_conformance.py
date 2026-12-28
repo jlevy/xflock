@@ -302,8 +302,14 @@ def _wait_until(predicate: Callable[[], bool], *, timeout: float = 10.0, label: 
 
 
 def _write_raw_owner_lock(lock_path: Path, token: str, payload: bytes) -> None:
-    lock_path.mkdir(parents=True, exist_ok=True)
-    (lock_path / f"owner-{token}.json").write_bytes(payload)
+    held = lock_path / "held"
+    held.mkdir(parents=True, exist_ok=True)
+    (held / f"owner-{token}.json").write_bytes(payload)
+
+
+def _released(lock: Path) -> bool:
+    """Whether nothing of `lock` is left but its lock directory, which stays empty, if made."""
+    return not lock.exists() or (lock.is_dir() and not os.listdir(lock))
 
 
 def _valid_token(suffix: str = "k8f2x9q1m0v7c3b5p4n") -> str:
@@ -385,7 +391,7 @@ def scenario_run_basic_and_options(target: CliTarget, work: Path) -> None:
     assert rc == 0, (rc, out, err)
     assert out.strip() == "hello-out"
     assert err.strip() == "hello-err"
-    assert not lock.exists()
+    assert _released(lock)
 
     # Options after <LOCK_PATH> and non-zero child exit code forwarded verbatim.
     rc, out, err = _run_cli_text(
@@ -405,7 +411,7 @@ def scenario_run_basic_and_options(target: CliTarget, work: Path) -> None:
     )
     assert rc == 42, (rc, out, err)
     assert err == ""
-    assert not lock.exists()
+    assert _released(lock)
 
 
 def scenario_run_contention_and_conflict_codes(target: CliTarget, work: Path) -> None:
@@ -495,7 +501,7 @@ def scenario_run_contention_and_conflict_codes(target: CliTarget, work: Path) ->
         if holder.poll() is None:
             holder.kill()
             holder.wait(timeout=5.0)
-    assert not lock.exists()
+    assert _released(lock)
 
 
 def scenario_run_strict_parsing_and_usage_errors(target: CliTarget, work: Path) -> None:
@@ -609,7 +615,7 @@ def scenario_run_spawn_failure_126_and_127(target: CliTarget, work: Path) -> Non
     )
     assert rc == 127, (rc, err)
     assert err.startswith("xflock:")
-    assert not lock.exists()
+    assert _released(lock)
 
     if os.name == "posix":
         # Non-executable regular file -> 126 + clean release.
@@ -621,7 +627,7 @@ def scenario_run_spawn_failure_126_and_127(target: CliTarget, work: Path) -> Non
         )
         assert rc == 126, (rc, err)
         assert err.startswith("xflock:")
-        assert not lock.exists()
+        assert _released(lock)
 
         # Directory as command -> 126 + clean release.
         a_dir = work / "some_dir"
@@ -630,7 +636,7 @@ def scenario_run_spawn_failure_126_and_127(target: CliTarget, work: Path) -> Non
             target.cli_argv, ["run", "--no-fsync", str(lock), "--", str(a_dir)]
         )
         assert rc == 126, (rc, err)
-        assert not lock.exists()
+        assert _released(lock)
 
 
 def scenario_run_release_failure_precedence(target: CliTarget, work: Path) -> None:
@@ -639,7 +645,7 @@ def scenario_run_release_failure_precedence(target: CliTarget, work: Path) -> No
     steal_code = (
         "from pathlib import Path\n"
         "import sys\n"
-        "p = Path(sys.argv[1])\n"
+        "p = Path(sys.argv[1]) / 'held'\n"
         "for f in p.iterdir(): f.unlink()\n"
         "p.rmdir()\n"
     )
@@ -663,7 +669,7 @@ def scenario_run_release_failure_precedence(target: CliTarget, work: Path) -> No
     lock_fe = work / "fe_zero.lock"
     plant_code = (
         "from pathlib import Path; import sys; "
-        "(Path(sys.argv[1]) / 'stray.txt').write_text('x', encoding='utf-8')"
+        "(Path(sys.argv[1]) / 'held' / 'stray.txt').write_text('x', encoding='utf-8')"
     )
     rc, _out, err = _run_cli_text(
         target.cli_argv,
@@ -671,13 +677,14 @@ def scenario_run_release_failure_precedence(target: CliTarget, work: Path) -> No
     )
     assert rc == 73, (rc, err)
     assert "stray.txt" in err
-    assert [p.name for p in lock_fe.iterdir()] == ["stray.txt"]
+    assert os.listdir(lock_fe) == ["held"]
+    assert os.listdir(lock_fe / "held") == ["stray.txt"]
 
     # 3. Foreign entry planted while child exits 7 -> preserves 7 + stderr diagnostic.
     lock_fe7 = work / "fe_seven.lock"
     plant7_code = (
         "from pathlib import Path; import sys; "
-        "(Path(sys.argv[1]) / 'stray7.txt').write_text('x', encoding='utf-8'); "
+        "(Path(sys.argv[1]) / 'held' / 'stray7.txt').write_text('x', encoding='utf-8'); "
         "print('child-err', file=sys.stderr); sys.exit(7)"
     )
     rc, _out, err = _run_cli_text(
@@ -844,7 +851,7 @@ def scenario_run_posix_signals(target: CliTarget, work: Path) -> None:
         timeout=20.0,
     )
     assert res_chld.returncode == 9, (res_chld.returncode, res_chld.stderr)
-    assert not lock_chld.exists()
+    assert _released(lock_chld)
 
     # 2. Inherited SIGHUP = SIG_IGN (`nohup`) is preserved.
     lock_hup = work / "nohup.lock"
@@ -890,7 +897,7 @@ def scenario_run_posix_signals(target: CliTarget, work: Path) -> None:
         if proc_hup.poll() is None:
             proc_hup.kill()
             proc_hup.wait(timeout=5.0)
-    assert not lock_hup.exists()
+    assert _released(lock_hup)
 
     # 3. SIGTERM forwarded to child; wrapper waits for child cleanup before releasing lock.
     lock_term = work / "sigterm.lock"
@@ -920,7 +927,7 @@ def scenario_run_posix_signals(target: CliTarget, work: Path) -> None:
             "-c",
             child_term,
             str(ready_term),
-            str(lock_term),
+            str(lock_term / "held"),
             str(lock_held_at_end),
         ],
         env=_scrubbed_env(),
@@ -933,7 +940,7 @@ def scenario_run_posix_signals(target: CliTarget, work: Path) -> None:
         proc_term.send_signal(signal.SIGTERM)
         assert proc_term.wait(timeout=15.0) == 0
         assert lock_held_at_end.read_text(encoding="utf-8") == "yes"
-        assert not lock_term.exists()
+        assert _released(lock_term)
     finally:
         if proc_term.poll() is None:
             proc_term.kill()
@@ -977,18 +984,21 @@ def scenario_run_posix_signals(target: CliTarget, work: Path) -> None:
         out_q, err_q = proc_quit.communicate(timeout=15.0)
         assert proc_quit.returncode == 0, (proc_quit.returncode, out_q, err_q)
         assert "survived-quit" in out_q
-        assert not lock_quit.exists()
+        assert _released(lock_quit)
     finally:
         if proc_quit.poll() is None:
             proc_quit.kill()
             proc_quit.wait(timeout=5.0)
 
     # 5. Double-signal acquire rollback: contender dies by SIGTERM (WCE), holder untouched,
-    # and no stage-* directory is stranded in sidecar.
+    # and no stage-* directory is stranded in the lock directory.
     lock_dbl = work / "dblsig.lock"
     tok_holder = _valid_token("1111111111111111111")
     _write_raw_owner_lock(lock_dbl, tok_holder, _sample_owner_bytes(tok_holder))
-    sidecar_dbl = work / ".dblsig.lock.locktmp"
+
+    def stages_dbl() -> list[str]:
+        return [name for name in os.listdir(lock_dbl) if name.startswith("stage-")]
+
     proc_wait = subprocess.Popen(
         [
             *target.cli_argv,
@@ -1010,7 +1020,7 @@ def scenario_run_posix_signals(target: CliTarget, work: Path) -> None:
         stderr=subprocess.PIPE,
     )
     try:
-        _wait_until(sidecar_dbl.is_dir, label="waiter entered contention")
+        _wait_until(lambda: bool(stages_dbl()), label="waiter entered contention")
         time.sleep(0.1)
         proc_wait.send_signal(signal.SIGTERM)
         time.sleep(0.01)
@@ -1018,9 +1028,8 @@ def scenario_run_posix_signals(target: CliTarget, work: Path) -> None:
             proc_wait.send_signal(signal.SIGTERM)
         rc_wait = proc_wait.wait(timeout=15.0)
         assert rc_wait == -signal.SIGTERM, f"expected WCE -SIGTERM, got {rc_wait}"
-        assert (lock_dbl / f"owner-{tok_holder}.json").is_file()
-        leftovers = [p.name for p in sidecar_dbl.iterdir() if p.name.startswith("stage-")]
-        assert leftovers == [], f"stranded stage dirs: {leftovers}"
+        assert (lock_dbl / "held" / f"owner-{tok_holder}.json").is_file()
+        assert stages_dbl() == [], f"stranded stage dirs: {stages_dbl()}"
     finally:
         if proc_wait.poll() is None:
             proc_wait.kill()
@@ -1061,7 +1070,7 @@ def scenario_run_posix_signals(target: CliTarget, work: Path) -> None:
             assert "iter-1" in out_b
             assert "iter-2" not in out_b, (out_b, err_b)
             assert "iter-3" not in out_b, (out_b, err_b)
-            assert not lock_wce.exists()
+            assert _released(lock_wce)
         finally:
             if proc_bash.poll() is None:
                 with contextlib.suppress(ProcessLookupError):
@@ -1087,7 +1096,7 @@ def scenario_run_windows_batch_and_unsigned_exit(target: CliTarget, work: Path) 
     )
     assert rc == 127, (rc, err)
     assert "cmd /c" in err, err
-    assert not lock.exists()
+    assert _released(lock)
 
     # Non-PE regular file fails CreateProcessW (WinError 193 -> 126) and releases lock cleanly.
     not_exe = work / "not_an_exe.txt"
@@ -1097,7 +1106,7 @@ def scenario_run_windows_batch_and_unsigned_exit(target: CliTarget, work: Path) 
     )
     assert rc == 126, (rc, err)
     assert err.startswith("xflock:")
-    assert not lock.exists()
+    assert _released(lock)
 
     # Invoking the `.cmd` script via `cmd /c` succeeds.
     rc, out, err = _run_cli_text(
@@ -1105,7 +1114,7 @@ def scenario_run_windows_batch_and_unsigned_exit(target: CliTarget, work: Path) 
     )
     assert rc == 0, (rc, out, err)
     assert "batch-ok" in out
-    assert not lock.exists()
+    assert _released(lock)
 
     # Child exiting with Windows unsigned crash code >= 2**31 (0xC0000005).
     crash_code = "import ctypes; ctypes.windll.kernel32.ExitProcess(0xC0000005)"
@@ -1114,7 +1123,7 @@ def scenario_run_windows_batch_and_unsigned_exit(target: CliTarget, work: Path) 
         ["run", "--no-fsync", str(lock), "--", sys.executable, "-c", crash_code],
     )
     assert (rc & 0xFFFFFFFF) == 0xC0000005, f"expected 0xC0000005, got {rc:#x}"
-    assert not lock.exists()
+    assert _released(lock)
 
 
 def scenario_inspect_all_states_and_json_contract(target: CliTarget, work: Path) -> None:
@@ -1137,9 +1146,18 @@ def scenario_inspect_all_states_and_json_contract(target: CliTarget, work: Path)
     assert data["status"] == "unlocked"
     assert data["detail"] == "parent directory does not exist"
 
+    # A lock directory without `held/`, which every used lock keeps, is unlocked too.
+    idle = work / "idle.lock"
+    idle.mkdir()
+    rc, out, _ = _run_cli_text(target.cli_argv, ["inspect", "--json", str(idle)])
+    assert rc == 0
+    data = _parse_json(out, "idle")
+    assert data["status"] == "unlocked"
+    assert data["detail"] is None
+
     # 2. empty
     empty_lock = work / "empty.lock"
-    empty_lock.mkdir()
+    (empty_lock / "held").mkdir(parents=True)
     rc, out, _ = _run_cli_text(target.cli_argv, ["inspect", "--json", str(empty_lock)])
     assert rc == 0
     assert _parse_json(out, "empty")["status"] == "empty"
@@ -1210,7 +1228,7 @@ def scenario_inspect_all_states_and_json_contract(target: CliTarget, work: Path)
     tok_fe = _valid_token("3333333333333333333")
     _write_raw_owner_lock(fe_lock, tok_fe, _sample_owner_bytes(tok_fe))
     for i in range(12):
-        (fe_lock / f"junk-{i:02d}.txt").write_text("j", encoding="utf-8")
+        (fe_lock / "held" / f"junk-{i:02d}.txt").write_text("j", encoding="utf-8")
     rc, out, _ = _run_cli_text(target.cli_argv, ["inspect", "--json", str(fe_lock)])
     assert rc == 0
     data = _parse_json(out, "invalid foreign_entries")
@@ -1268,14 +1286,46 @@ def scenario_inspect_all_states_and_json_contract(target: CliTarget, work: Path)
 
     # 4e. not_a_lock
     nl_lock = work / "inv_nl.lock"
-    nl_lock.mkdir()
-    (nl_lock / "readme.txt").write_text("hi", encoding="utf-8")
+    (nl_lock / "held").mkdir(parents=True)
+    (nl_lock / "held" / "readme.txt").write_text("hi", encoding="utf-8")
     rc, out, _ = _run_cli_text(target.cli_argv, ["inspect", "--json", str(nl_lock)])
     assert rc == 0
     data = _parse_json(out, "invalid not_a_lock")
     assert data["status"] == "invalid"
     assert data["invalid_reason"] == "not_a_lock"
     assert data["foreign_entries"] == ["readme.txt"]
+
+    # 4f. A lock of xflock 0.2 or earlier, whose record is directly in the lock directory: inspect
+    # reports it, and `run` fails at once with exit 74 and the same text, whatever its timeout.
+    old_lock = work / "old.lock"
+    tok_old = _valid_token("8888888888888888888")
+    old_lock.mkdir()
+    (old_lock / f"owner-{tok_old}.json").write_bytes(_sample_owner_bytes(tok_old))
+    old_text = (
+        f"lock {old_lock} is held by xflock 0.2 or earlier ({old_lock / f'owner-{tok_old}.json'} "
+        "names its process), and this version cannot share a lock with it: stop every program "
+        f"that uses xflock 0.2 or earlier on this lock, delete {old_lock} and, if present, "
+        f"{work / '.old.lock.locktmp'}, upgrade those programs to xflock 0.3 or later, and run "
+        "this again"
+    )
+    rc, out, _ = _run_cli_text(target.cli_argv, ["inspect", "--json", str(old_lock)])
+    assert rc == 0
+    data = _parse_json(out, "invalid old layout")
+    assert data["status"] == "invalid"
+    assert data["invalid_reason"] == "unsupported_format"
+    assert data["detail"] == old_text
+    rc, out, _ = _run_cli_text(target.cli_argv, ["inspect", str(old_lock)])
+    assert rc == 0 and old_text in out
+    assert "upgrade xflock instead of removing it" not in out, out
+    started = time.monotonic()
+    rc, out, err = _run_cli_text(
+        target.cli_argv, ["run", "-w", "10", str(old_lock), "--", sys.executable, "-c", "pass"]
+    )
+    assert rc == 74, (rc, out, err)
+    assert time.monotonic() - started < 5.0
+    assert out == ""
+    assert err.startswith("xflock:") and old_text in err, err
+    assert os.listdir(old_lock) == [f"owner-{tok_old}.json"]
 
     # 5. Exit 74 on regular file at <LOCK_PATH> (`status: null`, `not_a_directory`).
     reg = work / "file.lock"
@@ -1299,8 +1349,8 @@ def scenario_inspect_all_states_and_json_contract(target: CliTarget, work: Path)
     # 7. Escaped control characters in text output (POSIX).
     if os.name == "posix":
         esc_lock = work / "esc.lock"
-        esc_lock.mkdir()
-        (esc_lock / "evil\x1b[31m.txt").write_text("x", encoding="utf-8")
+        (esc_lock / "held").mkdir(parents=True)
+        (esc_lock / "held" / "evil\x1b[31m.txt").write_text("x", encoding="utf-8")
         rc, out, _ = _run_cli_text(target.cli_argv, ["inspect", str(esc_lock)])
         assert rc == 0
         assert "\x1b" not in out
@@ -1347,7 +1397,7 @@ def scenario_release_contract_and_0byte_recovery(target: CliTarget, work: Path) 
     assert data["command"] == "release"
     assert data["released"] is False
     assert data["error"] is None
-    assert (lock / f"owner-{tok_real}.json").is_file()
+    assert (lock / "held" / f"owner-{tok_real}.json").is_file()
 
     # 3. Exact token -> exit 0, released: true, lock removed.
     rc, out, err = _run_cli_text(
@@ -1357,13 +1407,13 @@ def scenario_release_contract_and_0byte_recovery(target: CliTarget, work: Path) 
     data = _parse_json(out, "release exact token")
     assert data["released"] is True
     assert data["error"] is None
-    assert not lock.exists()
+    assert os.listdir(lock) == []
 
     # 4. Foreign entries leftover -> exit 73, released: true, foreign_entries populated.
     lock_fe = work / "rel_fe.lock"
     tok_fe = _valid_token("ccccccccccccccccccc")
     _write_raw_owner_lock(lock_fe, tok_fe, _sample_owner_bytes(tok_fe))
-    (lock_fe / "keep.txt").write_text("foreign", encoding="utf-8")
+    (lock_fe / "held" / "keep.txt").write_text("foreign", encoding="utf-8")
     rc, out, err = _run_cli_text(
         target.cli_argv, ["release", "--json", "--token", tok_fe, str(lock_fe)]
     )
@@ -1372,7 +1422,8 @@ def scenario_release_contract_and_0byte_recovery(target: CliTarget, work: Path) 
     assert data["released"] is True
     assert data["foreign_entries"] == ["keep.txt"]
     assert data["error"]["kind"] == "foreign_entries_leftover"
-    assert [p.name for p in lock_fe.iterdir()] == ["keep.txt"]
+    assert os.listdir(lock_fe) == ["held"]
+    assert os.listdir(lock_fe / "held") == ["keep.txt"]
 
     # 5. Regular file at <LOCK_PATH> -> exit 74, released: null.
     reg = work / "rel_file.lock"
@@ -1400,7 +1451,7 @@ def scenario_release_contract_and_0byte_recovery(target: CliTarget, work: Path) 
 
     lock_txt_fe = work / "rel_txt_fe.lock"
     _write_raw_owner_lock(lock_txt_fe, tok_txt, _sample_owner_bytes(tok_txt))
-    (lock_txt_fe / "extra.txt").write_text("x", encoding="utf-8")
+    (lock_txt_fe / "held" / "extra.txt").write_text("x", encoding="utf-8")
     rc_t73, out_t73, err_t73 = _run_cli_text(
         target.cli_argv, ["release", "--token", tok_txt, str(lock_txt_fe)]
     )
