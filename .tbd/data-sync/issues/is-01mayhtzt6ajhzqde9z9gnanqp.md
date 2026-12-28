@@ -3,9 +3,9 @@ type: is
 id: is-01mayhtzt6ajhzqde9z9gnanqp
 title: "Layout probe: benchmark, mixed-version oracle and CI workflow"
 kind: task
-status: in_progress
+status: closed
 priority: 1
-version: 4
+version: 5
 delegate: claude-code@vm
 labels: []
 dependencies:
@@ -15,6 +15,10 @@ parent_id: is-01mayhtygq6kfeqmqmg6rjz1bb
 hold: null
 hold_until: null
 created_at: 2026-12-28T14:45:56.678Z
-updated_at: 2026-12-28T14:47:36.676Z
+updated_at: 2026-12-28T20:22:33.287Z
 started_at: 2026-12-28T14:47:33.638Z
+closed_at: 2026-12-28T20:22:33.286Z
+close_reason: Probes and CI evidence are in PR 34, all 43 checks pass at 72572d5. NFSv4.2 hangs explained in the research document; EREMOTEIO on release is tracked as xf-t0vl.
+resolution: null
+duplicate_of: null
 ---
