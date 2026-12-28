@@ -14,9 +14,9 @@ which a process of a round has been in one wait for over `--stall-seconds`. For 
 and those over 5 s, it captures the kernel stacks of all processes in state D and of the NFS
 server threads, and the pending RPC tasks (through `sudo -n cat`).
 
-Stalls, and workers that did not stop within the time that the kill test allows, are results.
-Compare the waits, not the stuck workers: the kill test of v0.2.0 allows 10 s, and that of this
-checkout allows 30 s on NFSv4. (Both allowed 10 s in the run that the research document quotes.)
+Results, not failures, are: stalls, workers that did not stop within `--stop-seconds` (the same
+for all builds, in place of the limit of each kill test), and EREMOTEIO, which the Linux client
+reports when it gets the reply to a different request.
 The run fails (exit 1) only on two holders at once, any other error of the kill test, or if a
 build never ran. Linux only.
 """
@@ -45,6 +45,16 @@ KILL_LINE = re.compile(
     r"sigkill-stress: (PASS|FAIL) holds=(\d+) kills=(\d+) overlaps=(\d+).*?stop_ms=([\d.]+)"
 )
 STUCK = "still blocked"
+REMOTE_IO = "[Errno 121]"
+# The kill test allows 10 s plus `stall_seconds` for workers to stop.
+KILL_TEST = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import verify_network_fs as v
+stall, run = float(sys.argv[2]) - 10.0, v.run_sigkill_stress
+v.run_sigkill_stress = lambda *a, **k: run(*a, **{**k, "stall_seconds": stall})
+sys.exit(v.main(sys.argv[3:]))
+"""
 
 
 @dataclass
@@ -54,6 +64,7 @@ class Totals:
     kills: int = 0
     overlaps: int = 0
     stuck_rounds: int = 0
+    remote_io_rounds: int = 0
     stop_max_ms: float = 0.0
     seconds: float = 0.0
     stalls: list[dict[str, Any]] = field(default_factory=list)
@@ -78,6 +89,7 @@ def main() -> int:
     ap.add_argument("--seconds", type=float, default=900.0)
     ap.add_argument("--lanes", type=int, default=3)
     ap.add_argument("--kill-seconds", type=float, default=6.0)
+    ap.add_argument("--stop-seconds", type=float, default=90.0)
     ap.add_argument("--stall-seconds", type=float, default=1.0)
     ap.add_argument("--captures", type=int, default=4, help="of stalls under 5 s, per build")
     ap.add_argument("--label", default="")
@@ -99,8 +111,8 @@ def main() -> int:
             root = tree.src.parents[1]
             dirs = [m / f"kill-{os.getpid()}-{number}-{tree.name}" for m in args.mount]
             dirs[0].mkdir(exist_ok=True)
-            cmd = [sys.executable, str(root / "devtools/verify_network_fs.py"), "--impl", "python"]
-            cmd += ["--holds", "1", "--sigkill-seconds", str(args.kill_seconds)]
+            cmd = [sys.executable, "-c", KILL_TEST, str(root / "devtools"), str(args.stop_seconds)]
+            cmd += ["--impl", "python", "--holds", "1", "--sigkill-seconds", str(args.kill_seconds)]
             cmd += [str(d) for d in dirs]
             t0 = time.monotonic()
             popen = subprocess.Popen(
@@ -129,8 +141,10 @@ def main() -> int:
                     t.stop_max_ms = max(t.stop_max_ms, float(found[5]))
                 stuck = STUCK in text
                 t.stuck_rounds += stuck
+                remote_io = REMOTE_IO in text
+                t.remote_io_rounds += remote_io
                 overlap = found is not None and int(found[4]) > 0
-                if overlap or found is None or (popen.returncode != 0 and not stuck):
+                if overlap or found is None or (popen.returncode != 0 and not (stuck or remote_io)):
                     t.failures.append(text[-3000:])
                     print(f"FAILURE of {tree.name}:\n{text[-3000:]}", flush=True)
 
@@ -188,16 +202,17 @@ def main() -> int:
     lines = [
         f"## NFS kill stress {args.label}",
         "",
-        "| build | rounds | holds | kills | overlaps | waits over 1 s | over 3 s | over 10 s "
-        "| longest wait s | rounds with stuck workers | longest stop s | holds per round |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| build | rounds | holds | kills | overlaps | waits over 1 s | over 10 s | over 20 s "
+        "| longest wait s | rounds with stuck workers | rounds with EREMOTEIO | longest stop s | holds per round |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for name, t in totals.items():
         lengths = [float(s.get("length_s", 0.0)) for s in t.stalls]
         lines.append(
             f"| {name} | {t.rounds} | {t.holds} | {t.kills} | {t.overlaps} | {len(lengths)} "
-            f"| {sum(x > 3 for x in lengths)} | {sum(x > 10 for x in lengths)} "
-            f"| {max(lengths, default=0.0):.1f} | {t.stuck_rounds} | {t.stop_max_ms / 1000:.1f} "
+            f"| {sum(x > 10 for x in lengths)} | {sum(x > 20 for x in lengths)} "
+            f"| {max(lengths, default=0.0):.1f} | {t.stuck_rounds} | {t.remote_io_rounds} "
+            f"| {t.stop_max_ms / 1000:.1f} "
             f"| {t.holds / max(1, t.rounds):.0f} |"
         )
     for name, t in totals.items():
