@@ -93,25 +93,21 @@ lock-name validation (`is_valid_lock_name`).
 | Conformance Suite | [conformance/](conformance/) | Active (vectors, scenarios, fault tests, 3-way interop) | ~4.9k harness (~2.4k tests, ~10.7k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification
-([docs/xflock-spec.md](docs/xflock-spec.md)) and are verified by the shared
+([docs/xflock-spec.md](docs/xflock-spec.md)) and are verified together by the shared
 [conformance/](conformance/) vector, parity, differential-fuzzing, and live
-cross-language interoperability suite on Linux, macOS, and Windows (with TypeScript’s
-Windows limits noted below):
+cross-language interoperability suite on Linux, macOS, and Windows.
+Python and Rust conform fully on all three systems.
+TypeScript conforms fully on Linux and macOS and provides mutual exclusion on Windows,
+but is limited on Windows because Node.js has no built-in Win32 FFI (unlike Python’s
+`ctypes` or Rust’s `windows-sys`) and `xflock` ships zero native addons—so automatic
+dead-owner reclaim and single-winner concurrent NTFS release require Python or Rust there
+(details in [typescript/README.md](typescript/README.md#platform-and-implementation-notes)
+and [conformance/fs-policy-matrix.md](conformance/fs-policy-matrix.md)).
 
-- **Python and Rust** conform fully to the specification on all three systems.
-- **TypeScript** is pure Node.js and conforms fully on Linux and macOS.
-  On Windows it is limited: it never reclaims the lock of a dead holder, two concurrent
-  releases of one lock can both report success, a file or link that another program creates
-  at the lock path during an acquire can be replaced by the lock, and it does not see every
-  reparse point.
-  Python and Rust reclaim the locks of dead TypeScript holders there.
-  The suite names each scenario that TypeScript cannot pass there, with the reason.
-
-See [conformance/fs-policy-matrix.md](conformance/fs-policy-matrix.md),
-[python/README.md](python/README.md), [rust/README.md](rust/README.md),
+See [python/README.md](python/README.md), [rust/README.md](rust/README.md),
 [typescript/README.md](typescript/README.md), and
-[docs/development.md](docs/development.md#repository-layout) for the exact platform
-capability matrix, installation and API details, and repository layout.
+[docs/development.md](docs/development.md#repository-layout) for installation, API
+details, and repository layout.
 
 ## Quick Start
 
