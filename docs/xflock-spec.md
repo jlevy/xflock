@@ -15,51 +15,57 @@ the language-neutral conformance suite (`conformance/`).
 
 ## 1. On-Disk Layout, Paths, and Naming Grammar
 
-For a lock at `<parent>/<name>`:
+A lock at `<parent>/<name>`, called `<lock>` below, is one directory:
 
-- **`<parent>/<name>/` (the lock directory) [`XF-LAY-01`]:** While held, contains one
-  regular owner file `<parent>/<name>/owner-<token>.json`. An **empty**
-  `<parent>/<name>/` directory is an explicit unlocked or in-transition state.
-- **`<parent>/.<name>.locktmp/` (or `<parent>/<name>.locktmp/` when `<name>` already
-  starts with `.`) (the sidecar directory) [`XF-LAY-02`]:** Administration directory on
-  the same filesystem as `<parent>/<name>/`. Non-dotfile lock names (for example
-  `index.lock` or `_job.lock`) prepend `.` (`<parent>/.index.lock.locktmp/`,
-  `<parent>/._job.lock.locktmp/`); dotfile lock names starting with `.` (for example
-  `.app.lock` or `.xflock`) omit the extra `.` (`<parent>/.app.lock.locktmp/`,
-  `<parent>/.xflock.locktmp/`). Because `<name>` and `.<name>` share one sidecar directory
-  (and names differing only in ASCII case collide on case-insensitive APFS/NTFS/SMB
-  volumes), callers **SHOULD NOT** create locks with confusingly similar names in the same
-  directory (such as `foo.lock` and `.foo.lock`, or `App.lock` and `app.lock`). If both
-  `<name>` and `.<name>` do exist in one directory, staging, retirement, and pruning stay
-  safe because every protocol entry inside the sidecar carries a unique 96-bit random
-  token and atomic publication still targets each lock’s own directory. A writer creates
-  it when it is missing, and **implementations MUST NOT remove it**: this one hidden
-  directory remains next to the lock.
-  It MAY be deleted by hand when no process uses any lock sharing that sidecar (including
-  any older `..<name>.locktmp/` directory left by a `v0.1.x` peer after upgrading).
-  If it disappears while a process acquires or releases, that process MAY create it once
-  more, or fail with a clear error.
-  The sidecar directory contains only three protocol-owned entry types:
+```text
+<lock>/                                  made by the first acquire, never removed
+<lock>/held/owner-<token>.json           present exactly while the lock is held
+<lock>/stage-<token>/owner-<token>.json  record of an acquirer, before it is published
+<lock>/retire-<attempt_id>.json          receipt of a release in progress
+<lock>/clean-<id>/                       expired stage that a pruner detached
+```
+
+- **`<lock>/` (the lock directory) [`XF-LAY-02`]:** An acquirer creates it with one
+  `mkdir` when it is missing. **Implementations MUST NOT remove it**: not on release,
+  rollback, timeout, or pruning. When no process uses the lock, it is normally empty,
+  and it MAY then be removed by hand with `rmdir`, which a file system refuses while the
+  directory holds anything. If it disappears while a process acquires, that process creates it
+  again and stages again, until its deadline. If `<parent>` is missing, the acquire fails
+  at once. The lock directory contains `held/` and three protocol-owned entry types:
   - **`stage-<token>/owner-<token>.json`:** Pre-populated staging directory published
-    into `<parent>/<name>/` by one atomic directory rename.
+    as `<lock>/held/` by one atomic directory rename.
   - **`retire-<attempt_id>.json`:** Per-attempt retirement receipt moved atomically out
-    of `<parent>/<name>/`, then unlinked immediately; crash leftovers age out under
-    [Section 3.4](#34-bounded-sidecar-pruning).
+    of `<lock>/held/`, then unlinked immediately; crash leftovers age out under
+    [Section 3.4](#34-bounded-pruning).
   - **`clean-<id>/`:** Used only when pruning an expired `stage-<token>/` directory
     (detach-first rename before unlinking `owner-<token>.json` so a paused acquirer
     cannot publish an emptied staging directory).
+- **`<lock>/held/` (the held directory) [`XF-LAY-01`]:** While the lock is held, contains
+  one regular owner file `owner-<token>.json`. An absent `held/` is unlocked. An
+  **empty** `held/` is an explicit unlocked or in-transition state.
 - **Recommended permissions [`XF-LAY-04`]:** Writers SHOULD create `owner-<token>.json`
-  with mode `0o664` (umask-masked) and directories (`<name>/`, `stage-<token>/`,
-  `.<name>.locktmp/`) with mode `0o775` (umask-masked; never world-writable `0o777`).
-- **Ignored foreign sidecars [`XF-LAY-03`]:** Any entry inside `.<name>.locktmp/` not
-  matching the three protocol patterns above (including NFS `.nfs*` silly-rename files)
-  is foreign and MUST NOT be modified or deleted.
-- **Recommended `.gitignore` entries:** Name lock paths `*.lock` and ignore both:
+  with mode `0o664` (umask-masked) and directories (`<lock>/`, `stage-<token>/`, and so
+  `held/`) with mode `0o775` (umask-masked; never world-writable `0o777`).
+- **Ignored foreign entries [`XF-LAY-03`]:** Any entry inside `<lock>/` other than `held`
+  and the three protocol patterns above (including NFS `.nfs*` silly-rename files,
+  `.DS_Store`, and `Thumbs.db`) is foreign and MUST NOT be modified or deleted.
+- **Foreign entries do not block [`XF-LAY-05`]:** A foreign entry in `<lock>/` MUST NOT
+  change what any operation does: an acquirer does not wait or fail because of it, a
+  release does not report it, and inspection does not report it.
+  Foreign entries in `<lock>/held/` do block the lock ([Section 3.2](#32-inspection)).
+- **Locks of xflock 0.2 and earlier [`XF-LAY-06`]:** xflock 0.1.x and 0.2.x published
+  the record directly in `<lock>/`, which existed only while the lock was held, and staged
+  in a sibling directory `<parent>/.<name>.locktmp/` (named `<parent>/<name>.locktmp/` by
+  0.2.x when `<name>` starts with `.`). They cannot share a lock with this layout, so a
+  name in `<lock>/` that matches `^owner-(<TOKEN>)\.json$` makes an acquire fail at once
+  ([Section 3.1](#31-publish-acquire)), and inspection reports it as invalid
+  ([Section 3.2](#32-inspection)). Nothing in this specification reads or removes such a
+  record, or a sibling directory.
+- **Recommended `.gitignore` entry:** Name lock paths `*.lock` and ignore them:
 
 ```gitignore
-# xflock lock directories and sidecar directories
+# xflock lock directories
 *.lock/
-.*.locktmp/
 ```
 
 ### Strict Token Grammar and Timestamp Extraction
@@ -80,8 +86,8 @@ with 6-digit fractional microseconds followed by a lowercase base36 random suffi
   Readers MUST accept any token matching the regex above (up to 48 bytes, keeping
   `retire-<id>.json` at most 60 bytes) [`XF-TOK-01`].
 - **Recognized protocol filenames [`XF-TOK-01`]:**
-  - Inside `<lock>/` and `stage-<token>/`: `^owner-(<TOKEN>)\.json$`
-  - Inside `.<name>.locktmp/`: `^stage-(<TOKEN>)$`, `^retire-(<TOKEN>)\.json$`, and
+  - Inside `<lock>/held/` and `stage-<token>/`: `^owner-(<TOKEN>)\.json$`
+  - Inside `<lock>/`: `^held$`, `^stage-(<TOKEN>)$`, `^retire-(<TOKEN>)\.json$`, and
     `^clean-(<TOKEN>)$`
 - **UTC timestamp extraction [`XF-TOK-02`]:** To extract `token_utc_time` (required by
   [Section 4](#4-conservative-process-liveness-contract)), readers MUST parse the
@@ -107,13 +113,12 @@ Before performing filesystem mutations, implementations MUST validate the lock p
    `^[A-Za-z0-9._][A-Za-z0-9._-]{0,127}$`, that ends with `.`, that ends with `.locktmp`
    in any ASCII letter case, or whose part before the first `.` is, in any ASCII letter
    case, a Windows device name: `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, or `LPT1`–`LPT9`.
-   This small alphabet means the same thing on every system and file server, and no such
-   name is that of a sidecar directory.
-   A dotfile lock such as `.app.lock` (or `..job.lock`) is valid; its sidecar directory
-   omits an extra leading `.` (`.app.lock.locktmp/`, `..job.lock.locktmp/`). Callers
-   **SHOULD NOT** place confusingly similar lock names in the same directory (such as
-   `foo` and `.foo`, which share `.foo.locktmp/`, or names differing only in ASCII case,
-   which alias on case-insensitive filesystems).
+   This small alphabet means the same thing on every system and file server, and no lock
+   directory has the name of a sibling directory of xflock 0.2 and earlier
+   ([`XF-LAY-06`]).
+   A dotfile lock such as `.app.lock` (or `..job.lock`) is valid. Callers **SHOULD NOT**
+   place lock names that differ only in ASCII case in the same directory: they name one
+   lock on a case-insensitive file system and two on another.
    No other rule applies to parent components.
 4. [`XF-NAM-05`] On Linux, refuse to acquire a lock whose parent directory is on a FUSE
    mount (`statfs` type `FUSE_SUPER_MAGIC`, `0x65735546`) with `ENOTSUP` (`Unsupported` in
@@ -189,20 +194,25 @@ read the record of a later one [`XF-JSN-01`]:
   vectors hold one example record of each format, and an example is never changed or
   removed.
 
-The following is the same in every format, so two programs using different formats never
-hold one lock at the same time; only cleanup after a crash needs a reader that knows the
-record:
+From xflock 0.3 on, the following is the same in every format, so two programs using
+different formats never hold one lock at the same time; only cleanup after a crash needs
+a reader that knows the record:
 
-- the lock directory `<parent>/<name>/` and its publication by one atomic rename
-  (Section 3.1);
-- the names `owner-<token>.json`, the sidecar directory (`<parent>/.<name>.locktmp/`, or
-  `<parent>/<name>.locktmp/` when `<name>` already starts with `.`; atomic publication
-  onto `<parent>/<name>/` remains identical across peers even if a `v0.1.x` peer stages
-  under `..<name>.locktmp/` during an upgrade), `stage-<token>/`, `retire-<id>.json`, and
+- the lock directory `<parent>/<name>/`, which stays, and the publication of
+  `<parent>/<name>/held/` in it by one atomic rename (Section 3.1);
+- the names `held/`, `owner-<token>.json`, `stage-<token>/`, `retire-<id>.json`, and
   `clean-<id>/`, and the token grammar;
 - the record has the grammar above and at most 4096 bytes, and its `xflock` member is
   its canonical format tag, so every reader finds the format of a record of any later
   format.
+
+The layout is not part of the format, so a change of the layout does not change the
+format tag. xflock 0.2 and earlier write format `f01` as well, in the layout of
+[`XF-LAY-06`]. A program of that layout and one of this layout do not share a lock, and
+never hold one at the same time either: a program of this layout fails at once when it
+finds a record of the earlier layout (Section 3.1), and a program of the earlier layout
+publishes only onto an absent or empty `<lock>/`, and otherwise takes `held/` or a stage
+for a foreign entry and waits until its timeout.
 
 ### Derived Values
 
@@ -234,13 +244,15 @@ record:
 ## 3. Atomic State Transitions
 
 All transitions MUST refuse symlinks, NTFS junctions, and reparse points at `<lock>/`,
-`.<name>.locktmp/`, `stage-<token>/`, `clean-<id>/`, and `owner-<token>.json`, and MUST
+`<lock>/held/`, `stage-<token>/`, `clean-<id>/`, and `owner-<token>.json`, and MUST
 verify regular-file type without blocking before reading `owner-<token>.json` or
 `retire-<attempt_id>.json` (so planted FIFOs or device nodes never hang callers)
-[`XF-PUB-03`].
+[`XF-PUB-03`]. An existing `<lock>/` or `<lock>/held/` that is a symlink, a reparse
+point, or not a directory fails as not a directory.
 A transition checks each path once, with `lstat`, before it uses it.
 It does not check again for a path that is replaced in the meantime: whoever can write
-`<parent>` can also remove the lock, so such a check would protect nothing.
+`<lock>/`, or `<parent>` when it is not sticky, can also remove the lock, so such a check
+would protect nothing.
 
 No rule of this specification compares inode numbers.
 Two locks are told apart by the token in the name of the record, and an SMB client can
@@ -248,84 +260,139 @@ make up a new inode number for each answer.
 
 ### 3.1 Publish (Acquire)
 
-1. **Stage [`XF-PUB-01`]:** Create `<parent>/.<name>.locktmp/stage-<token>/` and write
-   `owner-<token>.json` containing the complete JSON record.
-   Writers SHOULD flush `owner-<token>.json` (and `stage-<token>/` on POSIX) to durable
-   storage before committing whenever post-power-loss reboot recovery is required
-   [`XF-PUB-04`].
-2. **Commit [`XF-PUB-01`]:** Atomically execute `rename(stage-<token>, <lock>)`.
+1. **Stage [`XF-PUB-01`]:**
+   1. Create `<lock>/` with one `mkdir` if it is missing ([`XF-LAY-02`]). An existing
+      `<lock>/` must be a real directory ([`XF-PUB-03`]).
+   2. Create `<lock>/stage-<token>/` and write `owner-<token>.json` containing the
+      complete JSON record.
+      Writers SHOULD flush `owner-<token>.json` (and `stage-<token>/` on POSIX) to durable
+      storage before committing whenever post-power-loss reboot recovery is required
+      [`XF-PUB-04`].
+   3. **Lock directory of another user in a sticky directory [`XF-PUB-08`]:** On POSIX,
+      if `<parent>` has the sticky bit (`S_ISVTX`), and the owner of `<lock>/` is neither
+      the owner of `<parent>` nor the caller, the caller MUST remove its stage and fail
+      at once with `EPERM`. The message of the error is this one line:
+
+      > refusing to use lock directory `<lock>`: it belongs to another user, and
+      > `<parent>` has the sticky bit: use a directory that only the programs that share
+      > this lock can write, or let the owner of `<parent>` create `<lock>`
+
+      The caller here is the owner that `fstat` reports on the still open descriptor of
+      the record that the caller has just written, not its effective user ID: an NFS
+      server that maps users would otherwise make a client refuse its own lock
+      directory. It is not taken from an `lstat` of the stage either, because the owner
+      of `<lock>/` can replace the stage.
+      The caller looks at `<parent>` with `stat`, which follows a symlink (`/tmp` is one
+      on macOS), and at `<lock>/` with `lstat`, only when `<parent>` is sticky.
+      If one of these lookups fails, the caller treats the error as a failed listing in
+      step 4: it stages again until its deadline if the path is missing or stale
+      (`ENOENT`, `ESTALE`) or the error is transient on a Linux SMB mount, and fails with
+      any other error. It never continues to the commit without an answer.
+      This check comes before step 4. Release and inspection do not apply it.
+      The owner of `<lock>/` can rename or remove `held/` and every stage in it, and in a
+      sticky directory such as `/tmp` any user can create `<lock>/` first. Linux applies
+      the same rule to files in sticky directories
+      ([`fs.protected_regular`](https://docs.kernel.org/admin-guide/sysctl/fs.html#protected-regular)).
+   4. **Lock of xflock 0.2 or earlier [`XF-LAY-06`]:** Before the first commit of this
+      stage, list `<lock>/` once. If a name in it matches `^owner-(<TOKEN>)\.json$`, the
+      caller MUST remove its stage and fail at once, whatever its timeout: it does not
+      wait, retry, or take the lock over.
+      If `<lock>/` is missing or stale (`ENOENT`, `ESTALE`), or the listing fails with an
+      error that the implementation treats as transient on a Linux SMB mount, the caller
+      stages again until its deadline, as for a vanished stage. It fails with any other
+      error of the listing.
+      This check is made once for each new stage, not on each retry of the commit.
+      It is sound because xflock 0.2 and earlier publish only onto an absent or empty
+      `<lock>/`, and the stage keeps `<lock>/` non-empty from before the listing until
+      `held/` exists.
+      The error is the general error of the implementation, and its message is this one
+      line, where `<sidecar>` is the sibling directory as xflock 0.2 names it:
+      `<parent>/.<name>.locktmp`, or `<parent>/<name>.locktmp` when `<name>` starts with
+      `.`:
+
+      > lock `<lock>` is held by xflock 0.2 or earlier (`<lock>/owner-<token>.json` names
+      > its process), and this version cannot share a lock with it: stop every program
+      > that uses xflock 0.2 or earlier on this lock, delete `<lock>` and, if present,
+      > `<sidecar>`, upgrade those programs to xflock 0.3 or later, and run this again
+
+2. **Commit [`XF-PUB-01`]:** Atomically execute `rename(<lock>/stage-<token>, <lock>/held)`.
    - **Success [`XF-PUB-05`]:** After a rename that reported success, the caller MUST set
-     the timestamp of `<lock>/owner-<token>.json`, by path and without following a link.
+     the timestamp of `<lock>/held/owner-<token>.json`, by path and without following a
+     link.
      If the error says that no such file can be reached at that path (`ENOENT`, `ENOTDIR`,
-     `ELOOP`, `ESTALE`), the caller has not acquired the lock: it removes `<lock>/` if it
-     is empty, and continues with step 1 until its deadline.
+     `ELOOP`, `ESTALE`), the caller has not acquired the lock: it removes `<lock>/held/`
+     if it is empty, and continues with step 1 until its deadline.
      In every other case, also after another error of this call, it holds `<lock>` with
      `<token>`.
      The reason is that a server can hold the rename back while a holder prunes the stage
      and releases.
-     Samba then moves the emptied directory to `<lock>` and reports success.
+     Samba then moves the emptied directory to `<lock>/held` and reports success.
      If an error or interruption occurs after commit before control returns to the caller,
      the caller SHOULD run bounded retirement of its exact `<token>`.
    - **Refused commit [`XF-PUB-02`]:** An error from the commit does not tell whether the
      rename was applied, because an NFS or SMB client can lose the reply.
-     `stage-<token>` tells it: while it is still present in `.<name>.locktmp/`, the
-     caller has not acquired `<lock>`. So, whatever the error is:
+     `stage-<token>` tells it: while it is still present in `<lock>/`, the caller has not
+     acquired `<lock>`. So, whatever the error is:
      - If `stage-<token>` is present, the caller waits and repeats the `rename` until its
        deadline. It reports the error at once only if waiting cannot help: `<parent>` does
-       not exist, this user may not write `<parent>` (on POSIX, according to `access`), or
+       not exist, this user may not write `<lock>/` (on POSIX, according to `access`), or
        the disk is full (`ENOSPC`, `EDQUOT`).
      - If the `rename` reports `ENOENT` because `stage-<token>` is gone, the caller looks
-       for a regular file `owner-<token>.json` in `<lock>/`. If it is there, the commit
-       succeeded, and [`XF-PUB-05`] applies. If not, a pruner took the stage, and the
-       caller continues with step 1.
-     - A waiter that finds its own `<token>` in `<lock>/` MUST treat the commit as
+       for a regular file `owner-<token>.json` in `<lock>/held/`. If it is there, the
+       commit succeeded, and [`XF-PUB-05`] applies. If not, a pruner took the stage, and
+       the caller continues with step 1.
+     - A waiter that finds its own `<token>` in `<lock>/held/` MUST treat the commit as
        succeeded rather than stranding its own lock.
      - An acquirer that gives up (timeout, error, or interruption) MUST NOT assume that an
        attempted commit failed unless `stage-<token>` is still present; otherwise
        [`XF-PUB-05`] applies to `<token>` as if the commit had succeeded.
-     To check for `stage-<token>`, it first refreshes any cached view of
-     `.<name>.locktmp/`, and then uses an operation on `stage-<token>` that a client does
-     not answer from cached attributes, such as setting its timestamp.
+     To check for `stage-<token>`, it first refreshes any cached view of `<lock>/`, and
+     then uses an operation on `stage-<token>` that a client does not answer from cached
+     attributes, such as setting its timestamp.
      If either of the two fails, with whatever error, `stage-<token>` counts as gone.
-   - **Empty `<lock>/` [`XF-PUB-06`]:** An empty non-symlink `<lock>/` is
+   - **Empty `<lock>/held/` [`XF-PUB-06`]:** An empty non-symlink `held/` is
      unlocked/in-transition.
-     On POSIX, `rename(stage-<token>, <lock>)` atomically replaces it; on filesystems
+     On POSIX, `rename(stage-<token>, held)` atomically replaces it; on filesystems
      where renaming onto an existing empty directory fails (Windows NTFS, SMB on macOS), an
-     acquirer observing an empty non-symlink `<lock>/` MAY remove it via `rmdir(<lock>)`
-     and retry `rename`. Implementations MUST NOT remove non-empty unrelated
-     directories.
+     acquirer observing an empty non-symlink `held/` MAY remove it via
+     `rmdir(<lock>/held)` and retry `rename`. Implementations MUST NOT remove non-empty
+     unrelated directories.
    - **Dead-owner reclaim [`XF-PUB-07`]:** If automatic reclaim is enabled and
      [Section 4](#4-conservative-process-liveness-contract) proves the observed
      holder `dead`, the contender MAY retire the dead holder’s `<token>` via
      [Section 3.3](#33-release-and-dead-owner-reclaim) and retry `rename`.
    - **Timeout [`XF-PUB-07`]:** On timeout, implementations MUST NOT retire a live or
-     unknown holder and MUST NOT write probe files or mutate non-empty lock directories.
+     unknown holder and MUST NOT write probe files or mutate a non-empty `held/`.
      The error names the last refusal of the commit, except `ENOTEMPTY` and `EEXIST`,
      which are the usual answers while somebody holds the lock.
-     If inspection clears an unlocked empty `<lock>/`, an implementation MAY attempt at
+     If inspection clears an unlocked empty `held/`, an implementation MAY attempt at
      most one post-deadline `rename` to claim it.
 
 ### 3.2 Inspection
 
-Inspection classifies `<lock>/` without changing the contents of any held lock
+Inspection classifies `<lock>/held/` without changing the contents of any held lock
 [`XF-INS-01`].
 On a filesystem not verified as local, a contending waiter may set the timestamps of
-`<lock>/`, the sidecar directory, and `<parent>/` to refresh a stale client view; a
-standalone read-only inspection API (`inspect_xflock`) MUST NOT mutate the filesystem at
-all (no `mkdir`, `rmdir`, `unlink`, `rename`, or `utime`, including parent revalidation on
-Linux SMB), and after a `dead` liveness verdict SHOULD re-`lstat` `<lock>/owner-<token>.json`
-once (retrying within the bounded transition retries if gone) so a normal concurrent
-release is not misreported as `dead`:
+`<lock>/held/` and `<lock>/` to refresh a stale client view; a standalone read-only
+inspection API (`inspect_xflock`) MUST NOT mutate the filesystem at all (no `mkdir`,
+`rmdir`, `unlink`, `rename`, or `utime`, including parent revalidation on Linux SMB), so
+it does not create `<lock>/` either, and after a `dead` liveness verdict SHOULD re-`lstat`
+`<lock>/held/owner-<token>.json` once (retrying within the bounded transition retries if
+gone) so a normal concurrent release is not misreported as `dead`:
 
-- **Absent (`ENOENT`) [`XF-INS-01`]:** Unlocked.
-- **Symlink, reparse point, or non-directory [`XF-INS-01`]:** Fail immediately as not a
-  directory.
-- **0 entries [`XF-INS-01`]:** Empty (unlocked or in-transition).
-- **Regular file `owner-<token>.json` that holds a readable record
+- **`<lock>/` absent (`ENOENT`) [`XF-INS-01`]:** Unlocked.
+- **`<lock>/` without `held/` [`XF-INS-01`]:** Unlocked, whatever else `<lock>/` holds
+  ([`XF-LAY-05`]), with one exception: inspection lists `<lock>/`, and a name in it that
+  matches `^owner-(<TOKEN>)\.json$` makes the lock invalid (`unsupported_format`), with
+  the message of [`XF-LAY-06`] as its detail. Such a lock is never reported as unlocked.
+- **`<lock>/` or `<lock>/held/` a symlink, reparse point, or non-directory
+  [`XF-INS-01`]:** Fail immediately as not a directory.
+- **`held/` with 0 entries [`XF-INS-01`]:** Empty (unlocked or in-transition).
+- **Regular file `owner-<token>.json` in `held/` that holds a readable record
   ([Section 2](#2-owner-record)) with the same `<token>`:**
-  - [`XF-INS-01`] If it is the **sole** entry in `<lock>/`: valid held lock.
+  - [`XF-INS-01`] If it is the **sole** entry in `held/`: valid held lock.
   - [`XF-INS-02`] If **foreign non-owner entries** (such as `.DS_Store`, `._*`,
-    `Thumbs.db`, or `.nfs*`) also appear in `<lock>/`: contenders MUST fail closed (not
+    `Thumbs.db`, or `.nfs*`) also appear in `held/`: contenders MUST fail closed (not
     re-acquire and MUST NOT blindly delete foreign entries); however, a caller retiring
     that exact `<token>` MUST still be permitted to retire `owner-<token>.json`
     ([Section 3.3](#33-release-and-dead-owner-reclaim)). Read-only inspection still reports
@@ -334,24 +401,26 @@ release is not misreported as `dead`:
     `owner-<token>.json`, read-only inspection may expose the filename token separately
     (`record_token`) while keeping the parsed owner `null`.
 - **Disappearing entry [`XF-INS-03`]:** If stating or opening `owner-<token>.json`
-  inside a live `<lock>/` fails with `ENOENT` or `ESTALE`, readers MUST re-list
-  `<lock>/` rather than classifying it as invalid.
+  inside a live `<lock>/held/` fails with `ENOENT` or `ESTALE`, readers MUST re-list
+  `held/` rather than classifying it as invalid.
 - **Transient I/O failure [`XF-INS-04`]:** For a contending waiter, an inspection I/O
   error (such as `EMFILE` or `EIO`) MUST NOT be classified as invalid on-disk content; it
   MUST fail closed as `unknown`. A standalone read-only inspection call (`inspect_xflock`)
   propagates operational OS errors directly to its caller.
 - **Linux SMB mounts [`XF-INS-05`]:** On such a mount, implementations MUST NOT list
-  `<lock>/` or open a record in it: while others publish or release, that can block the
-  kernel of the client for good.
+  `<lock>/held/` or open a record in it: while others publish or release, that can block
+  the kernel of the client for good.
   If `statfs` on Linux names the file system of neither `<parent>` nor `<lock>/`, as on a
   soft SMB mount while the client reconnects, they treat the lock in the same way.
-  They use only the names that they know, which are `<lock>/` itself and records whose
-  `<token>` the caller has.
+  They use only the names that they know, which are `<lock>/held/` itself and records
+  whose `<token>` the caller has.
   So a waiter there reports contention without a holder, and never takes over the lock of a
   dead one.
-- **Anything else [`XF-INS-01`]** (non-owner entries with no valid owner file, multiple
-  owner files, symlink/FIFO owner file, or an unreadable record): invalid (fail closed;
-  never auto-reclaimed).
+  Listing `<lock>/` itself, which stays while `held/` comes and goes in it, is allowed
+  there, for pruning ([Section 3.4](#34-bounded-pruning)) and for [`XF-LAY-06`].
+- **Anything else in `held/` [`XF-INS-01`]** (non-owner entries with no valid owner
+  file, multiple owner files, symlink/FIFO owner file, or an unreadable record): invalid
+  (fail closed; never auto-reclaimed).
 
 ### 3.3 Release and Dead-Owner Reclaim
 
@@ -359,83 +428,84 @@ One token-named retirement transition serves holder release, operator release by
 and dead-owner reclaim:
 
 - **Authorization by token only (no `(st_dev, st_ino)` binding) [`XF-RET-03`]:**
-  Retirement MUST be authorized solely by exact presence of `<lock>/owner-<token>.json`
-  matching the target `<token>`. Implementations MUST NOT refuse release because
-  `<lock>/`’s `(st_dev, st_ino)` changed since acquisition (such as after automounter or
-  NFS remounts, or FAT/exFAT/SMB `noserverino` inode reloads).
-- **Normal retirement via sidecar receipt [`XF-RET-01`]:**
+  Retirement MUST be authorized solely by exact presence of
+  `<lock>/held/owner-<token>.json` matching the target `<token>`. Implementations MUST
+  NOT refuse release because the `(st_dev, st_ino)` of `<lock>/` or `held/` changed since
+  acquisition (such as after automounter or NFS remounts, or FAT/exFAT/SMB `noserverino`
+  inode reloads).
+- **Normal retirement via receipt [`XF-RET-01`]:**
   1. Generate a fresh unique `<attempt_id>` matching the token grammar.
-  2. Verify with `lstat` that `<lock>/` is a real directory and `owner-<token>.json` for
-     the target `<token>` is a regular file in it. That is enough: release neither lists
-     `<lock>/` nor reads the record, so foreign siblings and an unreadable record do not
-     block it. Only if this check fails, inspect `<lock>/`
+  2. Verify with `lstat` that `<lock>/` and `<lock>/held/` are real directories and
+     `owner-<token>.json` for the target `<token>` is a regular file in `held/`. That is
+     enough: release neither lists `held/` nor reads the record, so foreign siblings and
+     an unreadable record do not block it. Only if this check fails, inspect `held/`
      ([Section 3.2](#32-inspection)): if it is absent, empty, or holds a different token,
      return `false`.
-  3. Ensure `.<name>.locktmp/` exists.
+  3. Ensure `<lock>/` exists.
   4. Best-effort refresh `owner-<token>.json`’s modification timestamp so long-held
      locks produce a fresh receipt timestamp.
   5. Atomically execute
-     `rename(<lock>/owner-<token>.json, .<name>.locktmp/retire-<attempt_id>.json)`.
+     `rename(<lock>/held/owner-<token>.json, <lock>/retire-<attempt_id>.json)`.
   6. **Reconcile any error from step 5:** An error reply does not prove that the rename
      was not applied (lost NFS `RENAME` reply, soft-mount timeout, interrupted SMB
      request). After **any** error from step 5, before retrying, falling back, or
-     reporting the error, refresh any cached view of `.<name>.locktmp/` and then:
-     - If `.<name>.locktmp/retire-<attempt_id>.json` exists as a regular file with
-       matching `token`, this caller won: proceed to step 7 and return `true`.
+     reporting the error, refresh any cached view of `<lock>/` and `held/`, and then:
+     - If `<lock>/retire-<attempt_id>.json` exists as a regular file with matching
+       `token`, this caller won: proceed to step 7 and return `true`.
      - Otherwise, after `ENOENT`, `ESTALE`, or `EINVAL` (which macOS answers when two
-       processes rename the same record at once): if `<lock>/owner-<token>.json` is still
-       present, retry boundedly from step 3; if it is absent, another actor already
+       processes rename the same record at once): if `<lock>/held/owner-<token>.json` is
+       still present, retry boundedly from step 3; if it is absent, another actor already
        retired `<token>`: return `false`.
      - Otherwise: retry boundedly from step 3 if the platform policy
        ([`conformance/fs-policy-matrix.md`](../conformance/fs-policy-matrix.md)) treats
        the error as transient, unlink in place if the disk is full [`XF-RET-02`], or
        report the error.
      Every retry reuses the same `<attempt_id>` and repeats this check.
-  7. Attempt `rmdir(<lock>)` (suppressing `ENOENT`, and suppressing `ENOTEMPTY`/`EEXIST`
-     when a successor already holds `<lock>`).
-  8. Unlink `.<name>.locktmp/retire-<attempt_id>.json` (suppressing `ENOENT`) and return
-     `true`.
+  7. Attempt `rmdir(<lock>/held)` (suppressing `ENOENT`, and suppressing
+     `ENOTEMPTY`/`EEXIST` when a successor already holds the lock).
+  8. Unlink `<lock>/retire-<attempt_id>.json` (suppressing `ENOENT`) and return `true`.
+     `<lock>/` stays ([`XF-LAY-02`]).
 - **Full disk [`XF-RET-02`]:** When step 3 or step 5 fails with `ENOSPC` or `EDQUOT`,
-  callers SHOULD `unlink(<lock>/owner-<token>.json)` in place instead and go on with
+  callers SHOULD `unlink(<lock>/held/owner-<token>.json)` in place instead and go on with
   step 7. A full XFS or btrfs can refuse the rename, which may need a new block, but not
   the unlink. The unlink names the token too, so it is as safe as the rename, and it works
   with every implementation.
   Callers SHOULD NOT unlink in place after a refused rename (`EIO`) on Linux SMB mounts,
-  where the delete can stay pending and block `<lock>`.
+  where the delete can stay pending and block `held/`.
 - **Foreign siblings left behind [`XF-RET-04`]:** After retiring `owner-<token>.json`,
-  if `rmdir(<lock>)` fails because foreign non-owner entries remain (and no
+  if `rmdir(<lock>/held)` fails because foreign non-owner entries remain (and no
   `owner-<token>.json` for a successor is present), implementations MUST NOT blindly
   delete those foreign entries and SHOULD report the leftover entries clearly so an
   operator can inspect and remove them.
-  On a Linux SMB mount, where release does not list `<lock>/` ([`XF-INS-05`]), it returns
+  On a Linux SMB mount, where release does not list `held/` ([`XF-INS-05`]), it returns
   `true` without such a report.
 
-### 3.4 Bounded Sidecar Pruning
+### 3.4 Bounded Pruning
 
-Implementations MAY prune expired protocol-owned entries inside `.<name>.locktmp/`
-strictly by age, never by liveness inference:
+Implementations MAY prune expired protocol-owned entries inside `<lock>/` strictly by
+age, never by liveness inference:
 
 - **Holder only [`XF-PRN-05`]:** Only a process that holds the lock prunes entries of that
-  lock's sidecar, and it finishes before it returns the lock to its caller.
+  lock's directory, and it finishes before it returns the lock to its caller.
 - **Retention [`XF-PRN-02`]:** An entry MUST be older than **1 hour** before it is pruned.
   Waiters SHOULD refresh the `mtime` of `stage-<token>/` every 15 minutes, measured with a
   monotonic clock.
   If a stage is pruned nevertheless, for example after a waiter was suspended, the waiter
   stages again.
 - **Age anchor [`XF-PRN-03`]:** Age SHOULD be measured against a current timestamp from
-  the same mount (such as the committed `<lock>/` `mtime`), using `mtime` for
+  the same mount (such as the `mtime` of the committed `<lock>/held/`), using `mtime` for
   `stage-<token>/` and `clean-<id>/`, and `max(st_mtime, st_ctime)` on POSIX (`st_mtime`
   on Windows) for `retire-<attempt_id>.json`.
 - **Detach-first staging cleanup [`XF-PRN-01`]:** Before unlinking any file inside an
   expired `stage-<token>/`, a pruner MUST first atomically
   `rename(stage-<token>, clean-<id>)` so a paused acquirer can never publish an emptied
-  staging directory into `<lock>/`. It MAY then unlink `owner-<token>.json` inside
+  staging directory as `<lock>/held/`. It MAY then unlink `owner-<token>.json` inside
   `clean-<id>/` and remove `clean-<id>/` with `rmdir`.
 - **Strict scope [`XF-PRN-04`]:** Pruners MUST only remove entries matching
   `^stage-(<TOKEN>)$`, `^retire-(<TOKEN>)\.json$`, or `^clean-(<TOKEN>)$`, MUST NOT
-  follow symlinks or reparse points, and MUST ignore all other names (including
-  `.nfs*`). They MUST keep an entry whose record is unreadable, except one whose record
-  file is empty, which is what a crash leaves behind.
+  follow symlinks or reparse points, and MUST ignore all other names (including `held`,
+  a record of [`XF-LAY-06`], and `.nfs*`). They MUST keep an entry whose record is
+  unreadable, except one whose record file is empty, which is what a crash leaves behind.
 
 ## 4. Conservative Process Liveness Contract
 

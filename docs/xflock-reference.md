@@ -53,8 +53,8 @@ Relative to the closest prior art (`filelock.SoftFileLock` 4.7.0, `flufl.lock` 1
 three concrete advantages:
 
 1. **ABA-safe reclaim on shared mounts:** Retirement and dead-owner reclaim cannot fall
-   into an **ABA race** (the standard concurrency **A → B → A** problem, where `<lock>`
-   starts occupied [**A**], is removed [**B**], and is re-acquired at the same path
+   into an **ABA race** (the standard concurrency **A → B → A** problem, where a lock
+   starts occupied [**A**], is released [**B**], and is re-acquired at the same path
    [**A** again] by a successor while a delayed actor is paused, tricking it into
    deleting the new live lock)—working on any filesystem with atomic `rename` and
    `rmdir`, including SMB and NFS where Linux and macOS atomic swap (`RENAME_EXCHANGE`)
@@ -73,7 +73,7 @@ The `xflock` documentation is organized into three companion documents:
   operational boundaries, durability, and operator recovery.
 - **[`xflock-spec.md`](xflock-spec.md):** Normative, language-neutral RFC 2119 wire and
   interoperability specification covering on-disk layout, naming and
-  token grammar, JSON owner schema, atomic state transitions, bounded sidecar pruning,
+  token grammar, JSON owner schema, atomic state transitions, bounded pruning,
   and conservative process liveness.
 - **[`xflock-notes.md`](xflock-notes.md):** Living, non-normative implementation notes
   covering the CPython reference implementation (`xflock.locking`), verification
@@ -234,14 +234,14 @@ Here is how `xflock` compares with the major alternatives:
 | Auto-recovers after local `SIGKILL` / crash | ⚠️ (Py/Rs; not Linux SMB, TS/Win, or container reboots) | ✅ (kernel) | ⚠️ (empty-file gap; local disks only) | ❌ (manual) | ⚠️ (TTL) | ⚠️ (mtime) | ❌ (manual) | ✅ |
 | ABA-safe release and reclaim | ✅ | ⚠️ (unlink race) | ⚠️ (local reclaim; racy release) | ✅ | ❌ | ❌ | ⚠️ (blind unlink; no reclaim) | ✅ |
 | Owner record complete at birth | ✅ | ❌ (none) | ❌ (empty gap) | ✅ | ✅ | ❌ (none) | ❌ (empty gap) | N/A |
-| Nothing left when unlocked | ❌ (empty `.<name>.locktmp/`) | ❌ (stays) | ✅ | ❌ (`.filelock/`) | ✅ | ✅ | ✅ | ❌ (DB files) |
+| Nothing left when unlocked | ❌ (empty `<name>/`) | ❌ (stays) | ✅ | ❌ (`.filelock/`) | ✅ | ✅ | ✅ | ❌ (DB files) |
 | Detects external lock loss (`LockLostError`) | ✅ (at release; TS/Win race) | ❌ | ❌ | ❌ | ⚠️ (`NotLockedError`, racy) | ⚠️ (callback) | ❌ | ✅ (tx error) |
 | Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms Py/Rs; TS slower on macOS/Win) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ❌ | ❌ | ⚠️ | ✅ |
 | Async, reentrant, or sticky-`/tmp` multi-user | ⚠️ (TS async only) | ✅ | ✅ | ⚠️ (async/sticky) | ❌ | ⚠️ (async) | ❌ | ❌ |
 | Safe on object-store FUSE (`gcsfuse`/`s3fs`) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Source size (LOC) | ~4.3k Py (5 modules); ~7.2k Rs; ~5.2k TS | ~16.1k (69-file multi-lock pkg) | ~16.1k (69-file multi-lock pkg) | ~16.1k (69-file multi-lock pkg) | ~0.7k (2 files) | ~0.5k (4 files) | ~1.4k C (internal) | Stdlib C engine |
 | Runtime dependencies | 0 (Rust: OS bindings only) | 0 | 0 | 0 | 2 (`psutil`, `atpublic`) | 3 (npm) | Internal to Git | 0 (Python stdlib) |
-| Design | Staged `rename` of `<lock>/owner-<token>.json`; release moves only the token file out before `rmdir`. | Kernel advisory lock (`flock` / `LockFileEx`) on a dedicated regular file. | `O_CREAT \| O_EXCL` marker file with local `RENAME_EXCHANGE` dead-PID takeover. | Multi-file `os.link` Lamport doorway (Windows `FileRenameInfo`) under `.filelock/claims/`. | `link(2)` claim file with client-clock `utime` TTL lease expiry. | Empty `mkdir` directory refreshed by a periodic `utimes` mtime heartbeat. | `O_CREAT \| O_EXCL` `<target>.lock` committed atomically via `rename`. | Local ACID database using OS byte-range locks (`fcntl` / `LockFileEx`) and WAL shared memory. |
+| Design | Staged `rename` onto `<lock>/held/` with `owner-<token>.json`; release moves only the token file out before `rmdir`. | Kernel advisory lock (`flock` / `LockFileEx`) on a dedicated regular file. | `O_CREAT \| O_EXCL` marker file with local `RENAME_EXCHANGE` dead-PID takeover. | Multi-file `os.link` Lamport doorway (Windows `FileRenameInfo`) under `.filelock/claims/`. | `link(2)` claim file with client-clock `utime` TTL lease expiry. | Empty `mkdir` directory refreshed by a periodic `utimes` mtime heartbeat. | `O_CREAT \| O_EXCL` `<target>.lock` committed atomically via `rename`. | Local ACID database using OS byte-range locks (`fcntl` / `LockFileEx`) and WAL shared memory. |
 | Maturity | New (Dec 2026) | ~13 yrs (since 2014) | ~11 yrs base; v4 reclaim ~2 mos | ~5 mos (since Jul 2026) | 16+ yrs (since 2010) | ~12 yrs (inactive since 2021) | 20+ yrs (since 2006) | 16+ yrs (WAL since 2010) |
 | Project link | [jlevy/xflock](https://github.com/jlevy/xflock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [tox-dev/filelock](https://github.com/tox-dev/filelock) | [flufl/flufl.lock](https://gitlab.com/flufl/flufl.lock) | [moxystudio/node-proper-lockfile](https://github.com/moxystudio/node-proper-lockfile) | [git/git](https://github.com/git/git) | [sqlite.org/wal](https://www.sqlite.org/wal.html) |
 
@@ -298,8 +298,9 @@ live-verified in CI via `.github/workflows/verify-network-fs.yml`—see
   `CREATE` replies strand `<target>.lock` and recovery is manual; `SoftFileLock` is **⚠️**
   because POSIX stale recovery is disabled on SMB; and `xflock` is **⚠️** because Linux SMB
   disables all lock inspection and automatic reclaim (`XF-INS-05`, so timeouts name no
-  holder and external `ls <lock>/` must be avoided during contention) and Windows and macOS
-  SMB clients/servers are not yet live-verified ([Operational Boundaries](#operational-boundaries)).
+  holder and external `ls <lock>/held/` must be avoided during contention) and Windows and
+  macOS SMB clients/servers are not yet live-verified
+  ([Operational Boundaries](#operational-boundaries)).
 - **“Safe on object-store FUSE (`gcsfuse`/`s3fs`)”** is **❌** for *every* filesystem
   lock: object-store FUSE mounts lack atomic directory rename and drop kernel locks to
   host-local VFS. Use native conditional writes (`If-None-Match` on S3,
@@ -381,67 +382,77 @@ No OS provides atomic `create_dir_with_file(path, owner_file)`. A bare
 `mkdir(lock_path)` followed by writing an owner file opens an empty-directory window
 where readers cannot distinguish initialization from cleanup, and POSIX
 `rename(non_empty_dir, empty_dir)` silently overwrites an empty directory.
-Staging `.<name>.locktmp/stage-<token>/owner-<token>.json` and publishing via one atomic
-`rename(stage_dir, lock_path)` ensures every lock is born **non-empty** with complete
-owner metadata. Renaming onto a *non-empty* directory fails atomically (`ENOTEMPTY` or
-`EEXIST` on POSIX; `EEXIST`/`PermissionError` on Windows/SMB), preventing any contender
-from overwriting a held lock.
+Staging `<lock>/stage-<token>/owner-<token>.json` and publishing via one atomic
+`rename(<lock>/stage-<token>, <lock>/held)` ensures every lock is born **non-empty** with
+complete owner metadata. Renaming onto a *non-empty* directory fails atomically
+(`ENOTEMPTY` or `EEXIST` on POSIX; `EEXIST`/`PermissionError` on Windows/SMB), preventing
+any contender from overwriting a held lock.
 
-### 2. Why Moving `<lock>/owner-<token>.json` Beats Directory-Rename Release
+The target of that rename is one level below the lock path for two reasons:
+
+- **The stage needs a home next to the target:** If the stage were inside the directory
+  that the rename targets, that directory would never be empty, and every rename would
+  fail, also without contention. So `<lock>/` stays, holds the stages, and `held/` inside
+  it is what comes and goes.
+- **A file cannot take the place of `held/`:** On POSIX, a rename onto an existing file
+  replaces it without an error, so it does not exclude anybody.
+
+### 2. Why Moving `<lock>/held/owner-<token>.json` Beats Directory-Rename Release
 
 No OS provides atomic `rename_if_inode_equals` or `rmdir_if_inode_equals`. Protocols
-that release or reclaim by renaming `<lock>` itself suffer from the standard concurrency
-**ABA race** (so named for the state sequence **A → B → A** at one shared location):
-Actor 1 inspects dead holder 1 at `<lock>` (state **A**) and pauses (GC, laptop sleep,
+that release or reclaim by renaming the lock directory itself suffer from the standard
+concurrency **ABA race** (so named for the state sequence **A → B → A** at one shared
+location):
+Actor 1 inspects dead holder 1 at `held/` (state **A**) and pauses (GC, laptop sleep,
 stale NFS `acdirmin`/`acdirmax` directory-entry [dentry] cache, or Windows path alias);
-Actor 2 removes `<lock>` (state **B**); successor 2 acquires a fresh live lock at the
-same `<lock>` pathname (which looks like state **A** again); Actor 1 resumes and renames
-successor 2’s live `<lock>` out of the way, admitting a second holder.
+Actor 2 removes `held/` (state **B**); successor 2 acquires a fresh live lock at the
+same `held/` pathname (which looks like state **A** again); Actor 1 resumes and renames
+successor 2’s live `held/` out of the way, admitting a second holder.
 Blocking that race under directory-rename release requires deterministic tombstone
 directories, hazard-pointer guard files, guard-owner liveness checks, and 300-second
 post-release clutter.
 
-`xflock` eliminates ABA **by construction** by **never renaming `<lock>` on
+`xflock` eliminates ABA **by construction** by **never renaming `held/` on
 release or dead-owner reclaim**. Every retirement moves **only** the token-named owner
-file out of `<lock>`, removes `<lock>` if empty, and deletes the receipt:
+file out of `held/`, removes `held/` if empty, and deletes the receipt:
 
 ```text
-1. rename(<lock>/owner-<token>.json, .<name>.locktmp/retire-<attempt_id>.json)
-   # On a full disk (ENOSPC/EDQUOT): unlink(<lock>/owner-<token>.json)
-2. rmdir(<lock>)                                 # ignores ENOTEMPTY / EEXIST / ENOENT
-3. unlink(.<name>.locktmp/retire-<attempt_id>.json)
+1. rename(<lock>/held/owner-<token>.json, <lock>/retire-<attempt_id>.json)
+   # On a full disk (ENOSPC/EDQUOT): unlink(<lock>/held/owner-<token>.json)
+2. rmdir(<lock>/held)                            # ignores ENOTEMPTY / EEXIST / ENOENT
+3. unlink(<lock>/retire-<attempt_id>.json)
 ```
 
 Every concurrent race resolves safely in one server-atomic step:
 
 - **Delayed actor versus successor `B`:** Actor 1’s rename (or full-disk `unlink`) names
   `owner-A.json` explicitly.
-  Even under arbitrarily stale NFS dentry caches or Windows path aliases, `<lock>` now
+  Even under arbitrarily stale NFS dentry caches or Windows path aliases, `held/` now
   holds `owner-B.json`, so the server returns `ENOENT` or `ESTALE` and leaves `B`
   untouched.
 - **No `(st_dev, st_ino)` binding needed:** Because every retirement targets the exact
   token filename rather than an inode pair captured at acquisition, holders release
   cleanly across automounter or NFS remounts and FAT, exFAT, or SMB `noserverino` inode
   reloads.
-- **Delayed `rmdir(<lock>)`:** If Actor 1 removes `owner-A.json` and pauses before
-  `rmdir(<lock>)` while `B` acquires `<lock>` (replacing the empty directory or creating
-  a new one with `owner-B.json`), Actor 1’s delayed `rmdir(<lock>)` atomically fails
+- **Delayed `rmdir(<lock>/held)`:** If Actor 1 removes `owner-A.json` and pauses before
+  `rmdir(<lock>/held)` while `B` acquires the lock (replacing the empty `held/` or
+  creating a new one with `owner-B.json`), Actor 1’s delayed `rmdir` atomically fails
   with `ENOTEMPTY`/`EEXIST` because `B`’s directory is non-empty.
 - **Zero tombstones or hazard guards:** No deterministic tombstone directory,
   hazard-pointer guard file, guard liveness scan, or 300-second post-release directory
   clutter is required.
 
-Step 1 normally **renames** `owner-<token>.json` into
-`.<name>.locktmp/retire-<attempt_id>.json` rather than unlinking in place for two
-reasons:
+Step 1 normally **renames** `owner-<token>.json` into `<lock>/retire-<attempt_id>.json`
+rather than unlinking in place for two reasons:
 
 1. **NFS `.nfsXXXX` silly-rename immunity:** Unlinking an open file on NFSv3/v4 (such as
    `owner-<token>.json` while a waiter inspects it) triggers a client “silly-rename” to
-   `.nfsXXXX` *inside the same directory*. Inside `<lock>`, a `.nfsXXXX` file keeps
-   `<lock>` non-empty and stalls contenders.
-   Moving the file out via `rename` never silly-renames inside `<lock>`; any `.nfsXXXX`
-   from unlinking `retire-<attempt_id>.json` lands harmlessly inside `.<name>.locktmp/`,
-   ignored by strict sidecar patterns and removed once the reader closes its fd.
+   `.nfsXXXX` *inside the same directory*. Inside `held/`, a `.nfsXXXX` file keeps
+   `held/` non-empty and stalls contenders.
+   Moving the file out via `rename` never silly-renames inside `held/`; any `.nfsXXXX`
+   from unlinking `retire-<attempt_id>.json` lands harmlessly in `<lock>/`, where only
+   the strict protocol patterns are acted on, and is removed once the reader closes its
+   file descriptor.
 2. **Exact per-caller lost-reply receipt (NFSv3 / NFSv4.0 `RENAME`):** Because each
    retirement uses a unique `attempt_id`, if the server commits step 1 and its reply is
    lost, the caller’s retry gets `ENOENT` and finds its own `retire-<attempt_id>.json`
@@ -450,60 +461,68 @@ reasons:
 
 A full XFS or btrfs file system can refuse that rename with `ENOSPC`, because the new
 directory entry may need a block.
-It does not refuse an `unlink`, so xflock then unlinks `<lock>/owner-<token>.json` in
-place. That is equally ABA-safe and works with all `xflock` peers.
+It does not refuse an `unlink`, so xflock then unlinks `<lock>/held/owner-<token>.json`
+in place. That is equally ABA-safe and works with all `xflock` peers.
 It gives up only those two properties, so that a holder can still release its lock on a
 full disk. ext4 allowed the rename on a full disk in the same test.
 
-### Sidecar Directory `.<name>.locktmp/` and Empty-Directory Tradeoff
+### The Lock Directory Stays
 
-Keeping transient sidecars inside one hidden sibling directory keeps `<parent>` clean,
-limits sidecar scans to `O(1)` entries rather than scanning `<parent>`, converges
-automatically to one inode on case-insensitive APFS/NTFS volumes, adds only 9 bytes of
-filename overhead, and sorts chronologically via UTC-timestamped tokens.
+The first acquire creates `<lock>/`, and `xflock` never removes it. That gives each lock
+one directory with one name:
 
-Ordinary lock names use `<parent>/.<name>.locktmp/` (for example `index.lock` uses
-`.index.lock.locktmp/` and `_job.lock` uses `._job.lock.locktmp/`). Dotfile lock names
-that already start with `.` do not prepend a second `.` (`<parent>/<name>.locktmp/`,
-for example `.settings.lock` uses `.settings.lock.locktmp/` and `.xflock` uses
-`.xflock.locktmp/`). Avoid using locks with confusingly similar names in the same
-directory—especially `<name>` and `.<name>` at once (such as `foo.lock` and `.foo.lock`,
-which share `.foo.lock.locktmp/`) or names differing only in ASCII case (which alias to
-the same lock on case-insensitive APFS, NTFS, and SMB volumes). If both `<name>` and
-`.<name>` do coexist in one directory, mutual exclusion, staging, retirement, and pruning
-remain safe because every sidecar entry uses a unique 96-bit random token and renames
-target each lock’s own directory, though manual deletion of the shared sidecar requires
-both locks to be idle and different OS users should not mix `<name>` and `.<name>` in
-the same directory.
-When upgrading a dotfile lock from `v0.1.x` (which created `..<name>.locktmp/`), wait
-until all callers are stopped and the lock is released, then remove the old empty
-`..<name>.locktmp/` directory.
+- **One name per lock:** One `.gitignore` pattern covers a lock, and its permissions
+  belong to the lock. An administrator can prepare a lock directory for several users,
+  also in a directory that they cannot write.
+- **`<parent>` stays still:** After the first acquire, `xflock` never changes `<parent>`.
+  Only `held/` comes and goes, inside `<lock>/`, so other clients of a network drive can
+  keep their cached view of `<parent>`.
+- **Its own entries only:** A holder prunes only the stages and receipts of its own lock,
+  and a scan of `<lock>/` reads only the entries of that lock, not all of `<parent>`.
+- **Stray files do not block:** Files that other programs leave in `<lock>/`
+  (`.DS_Store`, `Thumbs.db`, `.nfs*`) are ignored. In `held/`, they still block the lock
+  (fail closed).
 
-**This one hidden directory remains next to the lock.** `xflock` never removes it, and it
-is empty when no process uses the lock.
-Use a fixed set of lock names rather than a new name per job; dynamic names leave one
-empty directory per name, and the parent directory cannot be removed with `rmdir` until
-they are gone.
-You may delete `.<name>.locktmp/` by hand when no process uses the lock; the next acquire
-makes a new one.
 A directory that comes and goes while others use it would cost much more than it saves:
 each mount can go on seeing the old one, and each step in it can then fail in a way that
 differs between NFS, SMB, macOS, and Windows.
-If someone deletes it while a process waits or releases, the process makes it again once
-or fails with an error that names the path. A failed release leaves the lock held.
 
-Because retirement empties `<lock>` before `rmdir(<lock>)`, an **empty** directory at
-`<lock>` is an explicit unlocked or in-transition state.
-On POSIX, the next acquirer’s `rename(stage_dir, lock_path)` atomically replaces an
-empty `<lock>` directory (on a Linux SMB mount, the client removes it and repeats the
-rename); on Windows NTFS and macOS SMB mounts (where renaming onto an existing empty
-directory fails), an acquirer observing an empty directory verifies it is not a symlink or
-Windows junction/reparse point, calls `rmdir(<lock>)`, and retries `rename`.
+**So the existence of `<lock>` does not mean that the lock is held.** It means only that
+the lock was used there. The lock is held while `<lock>/held/` holds an owner record.
+A script can test for that in two ways:
+
+```shell
+# True while the lock is held, and also while a release, or a crash, leaves held/ empty:
+test -d state/index.lock/held
+# Held, with a record (prints "locked"; see xflock-cli.md):
+xflock inspect --json state/index.lock | jq -r .status
+```
+
+**Removing a lock directory:** `rmdir <lock>` is safe at any time. The file system
+refuses it while the directory holds anything, so it succeeds only when nobody holds,
+waits for, or releases the lock, and the next acquire creates the directory again.
+**Never use `rm -rf` on a lock directory that a program may be using**, and never delete
+anything inside it by hand: that removes the record of a holder or the stages of waiters,
+and the next acquire can then grant the lock to a second holder.
+Use a fixed set of lock names rather than a new name per job; dynamic names leave one
+empty directory per name, and `<parent>` cannot be removed with `rmdir` until they are
+gone.
+If someone deletes `<lock>/` while a process acquires, the process creates it again and
+stages again.
+
+Because retirement empties `held/` before `rmdir(<lock>/held)`, an **empty** `held/` is
+an explicit unlocked or in-transition state.
+On POSIX, the next acquirer’s `rename(stage_dir, <lock>/held)` atomically replaces an
+empty `held/` (on a Linux SMB mount, the client removes it and repeats the rename); on
+Windows NTFS and macOS SMB mounts (where renaming onto an existing empty directory
+fails), an acquirer observing an empty `held/` verifies it is not a symlink or Windows
+junction/reparse point, calls `rmdir(<lock>/held)`, and retries `rename`.
 Non-empty unrelated directories remain strictly protected (`ENOTEMPTY` / invalid).
-Consequently, `xflock` must never share `lock_path` with bare-`mkdir` callers:
-migrating an existing lock path requires a **non-rolling cutover** (stop all
-old-protocol callers and clear leftover files before the first `xflock` caller
-runs).
+Consequently, `xflock` must never share `lock_path` with callers of another lock
+protocol, such as bare `mkdir`: migrating an existing lock path requires a **non-rolling
+cutover** (stop all old-protocol callers and clear leftover files before the first
+`xflock` caller runs). That includes xflock 0.2 and earlier, whose layout differs
+([Upgrading from xflock 0.2 or Earlier](#upgrading-from-xflock-02-or-earlier)).
 
 * * *
 
@@ -554,8 +573,8 @@ runs).
   Windows containers are untested; pass `reclaim_dead=False` unless co-located
   containers see each other’s PIDs.
 - **`reclaim_dead=False`:** Disables all liveness inference and dead-owner retirement
-  (Git-style operator-only mode); expired sidecars in `.<name>.locktmp/` are still
-  pruned strictly by age.
+  (Git-style operator-only mode); expired entries in `<lock>/` are still pruned
+  strictly by age.
 
 ### Supported, Planned, and Unsupported Filesystems
 
@@ -640,65 +659,83 @@ firewall:
 
 ### Operational Boundaries
 
-- **Persistent sidecar directory (use fixed lock names):** One empty hidden directory
-  (`.<name>.locktmp/`, or `<name>.locktmp/` when `<name>` already starts with `.`) stays
-  next to each unlocked lock (see
-  [Sidecar Directory `.<name>.locktmp/`](#sidecar-directory-namelocktmp-and-empty-directory-tradeoff)).
-  Use a fixed set of lock names rather than per-job or per-request names so empty
-  sidecar directories do not accumulate and block `rmdir` of the parent directory; delete
-  sidecars by hand only when no process uses the lock.
+- **Persistent lock directory (use fixed lock names):** `<lock>/` stays after the first
+  acquire, empty when no process uses the lock (see
+  [The Lock Directory Stays](#the-lock-directory-stays)).
+  Use a fixed set of lock names rather than per-job or per-request names so empty lock
+  directories do not accumulate and block `rmdir` of the parent directory.
+  `rmdir <lock>` removes one safely; never `rm -rf` a lock directory that may be in use.
 - **Lock filename rules (`XF-NAM-02`) and dynamic keys:** Lock filenames allow up to 128
   ASCII letters, digits, `_`, `-`, and `.`, cannot start with `-`, cannot end with `.` or
   `.locktmp` (any ASCII case), and cannot have a Windows reserved device name before the
   first `.`. Check candidate names with `is_valid_lock_name()` (`isValidLockName()` in
-  TypeScript). Avoid confusingly similar lock names in the same directory—in particular,
-  do not use both `foo` and `.foo` at once (they share `.foo.locktmp/`) or names that
-  differ only in ASCII case (they alias on case-insensitive volumes). If you map a bounded
+  TypeScript). Avoid lock names in one directory that differ only in ASCII case: they
+  name one lock on a case-insensitive volume and two on another. If you map a bounded
   set of application keys onto lock names, sanitize disallowed characters and append a
   short cryptographic hash suffix (such as 12–16 hex characters of SHA-256) so distinct
   keys never alias onto the same lock name.
-- **Same-user or shared-group participants:** All callers sharing a lock must run as the
-  same user, or share a group with `umask 002` on a setgid, non-sticky parent directory
-  (or an equivalent POSIX/NFSv4 ACL). Sticky directories (such as `/tmp`, `/run/lock`,
-  `/dev/shm`, where only an entry’s owner can remove or rename it) cannot host
-  cross-user locks because non-owners cannot rename onto or `rmdir` another user’s
-  directory. Outside this precondition the protocol fails closed.
-  The error then names this rule, but not which permission is missing.
-  In a sticky directory, a user of the same group can remove the record of a dead holder but
-  not its directory. The lock then looks free, and only the user who created the directory
-  (or root) can acquire it or remove it.
-  Acquisition fails immediately if the parent directory is missing or this user may not
-  write it. Any other refusal can end by itself, so acquisition waits until its timeout,
-  and the `LockTimeoutError` names the refusal.
+- **Same-user or shared-group participants:** Whoever can write `<lock>/` can break the
+  lock, by renaming `held/` away or removing the stages of waiters, so only the users of
+  a lock may write its directory. All callers sharing a lock must run as the same user,
+  or share a group with `umask 002` and a setgid, group-writable `<lock>/` (or an
+  equivalent POSIX/NFSv4 ACL). An administrator can prepare such a lock directory, also
+  in a directory that its users cannot write:
+
+  ```shell
+  install -d -m 2775 -g appusers /srv/app/state/index.lock
+  ```
+
+  - **Sticky directories** (such as `/tmp`, `/run/lock`, and `/dev/shm`, where only an
+    entry’s owner can remove or rename it): any user can create `<lock>/` there first.
+    So an acquire refuses, with `EPERM`, a `<lock>/` that belongs neither to this user
+    nor to the owner of the sticky directory
+    ([`XF-PUB-08`](xflock-spec.md#31-publish-acquire)), as Linux does for files with
+    [`fs.protected_regular`](https://docs.kernel.org/admin-guide/sysctl/fs.html#protected-regular).
+    Users who share a lock in `/tmp` need a lock directory that root created for them, or
+    a directory that only they can write.
+  - **No sticky bit on `<lock>/`:** In a sticky `<lock>/`, a user of the same group can
+    remove the record of a dead holder but not its `held/`. The lock then looks free, and
+    only the user who created that `held/` (or root) can acquire it.
+  - **Permission errors:** Acquisition fails immediately if `<parent>` is missing, if
+    this user may not create a missing `<lock>/`, or if this user may not write
+    `<lock>/`. The error names this rule, but not which permission is missing.
+    Any other refusal can end by itself, so acquisition waits until its timeout, and the
+    `LockTimeoutError` names the refusal.
 - **Full disk:** Acquisition fails immediately with the filesystem error (`ENOSPC` or
   `EDQUOT`), and release still works via in-place unlink (`XF-RET-02`).
-- **Foreign entries inside `<lock>/`:** If an external actor—such as Finder
+- **Foreign entries inside `<lock>/`:** Files that other programs place directly in
+  `<lock>/`—such as Finder (`.DS_Store`), Windows Explorer (`Thumbs.db`), or an NFS
+  silly-rename (`.nfs*`)—are ignored. They never block the lock, and `xflock` never
+  deletes them.
+- **Foreign entries inside `<lock>/held/`:** If an external actor—such as Finder
   (`.DS_Store`), macOS AppleDouble metadata (`._*`), Windows Explorer (`Thumbs.db`), an
   indexer, or an NFS silly-rename (`.nfs*`)—places a foreign non-owner entry inside a
-  held `<lock>/`, the holder or an operator verifying `owner-<token>.json` can still
+  held `<lock>/held/`, the holder or an operator verifying `owner-<token>.json` can still
   retire `owner-<token>.json` cleanly instead of remaining trapped holding the lock.
   Implementations never blindly delete unknown foreign entries: after retirement,
-  `rmdir(<lock>)` leaves the foreign entries in place and reports the leftovers clearly.
-  Those foreign entries prevent new acquisitions until removed.
+  `rmdir(<lock>/held)` leaves the foreign entries in place and reports the leftovers
+  clearly. Those foreign entries prevent new acquisitions until removed.
 - **Linux SMB mounts:** Locking, waiting, and releasing work there as elsewhere, but
   `xflock` does not inspect a held lock ([`XF-INS-05`](xflock-spec.md#32-inspection)).
-  If one process lists `<lock>/` or opens a record in it while others publish or release,
-  all of them can hang in the client kernel until a reboot (observed on Linux 7.0). This
-  has five consequences:
+  If one process lists `<lock>/held/` or opens a record in it while others publish or
+  release, all of them can hang in the client kernel until a reboot (observed on
+  Linux 7.0). `xflock` lists `<lock>/` itself there, which stays while `held/` comes and
+  goes in it: once for each stage, and when it prunes. This has five consequences:
   - The lock of a dead holder is not reclaimed automatically. An operator releases it by
     token ([Operator Recovery](#operator-recovery)). Automatic reclaim there is planned.
   - `LockTimeoutError` names no holder (`holder_state == "contended"`).
-  - Foreign entries in `<lock>/` are not reported on release. The next acquisition times
-    out until someone removes them.
-  - External programs that list `<lock>/` while processes contend on it, such as `ls` or a
-    file manager, can still trigger that kernel bug.
+  - Foreign entries in `<lock>/held/` are not reported on release. The next acquisition
+    times out until someone removes them.
+  - External programs that list `<lock>/held/` while processes contend on it, such as
+    `ls` or a file manager, can still trigger that kernel bug.
   - If a process is killed with `SIGKILL` while reading a lock record, the client can
     leave the file open on the server until the share is unmounted. The next release can
     then wait about 35 s until Samba releases that handle.
 - **Co-tenant metadata visibility:** `owner-<token>.json` is created with mode `0o664`
-  (umask-masked), readable by anyone who can traverse `<parent>` (`host`, `pid`,
-  `boot_id`, namespaces, and keyed `machine_id` hash—never the raw machine ID). Restrict
-  `<parent>` permissions (`0700` or `2770`) where that disclosure is unacceptable.
+  (umask-masked), readable by anyone who can traverse `<parent>` and `<lock>/` (`host`,
+  `pid`, `boot_id`, namespaces, and keyed `machine_id` hash—never the raw machine ID).
+  Restrict the permissions of `<lock>/` or `<parent>` (`0700` or `2770`) where that
+  disclosure is unacceptable.
 - **Unsupported filesystems:** See
   [Supported, Planned, and Unsupported Filesystems](#supported-planned-and-unsupported-filesystems)
   above, and
@@ -731,8 +768,8 @@ firewall:
   - **Mutual-exclusion break with `workaround=rename`:** `sshfs` enables
     `rename_workaround = 1` by default on macOS (`sshfs.c:4176`) and disables it only
     when the server advertises `posix-rename@openssh.com`. Without that extension, a
-    contended `rename(stage, <lock>)` renames the live holder’s `<lock>` directory aside
-    to `<lock><10-random-digits>` (`sshfs.c:2506-2522`) and grants a second holder the
+    contended `rename(stage, held)` renames the live holder’s `held/` directory aside
+    to `held<10-random-digits>` (`sshfs.c:2506-2522`) and grants a second holder the
     lock.
   - **20-second uninvalidated directory cache:** `sshfs` defaults to `dir_cache = 1`
     with 20 s `stat`/`dir` timeouts (`cache.c:607-609`), serves `os.listdir()` from RAM
@@ -751,17 +788,19 @@ firewall:
 - **Durability (`fsync=True` default in `xflock`) and measured cost:** Unlike
   atomic file-replacement helpers (which overwrite an *existing* file, triggering ext4’s
   `auto_da_alloc` data flush on rename), `xflock` publishes by renaming a staging
-  directory onto a *non-existent* `<lock>` path.
+  directory onto a *non-existent* `<lock>/held` path.
   On delayed-allocation filesystems such as default-mount ext4 (which can record a
   rename in the journal before flushing new file bytes to disk), skipping `fsync` lets a
   power cut roughly 6–36 seconds into a hold leave a 0-byte `owner-<token>.json` inside
-  `<lock>/` that fails closed forever as `"invalid"`, defeating earlier-boot recovery.
+  `<lock>/held/` that fails closed forever as `"invalid"`, defeating earlier-boot
+  recovery.
   `xflock()` and `acquire_xflock()` therefore default to `fsync=True`
   (with `fsync=False` available as an explicit opt-out for latency-sensitive local
-  try-lock loops). On Linux virtio ext4, an uncontended cycle measures ~2.25 ms with
+  try-lock loops). On Linux virtio ext4, an uncontended cycle measured ~2.25 ms with
   `fsync=True` versus ~1.31 ms with `fsync=False` (~0.9–2 ms extra paid **once per
   acquisition**, not per poll); on local external macOS APFS with `fsync=False`, a cycle
-  takes ~2.5 ms versus ~0.03 ms for local `flock(2)`. Rotating disks and network mounts
+  took ~2.5 ms versus ~0.03 ms for local `flock(2)`. These figures were measured with
+  the layout of xflock 0.2, in which an acquire did not list the lock directory. Rotating disks and network mounts
   add media or round-trip latency; prefer coarse critical sections and `poll_interval`
   of 0.25–1.0 s on network mounts.
   Caveat on macOS: `fsync()` transfers data to the drive without flushing its volatile
@@ -770,13 +809,13 @@ firewall:
   `fullfsync=OFF`). In TypeScript, Node.js/libuv routes `fs.fsyncSync` through
   `fcntl(F_FULLFSYNC)` (~10–40 ms per call, invoked twice per default `fsync: true`
   acquire), and macOS and Windows identity probes also spawn a synchronous system utility
-  per acquire. Zero-length sidecars in `.<name>.locktmp/` are pruned after retention
-  expires; releases are not flushed.
+  per acquire. Zero-length entries in `<lock>/` are pruned after retention expires;
+  releases are not flushed.
 - **Timeout semantics:** `timeout` must be finite and non-negative.
   It bounds the **contention retry loop**, never a single blocked kernel or unresponsive
   NFS/SMB syscall (such as a hard-mounted NFS server outage in uninterruptible sleep).
   `timeout=0` makes one attempt (plus at most one post-deadline retry after clearing an
-  unlocked empty `<lock>` or retiring a dead holder).
+  unlocked empty `<lock>/held` or retiring a dead holder).
   Size `timeout` to longest critical section times peak waiters plus margin (0 for
   try-locks, a few seconds for interactive CLIs, 30 s default for short updates, minutes
   for batch work); there is no queue or fairness.
@@ -796,6 +835,11 @@ firewall:
   - `"invalid"`: on-disk content was read and rejected as corrupt, unsupported format,
     or foreign entries; escalate ([Operator Recovery](#operator-recovery), step 2).
 
+  A lock of xflock 0.2 or earlier is not a timeout: the acquire fails at once with an
+  error that says what to do
+  ([Upgrading from xflock 0.2 or Earlier](#upgrading-from-xflock-02-or-earlier)).
+  So does a lock directory of another user in a sticky directory, with `EPERM`.
+
 * * *
 
 ## Operator Recovery
@@ -803,7 +847,7 @@ firewall:
 Use `xflock inspect <LOCK_PATH>` (or `xflock inspect --json <LOCK_PATH>` for machine-readable
 `xflock-cli/v1` output; see [xflock-cli.md](xflock-cli.md)) or the library function
 `inspect_xflock(lock_path)` (`inspectXflock` / `inspectXflockSync` in TypeScript) for
-strictly read-only inspection of a lock path without creating sidecars, modifying
+strictly read-only inspection of a lock path without creating anything, modifying
 timestamps, or reclaiming holders. It returns a `LockInfo` snapshot with `status`
 (`"unlocked"`, `"empty"`, `"locked"`, `"unlisted"`, `"contended"`, or `"invalid"`),
 `holder_state` (`"running"`, `"dead"`, `"unknown"`, or `None`), `invalid_reason`, parsed
@@ -817,9 +861,9 @@ until an operator releases them by token.
 Two platform caveats apply to read-only inspection:
 
 - **Linux SMB mounts (`XF-INS-05`):** `xflock inspect` / `inspect_xflock` returns
-  `status == "unlisted"` without listing `<lock_path>/`, and `LockTimeoutError` names no
-  holder.
-  Do not list `<lock_path>/` or read the record in it on a Linux SMB client while
+  `status == "unlisted"` without listing `<lock_path>/held/`, and `LockTimeoutError`
+  names no holder.
+  Do not list `<lock_path>/held/` or read the record in it on a Linux SMB client while
   processes wait for the lock.
   Inspect on the server or on another machine where no process uses the lock, or stop the
   waiting processes first.
@@ -837,12 +881,15 @@ Two platform caveats apply to read-only inspection:
    the holder you verified—never a token re-read at release time (a fresh read can name
    a new live successor).
    Stale or duplicate calls exit `1` (`False` in the library) harmlessly.
-   **Never `rm -r` `<lock_path>`**: deleting `owner-<token>.json` in place exposes an
-   empty directory or deletes a successor’s lock.
+   **Never `rm -r` `<lock_path>` or anything in it**: that can delete a successor’s lock
+   or the stages of waiters, and then grant the lock twice. `rmdir <lock_path>` is safe:
+   it succeeds only when nobody uses the lock.
 2. **Unexpected content or foreign leftovers (`status == "invalid"`):** No API bypass
    exists by design; branch on `invalid_reason`:
    - `"unsupported_format"`: A newer version of `xflock` (`f02+`) wrote the record.
      **Upgrade `xflock` instead of releasing or removing the directory.**
+     If `detail` says instead that xflock 0.2 or earlier holds the lock, follow
+     [Upgrading from xflock 0.2 or Earlier](#upgrading-from-xflock-02-or-earlier).
    - `"unreadable_record"` with `record_token` set: A sole regular `owner-<token>.json` was
      damaged or left 0-byte (for example after an un-synced power cut). Confirm no holder is
      active, then retire it cleanly via
@@ -854,8 +901,9 @@ Two platform caveats apply to read-only inspection:
      If a held lock merely gained foreign files (`.DS_Store`, `Thumbs.db`, `.nfs*`),
      release by token first (`xflock release` exits `73`; the library raises
      `ForeignEntriesLeftoverError` carrying `token` and `entries` after retiring the owner
-     record), then remove only the listed foreign entries. For unrelated directories or real
-     leftovers, stop every caller using `lock_path` before removing `<lock_path>/`.
+     record), then remove only the listed foreign entries from `<lock_path>/held/`. For
+     unrelated directories or real leftovers, stop every caller using `lock_path` before
+     removing what is in `<lock_path>/held/`.
 3. **Failed acquisition rollback or release failure on context-manager exit:** If
    `acquire_xflock()` raises after a commit attempt and bounded rollback fails, or if
    context-manager exit fails to release, the propagating exception carries a note
@@ -864,6 +912,26 @@ Two platform caveats apply to read-only inspection:
    `xflock` also logs a warning if another exception hides the release failure.
    Local contenders with `reclaim_dead=True` can also reclaim the lock once that process
    exits, except on a Linux SMB mount.
+
+### Upgrading from xflock 0.2 or Earlier
+
+xflock 0.1.x and 0.2.x used another layout: the record was directly in `<lock>/`, which
+existed only while the lock was held, and stages were in a hidden sibling directory,
+`.<name>.locktmp/`, which 0.2.x named `<name>.locktmp/` when `<name>` starts with `.`.
+The two layouts cannot share a lock, and they never hold it at the same time.
+A program of this version that finds a record of the earlier layout fails at once, with a
+message that names what to delete, and `xflock inspect` reports it as `invalid`
+(`unsupported_format`) with the same message as `detail`. A program of the earlier
+version takes an empty lock directory for a free lock, and otherwise waits and times out,
+naming an unexpected entry. So mixed use does not work, and it does not fail silently.
+
+To upgrade the programs that use a lock:
+
+1. Stop every program that uses xflock 0.2 or earlier on the lock.
+2. Delete `<lock>` if one was left behind, and the hidden sibling directory beside it if
+   it is there.
+3. Upgrade all those programs to xflock 0.3 or later.
+4. Start them again.
 
 * * *
 

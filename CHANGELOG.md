@@ -7,6 +7,42 @@ TypeScript packages.
 
 ## [Unreleased]
 
+One directory per lock. This changes the on-disk layout, so the next version is `0.3.0`.
+The `f01` owner record format is unchanged.
+
+### Breaking Changes
+
+- **One directory per lock:** A lock at `job.lock` is now one directory. `job.lock/` is
+  created by the first acquire and stays, `job.lock/held/` holds the owner record while
+  the lock is held, and stages and release receipts are in `job.lock/` itself. The hidden
+  sibling directory `.job.lock.locktmp/` is no longer used.
+  - The existence of `job.lock/` no longer means that the lock is held. Test for
+    `job.lock/held/`, or run `xflock inspect` and check `status`.
+  - `rmdir job.lock` is safe at any time; `rm -rf` of a lock in use can give it two
+    holders.
+  - Files such as `.DS_Store` directly in `job.lock/` no longer block the lock. In
+    `job.lock/held/` they still do.
+  - The recommended `.gitignore` is `*.lock/` alone.
+  - On Linux SMB mounts, xflock lists `job.lock/` once for each stage and when it prunes,
+    and never lists `job.lock/held/`.
+- **No shared locks with xflock 0.2 or earlier:** The two layouts cannot share a lock.
+  An acquire that finds a record of xflock 0.2 or earlier in `job.lock/` fails at once,
+  without waiting, with an error that names what to delete, and `inspect_xflock` reports
+  that lock as `invalid` (`unsupported_format`). An older program that finds the new
+  layout in use times out. To upgrade:
+  1. Stop every program that uses xflock 0.2 or earlier on the lock.
+  2. Delete `job.lock` if one was left behind, and `.job.lock.locktmp` (for a name that
+     starts with a dot, such as `.app.lock`: `.app.lock.locktmp`, or `..app.lock.locktmp`
+     from 0.1.x) if it is there.
+  3. Upgrade all those programs to xflock 0.3.
+  4. Start them again.
+- **Lock directories of other users in sticky directories are refused (POSIX):** In a
+  sticky directory such as `/tmp`, an acquire fails at once with `EPERM` if the lock
+  directory belongs neither to this user nor to the owner of the sticky directory. Any
+  user can create a lock directory there first, and its owner can then break the lock.
+  Users who share a lock in `/tmp` need a lock directory that root creates for them, or a
+  directory that only they can write.
+
 ## [0.2.0] - 2026-12-28
 
 Ergonomics, read-only inspection, single-dot dotfile sidecars, and standalone Python CLI

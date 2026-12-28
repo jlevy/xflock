@@ -272,6 +272,13 @@ hosts or processes requires a **two-phase rolling upgrade**:
 2. **Phase 2 (enable writers):** Enable `f(n+1)` writes only after no `f(n)` peers remain
    on the share.
 
+The layout of the lock directory is not part of the record format, and a change of it
+cannot be rolled out in phases.
+xflock 0.3 changed it: a program of 0.3 refuses a lock of 0.2 or earlier at once, with an
+error that says how to clean up
+([`XF-LAY-06`](xflock-spec.md#1-on-disk-layout-paths-and-naming-grammar)), and users
+upgrade every program of a lock together.
+
 Do not add rules or code for more than that.
 
 **Fix rounds are quick:** Resolve as many corner cases as possible, each with:

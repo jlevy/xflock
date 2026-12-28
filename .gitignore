@@ -226,6 +226,5 @@ __marimo__/
 node_modules/
 *.tsbuildinfo
 
-# Lock directories and ephemeral sidecar directories
+# xflock lock directories
 *.lock/
-.*.locktmp/

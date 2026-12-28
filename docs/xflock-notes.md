@@ -64,11 +64,11 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
 - **I/O error classification:** Inspection distinguishes filesystem I/O failures (such
   as `EMFILE` or `EIO`) from invalid on-disk content, surfacing `LockTimeoutError` with
   `holder_state="unknown"` and the observed errno rather than `"invalid"`.
-- **Empty-directory retry pacing:** When an empty `<lock>/` cannot be removed by
+- **Empty-directory retry pacing:** When an empty `<lock>/held/` cannot be removed by
   `os.rmdir()` (such as an empty mount point or an open handle on Windows), waiters
   sleep for the jittered poll interval instead of spinning at 100% CPU, retrying
   immediately only after `os.rmdir()` succeeds.
-- **Prune throttling:** Post-acquisition sidecar pruning runs at most once per
+- **Prune throttling:** Pruning of `<lock>/` after an acquire runs at most once per
   15 minutes per lock path per process, is skipped for `timeout=0`, and processes
   at most 64 expired candidates per pass so crash leftovers do not slow steady-state
   acquisitions.
@@ -108,7 +108,7 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     annotated the same way on the propagating exception.
     Nested acquire of the same path times out with `holder_state == "running"`.
   - Release raises `ForeignEntriesLeftoverError` (a subclass of `XfLockError`) if it
-    retired the record but foreign entries kept it from removing `<lock>`. The handle is
+    retired the record but foreign entries kept it from removing `<lock>/held`. The handle is
     then released, so no note suggests `release_xflock(...)`. If the block raised, the
     note on its exception says that the lock is released and which entries remain.
 - **Standard library only and pickling:** `import xflock` works without `_ctypes`.
@@ -125,11 +125,12 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     (`os.listdir`) on transient `ENOENT`/`ESTALE`.
     This is skipped on a verified local filesystem. No path on Windows counts as one, so
     a contradiction between two answers costs a listing of the parent on a local drive
-    too. An acquire and release without contention lists nothing.
-  - On Linux 7.0, NFSv4 directory delegations let a client keep a stale entry for `<lock>`
-    after another mount of the same export on the same host replaced it, for as long as the
-    delegation lasts.
-    The stale `<lock>` reads as absent, empty, or `ESTALE` although the publish `rename`
+    too. Without contention, an acquire lists only `<lock>/`, once for its stage
+    ([`XF-LAY-06`](xflock-spec.md#31-publish-acquire)), and a release lists nothing.
+  - On Linux 7.0, NFSv4 directory delegations let a client keep a stale entry for the
+    directory that the publish renames onto (`held`) after another mount of the same export
+    on the same host replaced it, for as long as the delegation lasts.
+    The stale entry reads as absent, empty, or `ESTALE` although the publish `rename`
     finds it taken. Listing the parent does not clear this.
     Setting the timestamp of the entry and of its parent does, so the library does that
     after such a contradiction.
@@ -138,7 +139,7 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     a sleep. On a Linux SMB mount, the rename can fail for a moment with `EACCES`, `ENOENT`,
     `EIO`, or `ENOTDIR` although nothing is wrong.
   - On Linux `cifs.ko` mounts (`SMB_SUPER_MAGIC`, `CIFS_SUPER_MAGIC`,
-    `SMB2_SUPER_MAGIC`), `lstat` can say for a moment that `<lock>` or `.<name>.locktmp` is
+    `SMB2_SUPER_MAGIC`), `lstat` can say for a moment that `<lock>` or `<lock>/held` is
     not a directory.
     A symlink there fails at once, and a real regular file after about 2 s. If the timeout
     ends first, `acquire` raises `LockTimeoutError`, because the answer may be wrong.
@@ -150,32 +151,41 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   - Samba renames a directory through a handle, not by name.
     If the process that serves a client is held up after it opened the stage, a holder can
     prune that stage and release in the meantime, and Samba 4.19 and 4.23 then move the
-    removed, empty directory to `<lock>` and answer OK.
-    After each publish, the library therefore sets the timestamp of its record in `<lock>`,
-    which costs one more request, and stages again if the record is not there.
+    removed, empty directory to the target of the rename and answer OK.
+    After each publish, the library therefore sets the timestamp of its record in
+    `<lock>/held`, which costs one more request, and stages again if the record is not
+    there.
   - The Linux SMB client can leak a server handle when a process is killed while it opens
     a file: `smb2_handle_cancelled_mid()` looks up the tree ID in the reply header, which
     an asynchronous reply does not carry, so it never sends the close.
     The handle stays open until the share is unmounted.
-    An in-place `unlink` of a record with such a handle stays pending inside `<lock>` and
-    blocks the lock for good, while a rename succeeds once the server gives up on the
+    An in-place `unlink` of a record with such a handle stays pending inside `<lock>/held`
+    and blocks the lock for good, while a rename succeeds once the server gives up on the
     handle (35 s on Samba).
     An open record can also refuse that rename (`EIO`).
-  - On these mounts, a process that lists `<lock>` or opens a record in it can block all
-    processes that publish or release there, in uninterruptible sleep until a reboot.
-    In a test on Linux 7.0 with two mounts, 5 of 2225 listings of a contended `<lock>` did
-    that. An `lstat` before the listing, and a listing through a file descriptor, did not
-    help. An open of a record stalled for more than 75 s, also with the mount option
-    `nohandlecache`.
-    So on these mounts `_inspect_lock_path()` uses `lstat`, and only on `<lock>` and on
+  - On these mounts, a process that lists the directory that holds the record, or opens a
+    record in it, can block all processes that publish or release there, in uninterruptible
+    sleep until a reboot.
+    That was measured with the layout of xflock 0.2, in which that directory was `<lock>`
+    itself: in a test on Linux 7.0 with two mounts, 5 of 2225 listings of a contended
+    `<lock>` did that. An `lstat` before the listing, and a listing through a file
+    descriptor, did not help. An open of a record stalled for more than 75 s, also with the
+    mount option `nohandlecache`. Listings of the sibling directory of that layout, which
+    stayed while stages were renamed out of it, caused no stall (12,657 listings in the
+    same test).
+    So on these mounts `_inspect_lock_path()` uses `lstat`, and only on `<lock>/held` and on
     records whose token the caller has. It also sets the timestamp of such a record, because
     `lstat` can show a record for a second after another mount moved it away.
-    Listing `.locktmp` is safe (12,657 listings in the same test).
-  - The publish needs no `rmdir` of an empty `<lock>` there: if the server refuses the
-    rename because `<lock>` exists, `cifs_rename2()` removes an empty directory itself and
-    repeats the rename (Linux 4.18 to 7.0).
+    It lists `<lock>`, which stays as that sibling directory did, once for each stage and
+    when it prunes. The SMB jobs of the network workflow cover that.
+  - The publish needs no `rmdir` of an empty `<lock>/held` there: if the server refuses
+    the rename because `held` exists, `cifs_rename2()` removes an empty directory itself
+    and repeats the rename (Linux 4.18 to 7.0).
 
 ### Verification Boundary
+
+Results with a date were measured with the layout of xflock 0.2, before the record moved
+into `<lock>/held/`. The workflows below run the same checks on the current layout.
 
 - **Local OS CI (`ci.yml`):** Linux (ext4; Python 3.11–3.15), macOS (APFS), and Windows
   (NTFS). [`python/tests/test_xflock.py`](../python/tests/test_xflock.py) runs
@@ -183,10 +193,9 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   PID namespaces via `unshare` (`XFLOCK_REQUIRE_NAMESPACE_TESTS=1`), independent
   machine-ID cross-checks (`/etc/machine-id`, `ioreg`, `reg query`), fork-into-new-PID-1
   ownership checks, and deterministic fault-injection replays (lost NFSv3 `RENAME`,
-  `ESTALE`, stale directory views, one wrong answer at each release step, a `.locktmp`
-  deleted by hand, empty-`<lock>` races, Linux SMB
-  `EIO`/`ENOTDIR`, NFS close-time flush errors,
-  post-commit interrupts).
+  `ESTALE`, stale directory views, one wrong answer at each release step, a lock
+  directory deleted by hand, empty-`held/` races, Linux SMB `EIO`/`ENOTDIR`, NFS
+  close-time flush errors, post-commit interrupts).
   Time namespaces are tested with synthetic values only.
 - **Live-executed network-filesystem CI (`verify-network-fs.yml`):** Runs on PRs
   touching lock or harness files, on a weekly schedule, and as a pre-release gate in
@@ -209,7 +218,8 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   - **Stale-cache search** on NFSv4.2, NFSv4.1, and NFSv3
     ([`devtools/netfs/stale_cache_fuzz.py`](../devtools/netfs/stale_cache_fuzz.py),
     Python): one lock operation at a time through either mount, with process deaths at each
-    stage, for 60 s each (39,697 steps on 2026-12-23, none stalled).
+    stage, for 60 s each (39,697 steps on 2026-12-23 with the xflock 0.2 layout, none
+    stalled).
   - **Default-option NFSv3** across two distinct NFS clients: overlap oracle (`0`
     overlaps), `SIGKILL` stress (`0` overlaps), and invariants.
   - **Default-option SMB 3.0** across two independent client sessions (`nosharesock`,
@@ -229,24 +239,24 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   whose holder died in an earlier boot requires operator release there.
 - **Separate machines (`devtools/netfs/multihost_lab.py`):** Wired into the `multi-host`
   job of `verify-network-fs.yml` (runs weekly, on demand, and before releases; verified
-  manually on 2026-12-23 on Linux 7.0 virtual machines with Python and the independent TCP
-  witness). An NFS server and two clients passed all scenarios: contention with process
+  manually on 2026-12-23, with the xflock 0.2 layout, on Linux 7.0 virtual machines with
+  Python and the independent TCP witness). An NFS server and two clients passed all scenarios: contention with process
   deaths on NFSv4.2, NFSv4.1, and NFSv3; live and dead remote holders; client power loss;
   server restart; network partition; and cold-booted clones on NFSv4.2 (plus `9p`
   passthrough regression checks verifying fail-closed `mountinfo` classification; `9p`
   itself is unsupported). Clones restored from one memory snapshot still need
   unique machine IDs; see
   [Fail-Closed Local Scope and Intentional Omissions](xflock-reference.md#fail-closed-local-scope-and-intentional-omissions).
-- **Manual btrfs and xfs pass (2026-12-23, kernel 6.18; not CI):** On loop mounts of
+- **Manual btrfs and xfs pass (2026-12-23, xflock 0.2 layout, kernel 6.18; not CI):** On loop mounts of
   each, the lock pytest suite passed (260 passed, 6 skipped) and `verify_network_fs.py`
   found `0` overlaps (btrfs 316 holds, 31 kills; xfs 343 holds, 31 kills).
-- **Manual stale-cache search on real NFSv4.2 (2026-12-23, Linux 7.0 virtual machine;
-  not CI):** Two mounts of one export on one host, one lock operation at a time, with
+- **Manual stale-cache search on real NFSv4.2 (2026-12-23, xflock 0.2 layout, Linux 7.0
+  virtual machine; not CI):** Two mounts of one export on one host, one lock operation at a time, with
   process deaths at each stage.
   Without the stale-view recovery, acquire stalled within about ten operations; with it,
   1,869 operations completed.
-- **Manual single-host Linux pass (2026-12-23, commit `06f24ee`, kernel 6.18, x86_64,
-  Python 3.13; not CI):** Run on one host; no cloud or multi-host network drive was
+- **Manual single-host Linux pass (2026-12-23, commit `06f24ee`, xflock 0.2 layout,
+  kernel 6.18, x86_64, Python 3.13; not CI):** Run on one host; no cloud or multi-host network drive was
   available.
   - **ext4, tmpfs, and overlayfs:** `SIGKILL` contention with 8 processes and with 4
     processes × 4 threads, checked by both a non-blocking kernel `flock` witness and a
@@ -417,8 +427,8 @@ diverge silently from `xflock` requirements and are bypassed in `rust/src/fs.rs`
    `ERROR_ACCESS_DENIED`, falls back to `SetFileInformationByHandle(FileRenameInfoEx)`
    with `FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS`. That
    fallback can silently overwrite an existing directory symlink or NTFS junction at
-   `<lock>`. `rust/src/fs.rs` calls Win32 `MoveFileExW(src, dst, 0)` directly on `\\?\`
-   verbatim paths for directory publish (`stage -> lock`) and cleanup
+   `<lock>/held`. `rust/src/fs.rs` calls Win32 `MoveFileExW(src, dst, 0)` directly on
+   `\\?\` verbatim paths for directory publish (`stage -> held`) and cleanup
    (`stage -> clean`).
 2. **Single-winner Rule 4 file retirement on Windows (`CreateFileW` without
    `FILE_SHARE_DELETE` and `SetFileInformationByHandle(FileRenameInfo)`):** Plain
@@ -450,7 +460,7 @@ diverge silently from `xflock` requirements and are bypassed in `rust/src/fs.rs`
 
 - **Windows long paths (`\\?\`) and non-following reads:** `normalize_win_verbatim_str`
   normalizes absolute Win32 paths to `\\?\` (or `\\?\UNC\`) before Win32 calls so
-  `.<name>.locktmp/stage-<token>/owner-<token>.json` never hits legacy `MAX_PATH` (260).
+  `<lock>/stage-<token>/owner-<token>.json` never hits legacy `MAX_PATH` (260).
   Regular-file reads open with `FILE_FLAG_OPEN_REPARSE_POINT |
   FILE_FLAG_BACKUP_SEMANTICS` and verify `GetFileInformationByHandle` on the handle.
 - **No-follow `utimensat` and Linux `statfs` and `mnt_id`:** Uses
@@ -572,8 +582,8 @@ Full per-operation parity and boundaries are tracked in
     links.
   - `fs.renameSync` calls `MoveFileExW`, so two concurrent releases of one token can both
     return `true`.
-    It also passes the flag that replaces the target, so a file or link that appears at the
-    lock path between the check and the rename is replaced by the lock.
+    It also passes the flag that replaces the target, so a file or link that appears at
+    `<lock>/held` between the check and the rename is replaced by the lock.
 
   These are limits of this pure-Node package.
   If Windows users come to need reclaim or single-winner release, that will be a separate

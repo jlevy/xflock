@@ -286,16 +286,17 @@ sudo dmsetup suspend "$DM_NAME"
 sudo dmsetup resume "$DM_NAME"
 sudo mount "/dev/mapper/$DM_NAME" "$MNT"
 
-# 5. Inspect every surviving lock: each must have a valid, non-empty owner-<token>.json:
+# 5. Inspect every surviving lock: each held/ must have a valid, non-empty owner-<token>.json
+#    (a lock directory without held/ lost its publish with the power, which is fine):
 uv run --project python --locked python - "$MNT" <<'PY'
 import json, sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-locks = sorted(root.glob("durability-*.lock"))
+locks = sorted(p for p in root.glob("durability-*.lock") if (p / "held").exists())
 bad = []
 for lock_dir in locks:
-    owners = list(lock_dir.glob("owner-*.json"))
+    owners = list((lock_dir / "held").glob("owner-*.json"))
     if len(owners) != 1:
         bad.append((lock_dir.name, f"owner count={len(owners)}"))
         continue

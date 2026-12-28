@@ -93,8 +93,8 @@ ordinary command exit codes (`0`, `1`, `2`):
 | `0` | Success: child exited `0` and released cleanly (`run`); inspection succeeded (`inspect`); token retired (`release`). | all |
 | `1` | Token was not held (`released: false`); in `run`, `1` comes exclusively from `<COMMAND>`. | `release` |
 | `64` | CLI usage error, invalid option syntax or number, invalid lock path or name (`XF-NAM-02`/`04`), or invalid `--token` (`XF-TOK-01`). | all |
-| `73` | `ForeignEntriesLeftoverError`: owner record was retired (lock released), but foreign entries remain in `<lock>/`. | `run` (when child exited `0`), `release` |
-| `74` | Operational OS or filesystem error (`ParentNotFound`, `NotADirectory`, Linux FUSE `ENOTSUP`, `EACCES`, `ENOSPC`, `EIO`, or release `OSError` when child exited `0`). | all |
+| `73` | `ForeignEntriesLeftoverError`: owner record was retired (lock released), but foreign entries remain in `<lock>/held/`. | `run` (when child exited `0`), `release` |
+| `74` | Operational OS or filesystem error (`ParentNotFound`, `NotADirectory`, Linux FUSE `ENOTSUP`, `EACCES`, `ENOSPC`, `EIO`, or release `OSError` when child exited `0`), a lock directory of another user in a sticky directory (`EPERM`), or a lock of xflock 0.2 or earlier. | all |
 | `75` | `LockTimeoutError` (contention, `-n`, or timeout; overridable with `-E`). | `run` |
 | `76` | `LockLostError`: the lock was no longer held at release time (exclusivity may have been compromised). | `run` (when child exited `0`) |
 | `126` | `<COMMAND>` found but not executable (`EACCES`, `EISDIR`, `ENOEXEC`, or Windows `ERROR_BAD_EXE_FORMAT` / `ERROR_ACCESS_DENIED`). | `run` |
@@ -109,6 +109,8 @@ wrapper failures from child exit codes.
 `xflock inspect` exits `0` for every structural lock state (`unlocked`, `empty`, `locked`,
 `unlisted`, `contended`, and `invalid`). It exits non-zero only on usage/path errors
 (`64`) or operational/non-directory errors (`74`).
+A lock directory stays after its first use, so it exists also while the status is
+`unlocked`. Only `unlocked` and `empty` say that nobody holds the lock.
 
 ## Structured JSON Output (`xflock-cli/v1`)
 
@@ -225,7 +227,7 @@ already `SIG_IGN` at startup ignored (so `nohup xflock run ...` stays immune to
 ## Platform Caveats
 
 - **Linux SMB mounts (`XF-INS-05`):** `xflock inspect` returns `status: unlisted` without
-  listing `<lock>/` (exit `0`). Inspect on the server or after stopping waiters, then
+  listing `<lock>/held/` (exit `0`). Inspect on the server or after stopping waiters, then
   release with `xflock release --token <TOKEN> <LOCK_PATH>`.
 - **Linux FUSE mounts (`XF-NAM-05`):** `xflock run` fails with exit `74` (`ENOTSUP`).
   `xflock inspect` and `xflock release` skip the FUSE check so operators can still inspect

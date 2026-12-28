@@ -22,8 +22,8 @@ Portable file locking has been a brittle systems problem for decades, even on lo
   lease stalls), or leave locks jammed indefinitely after a client crash; and Windows
   `LockFileEx` brings mandatory-locking and sharing-violation traps.
 - **`xflock` uses atomic directory operations instead:** Acquirers stage a complete owner
-  record, flush it by default (`fsync=True`), publish the lock directory in one atomic
-  rename, and retire only the token-named owner file on release or dead-owner reclaim. That
+  record, flush it by default (`fsync=True`), publish it in one atomic directory rename,
+  and retire only the token-named owner file on release or dead-owner reclaim. That
   eliminates **ABA races** (where a delayed actor deletes a successor’s live lock) by
   construction, never evicts a paused or sleeping holder, recovers automatically from
   proven-dead local crashes using tight same-machine identity checks, and stays
@@ -53,32 +53,34 @@ a best-effort guardrail; other platforms and mount types are not refused automat
 
 ## How It Works
 
-For a lock at `state/index.lock`, `xflock` uses two directories on disk:
+For a lock at `state/index.lock`, `xflock` uses one directory on disk:
 
 ```text
 state/
-├── index.lock/                                      # Held lock directory (absent or empty when unlocked)
-│   └── owner-20261219T143012Z-481920-k8f2x9q1….json # Flat JSON owner record (complete at birth)
-└── .index.lock.locktmp/                             # Hidden sidecar directory (empty when unlocked)
-    ├── stage-<token>/owner-<token>.json             # Staged before atomic publish rename
-    ├── retire-<attempt_id>.json                     # Temporary retirement receipt, then unlinked
-    └── clean-<id>/                                  # Detach-first pruning of expired stages
+└── index.lock/                                     # Lock directory (stays; empty when unused)
+    ├── held/                                       # Present only while the lock is held
+    │   └── owner-20261219T143012Z-481920-k8f2…json # Flat JSON owner record (complete at birth)
+    ├── stage-<token>/owner-<token>.json            # Staged before the atomic publish rename
+    ├── retire-<attempt_id>.json                    # Temporary retirement receipt, then unlinked
+    └── clean-<id>/                                 # Detach-first pruning of expired stages
 ```
 
 1. **Stage and flush:** Write the flat JSON owner record (`host`, `pid`, keyed
    `machine_id`, `boot_id`, namespaces, and process start time) into
-   `.index.lock.locktmp/stage-<token>/owner-<token>.json` and flush it (`fsync=True` by
-   default).
-2. **Publish atomically:** Rename `stage-<token>/` onto `index.lock/`. Renaming onto an
-   existing non-empty directory fails atomically on POSIX, Windows, SMB, and NFS, so at
+   `index.lock/stage-<token>/owner-<token>.json` and flush it (`fsync=True` by default).
+2. **Publish atomically:** Rename `stage-<token>/` onto `index.lock/held/`. Renaming onto
+   an existing non-empty directory fails atomically on POSIX, Windows, SMB, and NFS, so at
    most one contender can acquire the lock and the lock is born with complete owner
    metadata.
 3. **Retire by token:** On release or proven-dead local reclaim, move *only*
-   `index.lock/owner-<token>.json` into `.index.lock.locktmp/retire-<attempt_id>.json`
-   (or unlink it in place if the disk is full), call `rmdir(index.lock)`, and unlink the
+   `index.lock/held/owner-<token>.json` to `index.lock/retire-<attempt_id>.json` (or
+   unlink it in place if the disk is full), call `rmdir(index.lock/held)`, and unlink the
    receipt. Because every retirement names an exact token, a delayed actor can never remove
-   a successor’s live lock. One empty hidden sidecar directory (`.index.lock.locktmp/`)
-   remains next to an unlocked lock.
+   a successor’s live lock.
+
+The empty `index.lock/` stays after release, so its existence does not mean that the lock
+is held: `index.lock/held/` does, and `xflock inspect` says for sure (see
+[The Lock Directory Stays](docs/xflock-reference.md#the-lock-directory-stays)).
 
 All three libraries also provide read-only lock inspection (`inspect_xflock`) and
 lock-name validation (`is_valid_lock_name`).
@@ -187,15 +189,15 @@ await withXflock("state/index.lock", { timeoutMs: 15_000, makeParents: true }, a
 For locks named `*.lock`:
 
 ```gitignore
-# xflock lock directories and sidecar directories
+# xflock lock directories
 *.lock/
-.*.locktmp/
 ```
 
-The empty sidecar directory (`.*.locktmp/`) stays after release, so use a fixed set of
-distinct lock names rather than a new name per job (see
+The empty lock directory stays after release, so use a fixed set of distinct lock names
+rather than a new name per job (see
 [On-Disk Layout, Paths, and Naming Grammar](docs/xflock-spec.md#1-on-disk-layout-paths-and-naming-grammar)
-for dotfile sidecars and naming rules). You can delete it when no program uses the lock.
+for the layout and naming rules). `rmdir` removes it safely when no program uses the lock;
+never `rm -rf` a lock directory that may be in use.
 
 ## Choosing a Lock
 
@@ -224,7 +226,7 @@ for dotfile sidecars and naming rules). You can delete it when no program uses t
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
 | Auto-recovers after local `SIGKILL` / crash | ⚠️ (Py/Rs; not Linux SMB, TS/Win, or container reboots) | ✅ (kernel) | ⚠️ (empty-file gap; local disks only) | ❌ (manual) | ✅ |
 | ABA-safe release and reclaim | ✅ | ⚠️ (unlink race) | ⚠️ (local reclaim; racy release) | ✅ | ✅ |
-| Nothing left when unlocked | ❌ (empty `.<name>.locktmp/`) | ❌ (stays) | ✅ | ❌ (`.filelock/`) | ❌ (DB files) |
+| Nothing left when unlocked | ❌ (empty `<name>/`) | ❌ (stays) | ✅ | ❌ (`.filelock/`) | ❌ (DB files) |
 | Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms Py/Rs; TS slower on macOS/Win) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ✅ |
 | Runtime dependencies | 0 (Rust: OS bindings only) | 0 | 0 | 0 | 0 (Python stdlib) |
 
@@ -301,10 +303,10 @@ Simple single-file operations each miss a critical guarantee:
   `RENAME_EXCHANGE` or hard links (`link(2)`), which break on SMB, FAT/exFAT, or default
   NFS.
 
-Renaming a pre-populated directory onto `<lock>` avoids both traps: it fails atomically when
-`<lock>` is non-empty on every supported OS and filesystem, publishes complete owner
-metadata in one step, and lets release and reclaim target only `owner-<token>.json` by
-token name.
+Renaming a pre-populated directory onto `<lock>/held` avoids both traps: it fails
+atomically when `held/` is non-empty on every supported OS and filesystem, publishes
+complete owner metadata in one step, and lets release and reclaim target only
+`owner-<token>.json` by token name.
 
 ### Is it mature, and how thoroughly is it tested?
 
@@ -317,7 +319,7 @@ repository):
   367 library tests plus 219 repo and release verifier tests), TypeScript (274–276 per OS),
   Rust (90–106 per OS; 112 across targets, with one test exercising all 111 catalog faults),
   and the conformance harness (191), running on Linux, macOS, and Windows in CI.
-- **100% normative spec traceability:** All 43 `XF-*` requirements are mapped to 468
+- **100% normative spec traceability:** All 46 `XF-*` requirements are mapped to 468
   language-neutral JSON vectors (backed by 144 hand-worked goldens), 37 cross-language
   black-box scenarios executed against packaged artifacts (36 on Linux and macOS, 32 on
   Windows, with 6 declined by pure-Node TypeScript on Windows), 111 commit-boundary fault
@@ -334,12 +336,15 @@ repository):
 
 Each implementation is also compact (~4.3k–7.2k LOC) enough to inspect directly.
 
-### Why does `.<name>.locktmp/` stay behind after release?
+### Why does the lock directory stay behind after release?
 
-Removing and recreating the sidecar directory under contention triggers stale-handle and
-directory-delegation failures across NFS, SMB, macOS, and Windows. Keeping one empty hidden
-directory next to each lock avoids that entire failure class; use a fixed set of lock names
-and delete `.<name>.locktmp/` by hand only when no process uses the lock.
+Waiters stage their records inside it, and a directory that is removed and created again
+while others use it triggers stale-handle and directory-delegation failures across NFS,
+SMB, macOS, and Windows. Keeping one empty directory per lock avoids that whole class of
+failures, and only `held/` inside it comes and goes. Use a fixed set of lock names.
+`rmdir` removes an idle lock directory safely, because the file system refuses it while
+anything is inside. Never `rm -rf` one that may be in use: that can give the lock two
+holders.
 
 ## Documentation
 
