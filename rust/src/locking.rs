@@ -364,7 +364,18 @@ fn ensure_lock_dir(
     clock: &dyn ClockOps,
 ) -> Result<(), LockError> {
     let lock = protocol::lock_dir_of(held);
-    match retry_win_permission(fs, clock, None, || fs.mkdir(lock, LOCK_DIR_MODE)) {
+    let made = retry_win_permission(fs, clock, None, || {
+        fs.mkdir(lock, LOCK_DIR_MODE).map_err(|err| {
+            // A directory that exists in a parent this user may not write can make `mkdir` fail
+            // with a permission error (Windows, some network file systems). It may still be usable.
+            if is_permission_error(&err) && fs.lstat(lock).is_ok() {
+                io::Error::from(ErrorKind::AlreadyExists)
+            } else {
+                err
+            }
+        })
+    });
+    match made {
         Err(err) if err.kind() == ErrorKind::AlreadyExists => {
             let detail = match lstat_dir_or_recheck_smb(fs, clock, lock, deadline) {
                 Ok(st) if !st.is_symlink_or_reparse => return Ok(()),
@@ -395,11 +406,12 @@ fn refuse_lock_dir_that_is_not_one(
     Err(LockError::not_a_directory(lock.to_path_buf(), message))
 }
 
-/// The refusal of the lock directory `lock` if it is in a sticky directory, and belongs neither to
-/// the owner of that directory nor to `record_owner`, the user that the file system gives the record
-/// that this process has just staged in it (POSIX). Whoever owns `lock` could remove or replace
-/// every entry of the lock, as `fs.protected_regular` of Linux says for files. Only a sticky
-/// directory makes `lock` worth a look. A lookup that fails gives no answer, and is the error.
+/// The refusal of the lock directory `lock` if it is in a sticky directory that everyone may write,
+/// and belongs neither to the owner of that directory nor to `record_owner`, the user that the file
+/// system gives the record that this process has just staged in it (POSIX). Whoever owns `lock`
+/// could remove or replace every entry of the lock. As `fs.protected_regular=1` of Linux does for
+/// files, a sticky directory that only a group may write (`1770`) is trusted. Only a directory
+/// that is both makes `lock` worth a look. A lookup that fails gives no answer, and is the error.
 fn refuse_foreign_lock_dir(
     lock: &Path,
     record_owner: Option<u32>,
@@ -410,7 +422,7 @@ fn refuse_foreign_lock_dir(
     };
     let parent = lock.parent().unwrap_or_else(|| Path::new(""));
     let parent_st = fs.stat(parent)?;
-    if parent_st.mode & 0o1000 == 0 {
+    if parent_st.mode & 0o1002 != 0o1002 {
         return Ok(None);
     }
     let owner = fs.lstat(lock)?.uid;
@@ -431,14 +443,37 @@ fn refuse_foreign_lock_dir(
     Ok(Some(LockError::io_with_message(source, message)))
 }
 
-/// The name of a record that xflock 0.2 or earlier published directly in the lock directory
-/// `lock`, if there is one. Those versions publish only onto an absent or empty directory, so a
-/// stage of this process in `lock`, made before the listing, keeps them out until `held` exists.
-fn find_old_layout_record(lock: &Path, fs: &dyn FsOps) -> io::Result<Option<String>> {
-    Ok(fs
+/// The refusal of the lock directory `lock` if it holds a record of xflock 0.2 or earlier, which
+/// published its record directly in it (rule 9). Those versions publish only onto an absent or
+/// empty directory, and a stage of this process in `lock`, made before the listing, keeps them out
+/// until `held` exists. With several old records, it names the first in sorted order.
+///
+/// Listing `lock` on a Linux SMB mount can stall the others for seconds, so there a clean listing
+/// leaves the empty file `.xflock`, which keeps `lock` from being empty from then on, and spares
+/// every later stage the listing (XF-LAY-07). Making it is best effort: the next stage lists again.
+fn refuse_old_layout_lock(lock: &Path, fs: &dyn FsOps) -> io::Result<Option<LockError>> {
+    let marker = lock.join(protocol::SMB_MARKER_NAME);
+    // As for `held`: this asks about the mount of its parent, and `lock` can be a mount point.
+    let smb = !fs.may_look_into(&lock.join(protocol::HELD_DIR_NAME));
+    if smb {
+        match fs.lstat(&marker) {
+            Ok(_) => return Ok(None), // Whatever it is.
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let old_record = fs
         .listdir(lock)?
         .into_iter()
-        .find(|name| protocol::match_owner_file(name).is_some()))
+        .filter(|name| protocol::match_owner_file(name).is_some())
+        .min();
+    if let Some(name) = old_record {
+        return Ok(Some(old_layout_lock_error(lock, &name)));
+    }
+    if smb {
+        let _ = fs.write_exclusive_file(&marker, b"", OWNER_FILE_MODE, false);
+    }
+    Ok(None)
 }
 
 fn old_layout_lock_error(lock: &Path, owner_file: &str) -> LockError {
@@ -986,13 +1021,11 @@ fn prepare_stage_dir(
     }
 
     // Rules 10 and 9 look at the lock directory while this stage is in it.
-    let refused = refuse_foreign_lock_dir(lock_dir, record_owner, fs).and_then(|refused| {
-        Ok(match refused {
-            Some(refused) => Some(refused),
-            None => find_old_layout_record(lock_dir, fs)?
-                .map(|name| old_layout_lock_error(lock_dir, &name)),
-        })
-    });
+    let refused =
+        refuse_foreign_lock_dir(lock_dir, record_owner, fs).and_then(|refused| match refused {
+            Some(refused) => Ok(Some(refused)),
+            None => refuse_old_layout_lock(lock_dir, fs),
+        });
     match refused {
         Ok(None) => Ok(StageOutcome::Ready(stage_dir)),
         Ok(Some(refused)) => {
@@ -1106,9 +1139,9 @@ pub(crate) fn inspect_lock_path(
     let wanted: Vec<String> = tokens.iter().map(|t| protocol::owner_filename(t)).collect();
     if !fs.may_look_into(lock_path) {
         // If one process lists `held`, or opens a record in it, while others publish or release,
-        // the kernel of this client can block them all for good (XF-INS-05). So only look for
-        // records whose names are known. `lstat` can still show one that is gone, while setting its
-        // timestamp asks the server.
+        // the server can block them all for 5 to 9 s (Samba `source3/lib/g_lock.c`), again and
+        // again (XF-INS-05). So only look for records whose names are known. `lstat` can still
+        // show one that is gone, while setting its timestamp asks the server.
         for entry in wanted {
             match fs.lstat(&lock_path.join(&entry)) {
                 Ok(st) if st.is_file && touch_owner_file_best_effort(fs, lock_path, &entry) => {
@@ -1145,11 +1178,14 @@ pub(crate) fn inspect_lock_path(
                 return Ok(LockInspection::absent());
             }
             if names.len() > 1 {
-                return bad(format!("lock directory contains {} entries", names.len()));
+                return bad(format!(
+                    "the held directory contains {} entries",
+                    names.len()
+                ));
             }
         }
         let Some(filename_token) = protocol::match_owner_file(&entry) else {
-            return bad(format!("unexpected entry {entry:?} in lock directory"));
+            return bad(format!("unexpected entry {entry:?} in the held directory"));
         };
 
         let record_path = lock_path.join(&entry);
@@ -1392,8 +1428,8 @@ fn format_timeout_message(
             if insp.kind == InspectionKind::Unlisted {
                 let _ = write!(
                     a,
-                    "; xflock does not look for the holder on a Linux SMB mount, but the lock \
-                     directory shows it (see Operator Recovery in {REFERENCE_URL})"
+                    "; xflock does not look for the holder on a Linux SMB mount, but the held \
+                     directory of the lock shows it (see Operator Recovery in {REFERENCE_URL})"
                 );
             }
             (String::from("contended by another process"), a)
@@ -2194,8 +2230,7 @@ fn try_commit_stage(
             return Ok(CommitOutcome::Contended);
         }
         // The stage is gone. A pruner took it, or the rename ran and its reply was lost.
-        let parent = lock.parent().unwrap_or_else(|| Path::new(""));
-        drop_stale_dir_cache(fs, parent, &[&lock, &state.path]);
+        drop_stale_dir_cache(fs, &lock, &[&state.path]);
         if !parent_is_dir(fs, &lock)? {
             return Err(LockError::io(err)); // The rename may have run, so the cleanup checks.
         }
@@ -2467,8 +2502,11 @@ fn inspect_unlocked_info(path: &Path, fs: &dyn FsOps) -> Result<LockInfo, LockEr
         foreign_entries: Vec::new(),
         detail,
     };
-    let old_record = match find_old_layout_record(path, fs) {
-        Ok(name) => name,
+    let old_record = match fs.listdir(path) {
+        Ok(names) => names
+            .into_iter()
+            .filter(|name| protocol::match_owner_file(name).is_some())
+            .min(),
         Err(err) if err.kind() == ErrorKind::NotFound => None,
         Err(err) => return Err(LockError::io(err).with_lock_context(path, None)),
     };
@@ -2606,7 +2644,7 @@ fn inspect_single_owner_entry(
             record_token: Some(entry_token.to_owned()),
             foreign_entries: foreign.capped,
             detail: Some(format!(
-                "lock directory contains {} foreign {noun} alongside owner record{}",
+                "the held directory contains {} foreign {noun} alongside owner record{}",
                 foreign.total, foreign.truncated_note
             )),
         }));
@@ -2698,7 +2736,7 @@ pub(crate) fn inspect_xflock_with_ops(
                 record_token: None,
                 foreign_entries: Vec::new(),
                 detail: Some(String::from(
-                    "cannot list lock directory on this mount (XF-INS-05)",
+                    "cannot list the held directory on this mount (XF-INS-05)",
                 )),
             });
         }
@@ -2773,7 +2811,7 @@ pub(crate) fn inspect_xflock_with_ops(
                 record_token: None,
                 foreign_entries: foreign_capped,
                 detail: Some(format!(
-                    "lock directory contains {foreign_total} non-owner {noun} with no owner record{truncated_note}"
+                    "the held directory contains {foreign_total} non-owner {noun} with no owner record{truncated_note}"
                 )),
             });
         }
@@ -2798,7 +2836,7 @@ pub(crate) fn inspect_xflock_with_ops(
                 record_token: None,
                 foreign_entries: foreign_capped,
                 detail: Some(format!(
-                    "lock directory contains {} owner records{extra}{truncated_note}",
+                    "the held directory contains {} owner records{extra}{truncated_note}",
                     owner_matches.len()
                 )),
             });

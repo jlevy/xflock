@@ -27,6 +27,9 @@ pub const LOCK_OWNER_FILE_PREFIX: &str = "owner-";
 pub(crate) const ENTRY_RETENTION_S: f64 = 3600.0;
 pub(crate) const LOCKTMP_SUFFIX: &str = ".locktmp";
 pub(crate) const HELD_DIR_NAME: &str = "held";
+/// The empty file in a lock directory on a Linux SMB mount that a clean listing of it leaves, so
+/// that no later acquisition lists it again (XF-LAY-07).
+pub(crate) const SMB_MARKER_NAME: &str = ".xflock";
 pub(crate) const UNSUPPORTED_FORMAT_DETAIL: &str = "unsupported lock format";
 pub(crate) const MAX_OWNER_BYTES: usize = 4096;
 pub(crate) const MAX_INSPECT_FOREIGN_ENTRIES: usize = 64;
@@ -835,21 +838,18 @@ pub(crate) fn lock_dir_of(held: &Path) -> &Path {
 }
 
 /// The error of an acquisition, and the detail of an inspection, that finds `owner_file` directly
-/// in the lock directory `lock`: a record of xflock 0.2 or earlier. Those versions kept the other
-/// entries of `<parent>/<name>` in `<parent>/.<name>.locktmp`, or in `<parent>/<name>.locktmp` if
-/// `<name>` starts with a dot.
+/// in the lock directory `lock`: a record of xflock 0.2 or earlier.
+///
+/// It never says to delete `lock`: a program of this version may hold it by then.
 pub(crate) fn old_layout_lock_message(lock: &Path, owner_file: &str) -> String {
-    let name = lock.file_name().unwrap_or_default().to_string_lossy();
-    let dot = if name.starts_with('.') { "" } else { "." };
-    let old_dir = lock.with_file_name(format!("{dot}{name}{LOCKTMP_SUFFIX}"));
+    let record = lock.join(owner_file);
     format!(
         "lock {lock} is held by xflock 0.2 or earlier ({record} names its process), and this \
          version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier \
-         on this lock, delete {lock} and, if present, {old_dir}, upgrade those programs to xflock \
-         0.3 or later, and run this again",
+         on this lock, delete {record} if it is still there, upgrade those programs to xflock 0.3 \
+         or later, and run this again",
         lock = lock.display(),
-        record = lock.join(owner_file).display(),
-        old_dir = old_dir.display(),
+        record = record.display(),
     )
 }
 

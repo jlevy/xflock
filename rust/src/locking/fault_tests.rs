@@ -685,13 +685,17 @@ fn count_events(fs: &FaultFs, prefix: &str) -> usize {
 }
 
 /// Nothing is left in `dir`, but for lock directories, which must be empty: no `held`, stage,
-/// receipt, or cleanup is left in them.
+/// receipt, or cleanup is left in them. The marker of a Linux SMB mount stays (XF-LAY-07).
 fn assert_dir_empty(dir: &Path) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let (path, mut left) = (entry.unwrap().path(), Vec::new());
         let is_dir = path.symlink_metadata().unwrap().is_dir();
         if is_dir {
-            left.extend(std::fs::read_dir(&path).unwrap());
+            left.extend(std::fs::read_dir(&path).unwrap().filter(|entry| {
+                entry
+                    .as_ref()
+                    .map_or(true, |entry| entry.file_name() != protocol::SMB_MARKER_NAME)
+            }));
         }
         assert!(
             is_dir && left.is_empty(),
@@ -5759,9 +5763,14 @@ fn lock_dir_stays_and_its_foreign_files_change_nothing() {
 fn acquire_refuses_a_lock_of_xflock_0_2_or_earlier_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("x.lock");
-    // What an old version leaves: its record directly in the lock directory, and its own directory.
+    // What old versions leave: records directly in the lock directory, and their own directory.
+    // The message names the first record in sorted order.
     let record = lock.join(protocol::owner_filename(RECORD_TOKEN));
+    let later = lock.join(protocol::owner_filename(
+        &RECORD_TOKEN.replace("000001", "000009"),
+    ));
     std::fs::create_dir(&lock).unwrap();
+    std::fs::write(&later, dead_record("pid", "99998")).unwrap();
     std::fs::write(&record, dead_record("pid", "99999")).unwrap();
     let old_dir = dir.path().join(".x.lock.locktmp");
     std::fs::create_dir(&old_dir).unwrap();
@@ -5774,11 +5783,10 @@ fn acquire_refuses_a_lock_of_xflock_0_2_or_earlier_at_once() {
     let expected = format!(
         "lock {lock} is held by xflock 0.2 or earlier ({record} names its process), and this \
          version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier \
-         on this lock, delete {lock} and, if present, {old_dir}, upgrade those programs to xflock \
-         0.3 or later, and run this again",
+         on this lock, delete {record} if it is still there, upgrade those programs to xflock 0.3 \
+         or later, and run this again",
         lock = lock.display(),
         record = record.display(),
-        old_dir = old_dir.display(),
     );
     let LockError::Io {
         message, source, ..
@@ -5796,14 +5804,15 @@ fn acquire_refuses_a_lock_of_xflock_0_2_or_earlier_at_once() {
     assert_eq!(clock.sleeps(), [0.0; 0]);
     assert_eq!(count_events(&fs, "rename:"), 0);
     assert_eq!((tree(dir.path()), tree(&lock)), before);
-    // The old directory of a lock whose name starts with a dot has no second dot.
-    let dot_lock = dir.path().join(".x.lock");
-    let shown = protocol::old_layout_lock_message(&dot_lock, "owner-t.json");
-    let dot_old_dir = dir.path().join(".x.lock.locktmp");
-    assert!(shown.contains(&format!(", if present, {},", dot_old_dir.display())));
+
+    // Deleting only the old records is enough; their directory may stay.
+    std::fs::remove_file(&record).unwrap();
+    std::fs::remove_file(&later).unwrap();
+    let held = acquire_xflock_with_ops(&lock, &opts, &fs, &live, &clock).unwrap();
+    assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+    assert!(old_dir.is_dir());
 
     // A lock directory that cannot be listed: gone means stage again, another error fails.
-    std::fs::remove_file(&record).unwrap();
     for (error, acquired) in [(err_enoent as fn() -> io::Error, true), (err_eacces, false)] {
         let fs = FaultFs::new(PlatformOs::Linux);
         fail_calls(&fs, Call::Listdir, &lock, |n| n == 0, error);
@@ -5827,8 +5836,8 @@ fn acquire_refuses_a_lock_of_xflock_0_2_or_earlier_at_once() {
     }
 }
 
-/// In a sticky directory, the lock directory must belong to the owner of that directory or to
-/// the user that the record of this process belongs to (rule 10).
+/// In a sticky directory that everyone may write, the lock directory must belong to the owner of
+/// that directory or to the user that the record of this process belongs to (rule 10).
 #[test]
 fn sticky_parent_refuses_a_lock_dir_of_another_user() {
     const ROOT: u32 = 0;
@@ -5836,29 +5845,31 @@ fn sticky_parent_refuses_a_lock_dir_of_another_user() {
     const OTHER: u32 = 2000;
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("x.lock");
-    let sticky_parent = |fs: &FaultFs, parent_owner: u32, sticky: bool| {
+    let sticky_parent = |fs: &FaultFs, parent_owner: u32, perms: u32| {
         let parent = dir.path().to_path_buf();
         fs.hooks.lock().unwrap().stat = Some(Box::new(move |path| {
             let mut st = RealFs.stat(path).ok()?;
             (path == parent).then(|| {
                 st.uid = parent_owner;
-                st.mode |= if sticky { 0o1000 } else { 0 };
+                st.mode = (st.mode & !0o7777) | perms;
                 Ok(st)
             })
         }));
     };
-    // How the lock directory and its parent look to an acquisition, and whether it may use it.
+    // How the lock directory and its parent look to an acquisition, and whether it may use it. A
+    // sticky directory that only a group may write is trusted, as in xflock 0.2.
     let cases = [
-        (OTHER, true, false),
-        (ROOT, true, true),
-        (ME, true, true),
-        (OTHER, false, true),
+        (OTHER, 0o1777, false),
+        (OTHER, 0o1770, true),
+        (ROOT, 0o1777, true),
+        (ME, 0o1777, true),
+        (OTHER, 0o777, true),
     ];
-    for (owner, sticky, allowed) in cases {
+    for (owner, perms, allowed) in cases {
         std::fs::create_dir(&lock).unwrap();
         let fs = FaultFs::new(PlatformOs::Linux);
         *fs.record_owner.lock().unwrap() = Some(ME);
-        sticky_parent(&fs, ROOT, sticky);
+        sticky_parent(&fs, ROOT, perms);
         let at = lock.clone();
         fs.hooks.lock().unwrap().lstat = Some(Box::new(move |path, real| {
             let mut st = real.lstat(path).ok()?;
@@ -5869,7 +5880,7 @@ fn sticky_parent_refuses_a_lock_dir_of_another_user() {
         }));
         let (live, clock) = (FakeLiveness::new(), FakeClock::new());
         let result = acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock);
-        let case = format!("owner {owner}, sticky {sticky}");
+        let case = format!("owner {owner}, parent {perms:o}");
         if allowed {
             assert!(
                 result
@@ -5914,7 +5925,7 @@ fn sticky_parent_refuses_a_lock_dir_of_another_user() {
 
     // A lock directory that this process makes has the owner of its records: `fstat` says so.
     let fs = FaultFs::new(PlatformOs::Linux);
-    sticky_parent(&fs, u32::MAX - 1, true);
+    sticky_parent(&fs, u32::MAX - 1, 0o1777);
     let (live, clock) = (FakeLiveness::new(), FakeClock::new());
     let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
     assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
@@ -5944,7 +5955,7 @@ fn sticky_parent_refuses_a_lock_dir_of_another_user() {
         if has_stage && !failed.swap(true, Ordering::AcqRel) {
             return Some(Err(err_enoent()));
         }
-        st.mode |= 0o1000;
+        st.mode |= 0o1777;
         Some(Ok(st))
     }));
     let held = acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
@@ -5952,7 +5963,7 @@ fn sticky_parent_refuses_a_lock_dir_of_another_user() {
     assert_eq!(stages(&fs), 2);
     let fs = FaultFs::new(PlatformOs::Linux);
     *fs.record_owner.lock().unwrap() = Some(ME); // Windows itself gives none.
-    sticky_parent(&fs, ROOT, true);
+    sticky_parent(&fs, ROOT, 0o1777);
     // The first `lstat` of the lock directory is that of its `mkdir`, the second that of the rule.
     fail_calls(&fs, Call::Lstat, &lock, |n| n == 1, err_eacces);
     let err = acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap_err();
@@ -5962,6 +5973,170 @@ fn sticky_parent_refuses_a_lock_dir_of_another_user() {
     );
     assert_eq!(stages(&fs), 1);
     assert_dir_empty(&lock);
+}
+
+/// On a Linux SMB mount, a clean listing of the lock directory leaves the marker `.xflock`, and no
+/// later stage lists the directory while an entry of that name is there (XF-LAY-07). Nothing else
+/// makes it, and nothing removes it.
+#[test]
+fn smb_marker_spares_later_stages_the_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let marker = lock.join(protocol::SMB_MARKER_NAME);
+    let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+    let listing = format!("listdir:{}", lock.display());
+    let making = format!("write:{}:", marker.display());
+    // The events of one acquisition and its release.
+    let acquire = |fs: &FaultFs| {
+        let held = acquire_xflock_with_ops(&lock, &opts_fast(0), fs, &live, &clock).unwrap();
+        assert!(held.release_with_ops(fs, &live, &clock).unwrap());
+        fs.events()
+    };
+    // When the lock directory itself was listed, and when the marker was made.
+    let listed = |events: &[String]| events.iter().position(|e| *e == listing);
+    let made = |events: &[String]| events.iter().position(|e| e.starts_with(&making));
+    let only_marker = || vec![(String::from(protocol::SMB_MARKER_NAME), Some(Vec::new()))];
+
+    // Never made off SMB.
+    for fs in [FaultFs::new(PlatformOs::Linux), FaultFs::nfs()] {
+        let events = acquire(&fs);
+        assert!(!events.iter().any(|e| e.contains(protocol::SMB_MARKER_NAME)));
+        assert_eq!(tree(&lock), []);
+    }
+
+    // Made after the own stage and a clean listing, then no listing while it exists.
+    let events = acquire(&FaultFs::linux_smb());
+    let staged = events
+        .iter()
+        .position(|e| e.starts_with("mkdir:") && e.contains("stage-"));
+    let (list_at, made_at) = (listed(&events), made(&events));
+    assert!(
+        staged.is_some() && staged < list_at && list_at < made_at,
+        "{events:?}"
+    );
+    assert_eq!(tree(&lock), only_marker());
+    let events = acquire(&FaultFs::linux_smb());
+    assert_eq!((listed(&events), made(&events)), (None, None));
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::create_dir(&marker).unwrap(); // Any entry of that name.
+    let events = acquire(&FaultFs::linux_smb());
+    assert_eq!((listed(&events), made(&events)), (None, None));
+    std::fs::remove_dir(&marker).unwrap();
+
+    // An error when making it is ignored, and the next stage lists again. So does a stage after
+    // someone deleted it.
+    let fs = FaultFs::linux_smb();
+    let at = marker.clone();
+    fs.hooks.lock().unwrap().write_exclusive = Some(Box::new(move |path, _, _, _, _| {
+        (path == at).then(|| Err(err_eacces()))
+    }));
+    let events = acquire(&fs);
+    assert!(listed(&events).is_some() && !marker.exists());
+    let events = acquire(&FaultFs::linux_smb());
+    assert!(listed(&events).is_some() && marker.is_file());
+
+    // Another error of its lookup is that of a failed listing.
+    let fs = FaultFs::linux_smb();
+    fail_calls(&fs, Call::Lstat, &marker, |n| n == 0, err_eacces);
+    let err = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
+    assert!(
+        matches!(&err, LockError::Io { source, .. } if source.kind() == ErrorKind::PermissionDenied),
+        "{err:?}"
+    );
+    assert_eq!(tree(&lock), only_marker());
+
+    // Not made when the listing finds an old record.
+    std::fs::remove_file(&marker).unwrap();
+    let record = lock.join(protocol::owner_filename(RECORD_TOKEN));
+    std::fs::write(&record, dead_record("pid", "99999")).unwrap();
+    let fs = FaultFs::linux_smb();
+    let err = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
+    assert!(
+        matches!(&err, LockError::Io { source, .. } if source.kind() == ErrorKind::Unsupported),
+        "{err:?}"
+    );
+    assert!(!marker.exists() && made(&fs.events()).is_none());
+    std::fs::remove_file(&record).unwrap();
+
+    // Pruning and inspection leave it alone.
+    acquire(&FaultFs::linux_smb());
+    for fs in [FaultFs::linux_smb(), FaultFs::new(PlatformOs::Linux)] {
+        let info = inspect_xflock_with_ops(&lock, &fs, &live, &clock).unwrap();
+        assert_eq!(info.status, LockStatus::Unlocked);
+    }
+    let token = plant_lock(&held_of(&lock), &live.build_owner_identity());
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let info = inspect_xflock_with_ops(&lock, &fs, &live, &clock).unwrap();
+    assert_eq!(info.status, LockStatus::Locked);
+    let later = Some(clock.wall_time_s() + 10_000.0);
+    prune_expired_entries(&held_of(&lock), later, &HashSet::new(), None, &fs, &clock);
+    assert!(release_xflock_with_ops(&lock, &token, &fs, &clock).unwrap());
+    assert_eq!(tree(&lock), only_marker());
+}
+
+/// A release through a link to a lock directory changes nothing in the directory it names, not
+/// even a timestamp (rule 2).
+#[cfg(unix)]
+#[test]
+fn release_through_a_linked_lock_dir_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (target, link) = (dir.path().join("target.lock"), dir.path().join("link.lock"));
+    let held = acquire_xflock(&target, &opts_fast(0)).unwrap();
+    let record = held_of(&target).join(protocol::owner_filename(held.token()));
+    let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    for at in [&record, &held_of(&target)] {
+        std::fs::File::open(at)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+    }
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let stamp = |at: &Path| std::fs::symlink_metadata(at).unwrap().modified().unwrap();
+    let look = || {
+        let stamps = (stamp(&record), stamp(&held_of(&target)));
+        (tree(&target), tree(&held_of(&target)), stamps)
+    };
+    let before = look();
+
+    let (fs, clock) = (FaultFs::new(PlatformOs::Linux), FakeClock::new());
+    let err = release_xflock_with_ops(&link, held.token(), &fs, &clock).unwrap_err();
+    assert!(
+        matches!(&err, LockError::NotADirectory { path, .. } if *path == link),
+        "{err:?}"
+    );
+    assert_eq!(look(), before);
+    assert_eq!(before.2, (long_ago, long_ago));
+    assert!(held.release().unwrap());
+}
+
+/// A lock directory that exists is used, although `mkdir` answers a permission error for it, as
+/// Windows and some network file systems do in a directory that this user may not write.
+#[test]
+fn existing_lock_dir_is_used_when_mkdir_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("x.lock");
+    let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+    let refusing = |platform| {
+        let (fs, at) = (FaultFs::new(platform), lock.clone());
+        fs.hooks.lock().unwrap().mkdir = Some(Box::new(move |path, _, _| {
+            (path == at).then(|| Err(err_eacces()))
+        }));
+        fs
+    };
+    let fs = refusing(PlatformOs::Linux);
+    let err = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
+    assert!(
+        matches!(&err, LockError::Io { source, .. } if source.kind() == ErrorKind::PermissionDenied),
+        "{err:?}"
+    );
+    assert!(!lock.exists());
+    std::fs::create_dir(&lock).unwrap();
+    for platform in [PlatformOs::Linux, PlatformOs::Win32] {
+        let fs = refusing(platform);
+        let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+        assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+    }
+    assert_eq!(clock.sleeps(), [0.0; 0]);
 }
 
 // ---- Handle State ----

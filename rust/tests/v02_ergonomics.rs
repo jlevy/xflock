@@ -299,11 +299,10 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
     let expected = format!(
         "lock {lock} is held by xflock 0.2 or earlier ({record} names its process), and this \
          version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier \
-         on this lock, delete {lock} and, if present, {old_dir}, upgrade those programs to xflock \
-         0.3 or later, and run this again",
+         on this lock, delete {record} if it is still there, upgrade those programs to xflock 0.3 \
+         or later, and run this again",
         lock = old.display(),
         record = old_record.display(),
-        old_dir = dir.path().join(".old.lock.locktmp").display(),
     );
     assert_eq!(info_old.detail.as_deref(), Some(expected.as_str()));
     assert!(!held(&old).exists());

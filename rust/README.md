@@ -112,11 +112,14 @@ Use `release()` or `with_xflock` when the result matters.
   directory and the other entries in a `.locktmp` directory next to it. An acquisition that
   finds such a record fails at once with `LockError::Io` (`ErrorKind::Unsupported`), whose
   message says how to clean up, and inspection reports it as `Invalid`
-  (`UnsupportedFormat`); upgrade every program that uses the lock.
-- **Sticky directories such as `/tmp`:** on POSIX, an acquisition refuses a lock directory
-  there that belongs neither to the owner of the sticky directory nor to the user that
-  this process writes as, with `LockError::Io` (`EPERM`): that user could remove or replace
-  the entries of the lock. Use a directory that only the programs of the lock can write.
+  (`UnsupportedFormat`). Stop and upgrade every program that uses the lock, then delete the
+  old record if it is still there. Never delete a lock directory that a program may use.
+- **Sticky directories that everyone may write, such as `/tmp`:** on POSIX, an acquisition
+  refuses a lock directory there that belongs neither to the owner of the sticky directory
+  nor to the user that this process writes as, with `LockError::Io` (`EPERM`): that user
+  could remove or replace the entries of the lock. Use a directory that only the programs of
+  the lock can write. A sticky directory that only a group may write (mode `1770`) is
+  trusted.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
   (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
@@ -129,6 +132,10 @@ Use `release()` or `with_xflock` when the result matters.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
   the holder. An operator finds the token and releases the lock with `release_xflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
+  A program that lists a lock directory there can make the others wait 5 to 9 seconds, so
+  each lock directory gets an empty file `.xflock` that spares later acquisitions the
+  listing, and nothing removes it. To remove a lock that no program uses, delete `.xflock`,
+  then the directory.
 
 See [Operational Boundaries](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operational-boundaries)
 for all limits.
