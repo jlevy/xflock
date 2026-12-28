@@ -1,0 +1,73 @@
+---
+type: is
+id: is-01max4t7gbtbgwd9tryezwzrxc
+title: "Address PR #25 reviews A, B, C, D: v0.2.0 plan spec design and correctness review"
+kind: task
+status: closed
+priority: 1
+version: 50
+spec_path: docs/project/specs/active/plan-2026-12-27-post-v01-ergonomics-and-cli.md
+delegate: antigravity-0f4aca5e@spud10.local
+labels: []
+dependencies: []
+parent_id: is-01mawzran20y5n0j5et9a0brh8
+child_order_hints:
+  - is-01max4vdwjj8yaftypxnnja2zd
+  - is-01max4vemd5hr926tmd5dt6hex
+  - is-01max4vfvf51xawv8wmgkt4200
+  - is-01max4vgcj2rz19ezddbqctxq1
+  - is-01max4vhc4z8ng645ysgkhknt7
+  - is-01max4vj0m83snpwkedj4nv8td
+  - is-01max4vjfrmcbazdkst7j1sgw5
+  - is-01max4vk4ek3zhr3h0cpak63c9
+  - is-01max4vkjgetd74b5x6krde1j7
+  - is-01max4vkxq3x0xkgh6b2ghy70z
+  - is-01max4vmg25h0cm191055c254k
+  - is-01max4vnc2r7pabahe77kx0z48
+  - is-01max4vns73m5tkwh8k95gvnrj
+  - is-01max4vp4wdjnb6qqbqhwcy61f
+  - is-01max4vpg4156n3fbg2aedz1j8
+  - is-01max4vptq4enna8xg9e2x74zd
+  - is-01max4vq6vjaghgptqrr251r44
+  - is-01max4vqs9atrpxybhzrf0m1et
+  - is-01max4vr8rs4za3p79xscmyxh1
+  - is-01max4vrt7bspbw7a1qws1wv6w
+  - is-01max4vsfvz38wvbknambmgh5f
+  - is-01max4vtb80ebhagjpe35h68xb
+  - is-01max4vv28aa1edccgy0434wer
+  - is-01max4vvqnwp5mjvhgh87mqbbv
+  - is-01max4vwf38s6th74yzy05cq5b
+  - is-01max4vx3qad22bgpmhpgpzhgg
+  - is-01max4vxp55b405xdtgbp7tqfq
+  - is-01max4vya2yemtw1dzvbqvgj6e
+  - is-01max4vz2hnkhsgwkyad59s8v1
+  - is-01max4vzwhsm725r9qmkf7v80g
+  - is-01max4w0pg689e3ktjexb05yvn
+  - is-01max4w1b8py24b0ahhw4x4c38
+  - is-01max4w1xmg4wwars1ykqdbxe1
+  - is-01max4w2nctskh3wpn55hmyavk
+  - is-01max4w3actapdtfwmm5qkta82
+  - is-01max4w3wwx543zb5q5fxkqkkv
+  - is-01max4w4fhxqb4vfpb0t9ak6y8
+  - is-01max4w56jh6k842yjxaytrk2p
+  - is-01max4w608tjgks6czjp8j32sc
+  - is-01max4w6nsy3a6garfsxgkhapd
+  - is-01max4w78rfh7tvp0q1v8fg18x
+  - is-01max4w824pxabkj1z17s9n2s6
+  - is-01max4w8tbx97bbyp5qnwpgcg5
+  - is-01max4w9dt4d4xfxtnkmdf09g4
+  - is-01max4wa5e2f2mtfy234va28pk
+  - is-01max4wazb22ezb63feyqsy209
+  - is-01max4wbpx304bt2vewx06m7c9
+hold: null
+hold_until: null
+review: null
+created_at: 2026-12-28T01:39:05.866Z
+updated_at: 2026-12-28T01:48:49.331Z
+started_at: 2026-12-28T01:39:44.833Z
+closed_at: 2026-12-28T01:48:49.331Z
+close_reason: "All 47 findings across PR #25 Reviews A, B, C, and D addressed in commit 4695a8b (28/28 CI green) with marked disposition replies posted."
+resolution: null
+duplicate_of: null
+---
+Tracks all 47 findings and suggestions from Reviews A and B (gpt-6-astra) and Reviews C and D (Claude Code) on PR #25 at head 550df1f.

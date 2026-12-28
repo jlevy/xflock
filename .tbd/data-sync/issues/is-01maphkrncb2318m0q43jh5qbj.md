@@ -5,7 +5,7 @@ title: "Post-v0.1.0 backlog: deferred hardening, tooling, and filesystem expansi
 kind: task
 status: open
 priority: 2
-version: 32
+version: 35
 spec_path: null
 labels: []
 dependencies: []
@@ -38,8 +38,11 @@ child_order_hints:
   - is-01maq7y7j63w2v755pr14ca3yy
   - is-01maqdfqw1ywp4vshr7p5r7egj
   - is-01maqjadj481e2wn8kgjrjmpem
+  - is-01max4t835ze73050f4znz1pmd
+  - is-01max4t8k2h8rwf9eqc4t43qmk
+  - is-01max4t927b6g0fmp613vv45qa
 created_at: 2026-12-25T12:08:04.524Z
-updated_at: 2026-12-27T16:40:18.671Z
+updated_at: 2026-12-28T01:39:07.462Z
 ---
 Everything the reviews found that is valid and was left for later. None of it blocks the merge of the stack. Each child names its finding; the PR replies say what was already done.
 
