@@ -16,8 +16,9 @@ The question is whether the staging area should move inside the lock directory, 
 lock is one directory.
 That is not a rename of a path.
 It changes what the existence of `job.lock` means, and it breaks on-disk compatibility with
-0.1.x. `v0.2.0` is prepared on `main` but not tagged or published, so this is the cheapest
-time to decide.
+every released version: 0.1.0, 0.1.1, and 0.2.0, which was published on 2026-12-28.
+The change is therefore a candidate for `v0.3.0`. The project is days old and has few users, so
+a break costs less now than later.
 
 This document maps the full proposed design, its pros and cons, and what a working
 prototype in all three languages showed in CI.
@@ -29,7 +30,7 @@ prototype in all three languages showed in CI.
 3. Does it work on every platform and file system that CI covers?
 4. Is it faster or slower, and for whom?
 5. What do users gain and lose?
-6. What does the transition from 0.1.x take?
+6. What does the transition from released versions take?
 
 ## Scope
 
@@ -76,14 +77,15 @@ An idle lock is an empty directory.
 | `job.lock/held/` empty | Unlocked or in transition |
 | `job.lock/held/` with one `owner-<token>.json` | Held |
 | `job.lock/held/` with anything else | Invalid; never taken over |
-| `job.lock/owner-<token>.json` | Held by a 0.1.x client |
+| `job.lock/owner-<token>.json` | Held by a client of 0.2 or earlier |
 
 **Acquire:**
 
 1. `mkdir job.lock/` if it is missing.
 2. `mkdir job.lock/stage-<token>/`, then write and flush the record in it.
-3. List `job.lock/` once for a record of a 0.1.x client (see
-   [Locks of xflock 0.1.x](#locks-of-xflock-01x)). If there is one, remove the stage and fail.
+3. List `job.lock/` once for a record of an earlier version (see
+   [Locks of Earlier Versions](#locks-of-earlier-versions)).
+   If there is one, remove the stage and fail.
 4. `rename(job.lock/stage-<token>, job.lock/held)`. This is the atomic step.
 5. Set the timestamp of the record by path, which proves that it is there (`XF-PUB-05`).
 6. Prune expired entries, as the holder.
@@ -115,31 +117,31 @@ The other rules:
 | Pruning cannot race a publish | Only the holder prunes | Same, and now exact: one work directory serves one lock |
 | Never confuse a crash with a live owner | Liveness contract | Unchanged |
 
-### Locks of xflock 0.1.x
+### Locks of Earlier Versions
 
-A 0.1.x client and a client of the new layout look at different paths, so without a check
-both can hold the same lock.
-Two interleavings do it: the 0.1.x client holds `job.lock/owner-A.json` and the new client
-publishes `held/` beside it, or the 0.1.x client renames its stage over the idle, empty
-`job.lock/`. A 10 s run of three clients of each kind on local ext4 showed 2 overlaps without a
-check and none with it.
+A client of 0.2 or earlier and a client of the new layout look at different paths, so without a
+check both can hold the same lock.
+Two interleavings do it: the old client holds `job.lock/owner-A.json` and the new client
+publishes `held/` beside it, or the old client renames its stage over the idle, empty
+`job.lock/`. A 10 s run of three 0.1.1 clients and three clients of a prototype on local ext4
+showed 2 overlaps without a check and none with it.
 
-The owner decided that the two versions need not work together, because there are few users
-yet. So the check only has to give a clear error.
+The owner decided that the versions need not work together, because there are few users yet.
+So the check only has to give a clear error.
 Step 3 of acquire lists `job.lock/` once.
-If a 0.1.x record is there, acquire fails at once, without waiting and without taking the lock
+If an old record is there, acquire fails at once, without waiting and without taking the lock
 over:
 
-> lock `<path>` is held by xflock 0.1.x (`<path>/owner-<token>.json` names its process), and
-> this version cannot share a lock with it: stop every program that uses xflock 0.1.x on this
-> lock, delete `<path>` and `<parent>/.<name>.locktmp`, upgrade those programs to xflock 0.2 or
-> later, and run this again
+> lock `<path>` is held by xflock 0.2 or earlier (`<path>/owner-<token>.json` names its process),
+> and this version cannot share a lock with it: stop every program that uses xflock 0.2 or
+> earlier on this lock, delete `<path>` and, if present, `<parent>/.<name>.locktmp`, upgrade
+> those programs to xflock 0.3 or later, and run this again
 
-The check is sound because a 0.1.x client can publish only onto an absent or empty
-`job.lock/`, and the new client’s stage keeps the directory non-empty from before the listing
-until `held/` exists.
+The check is sound because an old client can publish only onto an absent or empty `job.lock/`,
+and the new client’s stage keeps the directory non-empty from before the listing until `held/`
+exists.
 
-In the other direction, a 0.1.x client that finds the new layout in use times out with its
+In the other direction, an old client that finds the new layout in use times out with its
 existing error about an unexpected entry.
 That text is in released code and cannot change.
 
@@ -149,13 +151,15 @@ In a sticky, world-writable directory such as `/tmp`, another local user can cre
 directory first.
 Whoever owns that directory can rename or remove what is inside it, and so can cause two
 holders.
-This was reproduced on released 0.1.1 and on `main`, although the reference says that the
+This was reproduced on 0.1.1 and on `4b0aa1b`, which is 0.2.0, although the reference says that the
 protocol fails closed there.
 
 In the proposed layout the attack is easier, because `held/` itself is inside that directory.
 So the design adds a rule, modelled on Linux’s `fs.protected_regular`: in a sticky
 directory, refuse a lock directory that belongs neither to this user nor to the owner of the
 sticky directory.
+“This user” is the owner that the file system reports for the record that the process has just
+written, because an NFS server can map users.
 The rule would close the hole in today’s layout too.
 
 It has a price.
@@ -180,7 +184,7 @@ today’s layout.*
 
 - `test -d job.lock` tells whether the lock is held, and an unlocked lock leaves only a hidden
   directory.
-- Safe to mix with 0.1.x on one lock.
+- Compatible with every released version.
 - All evidence so far, including the weekly network runs, was collected with it.
 
 **Cons:**
@@ -215,8 +219,10 @@ today’s layout.*
 - The existence of `job.lock` no longer means that it is held.
   Scripts must test `job.lock/held` or run `xflock inspect`.
 - An idle lock leaves a visible directory that looks like a stale lock and invites `rm -rf`.
-- Cannot share a lock with 0.1.x. Users must stop, clean up, and upgrade together.
-- Needs the rule for sticky directories, which refuses some uses that 0.1.x accepted.
+- Cannot share a lock with a released version.
+  Users must stop, clean up, and upgrade together.
+- Needs the rule for sticky directories, which refuses some uses that released versions
+  accept.
 - A wide change to the specification, three ports, and their tests.
 
 ### Option C: One Directory with `held/` and `staging/`
@@ -249,17 +255,17 @@ today’s layout.*
 
 ## Defects Found on the Way
 
-These concern today’s layout and need a decision even if nothing else changes.
+These concern the layout of the released versions and need a decision even if nothing else
+changes.
 
 1. **Another user can break a lock in `/tmp`.** Described in
    [Other Users in `/tmp`](#other-users-in-tmp).
-   Reproduced with the Python port, on 0.1.1 and on `main`.
+   Reproduced with the Python port, on 0.1.1 and 0.2.0.
    The Rust and TypeScript ports accept an existing sibling directory in the same way, by
    reading the code.
    The reference says that xflock is not for untrusted users in one sticky directory, but also
    that the protocol fails closed there, which is wrong.
-2. **`foo` and `.foo` share one sibling directory.** New on `main` since `42abe41`, not
-   released.
+2. **`foo` and `.foo` share one sibling directory.** New in 0.2.0 (`42abe41`).
    The specification argues that this is safe because only a holder prunes, but a holder of
    `foo` can prune the stage of a waiter for `.foo`.
    That was reproduced and is harmless on Linux.
@@ -274,7 +280,7 @@ These concern today’s layout and need a decision even if nothing else changes.
 
 ## Recommendations
 
-Provisional, until the CI results are in: adopt Option B in `v0.2.0`, before it is released.
+Provisional, until the CI results are in: adopt Option B in `v0.3.0`.
 
 - If listing the lock directory on Linux SMB hangs or stalls under contention, use Option C.
 - If scripts that test for the existence of the lock path matter more than the gains, keep
@@ -283,8 +289,8 @@ Provisional, until the CI results are in: adopt Option B in `v0.2.0`, before it 
 Three choices are the owner’s whatever the results are:
 
 1. Whether the existence of the lock path may stop meaning that the lock is held.
-2. Whether to refuse a lock directory of another user in a sticky directory, which 0.1.x
-   accepted.
+2. Whether to refuse a lock directory of another user in a sticky directory, which released
+   versions accept.
 3. Whether B or C, if both pass.
 
 ## Next Steps
@@ -294,7 +300,7 @@ Three choices are the owner’s whatever the results are:
 - [ ] Run the benchmark and the network, disk-format, and separate-machine tests in CI
 - [ ] Record the results here and settle the recommendation
 - [ ] Independent review of the design and the implementation
-- [ ] Owner’s decision, before `v0.2.0` is tagged
+- [ ] Owner’s decision
 
 ## Methodology
 
