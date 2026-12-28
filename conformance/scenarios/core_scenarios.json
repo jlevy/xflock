@@ -1420,7 +1420,7 @@
     },
     {
       "id": "lock-of-xflock-0.2-fails-at-once",
-      "description": "A record of xflock 0.2 or earlier, directly in <lock>/, makes an acquire fail at once with the same text in every language, whatever its timeout and even when the holder is dead, and change nothing; inspection reports it invalid (unsupported_format) with that text. The sibling directory of xflock 0.2 is left alone. Its name for a lock whose name starts with a dot has no second dot.",
+      "description": "A record of xflock 0.2 or earlier, directly in <lock>/, makes an acquire fail at once with the same text in every language, whatever its timeout and even when the holder is dead, and change nothing; inspection reports it invalid (unsupported_format) with that text. The text names only that record, the first in sorted order if there are several, and never says to delete <lock> or the sibling directory of xflock 0.2, which is left alone. Once only that record is deleted, as the text says, the lock works.",
       "spec_ids": ["XF-LAY-06"],
       "setup": [
         {
@@ -1432,6 +1432,12 @@
         {
           "op": "mkdir",
           "path": ".old.lock.locktmp"
+        },
+        {
+          "op": "write_owner",
+          "dir": ".app.lock",
+          "token": "20260101T000000Z-000000-oldlayout002",
+          "owner_preset": "remote"
         },
         {
           "op": "write_owner",
@@ -1451,7 +1457,7 @@
           "expect": {
             "ok": false,
             "error_kind": "io_error",
-            "message_is": "lock <ROOT>/old.lock is held by xflock 0.2 or earlier (<ROOT>/old.lock/owner-20260101T000000Z-000000-oldlayout001.json names its process), and this version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on this lock, delete <ROOT>/old.lock and, if present, <ROOT>/.old.lock.locktmp, upgrade those programs to xflock 0.3 or later, and run this again"
+            "message_is": "lock <ROOT>/old.lock is held by xflock 0.2 or earlier (<ROOT>/old.lock/owner-20260101T000000Z-000000-oldlayout001.json names its process), and this version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on this lock, delete <ROOT>/old.lock/owner-20260101T000000Z-000000-oldlayout001.json if it is still there, upgrade those programs to xflock 0.3 or later, and run this again"
           }
         },
         {
@@ -1475,7 +1481,7 @@
             "token_is_null": true,
             "owner_is_null": true,
             "foreign_entries": [],
-            "detail_is": "lock <ROOT>/old.lock is held by xflock 0.2 or earlier (<ROOT>/old.lock/owner-20260101T000000Z-000000-oldlayout001.json names its process), and this version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on this lock, delete <ROOT>/old.lock and, if present, <ROOT>/.old.lock.locktmp, upgrade those programs to xflock 0.3 or later, and run this again"
+            "detail_is": "lock <ROOT>/old.lock is held by xflock 0.2 or earlier (<ROOT>/old.lock/owner-20260101T000000Z-000000-oldlayout001.json names its process), and this version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on this lock, delete <ROOT>/old.lock/owner-20260101T000000Z-000000-oldlayout001.json if it is still there, upgrade those programs to xflock 0.3 or later, and run this again"
           }
         },
         {
@@ -1486,22 +1492,128 @@
           "expect": {
             "ok": false,
             "error_kind": "io_error",
-            "message_is": "lock <ROOT>/.app.lock is held by xflock 0.2 or earlier (<ROOT>/.app.lock/owner-20260101T000000Z-000000-oldlayout001.json names its process), and this version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on this lock, delete <ROOT>/.app.lock and, if present, <ROOT>/.app.lock.locktmp, upgrade those programs to xflock 0.3 or later, and run this again"
+            "message_is": "lock <ROOT>/.app.lock is held by xflock 0.2 or earlier (<ROOT>/.app.lock/owner-20260101T000000Z-000000-oldlayout001.json names its process), and this version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on this lock, delete <ROOT>/.app.lock/owner-20260101T000000Z-000000-oldlayout001.json if it is still there, upgrade those programs to xflock 0.3 or later, and run this again"
           }
         },
         {
           "op": "assert_exists",
           "present": [
             "old.lock/owner-20260101T000000Z-000000-oldlayout001.json",
-            ".old.lock.locktmp",
-            ".app.lock/owner-20260101T000000Z-000000-oldlayout001.json"
+            ".old.lock.locktmp"
           ],
           "only": {
             "old.lock": ["owner-20260101T000000Z-000000-oldlayout001.json"],
             ".old.lock.locktmp": [],
-            ".app.lock": ["owner-20260101T000000Z-000000-oldlayout001.json"]
-          },
-          "absent": ["..app.lock.locktmp"]
+            ".app.lock": [
+              "owner-20260101T000000Z-000000-oldlayout001.json",
+              "owner-20260101T000000Z-000000-oldlayout002.json"
+            ]
+          }
+        },
+        {
+          "op": "unlink",
+          "path": "old.lock/owner-20260101T000000Z-000000-oldlayout001.json"
+        },
+        {
+          "op": "acquire",
+          "lock": "old.lock",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": ["old.lock", ".old.lock.locktmp"],
+          "only": {
+            "old.lock": [],
+            ".old.lock.locktmp": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "marker-of-linux-smb-is-not-used-elsewhere",
+      "description": "Only on a Linux SMB mount does an acquire make <lock>/.xflock, or skip the listing for a record of xflock 0.2 or earlier because of it. On the file systems of these runs it makes no marker, it still finds an old record beside a marker that someone made, and it leaves such a marker alone like any foreign entry in <lock>/.",
+      "spec_ids": ["XF-LAY-07", "XF-LAY-05", "XF-LAY-06"],
+      "setup": [],
+      "steps": [
+        {
+          "op": "acquire",
+          "lock": "m.lock",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": ["m.lock"],
+          "absent": ["m.lock/.xflock"],
+          "only": {
+            "m.lock": []
+          }
+        },
+        {
+          "op": "write_file",
+          "path": "m.lock/.xflock",
+          "text": ""
+        },
+        {
+          "op": "write_owner",
+          "dir": "m.lock",
+          "token": "20260101T000000Z-000000-oldlayout001",
+          "owner_preset": "remote"
+        },
+        {
+          "op": "acquire",
+          "lock": "m.lock",
+          "timeout": 5.0,
+          "max_elapsed_seconds": 2.5,
+          "retry_on_failure": true,
+          "expect": {
+            "ok": false,
+            "error_kind": "io_error",
+            "message_is": "lock <ROOT>/m.lock is held by xflock 0.2 or earlier (<ROOT>/m.lock/owner-20260101T000000Z-000000-oldlayout001.json names its process), and this version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on this lock, delete <ROOT>/m.lock/owner-20260101T000000Z-000000-oldlayout001.json if it is still there, upgrade those programs to xflock 0.3 or later, and run this again"
+          }
+        },
+        {
+          "op": "unlink",
+          "path": "m.lock/owner-20260101T000000Z-000000-oldlayout001.json"
+        },
+        {
+          "op": "acquire",
+          "lock": "m.lock",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "m.lock",
+          "expect": {
+            "ok": true,
+            "status": "unlocked",
+            "holder_state": null,
+            "invalid_reason": null,
+            "token_is_null": true,
+            "owner_is_null": true,
+            "foreign_entries": []
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": ["m.lock/.xflock"],
+          "only": {
+            "m.lock": [".xflock"]
+          }
         }
       ]
     },
@@ -1657,6 +1769,64 @@
           "present": ["kept.lock/held"],
           "only": {
             "kept.lock": ["held"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "release-through-linked-lock-dir-changes-nothing",
+      "description": "A release looks at <lock> once, before it changes anything, and never creates it. Through a symlink in place of the lock directory, it fails as not_a_directory, and the lock directory that the link points to keeps its record, with its timestamp, and gains nothing.",
+      "spec_ids": ["XF-RET-01", "XF-PUB-03"],
+      "requires_capabilities": ["symlink"],
+      "setup": [],
+      "steps": [
+        {
+          "op": "write_owner",
+          "dir": "target.lock/held",
+          "owner_preset": "local_dead",
+          "save_token_as": "TOK",
+          "age_seconds": 7200
+        },
+        {
+          "op": "symlink",
+          "path": "link.lock",
+          "target": "target.lock",
+          "target_is_directory": true
+        },
+        {
+          "op": "release",
+          "lock": "link.lock",
+          "token": "{{TOK}}",
+          "expect": {
+            "ok": false,
+            "error_kind": "not_a_directory"
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": ["target.lock/held/owner-{{TOK}}.json", "link.lock"],
+          "only": {
+            "target.lock": ["held"],
+            "target.lock/held": ["owner-{{TOK}}.json"]
+          },
+          "older_than": {
+            "target.lock/held/owner-{{TOK}}.json": 3600
+          }
+        },
+        {
+          "op": "release",
+          "lock": "target.lock",
+          "token": "{{TOK}}",
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": ["target.lock"],
+          "only": {
+            "target.lock": []
           }
         }
       ]
@@ -3062,7 +3232,7 @@
     },
     {
       "id": "sticky-parent-refuses-lock-dir-of-another-user",
-      "description": "POSIX, two uids: in a sticky directory, an acquire refuses a lock directory that belongs neither to its user nor to the owner of that directory, with EPERM and the same text in every language, and removes its stage; inspection still reads that lock. A lock directory that the owner of the sticky directory made, and one of its own, are used.",
+      "description": "POSIX, two uids: in a sticky directory that all users can write (1777), an acquire refuses a lock directory that belongs neither to its user nor to the owner of that directory, with EPERM and the same text in every language, and removes its stage; inspection still reads that lock, as unlocked. A lock directory that the owner of the sticky directory made, and one of its own, are used. In a sticky directory that only its owner and group can write (1770), a lock directory of another user is used.",
       "spec_ids": ["XF-PUB-08"],
       "requires_capabilities": ["linux_hidepid_two_uid"],
       "setup": [
@@ -3160,9 +3330,52 @@
           }
         },
         {
+          "op": "mkdir",
+          "path": "team",
+          "mode": "1777"
+        },
+        {
           "op": "foreign_run",
           "handle": "other",
-          "argv": ["rmdir", "tmp/theirs.lock", "theirs/admin.lock", "theirs"]
+          "argv": ["mkdir", "-m", "0777", "team/theirs.lock"]
+        },
+        {
+          "op": "chmod",
+          "path": "team",
+          "mode": "1770"
+        },
+        {
+          "op": "acquire",
+          "lock": "team/theirs.lock",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "assert_exists",
+          "present": ["team/theirs.lock"],
+          "only": {
+            "team/theirs.lock": []
+          }
+        },
+        {
+          "op": "chmod",
+          "path": "team",
+          "mode": "1777"
+        },
+        {
+          "op": "foreign_run",
+          "handle": "other",
+          "argv": [
+            "rmdir",
+            "tmp/theirs.lock",
+            "theirs/admin.lock",
+            "theirs",
+            "team/theirs.lock"
+          ]
         },
         {
           "op": "foreign_process_kill",

@@ -322,8 +322,8 @@
       "id": "release-retries-transient-denials",
       "category": "release_retire",
       "spec_ids": ["XF-RET-01"],
-      "syscall_boundary": "rename(owner, retire) / mkdir(<lock>)",
-      "injected_fault": "Release rename or <lock> creation raises transient EACCES, EPERM, or EBUSY before succeeding.",
+      "syscall_boundary": "rename(owner, retire)",
+      "injected_fault": "Release rename raises transient EACCES, EPERM, or EBUSY before succeeding.",
       "expected_outcome": "Bounded retry recovers and completes release returning True.",
       "python_test": "test_release_retries_transient_denials"
     },
@@ -924,10 +924,10 @@
     {
       "id": "smb-applied-publish-settled-by-names",
       "category": "linux_smb",
-      "spec_ids": ["XF-PUB-02", "XF-PUB-05", "XF-INS-05"],
+      "spec_ids": ["XF-PUB-02", "XF-PUB-05", "XF-INS-05", "XF-LAY-07"],
       "syscall_boundary": "rename(stage, held) -> EIO / ENOTDIR / ENOENT on Linux SMB",
       "injected_fault": "On Linux SMB the publish rename takes effect and then reports EIO, ENOTDIR or ENOENT; after ENOENT, the next two lstat of <lock>/held report ENOENT too. After EIO and ENOTDIR the call ends by timeout=0, by an interruption in the poll sleep, and separately goes on to its next attempt; after ENOENT it runs with timeout=0 and with a longer one. Any listing or open of <lock>/held fails the test.",
-      "expected_outcome": "A later attempt, or after ENOENT the last look at timeout=0, returns the lock that was published. The timeout and the interruption carry no note, <lock>/held is absent and <lock> is empty afterwards.",
+      "expected_outcome": "A later attempt, or after ENOENT the last look at timeout=0, returns the lock that was published. The timeout and the interruption carry no note, <lock>/held is absent, and <lock> holds nothing but the marker .xflock afterwards (XF-LAY-07).",
       "python_test": "test_linux_smb_applied_publish_that_reported_an_error"
     },
     {

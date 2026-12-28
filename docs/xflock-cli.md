@@ -94,7 +94,7 @@ ordinary command exit codes (`0`, `1`, `2`):
 | `1` | Token was not held (`released: false`); in `run`, `1` comes exclusively from `<COMMAND>`. | `release` |
 | `64` | CLI usage error, invalid option syntax or number, invalid lock path or name (`XF-NAM-02`/`04`), or invalid `--token` (`XF-TOK-01`). | all |
 | `73` | `ForeignEntriesLeftoverError`: owner record was retired (lock released), but foreign entries remain in `<lock>/held/`. | `run` (when child exited `0`), `release` |
-| `74` | Operational OS or filesystem error (`ParentNotFound`, `NotADirectory`, Linux FUSE `ENOTSUP`, `EACCES`, `ENOSPC`, `EIO`, or release `OSError` when child exited `0`), a lock directory of another user in a sticky directory (`EPERM`), or a lock of xflock 0.2 or earlier. | all |
+| `74` | Operational OS or filesystem error (`ParentNotFound`, `NotADirectory`, Linux FUSE `ENOTSUP`, `EACCES`, `ENOSPC`, `EIO`, or release `OSError` when child exited `0`), a lock directory of another user in a sticky directory that all users can write (`EPERM`), or a lock of xflock 0.2 or earlier. | all |
 | `75` | `LockTimeoutError` (contention, `-n`, or timeout; overridable with `-E`). | `run` |
 | `76` | `LockLostError`: the lock was no longer held at release time (exclusivity may have been compromised). | `run` (when child exited `0`) |
 | `126` | `<COMMAND>` found but not executable (`EACCES`, `EISDIR`, `ENOEXEC`, or Windows `ERROR_BAD_EXE_FORMAT` / `ERROR_ACCESS_DENIED`). | `run` |

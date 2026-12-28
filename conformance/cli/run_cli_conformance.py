@@ -1304,9 +1304,8 @@ def scenario_inspect_all_states_and_json_contract(target: CliTarget, work: Path)
     old_text = (
         f"lock {old_lock} is held by xflock 0.2 or earlier ({old_lock / f'owner-{tok_old}.json'} "
         "names its process), and this version cannot share a lock with it: stop every program "
-        f"that uses xflock 0.2 or earlier on this lock, delete {old_lock} and, if present, "
-        f"{work / '.old.lock.locktmp'}, upgrade those programs to xflock 0.3 or later, and run "
-        "this again"
+        f"that uses xflock 0.2 or earlier on this lock, delete {old_lock / f'owner-{tok_old}.json'} "
+        "if it is still there, upgrade those programs to xflock 0.3 or later, and run this again"
     )
     rc, out, _ = _run_cli_text(target.cli_argv, ["inspect", "--json", str(old_lock)])
     assert rc == 0

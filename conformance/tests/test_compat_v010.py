@@ -91,8 +91,8 @@ def test_v010_lock_layout_is_the_one_intended_break(tmp_path: Path) -> None:
     `.app.lock/owner-<token>.json`, is not shared: the current version fails at once, whatever
     the timeout, and inspection reports it invalid. Nothing of it changes.
 
-    The message names the sibling directory as xflock 0.2 names it (`.app.lock.locktmp`); the
-    one of v0.1.0 is left alone too.
+    The message names only the record, never the lock directory or the sibling directory of
+    v0.1.0, which is left alone too.
     """
     lock_path = tmp_path / ".app.lock"
     v010_sidecar = tmp_path / "..app.lock.locktmp"
@@ -126,9 +126,8 @@ def test_v010_lock_layout_is_the_one_intended_break(tmp_path: Path) -> None:
     message = (
         f"lock {lock_path} is held by xflock 0.2 or earlier ({lock_path / f'owner-{token}.json'} "
         "names its process), and this version cannot share a lock with it: stop every program that "
-        f"uses xflock 0.2 or earlier on this lock, delete {lock_path} and, if present, "
-        f"{tmp_path / '.app.lock.locktmp'}, upgrade those programs to xflock 0.3 or later, and "
-        "run this again"
+        f"uses xflock 0.2 or earlier on this lock, delete {lock_path / f'owner-{token}.json'} if "
+        "it is still there, upgrade those programs to xflock 0.3 or later, and run this again"
     )
     info = xflock.inspect_xflock(lock_path)
     assert info.status == "invalid"

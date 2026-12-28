@@ -1720,9 +1720,18 @@ def run_scenario(
                             )
                     for rel, allowed in step.get("only", {}).items():
                         target = root / ctx.subst(str(rel))
-                        if extra := sorted(set(os.listdir(target)) - {str(a) for a in allowed}):
+                        allowed_names = {ctx.subst(str(a)) for a in allowed}
+                        if extra := sorted(set(os.listdir(target)) - allowed_names):
                             raise AssertionError(
                                 f"[{driver.name}] {scenario_id}#{idx}: unexpected in {rel!r}: {extra}"
+                            )
+                    # The timestamp of an entry that nothing may touch, set back with `utime`.
+                    for rel, seconds in step.get("older_than", {}).items():
+                        name = ctx.subst(str(rel))
+                        if (age := time.time() - os.lstat(root / name).st_mtime) < float(seconds):
+                            raise AssertionError(
+                                f"[{driver.name}] {scenario_id}#{idx}: {name!r} was touched "
+                                f"(age {age:.0f} s, expected at least {seconds} s)"
                             )
                     continue
 

@@ -20,30 +20,42 @@ The `f01` owner record format is unchanged.
     `job.lock/held/`, or run `xflock inspect` and check `status`.
   - `rmdir job.lock` is safe at any time; `rm -rf` of a lock in use can give it two
     holders.
+  - A release never creates `job.lock/`. It looks at `job.lock` once, before it changes
+    anything, so a symlink there fails as not a directory and leaves its target alone.
   - Files such as `.DS_Store` directly in `job.lock/` no longer block the lock. In
     `job.lock/held/` they still do.
   - A lock path that is an existing directory with other files in it was refused as
     `not_a_lock`, and is now used as the lock directory. Its files are left alone.
   - The recommended `.gitignore` is `*.lock/` alone.
-  - On Linux SMB mounts, xflock lists `job.lock/` once for each stage and when it prunes,
-    and never lists `job.lock/held/`.
+  - On Linux SMB mounts, xflock never lists `job.lock/held/`. Each lock directory there
+    keeps a small empty file, `job.lock/.xflock`, which xflock makes after the first
+    listing of `job.lock/` that finds no lock of xflock 0.2 or earlier, and never
+    removes. Without it, each acquire would list `job.lock/`, and such listings now and
+    then stall every process that uses the lock on that mount, for 5 to 9 s each time.
+    So `rmdir job.lock` fails there: to remove a lock directory that no program uses,
+    delete `job.lock/.xflock` first. No other platform or file system makes the file.
 - **No shared locks with xflock 0.2 or earlier:** The two layouts cannot share a lock.
   An acquire that finds a record of xflock 0.2 or earlier in `job.lock/` fails at once,
-  without waiting, with an error that names what to delete, and `inspect_xflock` reports
+  without waiting, with an error that names that record, and `inspect_xflock` reports
   that lock as `invalid` (`unsupported_format`). An older program that finds the new
   layout in use times out. To upgrade:
   1. Stop every program that uses xflock 0.2 or earlier on the lock.
-  2. Delete `job.lock` if one was left behind, and `.job.lock.locktmp` (for a name that
-     starts with a dot, such as `.app.lock`: `.app.lock.locktmp`, or `..app.lock.locktmp`
-     from 0.1.x) if it is there.
+  2. Delete `job.lock/owner-<token>.json`, the record that the error names, if it is
+     still there. Do not delete `job.lock` itself: a program of 0.3 may hold the lock by
+     then.
   3. Upgrade all those programs to xflock 0.3.
   4. Start them again.
+
+  Afterwards, `.job.lock.locktmp` (for a name that starts with a dot, such as `.app.lock`:
+  `.app.lock.locktmp`, or `..app.lock.locktmp` from 0.1.x) is no longer used, and can be
+  removed.
 - **Lock directories of other users in sticky directories are refused (POSIX):** In a
-  sticky directory such as `/tmp`, an acquire fails at once with `EPERM` if the lock
-  directory belongs neither to this user nor to the owner of the sticky directory. Any
-  user can create a lock directory there first, and its owner can then break the lock.
-  Users who share a lock in `/tmp` need a lock directory that root creates for them, or a
-  directory that only they can write.
+  sticky directory that all users can write, such as `/tmp`, an acquire fails at once
+  with `EPERM` if the lock directory belongs neither to this user nor to the owner of the
+  sticky directory. Any user can create a lock directory there first, and its owner can
+  then break the lock. Users who share a lock in `/tmp` need a lock directory that root
+  creates for them, or a directory that only they can write. A sticky directory that only
+  a group can write, such as a team directory with mode `1770`, is used as before.
 
 ## [0.2.0] - 2026-12-28
 

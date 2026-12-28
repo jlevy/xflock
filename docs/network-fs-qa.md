@@ -91,7 +91,8 @@ uv run --project python --locked pytest python/tests/test_xflock.py --basetemp="
 Expected: `PASS` on every line, `overlaps=0`, and `local_fs=False`.
 
 On a Linux SMB mount, nobody takes over the lock of a killed holder, and a look into a held
-lock can hang the kernel.
+lock can stall every process that uses it for several seconds (5 to 9 s each time in our
+CI runs).
 So leave out the last command there, and pass the directory of the drive on the server as
 `--server-dir` if it is on this machine: the harness then finds the lock of a killed holder
 there and releases it by its token.

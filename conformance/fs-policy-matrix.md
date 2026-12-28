@@ -104,7 +104,7 @@ One rule covers every Layer 1 system call in every implementation.
   The repeat then fails with a different error (`ENOENT` for `rename`, `rmdir`, and
   `unlink`; `EEXIST` for `mkdir` and an exclusive `open`), and that error takes the normal
   path: the publish lost-reply check [`XF-PUB-02`], the retire receipt check (spec section
-  3.3 step 6), re-staging after `EEXIST`, or the suppressed `ENOENT` of cleanup.
+  3.3 step 5), re-staging after `EEXIST`, or the suppressed `ENOENT` of cleanup.
   Both protocol renames are safe to repeat because their source name exists once: after the
   rename has been applied the source is gone, so a repeat changes nothing.
 - One case cannot be told apart.

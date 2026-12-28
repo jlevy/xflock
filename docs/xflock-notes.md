@@ -127,6 +127,8 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     a contradiction between two answers costs a listing of the parent on a local drive
     too. Without contention, an acquire lists only `<lock>/`, once for its stage
     ([`XF-LAY-06`](xflock-spec.md#31-publish-acquire)), and a release lists nothing.
+    On a Linux SMB mount, an acquire stops listing `<lock>/` once the marker
+    `<lock>/.xflock` is there (below).
   - On Linux 7.0, NFSv4 directory delegations let a client keep a stale entry for the
     directory that the publish renames onto (`held`) after another mount of the same export
     on the same host replaced it, for as long as the delegation lasts.
@@ -164,28 +166,59 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     handle (35 s on Samba).
     An open record can also refuse that rename (`EIO`).
   - On these mounts, a process that lists the directory that holds the record, or opens a
-    record in it, can block all processes that publish or release there, in uninterruptible
-    sleep until a reboot.
-    That was measured with the layout of xflock 0.2, in which that directory was `<lock>`
-    itself: in a test on Linux 7.0 with two mounts, 5 of 2225 listings of a contended
-    `<lock>` did that. An `lstat` before the listing, and a listing through a file
+    record in it, can stall all processes that publish or release there, in
+    uninterruptible sleep.
+    That was first measured with the layout of xflock 0.2, in which that directory was
+    `<lock>` itself: in a test on Linux 7.0 with two mounts, 5 of 2225 listings of a
+    contended `<lock>` did that. An `lstat` before the listing, and a listing through a file
     descriptor, did not help. An open of a record stalled for more than 75 s, also with the
     mount option `nohandlecache`. Listings of the sibling directory of that layout, which
     stayed while stages were renamed out of it, caused no stall (12,657 listings in the
-    same test).
+    same test). An older run stopped watching a stall after 20 s.
+    In the CI runs of the network workflow on 2026-12-28 (Linux 7.0, Samba 4.23.6), every
+    such stall ended after 5 to 9 s. That is how long Samba lets a request wait for a lock
+    that another request holds before it tries again: `g_lock_lock_send()` in
+    `source3/lib/g_lock.c` sets the end of the wait to 5 s plus `generate_random() % 5` s.
     So on these mounts `_inspect_lock_path()` uses `lstat`, and only on `<lock>/held` and on
     records whose token the caller has. It also sets the timestamp of such a record, because
     `lstat` can show a record for a second after another mount moved it away.
-    It lists `<lock>`, which stays as that sibling directory did, once for each stage and
-    when it prunes. The SMB jobs of the network workflow cover that.
+    It lists `<lock>`, which stays while `held` comes and goes in it, when it prunes, to
+    refresh a stale cached view after an error, and when `inspect_xflock()` finds no
+    `<lock>/held`, but for each new stage only until the marker exists (below). The SMB
+    jobs of the network workflow cover that.
+  - **Why the marker `<lock>/.xflock` exists
+    ([`XF-LAY-07`](xflock-spec.md#1-on-disk-layout-paths-and-naming-grammar)):** A listing
+    of `<lock>` itself can stall publishes in it too. Without the marker, each new stage
+    lists `<lock>` once to find a record of xflock 0.2 or earlier
+    ([`XF-LAY-06`](xflock-spec.md#31-publish-acquire)). In the same CI runs, with 4
+    contending processes for 90 s and no other program looking, 3 runs of each variant:
+
+    | Variant | Stalls per run | Holds per second |
+    | --- | --- | --- |
+    | xflock 0.2 (record in `<lock>`, stages in the sibling directory) | 0 | 195–231 |
+    | One directory per lock, a listing of `<lock>` for each stage | 5–9 | 79–135 |
+    | One directory per lock, with the marker | 0 | 196–229 |
+
+    The longest acquire took 0.34 s with the marker, and 0.38 s with xflock 0.2.
+    With one other process that lists `<parent>` as fast as it can, the variant with the
+    marker made 126–183 holds per second, and xflock 0.2 made 8–10. With one listing of
+    `<lock>` per second, it had 1 stall in 90 s, in each of 2 runs. So a program that
+    lists `<lock>` itself (`ls`, a file manager, a backup) can still cause such a stall,
+    and one that lists `<parent>` rarely does.
+    The marker is made only after a listing that found no old record, while the own stage
+    keeps `<lock>` non-empty, and nothing removes it. xflock 0.2 and earlier publish only
+    onto an absent or empty `<lock>`, so once the marker is there they cannot publish any
+    more, and the listing has nothing left to find. On a Linux SMB mount, `rmdir <lock>`
+    therefore fails until someone deletes `<lock>/.xflock`.
   - The publish needs no `rmdir` of an empty `<lock>/held` there: if the server refuses
     the rename because `held` exists, `cifs_rename2()` removes an empty directory itself
     and repeats the rename (Linux 4.18 to 7.0).
 
 ### Verification Boundary
 
-Results with a date were measured with the layout of xflock 0.2, before the record moved
-into `<lock>/held/`. The workflows below run the same checks on the current layout.
+Results dated before 2026-12-28 were measured with the layout of xflock 0.2, before the
+record moved into `<lock>/held/`. The workflows below run the same checks on the current
+layout.
 
 - **Local OS CI (`ci.yml`):** Linux (ext4; Python 3.11–3.15), macOS (APFS), and Windows
   (NTFS). [`python/tests/test_xflock.py`](../python/tests/test_xflock.py) runs

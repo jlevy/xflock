@@ -58,11 +58,12 @@ For a lock at `state/index.lock`, `xflock` uses one directory on disk:
 ```text
 state/
 └── index.lock/                                     # Lock directory (stays; empty when unused)
-    ├── held/                                       # Present only while the lock is held
+    ├── held/                                       # Holds the owner record while the lock is held
     │   └── owner-20261219T143012Z-481920-k8f2…json # Flat JSON owner record (complete at birth)
     ├── stage-<token>/owner-<token>.json            # Staged before the atomic publish rename
     ├── retire-<attempt_id>.json                    # Temporary retirement receipt, then unlinked
-    └── clean-<id>/                                 # Detach-first pruning of expired stages
+    ├── clean-<id>/                                 # Detach-first pruning of expired stages
+    └── .xflock                                     # Linux SMB mounts only: marker, never removed
 ```
 
 1. **Stage and flush:** Write the flat JSON owner record (`host`, `pid`, keyed
@@ -196,8 +197,9 @@ For locks named `*.lock`:
 The empty lock directory stays after release, so use a fixed set of distinct lock names
 rather than a new name per job (see
 [On-Disk Layout, Paths, and Naming Grammar](docs/xflock-spec.md#1-on-disk-layout-paths-and-naming-grammar)
-for the layout and naming rules). `rmdir` removes it safely when no program uses the lock;
-never `rm -rf` a lock directory that may be in use.
+for the layout and naming rules). `rmdir` removes it safely when no program uses the lock
+(on a Linux SMB mount, after its `.xflock` file is deleted); never `rm -rf` a lock
+directory that may be in use.
 
 ## Choosing a Lock
 
@@ -342,8 +344,8 @@ while others use it triggers stale-handle and directory-delegation failures acro
 SMB, macOS, and Windows. Keeping one empty directory per lock avoids that whole class of
 failures, and only `held/` inside it comes and goes. Use a fixed set of lock names.
 `rmdir` removes an idle lock directory safely, because the file system refuses it while
-anything is inside. Never `rm -rf` one that may be in use: that can give the lock two
-holders.
+anything is inside (on a Linux SMB mount, delete its `.xflock` file first). Never `rm -rf`
+one that may be in use: that can give the lock two holders.
 
 ## Documentation
 

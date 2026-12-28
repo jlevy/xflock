@@ -474,9 +474,11 @@ one directory with one name:
 - **One name per lock:** One `.gitignore` pattern covers a lock, and its permissions
   belong to the lock. An administrator can prepare a lock directory for several users,
   also in a directory that they cannot write.
-- **`<parent>` stays still:** After the first acquire, `xflock` never changes `<parent>`.
-  Only `held/` comes and goes, inside `<lock>/`, so other clients of a network drive can
-  keep their cached view of `<parent>`.
+- **`<parent>` stays still:** After the first acquire, `xflock` creates, renames, and
+  removes nothing in `<parent>`. Only on a Linux network mount does it set the timestamp
+  of `<parent>`, to refresh a stale cached view. Only `held/` comes and goes, inside
+  `<lock>/`, and a release or a crash can leave it empty, so other clients of a network
+  drive can keep their cached view of `<parent>`.
 - **Its own entries only:** A holder prunes only the stages and receipts of its own lock,
   and a scan of `<lock>/` reads only the entries of that lock, not all of `<parent>`.
 - **Stray files do not block:** Files that other programs leave in `<lock>/`
@@ -501,6 +503,11 @@ xflock inspect --json state/index.lock | jq -r .status
 **Removing a lock directory:** `rmdir <lock>` is safe at any time. The file system
 refuses it while the directory holds anything, so it succeeds only when nobody holds,
 waits for, or releases the lock, and the next acquire creates the directory again.
+On a Linux SMB mount, `<lock>/` keeps a small marker file, `.xflock`
+([`XF-LAY-07`](xflock-spec.md#1-on-disk-layout-paths-and-naming-grammar)), so `rmdir`
+fails there. To remove a lock directory that no program uses there, delete
+`<lock>/.xflock` first and then run `rmdir <lock>`. If a program staged in the meantime,
+`rmdir` still refuses, and that program makes the marker again.
 **Never use `rm -rf` on a lock directory that a program may be using**, and never delete
 anything inside it by hand: that removes the record of a holder or the stages of waiters,
 and the next acquire can then grant the lock to a second holder.
@@ -661,10 +668,12 @@ firewall:
 
 - **Persistent lock directory (use fixed lock names):** `<lock>/` stays after the first
   acquire, empty when no process uses the lock (see
-  [The Lock Directory Stays](#the-lock-directory-stays)).
+  [The Lock Directory Stays](#the-lock-directory-stays)), except for the marker
+  `<lock>/.xflock` on a Linux SMB mount.
   Use a fixed set of lock names rather than per-job or per-request names so empty lock
   directories do not accumulate and block `rmdir` of the parent directory.
-  `rmdir <lock>` removes one safely; never `rm -rf` a lock directory that may be in use.
+  `rmdir <lock>` removes one safely (on a Linux SMB mount, after `rm <lock>/.xflock`);
+  never `rm -rf` a lock directory that may be in use.
 - **Lock filename rules (`XF-NAM-02`) and dynamic keys:** Lock filenames allow up to 128
   ASCII letters, digits, `_`, `-`, and `.`, cannot start with `-`, cannot end with `.` or
   `.locktmp` (any ASCII case), and cannot have a Windows reserved device name before the
@@ -685,14 +694,23 @@ firewall:
   install -d -m 2775 -g appusers /srv/app/state/index.lock
   ```
 
-  - **Sticky directories** (such as `/tmp`, `/run/lock`, and `/dev/shm`, where only an
-    entry’s owner can remove or rename it): any user can create `<lock>/` there first.
+  - **Sticky directories that all users can write** (such as `/tmp`, `/run/lock`, and
+    `/dev/shm`, mode `1777`, where only an entry’s owner can remove or rename it): any
+    user can create `<lock>/` there first.
     So an acquire refuses, with `EPERM`, a `<lock>/` that belongs neither to this user
     nor to the owner of the sticky directory
     ([`XF-PUB-08`](xflock-spec.md#31-publish-acquire)), as Linux does for files with
-    [`fs.protected_regular`](https://docs.kernel.org/admin-guide/sysctl/fs.html#protected-regular).
+    [`fs.protected_regular`](https://docs.kernel.org/admin-guide/sysctl/fs.html#protected-regular)
+    `= 1`. `xflock inspect` still reports such a lock directory, as `unlocked` when it
+    holds no `held/`.
     Users who share a lock in `/tmp` need a lock directory that root created for them, or
     a directory that only they can write.
+    A sticky directory that only a group can write, such as a team directory with mode
+    `1770`, is not refused: its users trust each other.
+    The check cannot tell apart owners that the system does not map. In a user namespace,
+    the files of all users outside it show the same overflow ID (`65534`), and an NFS
+    export with `all_squash` gives every file one owner, so a lock directory of another
+    user looks like one of this user’s own there, and the check accepts it.
   - **No sticky bit on `<lock>/`:** In a sticky `<lock>/`, a user of the same group can
     remove the record of a dead holder but not its `held/`. The lock then looks free, and
     only the user who created that `held/` (or root) can acquire it.
@@ -718,16 +736,26 @@ firewall:
 - **Linux SMB mounts:** Locking, waiting, and releasing work there as elsewhere, but
   `xflock` does not inspect a held lock ([`XF-INS-05`](xflock-spec.md#32-inspection)).
   If one process lists `<lock>/held/` or opens a record in it while others publish or
-  release, all of them can hang in the client kernel until a reboot (observed on
-  Linux 7.0). `xflock` lists `<lock>/` itself there, which stays while `held/` comes and
-  goes in it: once for each stage, and when it prunes. This has five consequences:
+  release, all of them can stall in the client kernel: in our CI runs on Linux 7.0 with
+  Samba 4.23.6, for 5 to 9 s each time, which is how long Samba lets a request wait for
+  a lock before it tries again (`source3/lib/g_lock.c`). A listing of `<lock>/` itself
+  can do that too. So `xflock` lists `<lock>/` there when it prunes, to
+  refresh a stale cached view after an error, and when `xflock inspect` finds no
+  `held/`, but for each new stage only until it has made the marker file
+  `<lock>/.xflock`, after a listing that found no lock of xflock 0.2 or earlier
+  ([`XF-LAY-07`](xflock-spec.md#1-on-disk-layout-paths-and-naming-grammar)).
+  Nothing removes that marker, so `rmdir <lock>` fails there until someone deletes
+  `<lock>/.xflock` (see
+  [The Lock Directory Stays](#the-lock-directory-stays)). This has six consequences:
   - The lock of a dead holder is not reclaimed automatically. An operator releases it by
     token ([Operator Recovery](#operator-recovery)). Automatic reclaim there is planned.
   - `LockTimeoutError` names no holder (`holder_state == "contended"`).
   - Foreign entries in `<lock>/held/` are not reported on release. The next acquisition
     times out until someone removes them.
   - External programs that list `<lock>/held/` while processes contend on it, such as
-    `ls` or a file manager, can still trigger that kernel bug.
+    `ls` or a file manager, can still cause such stalls, and so can programs that list
+    `<lock>/` itself. Programs that list `<parent>` rarely do.
+  - Each lock directory there keeps the empty file `.xflock`.
   - If a process is killed with `SIGKILL` while reading a lock record, the client can
     leave the file open on the server until the share is unmounted. The next release can
     then wait about 35 s until Samba releases that handle.
@@ -862,7 +890,8 @@ Two platform caveats apply to read-only inspection:
 
 - **Linux SMB mounts (`XF-INS-05`):** `xflock inspect` / `inspect_xflock` returns
   `status == "unlisted"` without listing `<lock_path>/held/`, and `LockTimeoutError`
-  names no holder.
+  names no holder. When `<lock_path>/held/` is absent, inspection lists `<lock_path>/`
+  there as elsewhere, to report a lock of xflock 0.2 or earlier.
   Do not list `<lock_path>/held/` or read the record in it on a Linux SMB client while
   processes wait for the lock.
   Inspect on the server or on another machine where no process uses the lock, or stop the
@@ -883,7 +912,8 @@ Two platform caveats apply to read-only inspection:
    Stale or duplicate calls exit `1` (`False` in the library) harmlessly.
    **Never `rm -r` `<lock_path>` or anything in it**: that can delete a successor’s lock
    or the stages of waiters, and then grant the lock twice. `rmdir <lock_path>` is safe:
-   it succeeds only when nobody uses the lock.
+   it succeeds only when nobody uses the lock (on a Linux SMB mount, delete
+   `<lock_path>/.xflock` first).
 2. **Unexpected content or foreign leftovers (`status == "invalid"`):** No API bypass
    exists by design; branch on `invalid_reason`:
    - `"unsupported_format"`: A newer version of `xflock` (`f02+`) wrote the record.
@@ -919,21 +949,37 @@ xflock 0.1.x and 0.2.x used another layout: the record was directly in `<lock>/`
 existed only while the lock was held, and stages were in a hidden sibling directory,
 `.<name>.locktmp/`, which 0.2.x named `<name>.locktmp/` when `<name>` starts with `.`.
 The two layouts cannot share a lock, and they never hold it at the same time.
-A program of this version that finds a record of the earlier layout fails at once, with a
-message that names what to delete, and `xflock inspect` reports it as `invalid`
-(`unsupported_format`) with the same message as `detail`. A program of the earlier
-version takes an empty lock directory for a free lock, and otherwise waits and times out,
-naming an unexpected entry. So mixed use does not work, and it does not fail silently.
+A program of this version that finds a record of the earlier layout fails at once, with
+this message, and `xflock inspect` reports it as `invalid` (`unsupported_format`) with the
+same message as `detail`:
+
+```text
+lock /srv/app/state/index.lock is held by xflock 0.2 or earlier (/srv/app/state/index.lock/owner-<token>.json names its process), and this version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on this lock, delete /srv/app/state/index.lock/owner-<token>.json if it is still there, upgrade those programs to xflock 0.3 or later, and run this again
+```
+
+The message never says to delete `<lock>` itself: by the time someone reads it, a program
+of this version may hold the lock, and deleting `<lock>` would give it a second holder.
+
+A program of the earlier version takes an empty lock directory for a free lock, and
+otherwise waits and times out, naming an unexpected entry. Its release of a lock that it
+holds removes its record and then `<lock>`. If a program of this version has staged in
+`<lock>/` in the meantime, that `rmdir` fails, and the old release reports the stage as a
+foreign entry that it left behind (`ForeignEntriesLeftoverError`), although its record is
+gone. So mixed use does not work, and it does not fail silently.
 A lock path that is an existing directory with other files in it was refused as
 `not_a_lock` before, and is now used as the lock directory. Its files are left alone.
 
 To upgrade the programs that use a lock:
 
 1. Stop every program that uses xflock 0.2 or earlier on the lock.
-2. Delete `<lock>` if one was left behind, and the hidden sibling directory beside it if
-   it is there.
+2. Delete `<lock>/owner-<token>.json`, the file that the message names, if it is still
+   there. Delete nothing else in `<lock>/`.
 3. Upgrade all those programs to xflock 0.3 or later.
 4. Start them again.
+
+Once no program of the earlier version runs, the hidden sibling directory
+(`.<name>.locktmp/`, or `<name>.locktmp/` from 0.2.x for a name that starts with `.`) has
+no use, and can be removed with `rmdir`. That is only tidying: no version reads it.
 
 * * *
 
