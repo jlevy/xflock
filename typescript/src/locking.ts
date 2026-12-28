@@ -2941,10 +2941,19 @@ function inspectUnlockedInfo(ops: RuntimeOps, lockPath: string): LockInfo {
 
 /**
  * What the lock directory `lockPath` without `held` in it means: unlocked, unless xflock 0.2 or
- * earlier holds the lock, whose record is directly in `<lock>`. Listing `<lock>` is allowed on a Linux
- * SMB mount, unlike listing `<lock>/held` (XF-INS-05).
+ * earlier holds the lock, whose record is directly in `<lock>`. On a Linux SMB mount, where listing
+ * `<lock>` can stall other clients, the marker says that there is no such record (XF-LAY-07).
  */
 function inspectWithoutHeld(ops: RuntimeOps, lockPath: string): LockInfo {
+  if (!mayLookInto(ops, heldDirPath(lockPath))) {
+    try {
+      if (hasEntry(ops, joinChildPath(lockPath, OLD_LOCK_MARKER_NAME))) {
+        return inspectUnlockedInfo(ops, lockPath);
+      }
+    } catch (err) {
+      rethrowIfNonFsError(err); // The listing gives the answer.
+    }
+  }
   let record: string | null;
   try {
     record = firstOldRecord(ops.fs.readdir(lockPath));

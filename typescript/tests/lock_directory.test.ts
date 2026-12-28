@@ -615,6 +615,26 @@ describe("the marker of a lock directory on Linux SMB", () => {
     }
   });
 
+  it("spares an inspection the listing", () => {
+    const { rt, lockPath, calls, faults } = markerRuntime({});
+    try {
+      fs.mkdirSync(lockPath);
+      // Without the marker, an inspection lists the lock directory, and never makes the marker.
+      expect(inspectXflockSyncWithOps(lockPath, rt.ops)).toMatchObject({ status: "unlocked" });
+      expect(calls).toEqual(["list 0"]);
+      expect(acquireXflockSyncWithOps(lockPath, options, rt.ops).releaseSync()).toBe(true);
+      calls.length = 0;
+      expect(inspectXflockSyncWithOps(lockPath, rt.ops)).toMatchObject({ status: "unlocked" });
+      expect(calls).toEqual([]);
+      // If the look at the marker fails, the listing gives the answer.
+      faults.lstat.push("EIO");
+      expect(inspectXflockSyncWithOps(lockPath, rt.ops)).toMatchObject({ status: "unlocked" });
+      expect(calls).toEqual(["list 0"]);
+    } finally {
+      rt.cleanup();
+    }
+  });
+
   it("is left alone by pruning, release and inspection", () => {
     const { rt, lockPath, marker } = markerRuntime({});
     try {

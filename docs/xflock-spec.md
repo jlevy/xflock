@@ -437,10 +437,12 @@ gone) so a normal concurrent release is not misreported as `dead`:
 
 - **`<lock>/` absent (`ENOENT`) [`XF-INS-01`]:** Unlocked.
 - **`<lock>/` without `held/` [`XF-INS-01`]:** Unlocked, whatever else `<lock>/` holds
-  ([`XF-LAY-05`]), with one exception: inspection lists `<lock>/`, also on a Linux SMB
-  mount and whether or not the marker of [`XF-LAY-07`] is there, and a name in it that
+  ([`XF-LAY-05`]), with one exception: inspection lists `<lock>/`, and a name in it that
   matches `^owner-(<TOKEN>)\.json$` makes the lock invalid (`unsupported_format`), with
   the message of [`XF-LAY-06`] as its detail. Such a lock is never reported as unlocked.
+  Where [`XF-INS-05`] applies, inspection first looks at the marker of [`XF-LAY-07`] with
+  `lstat`: if an entry of that name exists, it reports the lock as unlocked without a
+  listing, and after any error it lists `<lock>/`. Inspection never creates the marker.
 - **`<lock>/` or `<lock>/held/` a symlink, reparse point, or non-directory
   [`XF-INS-01`]:** Fail immediately as not a directory.
 - **`held/` with 0 entries [`XF-INS-01`]:** Empty (unlocked or in-transition).
@@ -475,10 +477,9 @@ gone) so a normal concurrent release is not misreported as `dead`:
   So a waiter there reports contention without a holder, and never takes over the lock of a
   dead one.
   Listing `<lock>/` itself, which stays while `held/` comes and goes in it, is allowed
-  there, for pruning ([Section 3.4](#34-bounded-pruning)), for [`XF-LAY-06`] until the
-  marker of [`XF-LAY-07`] exists, and for inspection when `held/` is absent.
-  Such a listing can stall publishes too, which is why the marker replaces it for each
-  new stage.
+  there for pruning ([Section 3.4](#34-bounded-pruning)) and, until the marker of
+  [`XF-LAY-07`] exists, for [`XF-LAY-06`] and for inspection when `held/` is absent.
+  Such a listing can stall publishes too, which is why the marker replaces it.
 - **Anything else in `held/` [`XF-INS-01`]** (non-owner entries with no valid owner
   file, multiple owner files, symlink/FIFO owner file, or an unreadable record): invalid
   (fail closed; never auto-reclaimed).

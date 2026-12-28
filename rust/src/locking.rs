@@ -2502,7 +2502,16 @@ fn inspect_unlocked_info(path: &Path, fs: &dyn FsOps) -> Result<LockInfo, LockEr
         foreign_entries: Vec::new(),
         detail,
     };
-    let old_record = match fs.listdir(path) {
+    // The marker says that there is no such record (XF-LAY-07), which spares others the stall that
+    // a listing can cause on Linux SMB. If the look at it fails, the listing gives the answer.
+    let marked = !fs.may_look_into(&path.join(protocol::HELD_DIR_NAME))
+        && fs.lstat(&path.join(protocol::SMB_MARKER_NAME)).is_ok();
+    let names = if marked {
+        Ok(Vec::new())
+    } else {
+        fs.listdir(path)
+    };
+    let old_record = match names {
         Ok(names) => names
             .into_iter()
             .filter(|name| protocol::match_owner_file(name).is_some())

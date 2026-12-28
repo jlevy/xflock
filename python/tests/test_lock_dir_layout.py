@@ -591,6 +591,31 @@ def test_smb_marker_lookup_that_fails_is_a_failed_listing(
     assert os.listdir(lock_path) == []
 
 
+def test_smb_marker_spares_the_listing_of_an_inspection(
+    tmp_path: Path, smb: _Events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock_path = tmp_path / "x.lock"
+    lock_path.mkdir()
+    assert xflock.inspect_xflock(lock_path).status == "unlocked"
+    assert smb == [("list", ())]  # Without the marker, it lists, and it never makes the marker.
+    xflock.acquire_xflock(lock_path, timeout=0.0, fsync=False).release()
+    smb.clear()
+    assert xflock.inspect_xflock(lock_path).status == "unlocked"
+    assert smb == []
+
+    real_lstat = os.lstat
+
+    def lstat(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> os.stat_result:
+        if Path(path).name == ".xflock":
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    # If the look at the marker fails, the listing gives the answer.
+    monkeypatch.setattr(os, "lstat", lstat)
+    assert xflock.inspect_xflock(lock_path).status == "unlocked"
+    assert _kinds(smb) == ["list"]
+
+
 @pytest.mark.usefixtures("smb")
 def test_smb_marker_stays_through_release_rollback_pruning_and_inspection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

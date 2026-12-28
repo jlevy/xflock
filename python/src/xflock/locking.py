@@ -2053,8 +2053,13 @@ def _inspect_unlocked_info(path: Path) -> LockInfo:
 def _inspect_without_held(lock_dir: Path) -> LockInfo:
     """
     `<lock>` without `held` is unlocked, unless xflock 0.2 or earlier holds it, which keeps its
-    record in `<lock>` itself. Listing `<lock>` is safe on Linux SMB too.
+    record in `<lock>` itself. On Linux SMB, where a listing of `<lock>` can stall other
+    clients, the marker of `_vet_lock_dir` says that there is none.
     """
+    if not _fs._may_look_into(_protocol._held_dir(lock_dir)):
+        with contextlib.suppress(OSError):  # The listing gives the answer.
+            if _entry_exists(lock_dir / _SMB_MARKER):
+                return LockInfo(lock_path=lock_dir, status="unlocked")
     try:
         names = _retry_delete_pending(functools.partial(os.listdir, lock_dir))
     except FileNotFoundError:

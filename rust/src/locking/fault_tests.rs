@@ -6063,7 +6063,18 @@ fn smb_marker_spares_later_stages_the_listing() {
     for fs in [FaultFs::linux_smb(), FaultFs::new(PlatformOs::Linux)] {
         let info = inspect_xflock_with_ops(&lock, &fs, &live, &clock).unwrap();
         assert_eq!(info.status, LockStatus::Unlocked);
+        // On SMB, it spares the inspection the listing too.
+        assert_eq!(
+            listed(&fs.events()).is_none(),
+            !fs.may_look_into(&held_of(&lock))
+        );
     }
+    // If the look at it fails, the listing gives the answer.
+    let fs = FaultFs::linux_smb();
+    fail_calls(&fs, Call::Lstat, &marker, |n| n == 0, err_eacces);
+    let info = inspect_xflock_with_ops(&lock, &fs, &live, &clock).unwrap();
+    assert_eq!(info.status, LockStatus::Unlocked);
+    assert!(listed(&fs.events()).is_some());
     let token = plant_lock(&held_of(&lock), &live.build_owner_identity());
     let fs = FaultFs::new(PlatformOs::Linux);
     let info = inspect_xflock_with_ops(&lock, &fs, &live, &clock).unwrap();

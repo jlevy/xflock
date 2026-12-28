@@ -739,9 +739,8 @@ firewall:
   release, all of them can stall in the client kernel: in our CI runs on Linux 7.0 with
   Samba 4.23.6, for 5 to 9 s each time, which is how long Samba lets a request wait for
   a lock before it tries again (`source3/lib/g_lock.c`). A listing of `<lock>/` itself
-  can do that too. So `xflock` lists `<lock>/` there when it prunes, to
-  refresh a stale cached view after an error, and when `xflock inspect` finds no
-  `held/`, but for each new stage only until it has made the marker file
+  can do that too. So `xflock` lists `<lock>/` there only when it prunes, to refresh a
+  stale cached view after an error, and until an acquire has made the marker file
   `<lock>/.xflock`, after a listing that found no lock of xflock 0.2 or earlier
   ([`XF-LAY-07`](xflock-spec.md#1-on-disk-layout-paths-and-naming-grammar)).
   Nothing removes that marker, so `rmdir <lock>` fails there until someone deletes
@@ -891,7 +890,8 @@ Two platform caveats apply to read-only inspection:
 - **Linux SMB mounts (`XF-INS-05`):** `xflock inspect` / `inspect_xflock` returns
   `status == "unlisted"` without listing `<lock_path>/held/`, and `LockTimeoutError`
   names no holder. When `<lock_path>/held/` is absent, inspection lists `<lock_path>/`
-  there as elsewhere, to report a lock of xflock 0.2 or earlier.
+  there only if the marker `<lock_path>/.xflock` is absent too, to report a lock of xflock
+  0.2 or earlier.
   Do not list `<lock_path>/held/` or read the record in it on a Linux SMB client while
   processes wait for the lock.
   Inspect on the server or on another machine where no process uses the lock, or stop the

@@ -183,9 +183,9 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     records whose token the caller has. It also sets the timestamp of such a record, because
     `lstat` can show a record for a second after another mount moved it away.
     It lists `<lock>`, which stays while `held` comes and goes in it, when it prunes, to
-    refresh a stale cached view after an error, and when `inspect_xflock()` finds no
-    `<lock>/held`, but for each new stage only until the marker exists (below). The SMB
-    jobs of the network workflow cover that.
+    refresh a stale cached view after an error, and, only until the marker exists (below),
+    for each new stage and when `inspect_xflock()` finds no `<lock>/held`. The SMB jobs of
+    the network workflow cover that.
   - **Why the marker `<lock>/.xflock` exists
     ([`XF-LAY-07`](xflock-spec.md#1-on-disk-layout-paths-and-naming-grammar)):** A listing
     of `<lock>` itself can stall publishes in it too. Without the marker, each new stage
