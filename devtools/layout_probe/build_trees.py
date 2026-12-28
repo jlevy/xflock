@@ -8,8 +8,6 @@ Each tree is a detached worktree, checked out without line-ending conversion:
 - `v0.2.0`: today's layout, the release v0.2.0, pinned by commit (checked against the tag).
 - `v0.1.1`: the release 0.1.1 (tag `v0.1.1`), for `old_client_check.py`.
 - `container-proto`: v0.2.0 plus `patches/container-proto.diff`, the container prototype.
-- `container-marker`: this checkout plus `patches/smb-marker.diff`, which lists `<lock>` on Linux
-  SMB mounts only until a marker file is in it.
 - `staging`: `container-proto` plus `patches/staging-subdir.diff`, the same with `P/staging/`.
 
 The container layout under test is this checkout itself; `container-proto` is the flat twin of
@@ -33,7 +31,6 @@ TREES: dict[str, tuple[str, list[str]]] = {
     "v0.2.0": (V020_COMMIT, []),
     "v0.1.1": ("v0.1.1", []),
     "container-proto": (V020_COMMIT, ["container-proto.diff"]),
-    "container-marker": ("HEAD", ["smb-marker.diff"]),
     "staging": (V020_COMMIT, ["container-proto.diff", "staging-subdir.diff"]),
 }
 

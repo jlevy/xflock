@@ -141,18 +141,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Contenders alone, three times, in a different order each time.
+          # Contenders alone, three times, in a different order each time. `container-proto` has
+          # no marker file, so it is the positive control: it should stall.
           - group: alone-1
-            cases: v0.2.0 container container-marker
+            cases: v0.2.0 container container-proto
           - group: alone-2
-            cases: container-marker v0.2.0 container
+            cases: container v0.2.0 container-proto
           - group: alone-3
-            cases: container container-marker v0.2.0
+            cases: container-proto container v0.2.0
           # Contenders and one lister per mount: each case twice.
           - group: listers-1
-            cases: container-marker:parent v0.2.0:parent@1 container-marker:lock@1 v0.2.0:sidecar@1
+            cases: container:parent container:parent@1 container:lock@1 container:lock
           - group: listers-2
-            cases: v0.2.0:sidecar@1 container-marker:lock@1 v0.2.0:parent@1 container-marker:parent
+            cases: container:lock container:lock@1 container:parent@1 container:parent
     env:
       GROUP: ${{ matrix.group }}
       CASES: ${{ matrix.cases }}
@@ -202,7 +203,7 @@ jobs:
           for c in $CASES; do args+=(--case "$c"); done
           uv run --project python --locked python devtools/layout_probe/smb_list_stress.py \
             --tree "v0.2.0=$TREES/v0.2.0" --tree container=. \
-            --tree "container-marker=$TREES/container-marker" "${args[@]}" --samba --seconds 90 --label "smb3 $GROUP" \
+            --tree "container-proto=$TREES/container-proto" "${args[@]}" --samba --seconds 90 --label "smb3 $GROUP" \
             --json-out "$OUT/smb-stalls-$GROUP.json" --md-out "$OUT/smb-stalls-$GROUP.md"
 
       - name: Upload results

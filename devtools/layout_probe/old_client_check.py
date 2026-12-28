@@ -11,8 +11,9 @@ old client uses the second. Not a suite: it confirms the behaviour of rule 9 onc
 (a) The old client holds the lock. Inspection by the new client must report `invalid` with
     reason `unsupported_format` and the documented text as detail. An acquire by the new client
     (timeout 30 s) must fail at once with `XfLockError` and exactly that text, and leave the
-    directories as they were. The old holder must still hold and release normally. Then the
-    cleanup that the text names (delete P and the old sidecar) must let the new client acquire.
+    directories as they were. The old holder must still hold and release normally. Then its
+    record is put back, as after a crash of the old client: the new client must fail again, and
+    must acquire once that file alone is deleted, as the text says.
 (b) The new client holds the lock, first alone, then with a second new client waiting. An
     acquire by the old client (timeout 2 s) must not get the lock; its exact error is printed.
     The holder's record must stay, the holder must release normally, and the waiter must then
@@ -38,24 +39,16 @@ WORKER = common.HERE / "_worker.py"
 IMMEDIATE_S = 3.0
 
 
-def sidecar(lock: Path) -> Path:
-    """The old sidecar, as 0.2.0 names it (0.1.1 names it the same for an undotted name)."""
-    name = lock.name
-    return lock.parent / (f"{name}.locktmp" if name.startswith(".") else f".{name}.locktmp")
-
-
 def expected_texts(lock: str, token: str) -> list[str]:
     """The documented error text; on Windows, either separator may precede the file names."""
     p = Path(lock)
-    s = sidecar(p)
     seps = list(dict.fromkeys(["/", os.sep]))
     return [
         f"lock {p} is held by xflock 0.2 or earlier ({p}{s1}owner-{token}.json names its "
         "process), and this version cannot share a lock with it: stop every program that uses "
-        f"xflock 0.2 or earlier on this lock, delete {p} and, if present, {s.parent}{s2}{s.name}, "
-        "upgrade those programs to xflock 0.3 or later, and run this again"
+        f"xflock 0.2 or earlier on this lock, delete {p}{s1}owner-{token}.json if it is still "
+        "there, upgrade those programs to xflock 0.3 or later, and run this again"
         for s1 in seps
-        for s2 in seps
     ]
 
 
@@ -127,11 +120,16 @@ def scenario_a(
     after = (names(lock_new), names(lock_new.parent))
     c.expect(after == before, f"the directories are unchanged: {after[0]}; {after[1]}")
     c.expect(f"owner-{token}.json" in after[0], f"the {old.label} record is still in place")
+    record = lock_new / f"owner-{token}.json"
+    content = record.read_bytes()
     rel = old.call({"op": "release"}, 60)
     c.expect(rel["ok"] and rel.get("released") is True, f"{old.label} releases normally: {rel}")
-    for path in (lock_new, sidecar(lock_new)):
-        shutil.rmtree(path, ignore_errors=True)
-    c.note(f"cleanup as the text says: deleted {lock_new.name} and {sidecar(lock_new).name}")
+    lock_new.mkdir(exist_ok=True)
+    record.write_bytes(content)
+    got = new.call({"op": "acquire", "lock": str(lock_new), "timeout": 10}, 60)
+    c.expect(not got["ok"], f"with a record left by a crash, it fails again: {got.get('type')}")
+    record.unlink()
+    c.note(f"cleanup as the text says: deleted {record.name}; left: {names(lock_new.parent)}")
     got = new.call({"op": "acquire", "lock": str(lock_new), "timeout": 10}, 60)
     if c.expect(got["ok"], f"the container version then acquires: {got.get('message', 'ok')}"):
         c.note(f"lock directory while held: {names(lock_new)}")
