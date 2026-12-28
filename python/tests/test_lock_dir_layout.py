@@ -415,13 +415,15 @@ def test_sticky_rule_never_goes_on_without_an_answer(
     parent.chmod(0o1777)
     real_vet = ml._refuse_foreign_dir_in_sticky_parent  # pyright: ignore[reportPrivateUsage]
     failures = [0]
+    stages: list[Path] = []
 
     def failing_lookup(lock_dir: Path, record_uid: int) -> None:
+        stages.extend(lock_dir.glob("stage-*"))
         name, wanted = ("stat", lock_dir.parent) if target == "parent" else ("lstat", lock_dir)
         real_call = getattr(os, name)
 
         def fail(path: Path) -> os.stat_result:
-            if path == wanted:
+            if path == wanted and failures[0] == 0:
                 failures[0] += 1
                 raise OSError(code, os.strerror(code), str(path))
             return real_call(path)
@@ -435,11 +437,10 @@ def test_sticky_rule_never_goes_on_without_an_answer(
         with pytest.raises(OSError) as exc_info:
             xflock.acquire_xflock(lock_path, timeout=30.0)
         assert exc_info.value.errno == code
-        assert failures == [1]
     else:
-        with pytest.raises(xflock.LockTimeoutError):
-            xflock.acquire_xflock(lock_path, timeout=0.2, poll_interval=0.02)
-        assert failures[0] > 1
+        assert xflock.acquire_xflock(lock_path, timeout=30.0).release() is True
+        assert len(stages) == 2
+    assert failures == [1]
     monkeypatch.undo()
     assert os.listdir(lock_path) == []
     parent.chmod(0o755)
@@ -572,7 +573,7 @@ def test_smb_marker_lookup_that_fails_is_a_failed_listing(
     failures = [0]
 
     def lstat(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> os.stat_result:
-        if Path(path).name == ".xflock":
+        if Path(path).name == ".xflock" and failures[0] == 0:
             failures[0] += 1
             raise OSError(code, os.strerror(code), str(path))
         return real_lstat(path, *args, **kwargs)
@@ -582,13 +583,13 @@ def test_smb_marker_lookup_that_fails_is_a_failed_listing(
         with pytest.raises(OSError) as exc_info:
             xflock.acquire_xflock(lock_path, timeout=30.0)
         assert exc_info.value.errno == code
-        assert failures == [1]
+        assert smb == []
+        assert os.listdir(lock_path) == []
     else:
-        with pytest.raises(xflock.LockTimeoutError):
-            xflock.acquire_xflock(lock_path, timeout=0.2, poll_interval=0.02)
-        assert failures[0] > 1
-    assert smb == []
-    assert os.listdir(lock_path) == []
+        assert xflock.acquire_xflock(lock_path, timeout=30.0).release() is True
+        assert _kinds(smb) == ["list", "mark"]  # Of the second stage.
+        assert os.listdir(lock_path) == [".xflock"]
+    assert failures == [1]
 
 
 def test_smb_marker_spares_the_listing_of_an_inspection(
