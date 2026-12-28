@@ -149,13 +149,11 @@ jobs:
             cases: container v0.2.0 container-proto
           - group: alone-3
             cases: container-proto container v0.2.0
-          # Programs that lock once and exit, so that each acquire prunes: three times.
+          # Programs that lock once and exit, so that each acquire prunes: twice.
           - group: short-1
-            cases: v0.2.0+short container+short container-throttle+short
+            cases: v0.2.0+short container+short
           - group: short-2
-            cases: container+short container-throttle+short v0.2.0+short
-          - group: short-3
-            cases: container-throttle+short v0.2.0+short container+short
+            cases: container+short v0.2.0+short
           # Contenders and one lister per mount: each case twice.
           - group: listers-1
             cases: container:parent container:parent@1 container:lock@1 container:lock
@@ -211,7 +209,6 @@ jobs:
           uv run --project python --locked python devtools/layout_probe/smb_list_stress.py \
             --tree "v0.2.0=$TREES/v0.2.0" --tree container=. \
             --tree "container-proto=$TREES/container-proto" \
-            --tree "container-throttle=$TREES/container-throttle" \
             "${args[@]}" --samba --seconds 90 --label "smb3 $GROUP" \
             --json-out "$OUT/smb-stalls-$GROUP.json" --md-out "$OUT/smb-stalls-$GROUP.md"
 

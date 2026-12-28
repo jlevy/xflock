@@ -9,8 +9,6 @@ Each tree is a detached worktree, checked out without line-ending conversion:
 - `v0.1.1`: the release 0.1.1 (tag `v0.1.1`), for `old_client_check.py`.
 - `container-proto`: v0.2.0 plus `patches/container-proto.diff`, the container prototype.
 - `staging`: `container-proto` plus `patches/staging-subdir.diff`, the same with `P/staging/`.
-- `container-throttle`: this checkout plus `patches/smb-prune-throttle.diff`. On Linux SMB, all
-  processes that use a lock share one throttle for pruning.
 
 The container layout under test is this checkout itself; `container-proto` is the flat twin of
 `staging`, so the two differ only in where the stages are. Prints `NAME=PATH` per tree, ready
@@ -33,7 +31,6 @@ TREES: dict[str, tuple[str, list[str]]] = {
     "v0.2.0": (V020_COMMIT, []),
     "v0.1.1": ("v0.1.1", []),
     "container-proto": (V020_COMMIT, ["container-proto.diff"]),
-    "container-throttle": ("HEAD", ["smb-prune-throttle.diff"]),
     "staging": (V020_COMMIT, ["container-proto.diff", "staging-subdir.diff"]),
 }
 
