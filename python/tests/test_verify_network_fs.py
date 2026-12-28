@@ -108,13 +108,13 @@ def test_nfs4_mounts_are_found_by_their_closest_mount_point(tmp_path: Path):
     root = tmp_path.resolve()
     for name in ("four/inner", "three", "a b"):
         (root / name).mkdir(parents=True)
+    types = {root / "four": "nfs4", root / "three": "nfs", root / "a b": "nfs4"}
+    types[root / "four" / "inner"] = "tmpfs"
+    lines = ["/dev/x / ext4 rw 0 0"]
+    for place, kind in types.items():
+        lines.append(f"source {str(place).replace(' ', chr(92) + '040')} {kind} rw 0 0")
     table = tmp_path / "mounts"
-    spaced = str(root / "a b").replace(" ", "\\040")
-    table.write_text(
-        f"/dev/x / ext4 rw 0 0\ns:/e {root}/four nfs4 rw 0 0\ns:/e {root}/three nfs rw 0 0\n"
-        f"tmpfs {root}/four/inner tmpfs rw 0 0\ns:/e {spaced} nfs4 rw 0 0\n",
-        encoding="utf-8",
-    )
+    table.write_text("\n".join(lines), encoding="utf-8")
     assert is_nfs4(root / "four", table)
     assert is_nfs4(root / "four/new/dir", table)
     assert is_nfs4(root / "a b", table)
