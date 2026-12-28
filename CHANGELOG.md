@@ -7,6 +7,57 @@ TypeScript packages.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
+Ergonomics, read-only inspection, single-dot dotfile sidecars, and standalone Python CLI
+release across Python, Rust, and TypeScript. The `f01` owner record format is unchanged.
+
+### Features
+
+- **Standalone zero-dependency Python CLI (`xflock`, `uvx xflock`, `python -P -m xflock`):**
+  Added `xflock run`, `xflock inspect`, and `xflock release` with `sysexits.h`-aligned exit
+  codes (`64`, `73`–`76`, `126`, `127`), structured `xflock-cli/v1` JSON output, strict
+  numeric option validation, four-phase POSIX signal forwarding and Wait and Cooperative
+  Exit (WCE), direct child execution (`shell=False`, `close_fds=False`), and Windows batch
+  and unsigned crash-code handling (`docs/xflock-cli.md`), verified by a cross-platform
+  black-box CLI conformance suite (`conformance/cli/`).
+- **Strictly read-only lock inspection across all three languages:** Exported
+  `inspect_xflock` in Python and Rust and `inspectXflock` / `inspectXflockSync` in
+  TypeScript, returning `LockInfo` (`status`, `holder_state`, `invalid_reason`, `owner`,
+  `token`, `record_token`, capped Unicode-scalar-sorted `foreign_entries`, and `detail`)
+  without creating sidecars, modifying timestamps, or reclaiming locks (respecting
+  `XF-INS-05` on Linux SMB and skipping `XF-NAM-05` for operator inspection on FUSE mounts).
+- **Public lock-name validation across all three languages:** Exported
+  `is_valid_lock_name` in Python and Rust and `isValidLockName` in TypeScript to validate
+  candidate lock filenames against `XF-NAM-02`.
+- **Single-dot sidecar naming for dotfile locks (`XF-LAY-02`):** Dotfile lock names
+  starting with `.` now use `<parent>/<name>.locktmp/` (for example, `.settings.lock` uses
+  `.settings.lock.locktmp/` instead of `..settings.lock.locktmp/`), while ordinary names
+  continue to use `<parent>/.<name>.locktmp/`.
+
+### Breaking Changes
+
+- **Unified `XfLockError` exception hierarchy (Python and TypeScript):** Added
+  `XfLockError` (`lock_path` / `lockPath`) as the single base class for `LockTimeoutError`,
+  `LockLostError`, `ForeignEntriesLeftoverError` (now also carrying `token`), and
+  `LockWrongProcessError` (`lock_path`, `token`, `owner_pid`, `current_pid`). In Python,
+  `ForeignEntriesLeftoverError` no longer subclasses `OSError` and `LockWrongProcessError`
+  no longer subclasses `RuntimeError`; catch `(XfLockError, OSError)` in code that handles
+  both protocol and filesystem errors.
+- **Dotfile lock sidecar migration:** When upgrading an existing dotfile lock from `v0.1.x`
+  (which created `..<name>.locktmp/`), wait until all callers are stopped and the lock is
+  released, then remove the old empty `..<name>.locktmp/` directory. Avoid using
+  confusingly similar lock names in the same directory (such as `foo.lock` and `.foo.lock`
+  at once, which share `.foo.lock.locktmp/`).
+
+### Documentation
+
+- **CLI reference and streamlined guides:** Added `docs/xflock-cli.md`, updated Operator
+  Recovery in `docs/xflock-reference.md` to lead with `xflock inspect` and `xflock release`,
+  documented safe lock-name construction and unified error handling across package READMEs,
+  and stated the pure-Node Windows Win32 FFI boundary concisely in `README.md` and
+  `typescript/README.md`.
+
 ## [0.1.1] - 2026-12-27
 
 Patch release validating end-to-end tokenless OIDC Trusted Publishing across PyPI,
