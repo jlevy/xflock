@@ -297,10 +297,10 @@ class OverlapResult:
 # then waits until Samba gives up on the handle (docs/xflock-reference.md), 39 s in one CI run.
 _SMB_LEAKED_HANDLE_STALL_S = 45.0
 
-# A killed process can leave a request unfinished on an NFSv4.1 or 4.2 session. The Linux client
-# then waits 15 s before it asks the server again (docs/xflock-notes.md), and other processes on
-# that mount can wait with it, 15.6 s in the longest case of 1,826 kill rounds in CI.
-_NFS4_KILLED_REQUEST_STALL_S = 20.0
+# On Linux 7.0, killing a process at a bad moment can lose a directory delegation. A rename then
+# waits until the NFS server revokes it after the lease of 90 s, and other processes on the mount
+# wait for that rename (docs/xflock-notes.md), 118.5 s in the longest case in CI.
+_NFS4_LOST_DELEGATION_STALL_S = 150.0
 
 
 def _is_nfs4_mount(path: Path, mounts_file: Path | None = None) -> bool:
@@ -1476,7 +1476,7 @@ def main(argv: list[str] | None = None) -> int:
         if on_smb:
             stall_seconds = _SMB_LEAKED_HANDLE_STALL_S
         elif any(_is_nfs4_mount(m) for m in mounts):
-            stall_seconds = _NFS4_KILLED_REQUEST_STALL_S
+            stall_seconds = _NFS4_LOST_DELEGATION_STALL_S
         if args.sigkill_seconds > 0 and os.name != "nt":
             sigkill = run_sigkill_stress(
                 mounts,
