@@ -7,6 +7,7 @@ outside the source checkout.
 """
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -101,6 +102,8 @@ def verify_wheel(wheel_path: Path, expect_tag: str | None = None) -> str:
         names = set(zf.namelist())
         for required in (
             "xflock/__init__.py",
+            "xflock/__main__.py",
+            "xflock/_cli.py",
             "xflock/locking.py",
             "xflock/_protocol.py",
             "xflock/_fs.py",
@@ -109,6 +112,20 @@ def verify_wheel(wheel_path: Path, expect_tag: str | None = None) -> str:
         ):
             if required not in names:
                 raise ValueError(f"Wheel {wheel_path.name} is missing {required}")
+
+        ep_names = [n for n in names if n.endswith(".dist-info/entry_points.txt")]
+        if len(ep_names) != 1:
+            raise ValueError(f"Expected 1 entry_points.txt in {wheel_path.name}, found {ep_names}")
+        ep_text = zf.read(ep_names[0]).decode("utf-8")
+        normalized_ep = (
+            "\n".join(line.strip() for line in ep_text.splitlines() if line.strip()) + "\n"
+        )
+        expected_ep = "[console_scripts]\nxflock = xflock._cli:main\n"
+        if normalized_ep != expected_ep:
+            raise ValueError(
+                f"Wheel {wheel_path.name} entry_points.txt mismatch: "
+                f"expected {expected_ep!r}, got {ep_text!r}"
+            )
 
         metadata_names = [n for n in names if n.endswith(".dist-info/METADATA")]
         if len(metadata_names) != 1:
@@ -195,6 +212,57 @@ def smoke_test_wheel(wheel_path: Path, expected_version: str) -> None:
             env=env,
             check=True,
         )
+
+        # Smoke-test both installed CLI entry points (`xflock` script and `python -P -m xflock`).
+        venv_cli = (
+            venv_dir / "Scripts" / "xflock.exe" if os.name == "nt" else venv_dir / "bin" / "xflock"
+        )
+        if not venv_cli.is_file():
+            raise ValueError(f"Installed wheel is missing expected console script: {venv_cli}")
+        expected_ver_line = f"xflock {expected_version} (python)"
+        for cli_argv in ([str(venv_cli)], [str(venv_python), "-P", "-m", "xflock"]):
+            ver_res = subprocess.run(
+                [*cli_argv, "--version"],
+                cwd=tmp_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            if ver_res.stdout.strip() != expected_ver_line:
+                raise ValueError(
+                    f"CLI {cli_argv} --version returned {ver_res.stdout!r}, "
+                    f"expected {expected_ver_line!r}"
+                )
+            run_res = subprocess.run(
+                [
+                    *cli_argv,
+                    "run",
+                    "cli-smoke.lock",
+                    "--",
+                    str(venv_python),
+                    "-c",
+                    "print('cli-ok')",
+                ],
+                cwd=tmp_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            if run_res.stdout.strip() != "cli-ok":
+                raise ValueError(f"CLI {cli_argv} run output mismatch: {run_res.stdout!r}")
+            insp_res = subprocess.run(
+                [*cli_argv, "inspect", "--json", "cli-smoke.lock"],
+                cwd=tmp_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            insp_data = json.loads(insp_res.stdout)
+            if insp_data.get("status") != "unlocked":
+                raise ValueError(f"CLI {cli_argv} inspect output mismatch: {insp_res.stdout!r}")
 
 
 def main() -> int:

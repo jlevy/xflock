@@ -90,7 +90,15 @@ def _write_minimal_repo(
     return root
 
 
-_PYTHON_SOURCES = ["_fs.py", "_liveness.py", "_protocol.py", "locking.py", "py.typed"]
+_PYTHON_SOURCES = [
+    "__main__.py",
+    "_cli.py",
+    "_fs.py",
+    "_liveness.py",
+    "_protocol.py",
+    "locking.py",
+    "py.typed",
+]
 _RUST_SOURCES = [
     "fs.rs",
     "liveness.rs",
@@ -135,6 +143,10 @@ def _make_wheel(
             zf.writestr(f"{pkg_name}/{name}", "")
         for name in ("WHEEL", "RECORD", "licenses/LICENSE"):
             zf.writestr(f"{pkg_name}-{filename_version}.dist-info/{name}", "")
+        zf.writestr(
+            f"{pkg_name}-{filename_version}.dist-info/entry_points.txt",
+            "[console_scripts]\nxflock = xflock._cli:main\n",
+        )
         zf.writestr(
             f"{pkg_name}-{filename_version}.dist-info/METADATA",
             f"Metadata-Version: 2.3\nName: {pkg_name}\nVersion: {ver}\n",
@@ -888,7 +900,7 @@ _CRATE = "xflock-0.1.0.crate"
         (_WHEEL, _zip_member("xflock/evil.py")),
         (_WHEEL, _zip_member("xflock/sub/evil.py")),
         (_WHEEL, _zip_member("xflock/_fast.so")),
-        (_WHEEL, _zip_member("xflock-0.1.0.dist-info/entry_points.txt")),
+        (_WHEEL, _zip_member("xflock-0.1.0.dist-info/extra.txt")),
         (_WHEEL, _zip_member("xflock-0.1.0.data/scripts/evil")),
         (_SDIST, _tar_member("xflock-0.1.0/setup.py")),
         (_SDIST, _tar_member("xflock-0.1.0/hatch_build.py")),
@@ -947,6 +959,28 @@ def test_archive_directories_of_package_files_are_accepted(tmp_path: Path):
     assert len(vrp.inspect_artifacts(tmp_path, "0.1.0")) == 4
 
 
+@pytest.mark.parametrize(
+    "bad_entry_points",
+    [
+        "",
+        "[console_scripts]\nxflock = xflock._cli:main\nevil = evil:main\n",
+        "[console_scripts]\nxflock = xflock.evil:main\n",
+    ],
+)
+def test_wheel_with_unexpected_entry_points_is_rejected(bad_entry_points: str, tmp_path: Path):
+    _make_all_artifacts(tmp_path)
+    whl = tmp_path / _WHEEL
+    ep_name = "xflock-0.1.0.dist-info/entry_points.txt"
+    with zipfile.ZipFile(whl) as zf:
+        kept = {name: zf.read(name) for name in zf.namelist()}
+    kept[ep_name] = bad_entry_points.encode("utf-8")
+    with zipfile.ZipFile(whl, "w") as zf:
+        for name, data in kept.items():
+            zf.writestr(name, data)
+    with pytest.raises(vrp.ReleasePlanError, match=r"entry_points\.txt mismatch"):
+        vrp.inspect_artifacts(tmp_path, "0.1.0")
+
+
 def _package_files() -> list[tuple[str, str]]:
     info = "xflock-0.1.0.dist-info"
     root = "xflock-0.1.0"
@@ -955,7 +989,10 @@ def _package_files() -> list[tuple[str, str]]:
     names = {
         _WHEEL: [
             *(f"xflock/{name}" for name in python_sources),
-            *(f"{info}/{name}" for name in ("METADATA", "WHEEL", "RECORD", "licenses/LICENSE")),
+            *(
+                f"{info}/{name}"
+                for name in ("METADATA", "WHEEL", "RECORD", "entry_points.txt", "licenses/LICENSE")
+            ),
         ],
         _SDIST: [
             *(f"{root}/src/xflock/{name}" for name in python_sources),

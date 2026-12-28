@@ -247,6 +247,8 @@ def test_locking_is_zero_dependency_stdlib_only() -> None:
         "_liveness.py": {"xflock._protocol", "xflock._fs"},
         "locking.py": {"xflock._protocol", "xflock._fs", "xflock._liveness"},
         "__init__.py": {"xflock.locking"},
+        "_cli.py": {"xflock._protocol", "xflock.locking"},
+        "__main__.py": {"xflock._cli"},
     }
     assert set(sources) == set(allowed_xflock_imports), (
         f"unexpected xflock package layout: {sorted(sources)}"
@@ -323,7 +325,7 @@ def test_locking_is_zero_dependency_stdlib_only() -> None:
 
 
 def test_module_layer_dag_boundaries() -> None:
-    """Internal `xflock` modules form a strict 4-layer acyclic DAG with no upward edges."""
+    """Internal `xflock` modules form a strict acyclic DAG with no upward edges."""
     sources = _xflock_package_sources()
     layer_rank = {
         "_protocol.py": 0,
@@ -331,6 +333,8 @@ def test_module_layer_dag_boundaries() -> None:
         "_liveness.py": 2,
         "locking.py": 3,
         "__init__.py": 4,
+        "_cli.py": 4,
+        "__main__.py": 5,
     }
     expected_allowed: dict[str, set[str]] = {
         "_protocol.py": set(),
@@ -338,6 +342,8 @@ def test_module_layer_dag_boundaries() -> None:
         "_liveness.py": {"xflock._protocol", "xflock._fs"},
         "locking.py": {"xflock._protocol", "xflock._fs", "xflock._liveness"},
         "__init__.py": {"xflock.locking"},
+        "_cli.py": {"xflock._protocol", "xflock.locking"},
+        "__main__.py": {"xflock._cli"},
     }
     assert set(sources) == set(layer_rank)
     for filename, source_path in sources.items():

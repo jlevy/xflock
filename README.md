@@ -119,8 +119,29 @@ capability matrix, installation and API details, and repository layout.
 ## Quick Start
 
 All three packages share the same lock directory format and interoperate across processes.
-See [python/README.md](python/README.md), [rust/README.md](rust/README.md), and
+See [docs/xflock-cli.md](docs/xflock-cli.md) for the standalone CLI contract, and
+[python/README.md](python/README.md), [rust/README.md](rust/README.md), and
 [typescript/README.md](typescript/README.md) for installation instructions and full APIs.
+
+### Command-Line Interface
+
+In `v0.2.0`, the standalone `xflock` CLI ships in the Python package (`xflock`,
+`uvx xflock`, or `python -P -m xflock`; symmetric Rust and TypeScript CLIs are planned for
+`v0.3.0`):
+
+```shell
+# Run a shell command under an exclusive lock (creates missing parents with -p):
+uvx xflock run -p state/index.lock -- ./update-index.sh
+
+# Inspect a lock without modifying disk (human-readable or xflock-cli/v1 JSON):
+uvx xflock inspect --json state/index.lock
+
+# Retire a verified dead lock safely by exact token:
+uvx xflock release --token <TOKEN> state/index.lock
+```
+
+See [docs/xflock-cli.md](docs/xflock-cli.md) for exit codes, signal handling, the
+self-re-exec Bash script pattern, and platform caveats.
 
 ### Python
 
@@ -334,6 +355,9 @@ and delete `.<name>.locktmp/` by hand only when no process uses the lock.
 
 ## Documentation
 
+- [docs/xflock-cli.md](docs/xflock-cli.md): Standalone CLI reference (`xflock run`,
+  `xflock inspect`, `xflock release`, exit codes, `xflock-cli/v1` JSON schema, and signal
+  handling)
 - [docs/xflock-reference.md](docs/xflock-reference.md): First-principles design
   rationale, lock selection, supported and unsupported filesystems, operational boundaries,
   and operator recovery

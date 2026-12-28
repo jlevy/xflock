@@ -64,12 +64,15 @@ _OTHER_RELEASE_FILES = frozenset({"release-manifest.json", "release-notes.md"})
 # no other, so a new module needs an entry here. A test compares the lists with the source tree.
 _PYTHON_SOURCES = (
     "__init__.py",
+    "__main__.py",
+    "_cli.py",
     "_fs.py",
     "_liveness.py",
     "_protocol.py",
     "locking.py",
     "py.typed",
 )
+_EXPECTED_WHEEL_ENTRY_POINTS = "[console_scripts]\nxflock = xflock._cli:main\n"
 _RUST_SOURCES = (
     "fs.rs",
     "lib.rs",
@@ -665,15 +668,35 @@ def _inspect_python_wheel(
 ) -> ArtifactRecord:
     expected_pep440 = semver_to_pep440(expected_version)
     dist_info = f"{EXPECTED_PACKAGE_NAME}-{expected_pep440}.dist-info"
+    entry_points_member = f"{dist_info}/entry_points.txt"
     metadata_text = _read_archive(
         path,
         relpath,
         metadata=f"{dist_info}/METADATA",
         others=(
             *(f"xflock/{name}" for name in _PYTHON_SOURCES),
-            *(f"{dist_info}/{name}" for name in ("WHEEL", "RECORD", "licenses/LICENSE")),
+            *(
+                f"{dist_info}/{name}"
+                for name in ("WHEEL", "RECORD", "entry_points.txt", "licenses/LICENSE")
+            ),
         ),
     )
+    try:
+        with zipfile.ZipFile(path) as zf:
+            ep_raw = zf.read(entry_points_member).decode("utf-8")
+    except (zipfile.BadZipFile, UnicodeDecodeError, OSError) as exc:
+        raise ReleasePlanError(f"Failed to read {entry_points_member} in {relpath}: {exc}") from exc
+    ep_norm = (
+        "\n".join(
+            line.strip() for line in ep_raw.replace("\r\n", "\n").splitlines() if line.strip()
+        )
+        + "\n"
+    )
+    if ep_norm != _EXPECTED_WHEEL_ENTRY_POINTS:
+        raise ReleasePlanError(
+            f"Wheel {relpath} {entry_points_member} mismatch: got {ep_norm!r}, "
+            f"expected {_EXPECTED_WHEEL_ENTRY_POINTS!r}"
+        )
 
     parsed = Parser().parsestr(metadata_text)
     pkg_name = parsed.get("Name")

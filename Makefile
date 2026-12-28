@@ -63,6 +63,7 @@ check-test-mapping:
 conformance:
 	uv run --project $(PYTHON_DIR) --locked pytest conformance/tests
 	uv run --project $(PYTHON_DIR) --locked python conformance/run_packaged_suite.py --build-python-wheel --build-rust-crate --build-ts-package
+	uv run --project $(PYTHON_DIR) --locked python conformance/cli/run_cli_conformance.py --build-python-wheel
 
 upgrade: python-upgrade
 

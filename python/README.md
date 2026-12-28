@@ -7,11 +7,36 @@ disks (also in VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4.
 
 ```shell
 uv add xflock
-# or:
+# or install the standalone CLI tool:
+uv tool install xflock
+# or run without installing:
+uvx xflock --version
+# or with pip:
 pip install xflock
 ```
 
 Requires Python 3.11 or newer.
+
+## Command-Line Interface
+
+The Python package installs the `xflock` console script (also runnable as `uvx xflock` or
+`python -P -m xflock`; pass `-P` so files in the current directory cannot shadow stdlib
+modules):
+
+```shell
+# Acquire a lock, run a command, and release on exit:
+xflock run -p -w 15 state/index.lock -- ./update-index.sh
+
+# Read-only inspection (text or structured xflock-cli/v1 JSON):
+xflock inspect --json state/index.lock
+
+# Safe ABA-proof operator release by exact token:
+xflock release --token <TOKEN> state/index.lock
+```
+
+See the [CLI reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-cli.md) for
+all flags, exit codes (`0`, `1`, `64`, `73`–`76`, `126`, `127`), signal forwarding, and
+the self-re-exec Bash script pattern.
 
 ## Usage
 
@@ -137,8 +162,10 @@ for all limits.
 
 ## References
 
-For the full design rationale, operational boundaries, normative wire specification,
-and implementation notes, see the [xflock repository](https://github.com/jlevy/xflock),
+For the full CLI contract, design rationale, operational boundaries, normative wire
+specification, and implementation notes, see the
+[xflock repository](https://github.com/jlevy/xflock),
+[CLI reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-cli.md),
 [lock reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md),
 [wire specification](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md),
 and [implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md).
