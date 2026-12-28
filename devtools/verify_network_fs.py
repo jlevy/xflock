@@ -297,6 +297,27 @@ class OverlapResult:
 # then waits until Samba gives up on the handle (docs/xflock-reference.md), 39 s in one CI run.
 _SMB_LEAKED_HANDLE_STALL_S = 45.0
 
+# A killed process can leave a request unfinished on an NFSv4.1 or 4.2 session. The Linux client
+# then waits 15 s before it asks the server again (docs/xflock-notes.md), and other processes on
+# that mount can wait with it, 15.6 s in the longest case of 1,826 kill rounds in CI.
+_NFS4_KILLED_REQUEST_STALL_S = 20.0
+
+
+def _is_nfs4_mount(path: Path, mounts_file: Path | None = None) -> bool:
+    """Whether `path` is on an NFSv4 mount of Linux."""
+    try:
+        table = mounts_file or Path("/proc/self/mounts")
+        lines = table.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    # Later mounts hide earlier ones at the same place. /proc writes a space as \040.
+    types = {f[1].replace("\\040", " "): f[2] for line in lines if len(f := line.split()) > 2}
+    resolved = path.resolve()
+    for parent in (resolved, *resolved.parents):
+        if str(parent) in types:
+            return types[str(parent)] == "nfs4"
+    return False
+
 
 @dataclass(frozen=True)
 class SigkillResult:
@@ -1451,11 +1472,16 @@ def main(argv: list[str] | None = None) -> int:
 
         sigkill: SigkillResult | None = None
         sigkill_ok = True
+        stall_seconds = 0.0
+        if on_smb:
+            stall_seconds = _SMB_LEAKED_HANDLE_STALL_S
+        elif any(_is_nfs4_mount(m) for m in mounts):
+            stall_seconds = _NFS4_KILLED_REQUEST_STALL_S
         if args.sigkill_seconds > 0 and os.name != "nt":
             sigkill = run_sigkill_stress(
                 mounts,
                 duration_seconds=args.sigkill_seconds,
-                stall_seconds=_SMB_LEAKED_HANDLE_STALL_S if on_smb else 0.0,
+                stall_seconds=stall_seconds,
                 server_dir=args.server_dir if on_smb else None,
                 impl=args.impl,
                 driver_cmds=args.driver_cmd,

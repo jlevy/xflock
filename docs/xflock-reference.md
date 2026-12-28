@@ -187,6 +187,9 @@ filestores, or SMB shares, where kernel locks degrade silently or wedge:
   (`fs/nfs/nfs4state.c`) avoid permanent dead-client orphans, but network partitions or
   state-recovery stalls hang callers or revoke held locks mid-operation, surfacing as
   `EIO`/`EBADF` or admitting an unfenced second writer.
+  `xflock` holds no server lock that could be revoked, but its file operations can wait
+  too: after a process on the same client was killed in the middle of a request, for up to
+  about 15 s in our tests. An acquire timeout cannot interrupt such a wait.
 - **Object-store FUSE (`gcsfuse`) silently downgrades locks to host-local:** `gcsfuse`
   mounts via `jacobsa/fuse` (`cmd/mount.go`, `connection.go`) without `FUSE_FLOCK_LOCKS`
   or `FUSE_POSIX_LOCKS`. Linux `fs/fuse/inode.c` sets `fc->no_lock = 1` and

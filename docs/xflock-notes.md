@@ -136,6 +136,16 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     finds it taken. Listing the parent does not clear this.
     Setting the timestamp of the entry and of its parent does, so the library does that
     after such a contradiction.
+  - On NFSv4.1 and 4.2, killing a process in the middle of a request can make other
+    processes on the same client wait for up to about 15 s.
+    The client checks the session slot of the unfinished request. If the server still
+    works on it, the client waits a fixed 15 s before it asks again
+    (`NFS4_POLL_RETRY_MAX` in `fs/nfs/nfs4proc.c`, Linux 7.0). Kernel stacks from CI show
+    that pending request during many of the long waits, but not all.
+    It is not specific to a layout: under the same load, 9 of 914 rounds with 0.2.0 and
+    9 of 912 rounds with this layout had workers stuck for more than 10 s.
+    Directory delegations are not the cause: it happened without them too.
+    There were never two holders. `devtools/verify_network_fs.py` allows for this wait.
   - An error from the publish `rename` does not decide anything by its number.
     While the stage is in place, the lock is not acquired, and the next attempt follows after
     a sleep. On a Linux SMB mount, the rename can fail for a moment with `EACCES`, `ENOENT`,

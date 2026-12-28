@@ -103,6 +103,27 @@ def test_sigkill_stress_recovers_cleanly_with_zero_overlaps(tmp_path: Path):
     assert result.kills > 0
 
 
+def test_nfs4_mounts_are_found_by_their_closest_mount_point(tmp_path: Path):
+    is_nfs4 = verify_network_fs._is_nfs4_mount  # pyright: ignore[reportPrivateUsage]
+    root = tmp_path.resolve()
+    for name in ("four/inner", "three", "a b"):
+        (root / name).mkdir(parents=True)
+    table = tmp_path / "mounts"
+    spaced = str(root / "a b").replace(" ", "\\040")
+    table.write_text(
+        f"/dev/x / ext4 rw 0 0\ns:/e {root}/four nfs4 rw 0 0\ns:/e {root}/three nfs rw 0 0\n"
+        f"tmpfs {root}/four/inner tmpfs rw 0 0\ns:/e {spaced} nfs4 rw 0 0\n",
+        encoding="utf-8",
+    )
+    assert is_nfs4(root / "four", table)
+    assert is_nfs4(root / "four/new/dir", table)
+    assert is_nfs4(root / "a b", table)
+    assert not is_nfs4(root / "four/inner", table)
+    assert not is_nfs4(root / "three", table)
+    assert not is_nfs4(root, table)
+    assert not is_nfs4(root / "four", tmp_path / "missing")
+
+
 @pytest.mark.skipif(os.name == "nt", reason="SIGKILL stress requires POSIX")
 def test_sigkill_stress_releases_dead_holders_as_an_operator(tmp_path: Path):
     """With --server-dir, the lock of a killed holder stays held until its release by token."""
