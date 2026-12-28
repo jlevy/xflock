@@ -4,7 +4,8 @@
 
 **Author:** Claude (LLM), for review by the project owner
 
-**Status:** Ready for the owner’s decision
+**Status:** Ready for review. One stall on NFSv4.2 is under investigation (see
+[Known Issues and Limits](#known-issues-and-limits)), so the recommendation is provisional.
 
 ## Overview
 
@@ -186,6 +187,8 @@ C was measured as a prototype against an equal prototype of B.
 **Correctness.** All three ports passed the conformance suite on Linux, macOS, and Windows, and
 the network and disk-format jobs: NFSv4.2, NFSv4.1, NFSv3, SMB 3.0, btrfs, xfs, FAT, tmpfs, and
 overlayfs.
+There was one exception: in one of several runs of the NFS job, the kill test stalled on NFSv4.2
+(see [Known Issues and Limits](#known-issues-and-limits)).
 The tests on separate virtual machines over NFS and 9p passed too, with power loss, a server
 restart, and a network partition.
 No run of B had two holders at once.
@@ -271,6 +274,46 @@ A second review, of the changes made after the first, found no error in the lock
 the measurement of short-lived programs above, and found that going back to 0.2 on a Linux SMB
 mount needs the marker deleted first, which is now documented.
 
+## Known Issues and Limits
+
+**Open:**
+
+- **A stall on NFSv4.2, seen once.** The kill test starts five Python workers on two NFS clients
+  that take one lock, and kills them at random.
+  In one CI run of #34, all five were stuck for the 10 s that the test allows after its stop
+  signal.
+  One waited for an NFS request, one waited in the kernel to open a file, and three were polling.
+  There were never two holders, and the lock was free 0.11 s after the stuck workers were killed.
+  The same job passed on #33 with the same lock code.
+  No such failure was found in the failed NFS runs of the old layout, which does not show that the
+  old layout is free of it.
+  The likely cause, not confirmed: Linux 7.0 gives NFSv4 clients delegations on directories. When
+  another client changes such a directory, the server answers “try later”, and the client retries
+  with pauses that double from 0.1 s up to 15 s.
+  The job `NFSv4.2 kill stress` of #34 compares 0.2.0 and B under the same load, with and without
+  these delegations.
+  If B is worse and there is no good fix, the recommendation changes.
+
+**Limits of B that are accepted, unless the review disagrees:**
+
+| Limit | Basis | In the reference |
+| --- | --- | --- |
+| On Linux SMB, a program that lists the lock directory itself stalls the lock for 5 to 9 s at a time | Measured | Yes |
+| On Linux SMB, `rmdir` of an idle lock directory, and going back to 0.2, need `.xflock` deleted first | Reproduced with simulated SMB | Yes |
+| An old program that releases while a B program tries to acquire can report leftover entries, although it released | Measured | Yes |
+| The rule for other users’ lock directories does not protect in a user namespace, or on an NFS export that maps all users to one | Reproduced for the namespace | Yes |
+| On Linux SMB, a process that is suspended for more than an hour between its listing and the creation of the marker can leave the marker beside a new record of 0.2. A B program could then take a lock that 0.2 holds. Needs both versions in use at once, which is not supported | Reasoned | No |
+| On Linux SMB with `noserverino`, a cached marker can hide a new record of 0.2 for about 1 s, if somebody deletes the marker and the lock directory while both versions are in use | Reasoned | No |
+| If an administrator made the lock directory in a parent that the user cannot write, B accepts a permission error of `mkdir`, but not `EROFS`. Linux reports that the directory exists before either | Reasoned | No |
+
+**Limits of both layouts:** on Linux SMB, the lock of a crashed holder stays held until an operator
+releases it, and a timeout does not name the holder.
+Deleting the directory with the stages while the lock is in use can cause two holders.
+In 0.2.0 that is the hidden sibling, and in B it is the lock directory itself.
+
+**Not tested:** macOS and Windows as SMB clients, SMB between several machines, managed cloud
+drives, and many short-lived programs a second on SMB.
+
 ## Options Considered
 
 ### Option A: Keep the Sibling Directory
@@ -325,7 +368,10 @@ mount needs the marker deleted first, which is now documented.
   accept.
 - 5 to 11% slower on local Linux file systems, or 0.02 to 0.04 ms for each lock.
 - On Linux SMB it needs a marker file, so `rmdir job.lock` is refused there even when the lock is
-  idle, going back to 0.2 needs the marker deleted, and a program that lists `job.lock/` itself can stall the lock for some seconds.
+  idle, and going back to 0.2 needs the marker deleted.
+  A program that lists `job.lock/` itself can stall the lock for some seconds.
+- One stall on NFSv4.2 is not explained yet (see
+  [Known Issues and Limits](#known-issues-and-limits)).
 - A wide change to the specification, three ports, and their tests.
 
 ### Option C: One Directory with `held/` and `staging/`
@@ -383,9 +429,10 @@ changes.
 
 ## Recommendations
 
-Adopt Option B with the marker file in `v0.3.0`.
+Adopt Option B with the marker file in `v0.3.0`, if the open stall on NFSv4.2 turns out not to be
+worse than with today’s layout.
 
-- It passed every correctness test that today’s layout passes, and it is as fast or faster where
+- It never had two holders in any test, and it is as fast or faster where
   locks are slow (Windows, NFSv4, SMB). The cost on local Linux file systems is a few hundredths of a
   millisecond.
 - Its strongest gain is that the caller’s directory stays still.
@@ -411,6 +458,7 @@ Decisions for the owner:
 - [x] Benchmark and the network, disk-format, and separate-machine tests in CI
 - [x] Independent review of the design and the implementation
 - [x] Second review, of the changes made after the first
+- [ ] Explain the stall on NFSv4.2, and compare both layouts
 - [ ] Owner’s decision
 
 ## Methodology
