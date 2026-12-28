@@ -33,7 +33,8 @@ The `f01` owner record format is unchanged.
     removes. Without it, each acquire would list `job.lock/`, and such listings now and
     then stall every process that uses the lock on that mount, for 5 to 9 s each time.
     So `rmdir job.lock` fails there: to remove a lock directory that no program uses,
-    delete `job.lock/.xflock` first. No other platform or file system makes the file.
+    delete `job.lock/.xflock` first. xflock makes the file on no other
+    platform, but also on other Linux file systems if it cannot tell what they are.
 - **No shared locks with xflock 0.2 or earlier:** The two layouts cannot share a lock.
   An acquire that finds a record of xflock 0.2 or earlier in `job.lock/` fails at once,
   without waiting, with an error that names that record, and `inspect_xflock` reports
@@ -49,6 +50,9 @@ The `f01` owner record format is unchanged.
   Afterwards, `.job.lock.locktmp` (for a name that starts with a dot, such as `.app.lock`:
   `.app.lock.locktmp`, or `..app.lock.locktmp` from 0.1.x) is no longer used, and can be
   removed.
+
+  To go back to xflock 0.2 on a Linux SMB mount, stop every program and delete
+  `job.lock/.xflock` first. Otherwise 0.2 can never get the lock, and only times out.
 - **Lock directories of other users in sticky directories are refused (POSIX):** In a
   sticky directory that all users can write, such as `/tmp`, an acquire fails at once
   with `EPERM` if the lock directory belongs neither to this user nor to the owner of the

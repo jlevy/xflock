@@ -467,8 +467,7 @@ gone) so a normal concurrent release is not misreported as `dead`:
   propagates operational OS errors directly to its caller.
 - **Linux SMB mounts [`XF-INS-05`]:** On such a mount, implementations MUST NOT list
   `<lock>/held/` or open a record in it: while others publish or release, that can stall
-  every process of the client that publishes or releases there (for 5 to 9 s each time
-  on Linux 7.0 with Samba 4.23.6; see
+  every process of the client that publishes or releases there (a listing for 5 to 9 s each time on Linux 7.0 with Samba 4.23.6; see
   [`xflock-notes.md`](xflock-notes.md#runtime-behavior-performance-and-ownership)).
   If `statfs` on Linux names the file system of neither `<parent>` nor `<lock>/`, as on a
   soft SMB mount while the client reconnects, they treat the lock in the same way.

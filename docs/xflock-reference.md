@@ -736,9 +736,10 @@ firewall:
 - **Linux SMB mounts:** Locking, waiting, and releasing work there as elsewhere, but
   `xflock` does not inspect a held lock ([`XF-INS-05`](xflock-spec.md#32-inspection)).
   If one process lists `<lock>/held/` or opens a record in it while others publish or
-  release, all of them can stall in the client kernel: in our CI runs on Linux 7.0 with
-  Samba 4.23.6, for 5 to 9 s each time, which is how long Samba lets a request wait for
-  a lock before it tries again (`source3/lib/g_lock.c`). A listing of `<lock>/` itself
+  release, all of them can stall in the client kernel. An open did so for more than
+  75 s in an older test. Listings did so for 5 to 9 s each time in our CI runs on Linux
+  7.0 with Samba 4.23.6, which is how long Samba lets a request wait for a lock before it
+  tries again (`source3/lib/g_lock.c`). A listing of `<lock>/` itself
   can do that too. So `xflock` lists `<lock>/` there only when it prunes, to refresh a
   stale cached view after an error, and until an acquire has made the marker file
   `<lock>/.xflock`, after a listing that found no lock of xflock 0.2 or earlier
@@ -961,7 +962,8 @@ The message never says to delete `<lock>` itself: by the time someone reads it, 
 of this version may hold the lock, and deleting `<lock>` would give it a second holder.
 
 A program of the earlier version takes an empty lock directory for a free lock, and
-otherwise waits and times out, naming an unexpected entry. Its release of a lock that it
+otherwise waits and times out, naming an unexpected entry (on a Linux SMB mount, it names
+none). Its release of a lock that it
 holds removes its record and then `<lock>`. If a program of this version has staged in
 `<lock>/` in the meantime, that `rmdir` fails, and the old release reports the stage as a
 foreign entry that it left behind (`ForeignEntriesLeftoverError`), although its record is
@@ -976,6 +978,10 @@ To upgrade the programs that use a lock:
    there. Delete nothing else in `<lock>/`.
 3. Upgrade all those programs to xflock 0.3 or later.
 4. Start them again.
+
+To go back to xflock 0.2 on a Linux SMB mount, stop every program that uses the lock and
+delete the marker `<lock>/.xflock` first. xflock 0.2 publishes only onto an empty
+directory, so with the marker there it can never get the lock.
 
 Once no program of the earlier version runs, the hidden sibling directory
 (`.<name>.locktmp/`, or `<name>.locktmp/` from 0.2.x for a name that starts with `.`) has

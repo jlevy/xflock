@@ -63,7 +63,7 @@ state/
     ├── stage-<token>/owner-<token>.json            # Staged before the atomic publish rename
     ├── retire-<attempt_id>.json                    # Temporary retirement receipt, then unlinked
     ├── clean-<id>/                                 # Detach-first pruning of expired stages
-    └── .xflock                                     # Linux SMB mounts only: marker, never removed
+    └── .xflock                                     # Linux, SMB mounts: marker, never removed
 ```
 
 1. **Stage and flush:** Write the flat JSON owner record (`host`, `pid`, keyed
