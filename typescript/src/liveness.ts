@@ -19,6 +19,7 @@ import {
   readText,
 } from "./fs.js";
 import {
+  type LivenessVerdict,
   type OwnerIdentity,
   type PidIdentityVerdict,
   type PidInfo,
@@ -376,22 +377,22 @@ export function pidIdentity(ops: RuntimeOps, owner: OwnerIdentity): PidIdentityV
 }
 
 /**
- * Evaluate scoped local process liveness (Rule 6) for a validated `"owner"` object.
- * Returns `true` (alive/unverified), `false` (strictly proven dead), or `null` (unknown).
+ * Single-probe Rule 6 liveness classification returning `"verified"`, `"unverified"`,
+ * `"dead"`, or `"unknown"`.
  */
-export function probeOwnerLiveness(
+export function probeOwnerLivenessVerdict(
   ops: RuntimeOps,
   owner: OwnerIdentity,
   options?: {
     readonly lockPath?: string | null;
     readonly token?: string | null;
   },
-): boolean | null {
+): LivenessVerdict {
   const plat = ops.fs.platform;
   if (plat === "win32") {
     // Pure Node cannot prove a death there: it has no process times, and no holder of an earlier
     // boot qualifies. So do not start `reg.exe` to compare machine IDs.
-    return null;
+    return "unknown";
   }
 
   const ident = getLocalProcessIdentity(ops);
@@ -414,21 +415,40 @@ export function probeOwnerLiveness(
   );
 
   if (action === "unknown") {
-    return null;
+    return "unknown";
   }
   if (action === "need_earlier_boot_check") {
     const lp = options?.lockPath ?? null;
     if (lp === null || !isVerifiedLocalFilesystem(ops, lp)) {
-      return null;
+      return "unknown";
     }
     const verdict = evaluateEarlierBoot({
       isVerifiedLocalFs: true,
       bootTimeUtc: getCurrentBootTimeUtc(ops),
       tokenUtc,
     });
-    return verdict === "dead" ? false : null;
+    return verdict === "dead" ? "dead" : "unknown";
   }
 
   const identity = pidIdentity(ops, owner);
-  return identity === null ? null : identity !== "dead";
+  return identity ?? "unknown";
+}
+
+/**
+ * Evaluate scoped local process liveness (Rule 6) for a validated `"owner"` object.
+ * Returns `true` (alive/unverified), `false` (strictly proven dead), or `null` (unknown).
+ */
+export function probeOwnerLiveness(
+  ops: RuntimeOps,
+  owner: OwnerIdentity,
+  options?: {
+    readonly lockPath?: string | null;
+    readonly token?: string | null;
+  },
+): boolean | null {
+  const verdict = probeOwnerLivenessVerdict(ops, owner, options);
+  if (verdict === "unknown") {
+    return null;
+  }
+  return verdict !== "dead";
 }

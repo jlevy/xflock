@@ -20,14 +20,26 @@ For a lock at `<parent>/<name>`:
 - **`<parent>/<name>/` (the lock directory) [`XF-LAY-01`]:** While held, contains one
   regular owner file `<parent>/<name>/owner-<token>.json`. An **empty**
   `<parent>/<name>/` directory is an explicit unlocked or in-transition state.
-- **`<parent>/.<name>.locktmp/` (the sidecar directory) [`XF-LAY-02`]:** Administration
-  directory on the same filesystem as `<parent>/<name>/`. A writer creates it when it is
-  missing, and **implementations MUST NOT remove it**: this one hidden directory remains
-  next to the lock.
-  It MAY be deleted by hand when no process uses the lock.
+- **`<parent>/.<name>.locktmp/` (or `<parent>/<name>.locktmp/` when `<name>` already
+  starts with `.`) (the sidecar directory) [`XF-LAY-02`]:** Administration directory on
+  the same filesystem as `<parent>/<name>/`. Non-dotfile lock names (for example
+  `index.lock` or `_job.lock`) prepend `.` (`<parent>/.index.lock.locktmp/`,
+  `<parent>/._job.lock.locktmp/`); dotfile lock names starting with `.` (for example
+  `.app.lock` or `.xflock`) omit the extra `.` (`<parent>/.app.lock.locktmp/`,
+  `<parent>/.xflock.locktmp/`). Because `<name>` and `.<name>` share one sidecar directory
+  (and names differing only in ASCII case collide on case-insensitive APFS/NTFS/SMB
+  volumes), callers **SHOULD NOT** create locks with confusingly similar names in the same
+  directory (such as `foo.lock` and `.foo.lock`, or `App.lock` and `app.lock`). If both
+  `<name>` and `.<name>` do exist in one directory, staging, retirement, and pruning stay
+  safe because every protocol entry inside the sidecar carries a unique 96-bit random
+  token and atomic publication still targets each lock’s own directory. A writer creates
+  it when it is missing, and **implementations MUST NOT remove it**: this one hidden
+  directory remains next to the lock.
+  It MAY be deleted by hand when no process uses any lock sharing that sidecar (including
+  any older `..<name>.locktmp/` directory left by a `v0.1.x` peer after upgrading).
   If it disappears while a process acquires or releases, that process MAY create it once
   more, or fail with a clear error.
-  `.<name>.locktmp/` contains only three protocol-owned entry types:
+  The sidecar directory contains only three protocol-owned entry types:
   - **`stage-<token>/owner-<token>.json`:** Pre-populated staging directory published
     into `<parent>/<name>/` by one atomic directory rename.
   - **`retire-<attempt_id>.json`:** Per-attempt retirement receipt moved atomically out
@@ -97,8 +109,11 @@ Before performing filesystem mutations, implementations MUST validate the lock p
    case, a Windows device name: `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, or `LPT1`–`LPT9`.
    This small alphabet means the same thing on every system and file server, and no such
    name is that of a sidecar directory.
-   A dotfile lock such as `.app.lock` is valid; its sidecar directory is
-   `..app.lock.locktmp/`.
+   A dotfile lock such as `.app.lock` (or `..job.lock`) is valid; its sidecar directory
+   omits an extra leading `.` (`.app.lock.locktmp/`, `..job.lock.locktmp/`). Callers
+   **SHOULD NOT** place confusingly similar lock names in the same directory (such as
+   `foo` and `.foo`, which share `.foo.locktmp/`, or names differing only in ASCII case,
+   which alias on case-insensitive filesystems).
    No other rule applies to parent components.
 4. [`XF-NAM-05`] On Linux, refuse to acquire a lock whose parent directory is on a FUSE
    mount (`statfs` type `FUSE_SUPER_MAGIC`, `0x65735546`) with `ENOTSUP` (`Unsupported` in
@@ -180,8 +195,11 @@ record:
 
 - the lock directory `<parent>/<name>/` and its publication by one atomic rename
   (Section 3.1);
-- the names `owner-<token>.json`, `.<name>.locktmp/`, `stage-<token>/`,
-  `retire-<id>.json`, and `clean-<id>/`, and the token grammar;
+- the names `owner-<token>.json`, the sidecar directory (`<parent>/.<name>.locktmp/`, or
+  `<parent>/<name>.locktmp/` when `<name>` already starts with `.`; atomic publication
+  onto `<parent>/<name>/` remains identical across peers even if a `v0.1.x` peer stages
+  under `..<name>.locktmp/` during an upgrade), `stage-<token>/`, `retire-<id>.json`, and
+  `clean-<id>/`, and the token grammar;
 - the record has the grammar above and at most 4096 bytes, and its `xflock` member is
   its canonical format tag, so every reader finds the format of a record of any later
   format.
@@ -291,8 +309,13 @@ make up a new inode number for each answer.
 
 Inspection classifies `<lock>/` without changing the contents of any held lock
 [`XF-INS-01`].
-On a filesystem not verified as local, a waiter may set the timestamps of `<lock>/`,
-`.<name>.locktmp/`, and `<parent>/` to refresh a stale client view:
+On a filesystem not verified as local, a contending waiter may set the timestamps of
+`<lock>/`, the sidecar directory, and `<parent>/` to refresh a stale client view; a
+standalone read-only inspection API (`inspect_xflock`) MUST NOT mutate the filesystem at
+all (no `mkdir`, `rmdir`, `unlink`, `rename`, or `utime`, including parent revalidation on
+Linux SMB), and after a `dead` liveness verdict SHOULD re-`lstat` `<lock>/owner-<token>.json`
+once (retrying within the bounded transition retries if gone) so a normal concurrent
+release is not misreported as `dead`:
 
 - **Absent (`ENOENT`) [`XF-INS-01`]:** Unlocked.
 - **Symlink, reparse point, or non-directory [`XF-INS-01`]:** Fail immediately as not a
@@ -305,13 +328,18 @@ On a filesystem not verified as local, a waiter may set the timestamps of `<lock
     `Thumbs.db`, or `.nfs*`) also appear in `<lock>/`: contenders MUST fail closed (not
     re-acquire and MUST NOT blindly delete foreign entries); however, a caller retiring
     that exact `<token>` MUST still be permitted to retire `owner-<token>.json`
-    ([Section 3.3](#33-release-and-dead-owner-reclaim)).
+    ([Section 3.3](#33-release-and-dead-owner-reclaim)). Read-only inspection still reports
+    the directory as invalid (`foreign_entries`) while surfacing the parsed owner record,
+    its liveness, and the foreign entry names; for a sole regular unreadable or newer-format
+    `owner-<token>.json`, read-only inspection may expose the filename token separately
+    (`record_token`) while keeping the parsed owner `null`.
 - **Disappearing entry [`XF-INS-03`]:** If stating or opening `owner-<token>.json`
   inside a live `<lock>/` fails with `ENOENT` or `ESTALE`, readers MUST re-list
   `<lock>/` rather than classifying it as invalid.
-- **Transient I/O failure [`XF-INS-04`]:** An inspection I/O error (such as `EMFILE` or
-  `EIO`) MUST NOT be classified as invalid on-disk content; it MUST fail closed as
-  `unknown`.
+- **Transient I/O failure [`XF-INS-04`]:** For a contending waiter, an inspection I/O
+  error (such as `EMFILE` or `EIO`) MUST NOT be classified as invalid on-disk content; it
+  MUST fail closed as `unknown`. A standalone read-only inspection call (`inspect_xflock`)
+  propagates operational OS errors directly to its caller.
 - **Linux SMB mounts [`XF-INS-05`]:** On such a mount, implementations MUST NOT list
   `<lock>/` or open a record in it: while others publish or release, that can block the
   kernel of the client for good.

@@ -64,6 +64,12 @@ function errorKind(err, api) {
   if (err instanceof api.LockLostError) {
     return "lost";
   }
+  if (err instanceof api.ForeignEntriesLeftoverError) {
+    return "foreign_entries_leftover";
+  }
+  if (err instanceof api.LockWrongProcessError) {
+    return "wrong_process";
+  }
   if (err instanceof BodyError) {
     return "body_error";
   }
@@ -89,13 +95,18 @@ function errorPayload(err, api) {
     holderState = err.holderState;
     holderToken = err.holderToken;
   }
-  return {
+  const payload = {
     ok: false,
     error_kind: errorKind(err, api),
     holder_state: holderState,
     holder_token: holderToken,
     message: err instanceof Error ? err.message : String(err),
   };
+  if (err instanceof api.ForeignEntriesLeftoverError) {
+    payload.token = err.token;
+    payload.foreign_entries = [...err.entries];
+  }
+  return payload;
 }
 
 function parseArgs(argv) {
@@ -369,6 +380,57 @@ async function cmdRelease(api, opts) {
   }
 }
 
+async function cmdInspect(api, opts) {
+  try {
+    const info = await api.inspectXflock(opts.lock);
+    const owner =
+      info.owner === null
+        ? null
+        : {
+            format: info.owner.format,
+            token: info.owner.token,
+            host: info.owner.host,
+            pid: info.owner.pid,
+            machine_id: info.owner.machineId,
+            boot_id: info.owner.bootId,
+            pidns: info.owner.pidns,
+            timens: info.owner.timens,
+            start: info.owner.start,
+          };
+    emit({
+      ok: true,
+      status: info.status,
+      holder_state: info.holderState,
+      invalid_reason: info.invalidReason,
+      token: info.token,
+      record_token: info.recordToken,
+      owner,
+      foreign_entries: [...info.foreignEntries],
+      detail: info.detail,
+    });
+    return 0;
+  } catch (err) {
+    emit(errorPayload(err, api));
+    return 1;
+  }
+}
+
+function cmdValidateName(api, opts) {
+  const raw = opts.name;
+  if (raw === undefined) {
+    emit({
+      ok: false,
+      error_kind: "invalid_input",
+      holder_state: null,
+      holder_token: null,
+      message: "missing --name",
+    });
+    return 1;
+  }
+  emit({ ok: true, valid: api.isValidLockName(raw) });
+  return 0;
+}
+
 async function runWithLockBody(api, lk, body, cmd, extra) {
   if (cmd.length > 0) {
     const env = {
@@ -499,6 +561,10 @@ async function main() {
       return await cmdHold(api, opts);
     case "release":
       return await cmdRelease(api, opts);
+    case "inspect":
+      return await cmdInspect(api, opts);
+    case "validate-name":
+      return cmdValidateName(api, opts);
     case "with-lock":
       return await cmdWithLock(api, opts, cmdAfterDash);
     case "broken-hold":

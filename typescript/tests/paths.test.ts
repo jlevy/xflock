@@ -25,7 +25,7 @@ describe("path syntax belongs to the host (XF-LAY-01)", () => {
     expect(locktmpDir("/tmp/a\\b/app.lock", false)).toBe("/tmp/a\\b/.app.lock.locktmp");
     expect(locktmpDir("/tmp/C:dir/app.lock", false)).toBe("/tmp/C:dir/.app.lock.locktmp");
     expect(locktmpDir("C:/app.lock", false)).toBe("C:/.app.lock.locktmp");
-    expect(locktmpDir("/tmp/.app.lock", false)).toBe("/tmp/..app.lock.locktmp");
+    expect(locktmpDir("/tmp/.app.lock", false)).toBe("/tmp/.app.lock.locktmp");
   });
 
   it("splits at both separators and joins with a backslash on Windows", () => {
@@ -40,7 +40,7 @@ describe("path syntax belongs to the host (XF-LAY-01)", () => {
     expect(joinChildPath("dir", "x", true)).toBe("dir\\x");
     expect(joinChildPath("C:\\", "x", true)).toBe("C:\\x");
     expect(locktmpDir("C:\\app.lock", true)).toBe("C:\\.app.lock.locktmp");
-    expect(locktmpDir("C:\\.app.lock", true)).toBe("C:\\..app.lock.locktmp");
+    expect(locktmpDir("C:\\.app.lock", true)).toBe("C:\\.app.lock.locktmp");
   });
 
   it("excludes a second acquirer below a parent whose name looks like a Windows path", async () => {

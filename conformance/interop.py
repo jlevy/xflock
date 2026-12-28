@@ -428,6 +428,54 @@ def run_pair_matrix(
                 raise AssertionError(f"[{label}] mixed-case left clutter: {left}")
             results["mixed_case_aliasing"] = "pass"
 
+    # 6. Dotfile lock single-dot sidecar interop (`.app.lock.locktmp`, never `..app.lock.locktmp`)
+    with tempfile.TemporaryDirectory(prefix="xflock-interop-dotfile-") as tmp:
+        root = Path(tmp)
+        lock = root / ".app.lock"
+        proc, ev = _start_hold(holder, lock)
+        try:
+            tok = str(ev["token"])
+            if not (root / ".app.lock.locktmp").is_dir():
+                raise AssertionError(f"[{label}] missing single-dot sidecar .app.lock.locktmp")
+            if (root / "..app.lock.locktmp").exists():
+                raise AssertionError(f"[{label}] unexpected double-dot sidecar ..app.lock.locktmp")
+            rc_insp, res_insp = run_driver_json(contender, ["inspect", "--lock", str(lock)])
+            if (
+                rc_insp != 0
+                or res_insp.get("status") != "locked"
+                or res_insp.get("token") != tok
+                or res_insp.get("holder_state") != live_state
+            ):
+                raise AssertionError(f"[{label}] dotfile inspect mismatch: {res_insp}")
+            rc_c, res_c = run_driver_json(
+                contender, ["acquire", "--lock", str(lock), "--timeout", "0"]
+            )
+            if (
+                rc_c == 0
+                or res_c.get("error_kind") != "timeout"
+                or res_c.get("holder_state") != live_state
+                or res_c.get("holder_token") != tok
+            ):
+                raise AssertionError(f"[{label}] dotfile contention mismatch: {res_c}")
+            rel = _release_hold(proc)
+            if rel.get("released") is not True:
+                raise AssertionError(f"[{label}] dotfile holder release failed: {rel}")
+        finally:
+            if proc.poll() is None:
+                _kill_hold(proc)
+            _close_proc_pipes(proc)
+        rc_ac, res_ac = run_driver_json(
+            contender,
+            ["acquire", "--lock", str(lock), "--timeout", "1.0", "--release-after", "true"],
+        )
+        if rc_ac != 0 or res_ac.get("released") is not True:
+            raise AssertionError(f"[{label}] dotfile contender handoff failed: {res_ac}")
+        if sorted(os.listdir(root)) != [".app.lock.locktmp"]:
+            raise AssertionError(
+                f"[{label}] dotfile handoff expected only .app.lock.locktmp, got {os.listdir(root)}"
+            )
+        results["dotfile_single_dot_sidecar"] = "pass"
+
     return results
 
 

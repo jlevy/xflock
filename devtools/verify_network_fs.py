@@ -1268,7 +1268,7 @@ def run_invariant_checks(
     try:
         try:
             handle.release()
-        except OSError:
+        except (xflock.ForeignEntriesLeftoverError, OSError):
             pass
         owner_file = probe_lock / f"owner-{handle.token}.json"
         foreign_retired = not owner_file.exists() and handle.released

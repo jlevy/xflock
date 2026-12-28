@@ -457,10 +457,27 @@ full disk. ext4 allowed the rename on a full disk in the same test.
 
 ### Sidecar Directory `.<name>.locktmp/` and Empty-Directory Tradeoff
 
-Keeping transient sidecars inside `<parent>/.<name>.locktmp/` keeps `<parent>` clean,
+Keeping transient sidecars inside one hidden sibling directory keeps `<parent>` clean,
 limits sidecar scans to `O(1)` entries rather than scanning `<parent>`, converges
 automatically to one inode on case-insensitive APFS/NTFS volumes, adds only 9 bytes of
 filename overhead, and sorts chronologically via UTC-timestamped tokens.
+
+Ordinary lock names use `<parent>/.<name>.locktmp/` (for example `index.lock` uses
+`.index.lock.locktmp/` and `_job.lock` uses `._job.lock.locktmp/`). Dotfile lock names
+that already start with `.` do not prepend a second `.` (`<parent>/<name>.locktmp/`,
+for example `.settings.lock` uses `.settings.lock.locktmp/` and `.xflock` uses
+`.xflock.locktmp/`). Avoid using locks with confusingly similar names in the same
+directory—especially `<name>` and `.<name>` at once (such as `foo.lock` and `.foo.lock`,
+which share `.foo.lock.locktmp/`) or names differing only in ASCII case (which alias to
+the same lock on case-insensitive APFS, NTFS, and SMB volumes). If both `<name>` and
+`.<name>` do coexist in one directory, mutual exclusion, staging, retirement, and pruning
+remain safe because every sidecar entry uses a unique 96-bit random token and renames
+target each lock’s own directory, though manual deletion of the shared sidecar requires
+both locks to be idle and different OS users should not mix `<name>` and `.<name>` in
+the same directory.
+When upgrading a dotfile lock from `v0.1.x` (which created `..<name>.locktmp/`), wait
+until all callers are stopped and the lock is released, then remove the old empty
+`..<name>.locktmp/` directory.
 
 **This one hidden directory remains next to the lock.** `xflock` never removes it, and it
 is empty when no process uses the lock.
@@ -623,12 +640,23 @@ firewall:
 
 ### Operational Boundaries
 
-- **Persistent sidecar directory (use fixed lock names):** One empty hidden directory,
-  `.<name>.locktmp/`, stays next to each unlocked lock (see
+- **Persistent sidecar directory (use fixed lock names):** One empty hidden directory
+  (`.<name>.locktmp/`, or `<name>.locktmp/` when `<name>` already starts with `.`) stays
+  next to each unlocked lock (see
   [Sidecar Directory `.<name>.locktmp/`](#sidecar-directory-namelocktmp-and-empty-directory-tradeoff)).
   Use a fixed set of lock names rather than per-job or per-request names so empty
   sidecar directories do not accumulate and block `rmdir` of the parent directory; delete
-  `.<name>.locktmp/` by hand only when no process uses the lock.
+  sidecars by hand only when no process uses the lock.
+- **Lock filename rules (`XF-NAM-02`) and dynamic keys:** Lock filenames allow up to 128
+  ASCII letters, digits, `_`, `-`, and `.`, cannot start with `-`, cannot end with `.` or
+  `.locktmp` (any ASCII case), and cannot have a Windows reserved device name before the
+  first `.`. Check candidate names with `is_valid_lock_name()` (`isValidLockName()` in
+  TypeScript). Avoid confusingly similar lock names in the same directory—in particular,
+  do not use both `foo` and `.foo` at once (they share `.foo.locktmp/`) or names that
+  differ only in ASCII case (they alias on case-insensitive volumes). If you map a bounded
+  set of application keys onto lock names, sanitize disallowed characters and append a
+  short cryptographic hash suffix (such as 12–16 hex characters of SHA-256) so distinct
+  keys never alias onto the same lock name.
 - **Same-user or shared-group participants:** All callers sharing a lock must run as the
   same user, or share a group with `umask 002` on a setgid, non-sticky parent directory
   (or an equivalent POSIX/NFSv4 ACL). Sticky directories (such as `/tmp`, `/run/lock`,
@@ -772,35 +800,57 @@ firewall:
 
 ## Operator Recovery
 
-When automatic reclaim does not apply, `LockTimeoutError` (`holder_token`) and
-`ls <lock_path>/` (which displays `owner-<token>.json` directly) identify the holder.
+Use `inspect_xflock(lock_path)` (`inspectXflock` / `inspectXflockSync` in TypeScript) for
+strictly read-only inspection of a lock path without creating sidecars, modifying
+timestamps, or reclaiming holders. It returns a `LockInfo` snapshot with `status`
+(`"unlocked"`, `"empty"`, `"locked"`, `"unlisted"`, `"contended"`, or `"invalid"`),
+`holder_state` (`"running"`, `"dead"`, `"unknown"`, or `None`), `invalid_reason`, parsed
+`owner` metadata, verified `token`, `record_token`, and sorted `foreign_entries`.
+`LockTimeoutError` (`holder_token`) also identifies the holder when an acquisition times
+out.
 On machines whose hostname changes across networks (common on macOS under DHCP), exact
 host matching fails closed to `"unknown"` for locks written under an earlier hostname
 until an operator releases them by token.
 
-On a Linux SMB mount, the error names no holder.
-Do not list `<lock_path>/` or read the record in it there while processes wait for the lock.
-Do that on the server or on another machine where no process uses the lock, or stop the
-waiting processes first.
-The token is the part of the file name between `owner-` and `.json`.
+Two platform caveats apply to read-only inspection:
 
-1. **Valid record, holder gone:** Confirm out of band that `host` and `pid` in
-   `owner-<token>.json` have exited, then call
+- **Linux SMB mounts (`XF-INS-05`):** `inspect_xflock` returns `status == "unlisted"`
+  without listing `<lock_path>/`, and `LockTimeoutError` names no holder.
+  Do not list `<lock_path>/` or read the record in it on a Linux SMB client while
+  processes wait for the lock.
+  Inspect on the server or on another machine where no process uses the lock, or stop the
+  waiting processes first.
+  The token is the part of the filename between `owner-` and `.json`.
+- **NFS client caches and pure-Node Windows:** On remote NFS mounts, a strictly read-only
+  snapshot without timestamp refresh can reflect a stale client cache view. On Windows in
+  pure Node.js (TypeScript), `holderState` is always `"unknown"` when an owner is parsed
+  and Win32 reparse-point attributes are not available; use Python or Rust when Windows
+  process verification is required.
+
+1. **Valid record, holder gone (`status == "locked"`):** Confirm out of band that `host`
+   and `pid` in `info.owner` (or `owner-<token>.json`) have exited, then call
    `release_xflock(lock_path, token="<checked token>")`. Always pass the token of
    the holder you verified—never a token re-read at release time (a fresh read can name
    a new live successor).
    Stale or duplicate calls return `False` harmlessly.
    **Never `rm -r` `<lock_path>`**: deleting `owner-<token>.json` in place exposes an
    empty directory or deletes a successor’s lock.
-2. **Unexpected content or foreign leftovers (`holder_state == "invalid"`):** No API
-   bypass exists by design.
-   First confirm that `lock_path` is the intended path and inspect what it contains: it
-   may be ordinary data, a held lock with a foreign file inside, or a lock whose record a
-   newer version of xflock wrote (upgrade instead of removing it).
-   Only for a real leftover, stop every caller using `lock_path`, then remove
-   `<lock_path>/`.
-   A release that raises `ForeignEntriesLeftoverError` has released the lock and lists the
-   entries to remove.
+2. **Unexpected content or foreign leftovers (`status == "invalid"`):** No API bypass
+   exists by design; branch on `info.invalid_reason`:
+   - `"unsupported_format"`: A newer version of `xflock` (`f02+`) wrote the record.
+     **Upgrade `xflock` instead of releasing or removing the directory.**
+   - `"unreadable_record"` with `info.record_token` set: A sole regular
+     `owner-<token>.json` was damaged or left 0-byte (for example after an un-synced power
+     cut). Confirm no holder is active, then retire it cleanly via
+     `release_xflock(lock_path, token=info.record_token)` instead of `rm -r`.
+   - `"foreign_entries"`, `"multiple_owners"`, `"not_a_lock"`, or `"unreadable_record"`
+     with `record_token is None` (symlink, FIFO, or directory): Confirm that `lock_path`
+     is the intended path and inspect `info.foreign_entries` or the directory contents.
+     If a held lock merely gained foreign files (`.DS_Store`, `Thumbs.db`, `.nfs*`),
+     release by token first (which raises `ForeignEntriesLeftoverError` carrying `token`
+     and `entries` after retiring the owner record), then remove only the listed foreign
+     entries. For unrelated directories or real leftovers, stop every caller using
+     `lock_path` before removing `<lock_path>/`.
 3. **Failed acquisition rollback or release failure on context-manager exit:** If
    `acquire_xflock()` raises after a commit attempt and bounded rollback fails, or if
    context-manager exit fails to release, the propagating exception carries a note

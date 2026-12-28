@@ -42,8 +42,9 @@ mod liveness;
 mod locking;
 mod protocol;
 
-pub use locking::{XfLock, acquire_xflock, release_xflock, with_xflock};
+pub use locking::{XfLock, acquire_xflock, inspect_xflock, release_xflock, with_xflock};
 pub use protocol::{
     DEFAULT_LOCK_POLL_INTERVAL, DEFAULT_LOCK_TIMEOUT, LOCK_OWNER_FILE_PREFIX, LockError,
-    LockHolderState, LockOptions, WithLockError,
+    LockHolderState, LockInfo, LockInvalidReason, LockOptions, LockOwner, LockOwnerLiveness,
+    LockStatus, WithLockError, is_valid_lock_name,
 };

@@ -927,8 +927,8 @@
     },
     {
       "id": "lock-name-rule",
-      "description": "The longest lock name and dotfile lock names work end-to-end. One more character, a .locktmp suffix, trailing dots, or a Windows device name fails with invalid_input and creates nothing.",
-      "spec_ids": ["XF-NAM-02"],
+      "description": "The longest lock name, leading-underscore, and dotfile lock names work end-to-end with single-dot sidecars. One more character, a .locktmp suffix, trailing dots, or a Windows device name fails with invalid_input and creates nothing.",
+      "spec_ids": ["XF-NAM-02", "XF-LAY-02"],
       "steps": [
         {
           "op": "acquire",
@@ -971,11 +971,39 @@
           }
         },
         {
+          "op": "acquire",
+          "lock": "_job.lock",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
+          "op": "acquire",
+          "lock": "..job.lock",
+          "timeout": 0.5,
+          "release_after": true,
+          "expect": {
+            "ok": true,
+            "released": true
+          }
+        },
+        {
           "op": "assert_exists",
           "present": [
+            ".app.lock.locktmp",
+            ".xflock.locktmp",
+            ".NUL.locktmp",
+            "._job.lock.locktmp",
+            "..job.lock.locktmp"
+          ],
+          "absent": [
             "..app.lock.locktmp",
             "..xflock.locktmp",
-            "..NUL.locktmp"
+            "..NUL.locktmp",
+            "...job.lock.locktmp"
           ]
         },
         {
@@ -2242,7 +2270,7 @@
     },
     {
       "id": "release-retires-owner-with-foreign-siblings",
-      "description": "Foreign siblings (.DS_Store, Thumbs.db, .nfs*) inside <lock>/ never block retiring owner-<token>.json, are preserved untouched, and surface an io_error listing them.",
+      "description": "Foreign siblings (.DS_Store, Thumbs.db, .nfs*) inside <lock>/ never block retiring owner-<token>.json, are preserved untouched, and surface foreign_entries_leftover listing them.",
       "spec_ids": ["XF-INS-02", "XF-RET-01", "XF-RET-04"],
       "setup": [],
       "steps": [
@@ -2274,7 +2302,8 @@
           "cmd": "try-release",
           "expect": {
             "ok": false,
-            "error_kind": "io_error",
+            "error_kind": "foreign_entries_leftover",
+            "foreign_entries": [".DS_Store"],
             "handle_released": true,
             "message_contains": [".DS_Store"]
           }
@@ -2325,7 +2354,8 @@
           "token": "{{TOK_THUMBS}}",
           "expect": {
             "ok": false,
-            "error_kind": "io_error",
+            "error_kind": "foreign_entries_leftover",
+            "foreign_entries": ["Thumbs.db"],
             "message_contains": ["Thumbs.db"]
           }
         },
@@ -2350,7 +2380,8 @@
           "body": "add-foreign:.nfs000000000001",
           "expect": {
             "ok": false,
-            "error_kind": "io_error",
+            "error_kind": "foreign_entries_leftover",
+            "foreign_entries": [".nfs000000000001"],
             "released": true,
             "message_contains": [".nfs000000000001"]
           }
@@ -2700,6 +2731,366 @@
         {
           "op": "assert_exists",
           "clean_dir": "."
+        }
+      ]
+    },
+    {
+      "id": "inspect-readonly-all-states",
+      "description": "inspect_xflock is strictly read-only across unlocked, empty, live/dead/remote locked, every invalid_reason, and regular-file non-directory errors without creating sidecars.",
+      "spec_ids": ["XF-INS-01", "XF-INS-02", "XF-INS-04", "XF-INS-05", "XF-LIV-01"],
+      "setup": [
+        {
+          "op": "mkdir",
+          "path": "empty.lock"
+        },
+        {
+          "op": "write_owner",
+          "dir": "dead.lock",
+          "owner_preset": "local_dead",
+          "save_token_as": "DEAD_TOK"
+        },
+        {
+          "op": "write_owner",
+          "dir": "dirty.lock",
+          "owner_preset": "remote",
+          "save_token_as": "DIRTY_TOK"
+        },
+        {
+          "op": "write_file",
+          "path": "dirty.lock/.DS_Store",
+          "text": "junk"
+        },
+        {
+          "op": "write_file",
+          "path": "dirty.lock/Thumbs.db",
+          "text": "junk"
+        },
+        {
+          "op": "write_owner",
+          "dir": "newer.lock",
+          "owner_preset": "remote",
+          "record_overrides": {
+            "xflock": "f02"
+          },
+          "save_token_as": "NEWER_TOK"
+        },
+        {
+          "op": "write_owner",
+          "dir": "corrupt.lock",
+          "raw_json": "{truncated",
+          "save_token_as": "CORRUPT_TOK"
+        },
+        {
+          "op": "write_owner",
+          "dir": "multi.lock",
+          "owner_preset": "remote"
+        },
+        {
+          "op": "write_owner",
+          "dir": "multi.lock",
+          "owner_preset": "remote"
+        },
+        {
+          "op": "mkdir",
+          "path": "notlock.lock"
+        },
+        {
+          "op": "write_file",
+          "path": "notlock.lock/notes.txt",
+          "text": "ordinary dir"
+        },
+        {
+          "op": "write_file",
+          "path": "file.lock",
+          "text": "regular file"
+        }
+      ],
+      "steps": [
+        {
+          "op": "inspect",
+          "lock": "absent.lock",
+          "expect": {
+            "ok": true,
+            "status": "unlocked",
+            "holder_state": null,
+            "invalid_reason": null,
+            "token_is_null": true,
+            "record_token_is_null": true,
+            "owner_is_null": true,
+            "foreign_entries": [],
+            "detail_is_null": true
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "no_such_parent/absent.lock",
+          "expect": {
+            "ok": true,
+            "status": "unlocked",
+            "holder_state": null,
+            "invalid_reason": null,
+            "token_is_null": true,
+            "record_token_is_null": true,
+            "owner_is_null": true,
+            "foreign_entries": [],
+            "detail_nonempty": true
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "empty.lock",
+          "expect": {
+            "ok": true,
+            "status": "empty",
+            "holder_state": null,
+            "invalid_reason": null,
+            "token_is_null": true,
+            "record_token_is_null": true,
+            "owner_is_null": true,
+            "foreign_entries": []
+          }
+        },
+        {
+          "op": "hold_start",
+          "handle": "live",
+          "lock": "live.lock",
+          "timeout": 0.5,
+          "save_token_as": "LIVE_TOK"
+        },
+        {
+          "op": "inspect",
+          "lock": "live.lock",
+          "expect": {
+            "ok": true,
+            "status": "locked",
+            "holder_state": "running",
+            "invalid_reason": null,
+            "token_var": "LIVE_TOK",
+            "record_token_var": "LIVE_TOK",
+            "owner_format": "f01",
+            "foreign_entries": []
+          }
+        },
+        {
+          "op": "hold_cmd",
+          "handle": "live",
+          "cmd": "release",
+          "expect": {
+            "released": true
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "dead.lock",
+          "expect": {
+            "ok": true,
+            "status": "locked",
+            "holder_state": "dead",
+            "invalid_reason": null,
+            "token_var": "DEAD_TOK",
+            "record_token_var": "DEAD_TOK",
+            "owner_format": "f01",
+            "foreign_entries": []
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "dirty.lock",
+          "expect": {
+            "ok": true,
+            "status": "invalid",
+            "holder_state": "unknown",
+            "invalid_reason": "foreign_entries",
+            "token_var": "DIRTY_TOK",
+            "record_token_var": "DIRTY_TOK",
+            "owner_format": "f01",
+            "foreign_entries": [".DS_Store", "Thumbs.db"]
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "newer.lock",
+          "expect": {
+            "ok": true,
+            "status": "invalid",
+            "holder_state": null,
+            "invalid_reason": "unsupported_format",
+            "token_is_null": true,
+            "record_token_var": "NEWER_TOK",
+            "owner_is_null": true,
+            "foreign_entries": [],
+            "detail_nonempty": true
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "corrupt.lock",
+          "expect": {
+            "ok": true,
+            "status": "invalid",
+            "holder_state": null,
+            "invalid_reason": "unreadable_record",
+            "token_is_null": true,
+            "record_token_var": "CORRUPT_TOK",
+            "owner_is_null": true,
+            "foreign_entries": [],
+            "detail_nonempty": true
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "multi.lock",
+          "expect": {
+            "ok": true,
+            "status": "invalid",
+            "holder_state": null,
+            "invalid_reason": "multiple_owners",
+            "token_is_null": true,
+            "record_token_is_null": true,
+            "owner_is_null": true,
+            "foreign_entries": []
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "notlock.lock",
+          "expect": {
+            "ok": true,
+            "status": "invalid",
+            "holder_state": null,
+            "invalid_reason": "not_a_lock",
+            "token_is_null": true,
+            "record_token_is_null": true,
+            "owner_is_null": true,
+            "foreign_entries": ["notes.txt"]
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "file.lock",
+          "expect": {
+            "ok": false,
+            "error_kind": "not_a_directory"
+          }
+        },
+        {
+          "op": "inspect",
+          "lock": "CON.lock",
+          "expect": {
+            "ok": false,
+            "error_kind": "invalid_input"
+          }
+        },
+        {
+          "op": "assert_exists",
+          "absent": [
+            ".absent.lock.locktmp",
+            ".empty.lock.locktmp",
+            ".dead.lock.locktmp",
+            ".dirty.lock.locktmp",
+            ".newer.lock.locktmp",
+            ".corrupt.lock.locktmp",
+            ".multi.lock.locktmp",
+            ".notlock.lock.locktmp",
+            ".file.lock.locktmp",
+            "no_such_parent"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "validate-lock-name-public-api",
+      "description": "Public is_valid_lock_name agrees across all languages on valid, dotfile, leading-underscore, double-dot, reserved-device, locktmp, and invalid lock names.",
+      "spec_ids": ["XF-NAM-02"],
+      "setup": [],
+      "steps": [
+        {
+          "op": "validate_name",
+          "name": "index.lock",
+          "expect": {
+            "ok": true,
+            "valid": true
+          }
+        },
+        {
+          "op": "validate_name",
+          "name": ".app.lock",
+          "expect": {
+            "ok": true,
+            "valid": true
+          }
+        },
+        {
+          "op": "validate_name",
+          "name": "_job.lock",
+          "expect": {
+            "ok": true,
+            "valid": true
+          }
+        },
+        {
+          "op": "validate_name",
+          "name": "..job.lock",
+          "expect": {
+            "ok": true,
+            "valid": true
+          }
+        },
+        {
+          "op": "validate_name",
+          "name": ".NUL",
+          "expect": {
+            "ok": true,
+            "valid": true
+          }
+        },
+        {
+          "op": "validate_name",
+          "name": "",
+          "expect": {
+            "ok": true,
+            "valid": false
+          }
+        },
+        {
+          "op": "validate_name",
+          "name": "-bad.lock",
+          "expect": {
+            "ok": true,
+            "valid": false
+          }
+        },
+        {
+          "op": "validate_name",
+          "name": "CON.lock",
+          "expect": {
+            "ok": true,
+            "valid": false
+          }
+        },
+        {
+          "op": "validate_name",
+          "name": "foo.LockTmp",
+          "expect": {
+            "ok": true,
+            "valid": false
+          }
+        },
+        {
+          "op": "validate_name",
+          "name": "a/b.lock",
+          "expect": {
+            "ok": true,
+            "valid": false
+          }
+        },
+        {
+          "op": "validate_name",
+          "name": "trailing.",
+          "expect": {
+            "ok": true,
+            "valid": false
+          }
         }
       ]
     }

@@ -265,10 +265,19 @@ def test_locking_is_zero_dependency_stdlib_only() -> None:
     top_level_locking_exports = (
         "ForeignEntriesLeftoverError",
         "LockHolderState",
+        "LockInfo",
+        "LockInvalidReason",
         "LockLostError",
+        "LockOwner",
+        "LockOwnerLiveness",
+        "LockStatus",
         "LockTimeoutError",
+        "LockWrongProcessError",
         "XfLock",
+        "XfLockError",
         "acquire_xflock",
+        "inspect_xflock",
+        "is_valid_lock_name",
         "release_xflock",
         "xflock",
     )
@@ -305,8 +314,12 @@ def test_locking_is_zero_dependency_stdlib_only() -> None:
     assert DEFAULT_LOCK_TIMEOUT_S > 0
     assert DEFAULT_LOCK_POLL_INTERVAL_S > 0
     assert _protocol._SIDECAR_RETENTION_S > 0
-    assert issubclass(LockTimeoutError, RuntimeError)
+    assert issubclass(LockTimeoutError, ml.XfLockError)
+    assert issubclass(LockLostError, ml.XfLockError)
+    assert issubclass(ForeignEntriesLeftoverError, ml.XfLockError)
+    assert issubclass(ml.LockWrongProcessError, ml.XfLockError)
     assert not issubclass(LockTimeoutError, OSError)
+    assert not issubclass(ForeignEntriesLeftoverError, OSError)
 
 
 def test_module_layer_dag_boundaries() -> None:
@@ -3050,6 +3063,7 @@ _FORK_UNWIND_SCRIPT = (
     "import os, subprocess, sys\n"
     "from pathlib import Path\n"
     "from xflock import xflock\n"
+    "import xflock.locking as ml\n"
     "lock, mode, contend = Path(sys.argv[1]), sys.argv[2], sys.argv[3]\n"
     "def contender() -> str:\n"
     "    return subprocess.run([sys.executable, '-c', contend, str(lock)],\n"
@@ -3067,7 +3081,7 @@ _FORK_UNWIND_SCRIPT = (
     "                sys.exit(0)\n"
     "            try:\n"
     "                lease.release()\n"
-    "            except RuntimeError as exc:\n"
+    "            except ml.LockWrongProcessError as exc:\n"
     "                os._exit(0 if 'forked child' in str(exc) else 5)\n"
     "            os._exit(6)\n"
     "        _, status = os.waitpid(pid, 0)\n"
@@ -3163,8 +3177,12 @@ def test_split_release_refuses_other_process_and_requires_token(tmp_path: Path) 
     lease = acquire_xflock(lock_path)
     try:
         foreign = XfLock(lease.lock_path, lease.token, _owner_pid=os.getpid() + 1)
-        with pytest.raises(RuntimeError, match="forked child never owns"):
+        with pytest.raises(ml.LockWrongProcessError, match="forked child never owns") as wrong_exc:
             foreign.release()
+        assert wrong_exc.value.lock_path == lease.lock_path
+        assert wrong_exc.value.token == lease.token
+        assert wrong_exc.value.owner_pid == os.getpid() + 1
+        assert wrong_exc.value.current_pid == os.getpid()
         assert lock_path.is_dir()
 
         untyped_release = cast(Any, release_xflock)
@@ -3296,7 +3314,7 @@ def test_reserved_and_unsafe_lock_names_are_rejected_at_acquisition(tmp_path: Pa
             pass
 
     dot_lock = tmp_path / ".app.lock"
-    dot_sidecar = tmp_path / "..app.lock.locktmp"
+    dot_sidecar = tmp_path / ".app.lock.locktmp"
     assert _protocol._locktmp_dir(dot_lock) == dot_sidecar
     held = acquire_xflock(dot_lock, timeout=1.0, fsync=False)
     try:
@@ -3919,18 +3937,30 @@ def test_lock_errors_survive_pickling() -> None:
     assert type(copy2) is LockLostError
     assert (copy2.args, copy2.lock_path, copy2.token) == (("lost",), Path("/y/b.lock"), "tk")
     left_exc = ForeignEntriesLeftoverError(
-        errno.ENOTEMPTY, "left", lock_path=Path("/z/c.lock"), entries=[".DS_Store"]
+        "left", lock_path=Path("/z/c.lock"), token="tk", entries=[".DS_Store"]
     )
     left_exc.add_note("a note")
     copy3 = pickle.loads(pickle.dumps(left_exc))
     assert type(copy3) is ForeignEntriesLeftoverError
-    assert (copy3.errno, copy3.strerror, copy3.filename) == (
-        errno.ENOTEMPTY,
-        "left",
-        str(Path("/z/c.lock")),
+    assert (copy3.args, copy3.lock_path, copy3.token, copy3.entries) == (
+        ("left",),
+        Path("/z/c.lock"),
+        "tk",
+        (".DS_Store",),
     )
-    assert (copy3.lock_path, copy3.entries) == (Path("/z/c.lock"), (".DS_Store",))
     assert getattr(copy3, "__notes__", []) == ["a note"]
+    wrong_exc = ml.LockWrongProcessError(
+        "wrong", lock_path=Path("/z/d.lock"), token="tk2", owner_pid=10, current_pid=20
+    )
+    copy4 = pickle.loads(pickle.dumps(wrong_exc))
+    assert type(copy4) is ml.LockWrongProcessError
+    assert (
+        copy4.args,
+        copy4.lock_path,
+        copy4.token,
+        copy4.owner_pid,
+        copy4.current_pid,
+    ) == (("wrong",), Path("/z/d.lock"), "tk2", 10, 20)
 
 
 def test_lock_timeout_in_a_process_pool_worker_does_not_break_the_pool(tmp_path: Path) -> None:
@@ -5374,7 +5404,7 @@ def test_astra_fork_pid_collision_never_releases_parents_lock(tmp_path: Path) ->
         assert row["still_held"] is True, row
         assert row["successor_blocked"] is True, row
         if row["mode"] == "direct":
-            assert row["outcome"] == {"error": "RuntimeError"}, row
+            assert row["outcome"] == {"error": "LockWrongProcessError"}, row
         else:
             assert "error" not in row["outcome"], row
     assert _entries(work) == []
@@ -5408,7 +5438,7 @@ def test_astra_fork_real_nested_pidns_pid1_collision(tmp_path: Path) -> None:
         "    try:\n"
         "        lease.release()\n"
         "        os._exit(5)\n"
-        "    except RuntimeError:\n"
+        "    except ml.LockWrongProcessError:\n"
         "        os._exit(0)\n"
         "_, st = os.waitpid(pid, 0)\n"
         "assert os.waitstatus_to_exitcode(st) == 0\n"
@@ -7721,7 +7751,8 @@ def test_q5_release_handles_appledouble_sibling_entry(tmp_path: Path) -> None:
     """
     Review Q5: AppleDouble `._*` siblings never block retiring `owner-<token>.json`. On macOS,
     `rmdir()` removes orphaned `._*` entries automatically (self-healing to `True`); on other
-    filesystems, release retires the owner record, marks the handle released, and raises `OSError`.
+    filesystems, release retires the owner record, marks the handle released, and raises
+    `ForeignEntriesLeftoverError`.
     """
     lock_path = tmp_path / "appledouble.lock"
     lease = acquire_xflock(lock_path, timeout=0.5)
@@ -7730,8 +7761,10 @@ def test_q5_release_handles_appledouble_sibling_entry(tmp_path: Path) -> None:
 
     try:
         released = lease.release()
-    except OSError as exc:
+    except ForeignEntriesLeftoverError as exc:
         assert "._owner" in str(exc)
+        assert exc.token == lease.token
+        assert "._owner" in exc.entries
         assert lease.released is True
         assert not _owner_file(lock_path, lease.token).exists()
         ad_path.unlink()

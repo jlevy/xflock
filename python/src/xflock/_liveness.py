@@ -30,6 +30,7 @@ __all__ = (
     "_on_fork_in_child",
     "_pid_identity",
     "_probe_owner_liveness",
+    "_probe_owner_liveness_verdict",
 )
 
 # Process-local fork generation token. Rotating `_fork_generation` in forked children
@@ -473,17 +474,20 @@ def _build_owner_identity() -> dict[str, object]:
     }
 
 
-def _probe_owner_liveness(
+_LivenessVerdict = Literal["verified", "unverified", "dead", "unknown"]
+
+
+def _probe_owner_liveness_verdict(
     owner: Mapping[str, Any],
     *,
     lock_path: Path | None = None,
     token: str | None = None,
-) -> bool | None:
+) -> _LivenessVerdict:
     """
-    Evaluate scoped local process liveness (Rule 6) for a record that a reader accepted.
+    Single-probe Rule 6 liveness classification returning `"verified"`, `"unverified"`,
+    `"dead"`, or `"unknown"`.
 
-    Returns `True` (alive/unverified), `False` (strictly proven dead), or `None` (unknown /
-    out of scope). Any missing, remote, generic, or mismatched scope fails closed (`None`).
+    Any missing, remote, generic, or mismatched scope fails closed (`"unknown"`).
     """
     ident = _get_local_process_identity()
     token_utc = _protocol._parse_token_timestamp_utc(token) if token is not None else None
@@ -500,15 +504,35 @@ def _probe_owner_liveness(
         token_utc=token_utc,
     )
     if decision == "unknown":
-        return None
+        return "unknown"
     if decision == "need_earlier_boot_check":
         if lock_path is None or not _fs._is_verified_local_filesystem(lock_path):
-            return None
+            return "unknown"
         verdict = _protocol._evaluate_earlier_boot(
             is_verified_local_fs=True,
             boot_time_utc=_get_current_boot_time_utc(),
             token_utc=token_utc,
         )
-        return False if verdict == "dead" else None
+        return "dead" if verdict == "dead" else "unknown"
     identity = _pid_identity(owner["pid"], owner["start"])
-    return None if identity is None else identity != "dead"
+    if identity in {"verified", "unverified", "dead"}:
+        return identity
+    return "unknown"
+
+
+def _probe_owner_liveness(
+    owner: Mapping[str, Any],
+    *,
+    lock_path: Path | None = None,
+    token: str | None = None,
+) -> bool | None:
+    """
+    Evaluate scoped local process liveness (Rule 6) for a record that a reader accepted.
+
+    Returns `True` (alive/unverified), `False` (strictly proven dead), or `None` (unknown /
+    out of scope). Any missing, remote, generic, or mismatched scope fails closed (`None`).
+    """
+    verdict = _probe_owner_liveness_verdict(owner, lock_path=lock_path, token=token)
+    if verdict == "unknown":
+        return None
+    return verdict != "dead"
