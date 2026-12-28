@@ -3,7 +3,7 @@ title: Post-v0.1.0 Ergonomics, Sidecar Cleanup, Read-Only Inspection, and Standa
 description: Architectural plan for v0.2.0 library ergonomics (inspect_xflock, is_valid_lock_name, XfLockError, single-dot sidecar naming for dotfile locks), Python standalone CLI and conformance suite, and v0.3.0 Rust and TypeScript CLI ports.
 author: Joshua Levy (github.com/jlevy) with LLM assistance
 date: 2026-12-27
-status: approved
+status: done
 ---
 # Feature: Post-v0.1.0 Ergonomics, Sidecar Cleanup, Read-Only Inspection, and Standalone CLI
 
@@ -11,8 +11,9 @@ status: approved
 
 **Author:** Joshua Levy (with LLM assistance)
 
-**Status:** Approved (incorporating PR #25 Reviews A, B, C, and D; owner decision recorded
-for clean pre-1.0 `0.2.0` library APIs and unchanged `f01` wire format)
+**Status:** Done (Phases 1 and 2 implemented, independently reviewed, and CI-verified across
+stacked PRs #25, #26, and #28; optional Rust and TypeScript CLI ports remain unscheduled in
+backlog bead `xf-vmvo`)
 
 ## Overview
 
@@ -690,35 +691,36 @@ Exports additions and clean `0.2.0` hierarchy:
 
 ## Implementation Plan
 
-Two `v0.2.0` phases (plus Phase 3 deferred cleanly to `v0.3.0` in `xf-vmvo`):
+Two `v0.2.0` phases completed (optional Rust and TypeScript CLI ports remain unscheduled in
+backlog bead `xf-vmvo` under `xf-kw0u`):
 
 ### Phase 1: Core Ergonomics, Single-Dot Sidecars, Read-Only Inspection, and Library Docs (Python, Rust, TypeScript)
 
-- [ ] Complete `xf-5dn3`: commit the frozen `conformance/compat/v0.1.0/` wire-regression
+- [x] Complete `xf-5dn3`: commit the frozen `conformance/compat/v0.1.0/` wire-regression
   baseline before modifying Phase 1 vectors.
-- [ ] Update `docs/xflock-spec.md`: dotfile sidecars (`<name>.locktmp/` without adding a
+- [x] Update `docs/xflock-spec.md`: dotfile sidecars (`<name>.locktmp/` without adding a
   second `.` under `XF-LAY-02` and cross-format layout guarantee, keeping `XF-NAM-02`
   unchanged and recommending against confusingly similar names like `foo` and `.foo`) and
   read-only inspection rules (`XF-INS-01`, `XF-INS-02`, `XF-INS-04`, `XF-INS-05`).
-- [ ] Update sidecar derivation, Tier 1 vectors (`conformance/vectors/names_and_paths.json`
+- [x] Update sidecar derivation, Tier 1 vectors (`conformance/vectors/names_and_paths.json`
   and `conformance/vector-goldens.json`, adding `_job.lock` and `..job.lock` vectors),
   Tier 2 `lock-name-rule` scenario, mixed `0.1.x`/`0.2.0` sidecar interop test, and 3-way
   fuzzer across Python, Rust, and TypeScript.
-- [ ] Implement the clean `XfLockError` hierarchy (`LockTimeoutError`, `LockLostError`,
+- [x] Implement the clean `XfLockError` hierarchy (`LockTimeoutError`, `LockLostError`,
   `ForeignEntriesLeftoverError` with `token`, `LockWrongProcessError`) in Python and
   TypeScript, fixing Python rollback/context-exit `.strerror` and dead-owner reclaim
   handling (B5) with full tests.
-- [ ] Export `is_valid_lock_name` / `isValidLockName` across Python, Rust, and TypeScript
+- [x] Export `is_valid_lock_name` / `isValidLockName` across Python, Rust, and TypeScript
   (with TypeScript’s `typeof` runtime guard).
-- [ ] Implement strictly read-only `inspect_xflock` / `inspectXflock` / `inspectXflockSync`
+- [x] Implement strictly read-only `inspect_xflock` / `inspectXflock` / `inspectXflockSync`
   across Python, Rust, and TypeScript (zero `rmdir`/`utime`/`mkdir`, read-only SMB
   recheck without `utime`, safe NFS `ESTALE` retry, false-`dead` `lstat` recheck,
   `invalid_reason`, `record_token`, capped Unicode-scalar-sorted `foreign_entries` with
   `U+FFFD` replacement and no lone surrogates, missing-parent `detail`, `XF-INS-05` Linux
   SMB ban, `XF-NAM-05` skipped, nullable `LockOwner.host`, stored format tag, single-probe
   Layer 2 liveness, and explicit pure-Node Windows limits).
-- [ ] Add Tier 2 conformance scenarios, test-mapping entries, and native unit/fault tests.
-- [ ] Update `README.md`, `docs/xflock-reference.md`, and `{python,rust,typescript}/README.md`
+- [x] Add Tier 2 conformance scenarios, test-mapping entries, and native unit/fault tests.
+- [x] Update `README.md`, `docs/xflock-reference.md`, and `{python,rust,typescript}/README.md`
   for `<name>.locktmp/` dotfile sidecars, avoiding confusingly similar lock names (such as
   `foo` and `.foo`), upgrade cleanup notes, `XF-NAM-02` rules and bounded-key
   collision-resistant hash recipe, unified error handling, and `inspect_xflock` examples
@@ -726,34 +728,36 @@ Two `v0.2.0` phases (plus Phase 3 deferred cleanly to `v0.3.0` in `xf-vmvo`):
 
 ### Phase 2: Python Reference CLI, CI-Gated CLI Conformance Suite, and CLI-First Docs (`v0.2.0`)
 
-- [ ] Document the CLI contract (`run`, `inspect`, `release`, exit codes, `xflock-cli/v1`
+- [x] Document the CLI contract (`run`, `inspect`, `release`, exit codes, `xflock-cli/v1`
   JSON schema, strict numeric grammar, 4-phase signal table, direct-child lifetime
   contrast with `flock(1)`, `SIGKILL` / `subprocess.run(timeout=...)` boundary, and
   C14 self-re-exec bash recipe) in `docs/xflock-cli.md`.
-- [ ] Implement Python CLI (`python/src/xflock/_cli.py`, `__main__.py`, `[project.scripts]`
+- [x] Implement Python CLI (`python/src/xflock/_cli.py`, `__main__.py`, `[project.scripts]`
   in `python/pyproject.toml`) using stdlib only (`argparse` with `allow_abbrev=False`,
   `subprocess` with `shell=False` and `close_fds=False`, `signal` with 4-phase table,
   `SIGCHLD` reset, inherited `SIG_IGN` preservation, POSIX WCE self-signal, Windows custom
   `CTRL_C_EVENT` handler, Windows signed 32-bit exit conversion, Windows `.cmd`/`.bat`
   guidance, escaped text output with lock age, and `xflock <VERSION> (python)`).
-- [ ] Build `conformance/cli/` and wire installed-wheel `xflock` and `python -P -m xflock`
+- [x] Build `conformance/cli/` and wire installed-wheel `xflock` and `python -P -m xflock`
   directly into `make conformance` and `.github/workflows/ci.yml` across Linux, macOS,
   and Windows.
-- [ ] Update Python wheel/release verifiers (`verify_release_plan.py`, `verify_package.py`,
+- [x] Update Python wheel/release verifiers (`verify_release_plan.py`, `verify_package.py`,
   `test_verify_release_plan.py`, `test_verify_package.py`, `test_xflock.py` AST/DAG tests).
-- [ ] Update `README.md`, `docs/xflock-reference.md` (Operator Recovery, retaining manual
+- [x] Update `README.md`, `docs/xflock-reference.md` (Operator Recovery, retaining manual
   SMB and foreign-entry fallback steps), and `python/README.md` to lead with `xflock` /
-  `uvx xflock` / `python -P -m xflock` examples (advertising only the Python CLI shipped
-  in `v0.2.0`).
+  `uvx xflock` / `python -P -m xflock` examples.
 
-### Phase 3: Symmetric Rust and TypeScript CLIs (`v0.3.0`, tracked in `xf-vmvo`)
+### Optional Future Work (Unscheduled, Tracked in Backlog `xf-vmvo`)
 
-- [ ] Port the settled CLI contract to Rust (`rust/src/bin/xflock/*`, separate cancellation
-  flag preserving `LockOptions` `PartialEq`, `Win32_System_Console`, RFC 8259 JSON escaper,
-  `CARGO_BIN_EXE_xflock` integration tests keeping `cargo llvm-cov >= 90%`) and TypeScript
-  (async `typescript/src/cli.ts`, `tsdown` `resolveId` plugin, POSIX `U+FFFD` path
-  rejection, explicit pure-Node Windows limits), expanding `conformance/cli/` and updating
-  `rust/README.md` and `typescript/README.md` for `cargo install xflock` and `npx xflock`.
+- **Rust and TypeScript CLIs (`xf-vmvo` under `xf-kw0u`, unscheduled):** Because Python’s
+  zero-dependency CLI (`uvx xflock` / `uv tool install xflock`) works across Linux, macOS,
+  and Windows and CLI latency is dominated by filesystem syscalls and the wrapped child
+  command rather than runtime speed, Rust (`rust/src/bin/xflock/*`) and TypeScript
+  (`typescript/src/cli.ts`) CLI ports are not scheduled unless ecosystem demand warrants
+  them. Design notes (separate Rust cancellation flag preserving `LockOptions` `PartialEq`,
+  `Win32_System_Console`, RFC 8259 JSON escaper, `tsdown` `resolveId` plugin, POSIX
+  `U+FFFD` path rejection, and explicit pure-Node Windows limits) remain preserved in
+  `xf-vmvo`.
 
 ## Testing Strategy
 
@@ -841,7 +845,7 @@ and owner guidance:
   spec and behavior change workflow.
 - [docs/publishing.md](../../../publishing.md): Synchronized OIDC multi-channel release
   procedure.
-- [plan-2026-12-24-cross-language-conformance-and-ports.md](../done/plan-2026-12-24-cross-language-conformance-and-ports.md):
+- [plan-2026-12-24-cross-language-conformance-and-ports.md](./plan-2026-12-24-cross-language-conformance-and-ports.md):
   Completed v0.1 architecture and conformance plan.
 
 <!-- This document follows common-doc-guidelines.md.

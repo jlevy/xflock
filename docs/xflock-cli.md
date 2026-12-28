@@ -4,10 +4,7 @@
 exclusive `xflock` directory lock, inspecting locks without mutating disk, and releasing
 stuck locks safely by exact token.
 
-In `v0.2.0`, the CLI ships in the Python package (`xflock`, `uvx xflock`, or
-`python -P -m xflock`).
-Symmetric Rust and TypeScript CLIs implementing this same contract are planned for
-`v0.3.0`.
+The CLI ships in the Python package (`xflock`, `uvx xflock`, or `python -P -m xflock`).
 
 ## Installation and Invocation
 
@@ -211,7 +208,7 @@ already `SIG_IGN` at startup ignored (so `nohup xflock run ...` stays immune to
 - **Windows:** `xflock run` installs a custom Python `SIGINT` handler (never `SIG_IGN`,
   which Windows inherits into child processes) so `<COMMAND>` receives `CTRL_C_EVENT`
   while `xflock` stays alive to release the lock. Windows has no graceful `SIGTERM`, and
-  `v0.2` does not attach Win32 Job Objects.
+  `xflock run` does not attach Win32 Job Objects.
 
 ### Workload Lifetime and `SIGKILL` Boundaries
 

@@ -36,8 +36,8 @@ not get lost in the protocol details:
 macOS, and Windows where reliable file locking is reasonably possible, and to be explicit
 about less common or non-POSIX filesystems where file locking is inherently difficult or
 unreliable. FUSE mounts (object-store mounts, `sshfs`, `fuse-overlayfs`, macOS and Windows
-FUSE), closed or unverified host-to-VM/container folder shares (including `virtiofs` in
-`v0.1`), `9p` (`v9fs`), NFS `soft`/`softerr` mounts and `async` exports, and object-store
+FUSE), closed or unverified host-to-VM/container folder shares (including `virtiofs`),
+`9p` (`v9fs`), NFS `soft`/`softerr` mounts and `async` exports, and object-store
 NFS/SMB gateways are out of scope. On Linux, `xflock` refuses `FUSE_SUPER_MAGIC` mounts
 (including `virtiofs`) automatically as a guardrail (`ENOTSUP` / `Unsupported`). See
 [Supported, Planned, and Unsupported Filesystems](#supported-planned-and-unsupported-filesystems).
@@ -563,7 +563,7 @@ runs).
 and reliable under heavy concurrent use. Every other filesystem is explicitly unsupported,
 with no special-case protocol code, options, or guarantees.
 
-#### Supported in `v0.1`
+#### Supported
 
 - **Local block-device and memory filesystems:** Linux (`ext2`, `ext3`, `ext4`, `xfs`,
   `btrfs`, `zfs`, `tmpfs`, `f2fs`, `bcachefs`, `reiserfs`, `jfs`, `nilfs2`, `apfs`), macOS
@@ -581,7 +581,7 @@ with no special-case protocol code, options, or guarantees.
   automatic dead-owner reclaim on Linux SMB mounts; see
   [Operational Boundaries](#operational-boundaries)).
 
-#### Planned after `v0.1` (Not Yet Verified)
+#### Planned (Not Yet Verified)
 
 - **`virtiofs` served by open-source `virtiofsd` (default cache mode):** Planned for
   validation across multiple guests sharing a host directory. Once validated, `XF-NAM-05`
@@ -605,7 +605,7 @@ All filesystem classes below are out of scope for `xflock`:
   GCS) for object storage, or a local/NFS/SMB volume or server database.
 - **Host-to-VM and container folder shares with closed or unverified host servers:**
   Docker Desktop folder sharing, OrbStack, Podman Desktop on macOS, Lima and Colima `vz`,
-  and all `virtiofs` mounts in `v0.1`. Inside a VM or container, place locks on the guest’s
+  and `virtiofs` mounts. Inside a VM or container, place locks on the guest’s
   own local disk or a named volume instead of a host-shared folder.
 - **`9p` (`v9fs`) mounts:** QEMU `virtio-9p`, WSL2 Windows-drive mounts (`/mnt/c`), and
   `minikube mount`. Designed for VM passthrough rather than concurrent multi-client

@@ -22,6 +22,7 @@ xflock/
 │   ├── parity_classes.py    # Mechanical cross-language deviation classifier
 │   ├── interop.py           # Live pairwise and 3-way cross-language interop oracle
 │   ├── diff_fuzz.py         # Seeded 3-way Layer 0 differential fuzzer
+│   ├── cli/                 # Black-box CLI conformance suite (run_cli_conformance.py)
 │   └── tests/               # Tests of the harness itself
 ├── python/                  # Python package (simple-modern-uv: uv, ruff, basedpyright, pytest)
 │   ├── pyproject.toml
@@ -29,7 +30,7 @@ xflock/
 │   ├── uv.lock
 │   ├── README.md            # Self-contained PyPI package README
 │   ├── LICENSE
-│   ├── src/xflock/          # 4-layer DAG: _protocol.py -> _fs.py -> _liveness.py -> locking.py
+│   ├── src/xflock/          # 4-layer core DAG (_protocol -> _fs -> _liveness -> locking) + CLI (_cli, __main__)
 │   └── tests/
 ├── rust/                    # Rust crate (Edition 2024, MSRV 1.85, libc / windows-sys only)
 │   ├── Cargo.toml
@@ -56,7 +57,8 @@ xflock/
 │   ├── src/                 # 4-layer DAG: protocol.ts -> fs.ts -> liveness.ts -> locking.ts
 │   ├── tests/
 │   └── scripts/
-├── docs/                    # Normative spec, design reference, implementation notes, QA guides
+├── docs/                    # Normative spec, CLI reference, design reference, implementation notes, QA guides
+│   ├── xflock-cli.md
 │   ├── xflock-reference.md
 │   ├── xflock-spec.md
 │   ├── xflock-notes.md
@@ -220,20 +222,17 @@ They could once be almost any text, which led to rules for Unicode, reserved cha
 aliases, and lengths. A small set of ASCII characters is enough.
 Follow `tbd guidelines backward-compatibility-rules` and check the `decisions` policy
 grant (`tbd policy show`; `decisions: tentative` in this repo) before cutting scope.
-Until v0.1.0 is released, accept less when in doubt (accepting more later breaks nobody),
-and record every user-facing scope cut or spec tightening as a decision for owner
-sign-off rather than dropping it silently; under `decisions: tentative`, implementation
-may proceed provisionally while sign-off is pending.
-After v0.1.0, refusing an input, option, or mode that a release accepted is a breaking
-SemVer change: it requires an explicit owner decision and a breaking version bump.
+Since v0.1.0 is released, refusing an input, option, or mode that a published release
+accepted is a breaking SemVer change requiring an explicit owner decision and a breaking
+version bump.
 
 **Support only common and reliable file systems:** xflock supports a file system only if
 both are true: many people really use it for shared work, and it is reliable under heavy
 concurrent use in the first place, without any lock.
 Every other one is explicitly not supported, and the documentation says so.
 xflock has no code, options, or tests to make an unreliable or rare file system work.
-A stable first release comes before a wide one: a file system that passes this rule but
-still needs much work is excluded from v0.1 and listed as planned.
+A stable release comes before a wide one: a file system that passes this rule but
+still needs much work is excluded until verified and listed as planned.
 Support that already works stays, unless a serious problem is shown.
 
 **Read the source code first:** Go to it early and without hesitation: the server, the

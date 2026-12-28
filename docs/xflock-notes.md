@@ -234,7 +234,7 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   deaths on NFSv4.2, NFSv4.1, and NFSv3; live and dead remote holders; client power loss;
   server restart; network partition; and cold-booted clones on NFSv4.2 (plus `9p`
   passthrough regression checks verifying fail-closed `mountinfo` classification; `9p`
-  itself is unsupported in `v0.1`). Clones restored from one memory snapshot still need
+  itself is unsupported). Clones restored from one memory snapshot still need
   unique machine IDs; see
   [Fail-Closed Local Scope and Intentional Omissions](xflock-reference.md#fail-closed-local-scope-and-intentional-omissions).
 - **Manual btrfs and xfs pass (2026-12-23, kernel 6.18; not CI):** On loop mounts of

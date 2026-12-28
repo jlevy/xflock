@@ -44,7 +44,7 @@ reliable file locking is reasonably possible, and to be explicit about less comm
 non-POSIX filesystems where file locking is inherently difficult or unreliable.
 
 FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`, macOS and Windows FUSE), closed
-or unverified host-to-VM/container folder shares (including `virtiofs` in `v0.1`), `9p`
+or unverified host-to-VM/container folder shares (including `virtiofs`), `9p`
 (`v9fs`, including WSL2 `/mnt/c`), NFS `soft`/`softerr` mounts and `async` exports, and
 object-store NFS/SMB gateways are not supported. On Linux, acquisition refuses
 `FUSE_SUPER_MAGIC` mounts (including `virtiofs`) with `ENOTSUP` (`Unsupported` in Rust) as
@@ -122,9 +122,8 @@ See [docs/xflock-cli.md](docs/xflock-cli.md) for the standalone CLI contract, an
 
 ### Command-Line Interface
 
-In `v0.2.0`, the standalone `xflock` CLI ships in the Python package (`xflock`,
-`uvx xflock`, or `python -P -m xflock`; symmetric Rust and TypeScript CLIs are planned for
-`v0.3.0`):
+The standalone `xflock` CLI ships in the Python package (`xflock`, `uvx xflock`, or
+`python -P -m xflock`):
 
 ```shell
 # Run a shell command under an exclusive lock (creates missing parents with -p):
@@ -313,7 +312,7 @@ token name.
 
 ### Is it mature, and how thoroughly is it tested?
 
-It is new (`v0.1.0`, December 2026), unlike `filelock.FileLock`, `flufl.lock`, or SQLite,
+It is new (first released December 2026), unlike `filelock.FileLock`, `flufl.lock`, or SQLite,
 which have over a decade of production use. To build confidence early, `xflock` pairs a
 normative specification with extensive multi-tier testing (~38.5k LOC of tests across the
 repository):
