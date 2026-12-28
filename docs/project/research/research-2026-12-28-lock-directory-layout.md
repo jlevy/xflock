@@ -4,7 +4,7 @@
 
 **Author:** Claude (LLM), for review by the project owner
 
-**Status:** One measurement on Linux SMB is pending; then ready for the owner’s decision
+**Status:** Ready for the owner’s decision
 
 ## Overview
 
@@ -211,14 +211,14 @@ Four processes on two mounts competed for one lock for 90 s, with no other proce
 
 | Layout | Runs | Locks per second | Stalls per run | Longest acquire |
 | --- | --- | --- | --- | --- |
-| 0.2.0 | 9 | 162 to 241 | 0 | 1.0 s |
-| B, first version | 9 | 71 to 135 | 5 to 9 | 9.1 s |
+| 0.2.0 | 12 | 162 to 241 | 0 | 1.1 s |
+| B, first version | 12 | 71 to 135 | 5 to 9 | 9.1 s |
 | C, prototype | 3 | 138 to 183 | 3 to 4 | 8.0 s |
 | B with a marker file, prototype | 3 | 196 to 229 | 0 | 0.3 s |
-| B with a marker file, as implemented | 3 | 164 to 200 | 0 | 0.4 s |
+| B with a marker file, as implemented | 6 | 164 to 200 | 0 | 0.4 s |
 
-The speed depends on the machine that a job gets. On the three machines of the last row, 0.2.0 made
-162 to 199 locks per second, and the first version of B stalled 7 times on each.
+The speed depends on the machine that a job gets. On the six machines of the last row, 0.2.0 made
+162 to 200 locks per second, and the first version of B stalled 5 to 8 times on each.
 
 Each stall lasted 5 to 9 s and ended by itself.
 They appear when one client changes a directory that another client lists, and B listed the lock
@@ -232,17 +232,18 @@ Programs that list directories around a lock on SMB can still cause such stalls:
 
 | What another program lists | 0.2.0 | B with the marker |
 | --- | --- | --- |
-| The caller’s directory, without a pause | 8 to 10 locks per second | 126 to 192, one stall in four runs |
+| The caller’s directory, without a pause | 8 to 10 locks per second | 126 to 192, one stall in six runs |
 | The caller’s directory, once a second | 164 to 204, no stall | 164 to 228, no stall |
-| The directory with the stages, without a pause | 15 to 18 | 7 to 13, 12 stalls in each run |
-| The directory with the stages, once a second | 167 to 205, no stall | 149 to 229, two stalls in four runs |
+| The directory with the stages, without a pause | 15 to 18 | 6 to 13, 12 or 13 stalls in each run |
+| The directory with the stages, once a second | 167 to 205, no stall | 149 to 229, three stalls in six runs |
 
-**Still open on Linux SMB.** The processes in these runs lock many times.
-A program that locks once and exits, such as `xflock run`, lists the lock directory once to prune
-expired entries, whether or not the marker is there.
-0.2.0 prunes in the same way, but in the sibling directory.
-Whether this stalls B, and whether one shared throttle for each lock prevents it, is being
-measured in #34.
+**Programs that lock once and exit.** The processes above lock many times.
+A program such as `xflock run` lists the lock directory once to prune expired entries, whether or
+not the marker is there. 0.2.0 does the same in the sibling directory.
+Four such programs at a time, three runs of 90 s for each version, made 36 to 37 locks per second
+with 0.2.0 and with B, and none stalled.
+A variant that shared one pruning throttle for each lock was no better, so it was not adopted.
+A much higher rate of such programs was not measured.
 
 **Earlier versions.** Checked with 0.1.1 and 0.2.0 on Linux, macOS, Windows, and NFSv4.2:
 
@@ -266,9 +267,9 @@ and these problems, which are fixed in #33:
 - In a Linux user namespace all foreign owners look the same, so that rule cannot protect there.
   This is documented as a limit.
 
-A second review, of the changes made after the first, found no error in the locking. It found the
-open question about short-lived programs above, and that going back to 0.2 on a Linux SMB mount
-needs the marker deleted first.
+A second review, of the changes made after the first, found no error in the locking. It asked for
+the measurement of short-lived programs above, and found that going back to 0.2 on a Linux SMB
+mount needs the marker deleted first, which is now documented.
 
 ## Options Considered
 
@@ -324,7 +325,7 @@ needs the marker deleted first.
   accept.
 - 5 to 11% slower on local Linux file systems, or 0.02 to 0.04 ms for each lock.
 - On Linux SMB it needs a marker file, so `rmdir job.lock` is refused there even when the lock is
-  idle, and a program that lists `job.lock/` itself can stall the lock for some seconds.
+  idle, going back to 0.2 needs the marker deleted, and a program that lists `job.lock/` itself can stall the lock for some seconds.
 - A wide change to the specification, three ports, and their tests.
 
 ### Option C: One Directory with `held/` and `staging/`
@@ -382,7 +383,7 @@ changes.
 
 ## Recommendations
 
-Adopt Option B with the marker file in `v0.3.0`, once the open question on Linux SMB is settled.
+Adopt Option B with the marker file in `v0.3.0`.
 
 - It passed every correctness test that today’s layout passes, and it is as fast or faster where
   locks are slow (Windows, NFSv4, SMB). The cost on local Linux file systems is a few hundredths of a
@@ -409,7 +410,7 @@ Decisions for the owner:
   pull request stacked on this one
 - [x] Benchmark and the network, disk-format, and separate-machine tests in CI
 - [x] Independent review of the design and the implementation
-- [ ] Measure short-lived programs on Linux SMB, and fix the pruning there if they stall
+- [x] Second review, of the changes made after the first
 - [ ] Owner’s decision
 
 ## Methodology
