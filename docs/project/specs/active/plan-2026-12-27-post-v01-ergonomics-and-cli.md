@@ -35,9 +35,9 @@ Following independent design and correctness reviews (PR #25 Reviews A–D), thi
 `v0.2.0` tightly scoped to:
 
 - **Phase 1 (Python, Rust, and TypeScript libraries and docs):** Single-dot dotfile
-  sidecars (`.-<name[1:]>.locktmp/`), strictly read-only `inspect_xflock`, public
-  `is_valid_lock_name`, clean single-inheritance `XfLockError`, frozen `v0.1.0` compat
-  baseline (`xf-5dn3`), and unified error/recovery docs.
+  sidecars (`<name>.locktmp/` without prepending a second `.`), strictly read-only
+  `inspect_xflock`, public `is_valid_lock_name`, clean single-inheritance `XfLockError`,
+  frozen `v0.1.0` compat baseline (`xf-5dn3`), and unified error/recovery docs.
 - **Phase 2 (Python reference CLI and CI-gated CLI conformance suite):** Zero-dependency
   `xflock run`, `xflock inspect`, and `xflock release` (`uvx xflock`, `xflock`,
   `python -P -m xflock`), black-box `conformance/cli/` wired into `make conformance` and
@@ -53,10 +53,11 @@ Following independent design and correctness reviews (PR #25 Reviews A–D), thi
   `O_NOFOLLOW` safety (`XF-PUB-03`), foreign-entry and damaged-record recovery metadata
   (`XF-INS-02`), Rule 6 liveness without false `dead` races, and the Linux SMB
   directory-listing ban (`XF-INS-05`).
-- **Fix double-dot sidecar naming for dotfile locks:** Map dotfile locks `.foo.lock` to
-  `.-foo.lock.locktmp/` while keeping non-dotfile locks at `.foo.lock.locktmp/` and keeping
-  every previously valid `XF-NAM-02` lock name (including `..`-prefixed names) accepted
-  for exact-token recovery.
+- **Fix double-dot sidecar naming for dotfile locks:** Avoid prepending a second `.` when
+  `<name>` already starts with `.` (`.foo.lock` → `.foo.lock.locktmp/`, `.xflock` →
+  `.xflock.locktmp/`), document the recommendation not to place confusingly similar lock
+  names (such as `foo` and `.foo`) in the same directory, and keep every previously valid
+  `XF-NAM-02` lock name accepted for exact-token recovery.
 - **Ship a lean, protocol-safe standalone `xflock` CLI:** Provide `xflock run`,
   `xflock inspect`, and `xflock release` with zero extra runtime dependencies, structured
   JSON output, transparent stdio and inherited file descriptors for shell pipelines,
@@ -127,7 +128,7 @@ standalone scripting CLI maps to one explicit engineering decision:
 | **2b. `safe_lock_name(key)`** | Library | **Defer** | Naive sanitization causes lossy lock collisions; a shared hash-suffix format freezes wire filenames forever and encourages unbounded dynamic lock names that leak persistent sidecars. Document a bounded-key collision-resistant `slug` and `sha256` recipe instead. |
 | **3. Shared `XfLockError` base class** | Python, TypeScript (Rust already unified) | **Ship (Phase 1)** | Clean single-inheritance hierarchy (`XfLockError` base for `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError`, and `LockWrongProcessError`) with zero C-level `OSError` MRO traps and 1:1 parity with Rust `LockError`. |
 | **4. `display_path` and `dir_fd`** | Library | **Out of Scope** | `/proc/self/fd/<fd>/<lock>` without `dup()` has caller-managed fd-close/reuse ABA hazards; `*at(dir_fd)` has no Node `node:fs` or Win32 equivalent; rewriting `exc.lock_path` breaks `release_xflock(exc.lock_path, token=...)`. |
-| **5. Double-dot sidecar naming (`..name.locktmp/`)** | Spec, all 3 implementations, docs | **Fix cleanly (Phase 1)** | Map dotfile locks `.foo.lock` to `.-foo.lock.locktmp/` (keeping non-dotfiles at `.foo.lock.locktmp/` and keeping `..`-prefixed names valid under `XF-NAM-02`), eliminating `..*` sidecars while preserving `f01` wire compatibility. |
+| **5. Double-dot sidecar naming (`..name.locktmp/`)** | Spec, all 3 implementations, docs | **Fix cleanly (Phase 1)** | Do not prepend a second `.` when `<name>` already starts with `.` (`.foo.lock` → `.foo.lock.locktmp/`, `.xflock` → `.xflock.locktmp/`), document not mixing confusingly similar names like `foo` and `.foo` in one directory, and keep `f01` wire compatibility. |
 | **6. Scoped process liveness and `machine_id` export** | Library | **Out of Scope** | Internally decoupled (Layer 0 and Layer 2), so extraction into a separate package remains straightforward later without widening `xflock`’s public surface. |
 
 ### Backward Compatibility Requirements
@@ -152,12 +153,13 @@ Per `tbd guidelines backward-compatibility-rules` and the owner’s explicit dec
 - **File formats (`owner-<token>.json` `f01`):** **SUPPORT BOTH (unchanged `f01`).**
   Nothing in this plan changes `owner-<token>.json`; `f01` stays identical.
 - **Persisted client state:** **UNCHANGED for non-dotfile sidecars; UPDATED for dotfile
-  sidecars (`.-<name[1:]>.locktmp/`).** Even while `0.1.x` and `0.2.0` peers share a
-  dotfile lock during an upgrade, atomic `rename` onto `<lock>` inside the same `<parent>`
-  keeps mutual exclusion intact (independently verified in PR #25 Review D over 25,911
-  mixed holds with zero overlaps). Old `..<name>.locktmp/` directories left by `0.1.x`
-  peers may remain until quiescent manual removal; document this alongside `XF-LAY-02` and
-  the cross-format layout guarantee (`docs/xflock-spec.md:177–187`).
+  sidecars (`<name>.locktmp/` instead of `..<name>.locktmp/`).** Even while `0.1.x` and
+  `0.2.0` peers share a dotfile lock during an upgrade, atomic `rename` onto `<lock>`
+  inside the same `<parent>` keeps mutual exclusion intact (independently verified in
+  PR #25 Review D over 25,911 mixed holds with zero overlaps). Old `..<name>.locktmp/`
+  directories left by `0.1.x` peers may remain until quiescent manual removal; document
+  this alongside `XF-LAY-02` and the cross-format layout guarantee
+  (`docs/xflock-spec.md:177–187`).
 - **Database schemas:** **N/A.**
 
 ## Design
@@ -183,46 +185,49 @@ In `v0.1`, `<parent>/.<name>.locktmp/` turns dotfile locks such as `.app.lock` i
 bugs, confuse naive path-traversal checks and file watchers, and clutter hidden state
 directories such as `.state/`.
 
-#### Injective Single-Dot Sidecar Rule
+#### Simple Single-Dot Sidecar Rule
 
 Keep `XF-NAM-02` **completely unchanged** (including `..`-prefixed names so existing locks
-remain recoverable). Because `XF-NAM-02` already forbids any valid lock `<name>` from
-starting with `-`:
+remain recoverable). Rather than inventing an extra escaping prefix, simply avoid adding
+a second leading `.` when `<name>` already begins with `.`:
 
-- If `<name>` does **not** start with `.`: sidecar is `<parent>/.<name>.locktmp/`
-  (character at index 1 is always in `[A-Za-z0-9_]`).
-- If `<name>` **does** start with `.`: sidecar is `<parent>/.-<name[1:]>.locktmp/`
-  (character at index 1 is always `-`).
+- If `<name>` does **not** start with `.`: sidecar is `<parent>/.<name>.locktmp/`.
+- If `<name>` **does** start with `.`: sidecar is `<parent>/<name>.locktmp/`.
 
 Examples:
 
 ```text
 .state/settings.lock   -> .state/.settings.lock.locktmp/
-.state/.settings.lock  -> .state/.-settings.lock.locktmp/
-.xflock                -> .-xflock.locktmp/
+.state/.settings.lock  -> .state/.settings.lock.locktmp/
+.xflock                -> .xflock.locktmp/
 _job.lock              -> ._job.lock.locktmp/   (non-dotfile unchanged)
-..job.lock             -> .-.job.lock.locktmp/  (still valid and single-dot)
+..job.lock             -> ..job.lock.locktmp/   (already starts with '..')
 ```
 
-Invariants guaranteed by this mapping:
+Invariants and documented guidance:
 
-1. **Provably injective and collision-free:** The image sets `.[A-Za-z0-9_]*.locktmp` and
-   `.-*.locktmp` are disjoint at character index 1. No two distinct lock names ever share
-   a sidecar directory (even under ASCII case-folding on APFS/NTFS/SMB), preserving
-   cross-user permissions, holder-only pruning, and safe manual cleanup of unused sidecars.
-2. **Never starts with `..` and avoids introducing AppleDouble `._*` for dotfiles:**
-   Every sidecar starts with `.` followed by `[A-Za-z0-9_-]` (never `..`). Non-dotfile
-   names that already begin with `_` (such as `_job.lock`) keep their existing
-   `._job.lock.locktmp/` sidecar; dotfile locks use `.-` rather than `._` so they never
-   resemble macOS AppleDouble files.
-3. **Never collides with any valid lock name:** Every sidecar ends in `.locktmp`, which
+1. **Simple, intuitive layout without double dots for normal dotfiles:** `.xflock` uses
+   `.xflock.locktmp/` and `.settings.lock` uses `.settings.lock.locktmp/`.
+2. **Safe even if `<name>` and `.<name>` share a sidecar:** If both `settings.lock` and
+   `.settings.lock` coexist in the exact same directory, they share
+   `.settings.lock.locktmp/`. Mutual exclusion, staging, retirement, and pruning remain
+   safe because every `stage-<token>/`, `retire-<attempt_id>.json`, and `clean-<id>/`
+   carries a unique 96-bit random token and atomic publication targets each lock’s own
+   directory.
+3. **Explicit naming recommendation:** Spec (`XF-LAY-02`, `XF-NAM-02`) and all READMEs
+   recommend against creating confusingly similar lock names in the same directory—in
+   particular, do not use both `foo` and `.foo` at once (which share `.foo.locktmp/`,
+   affecting manual sidecar cleanup and cross-user ownership) or names differing only in
+   ASCII case (which alias on case-insensitive volumes).
+4. **Never collides with any valid lock name:** Every sidecar ends in `.locktmp`, which
    `XF-NAM-02` forbids case-insensitively.
-4. **Identical bounds and `.gitignore` compatibility:** Maximum length remains 137 bytes
-   (`1 + 128 + 8` and `2 + 127 + 8`), and `.gitignore` pattern `.*.locktmp/` continues to
-   match every sidecar.
-5. **Spec updates:** Update both `XF-LAY-02` and the cross-format layout guarantee
-   (`docs/xflock-spec.md:177–187`) to describe the two sidecar forms and document that
-   quiescent manual removal of old `..<name>.locktmp/` directories is safe after upgrades.
+5. **Tighter bounds and `.gitignore` compatibility:** Maximum length is 137 bytes for
+   non-dotfiles (`1 + 128 + 8`) and 136 bytes for dotfiles (`128 + 8`), and `.gitignore`
+   pattern `.*.locktmp/` continues to match every sidecar.
+6. **Spec updates:** Update both `XF-LAY-02` and the cross-format layout guarantee
+   (`docs/xflock-spec.md:177–187`) to describe both forms, state the similar-name
+   recommendation, and document quiescent manual removal of old `..<name>.locktmp/`
+   directories after upgrades.
 
 ### 2. Read-Only Lock Inspection (`inspect_xflock`)
 
@@ -691,8 +696,9 @@ Two `v0.2.0` phases (plus Phase 3 deferred cleanly to `v0.3.0` in `xf-vmvo`):
 
 - [ ] Complete `xf-5dn3`: commit the frozen `conformance/compat/v0.1.0/` wire-regression
   baseline before modifying Phase 1 vectors.
-- [ ] Update `docs/xflock-spec.md`: single-dot dotfile sidecars (`.-<name[1:]>.locktmp/`
-  under `XF-LAY-02` and cross-format layout guarantee, keeping `XF-NAM-02` unchanged) and
+- [ ] Update `docs/xflock-spec.md`: dotfile sidecars (`<name>.locktmp/` without adding a
+  second `.` under `XF-LAY-02` and cross-format layout guarantee, keeping `XF-NAM-02`
+  unchanged and recommending against confusingly similar names like `foo` and `.foo`) and
   read-only inspection rules (`XF-INS-01`, `XF-INS-02`, `XF-INS-04`, `XF-INS-05`).
 - [ ] Update sidecar derivation, Tier 1 vectors (`conformance/vectors/names_and_paths.json`
   and `conformance/vector-goldens.json`, adding `_job.lock` and `..job.lock` vectors),
@@ -713,9 +719,10 @@ Two `v0.2.0` phases (plus Phase 3 deferred cleanly to `v0.3.0` in `xf-vmvo`):
   Layer 2 liveness, and explicit pure-Node Windows limits).
 - [ ] Add Tier 2 conformance scenarios, test-mapping entries, and native unit/fault tests.
 - [ ] Update `README.md`, `docs/xflock-reference.md`, and `{python,rust,typescript}/README.md`
-  for `.-<name[1:]>.locktmp/` dotfile sidecars, upgrade cleanup notes, `XF-NAM-02` rules
-  and bounded-key collision-resistant hash recipe, unified error handling, and
-  `inspect_xflock` examples (passing `test_docs_and_workflows.py`).
+  for `<name>.locktmp/` dotfile sidecars, avoiding confusingly similar lock names (such as
+  `foo` and `.foo`), upgrade cleanup notes, `XF-NAM-02` rules and bounded-key
+  collision-resistant hash recipe, unified error handling, and `inspect_xflock` examples
+  (passing `test_docs_and_workflows.py`).
 
 ### Phase 2: Python Reference CLI, CI-Gated CLI Conformance Suite, and CLI-First Docs (`v0.2.0`)
 
@@ -809,8 +816,9 @@ and owner guidance:
    CI-gated `conformance/cli/` and Python CLI docs) in `v0.2.0`; ship Rust and TypeScript
    CLIs in `v0.3.0` (`xf-vmvo`).
 2. **`..`-prefixed lock names:** **Keep valid** in `XF-NAM-02` so `v0.2.0` can always
-   inspect and release any lock created by `v0.1.x`; the `.-<name[1:]>.locktmp/` sidecar
-   mapping already handles them collision-free.
+   inspect and release any lock created by `v0.1.x`; dotfile locks simply omit an extra
+   leading `.` (`<name>.locktmp/`), and documentation recommends against confusingly
+   similar lock names in the same directory (such as `foo` and `.foo`).
 3. **`safe_lock_name(key)`:** **Defer**; export `is_valid_lock_name` and document a
    bounded-key collision-resistant hash-suffix recipe.
 4. **Non-directory / symlink at `<lock>` in `inspect_xflock`:** **Raise**
