@@ -133,8 +133,8 @@ Use `release()` or `with_xflock` when the result matters.
   the holder. An operator finds the token and releases the lock with `release_xflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
   A program that lists a lock directory there can make the others wait 5 to 9 seconds, so
-  each lock directory gets an empty file `.xflock` that spares later acquisitions the
-  listing, and nothing removes it. To remove a lock that no program uses, delete `.xflock`,
+  each lock directory gets an empty file `.xflock` that spares most later acquisitions
+  the listing, and nothing removes it. To remove a lock that no program uses, delete `.xflock`,
   then the directory.
 
 See [Operational Boundaries](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operational-boundaries)

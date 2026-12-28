@@ -203,8 +203,8 @@ Top-level `xflock` exports:
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
   the holder. An operator finds the token and releases the lock with `releaseXflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
-  The lock directory there also keeps an empty `.xflock` file, so that acquiring need not
-  list the directory: a listing while another client changes it can stall that client for
+  The lock directory there also keeps an empty `.xflock` file, so that not every
+  acquire has to list the directory: a listing while another client changes it can stall that client for
   5 to 9 seconds, and a program that lists the lock directory itself can still do so. To
   remove an unused lock, delete `.xflock` first, then the directory, and never delete a lock
   that may be in use.

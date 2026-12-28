@@ -191,20 +191,24 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     of `<lock>` itself can stall publishes in it too. Without the marker, each new stage
     lists `<lock>` once to find a record of xflock 0.2 or earlier
     ([`XF-LAY-06`](xflock-spec.md#31-publish-acquire)). In the same CI runs, with 4
-    contending processes for 90 s and no other program looking, 3 runs of each variant:
+    contending processes for 90 s and no other program looking, 6 to 12 runs of each variant:
 
     | Variant | Stalls per run | Holds per second |
     | --- | --- | --- |
-    | xflock 0.2 (record in `<lock>`, stages in the sibling directory) | 0 | 195–231 |
-    | One directory per lock, a listing of `<lock>` for each stage | 5–9 | 79–135 |
-    | One directory per lock, with the marker | 0 | 196–229 |
+    | xflock 0.2 (record in `<lock>`, stages in the sibling directory) | 0 | 162–241 |
+    | One directory per lock, a listing of `<lock>` for each stage | 5–9 | 71–135 |
+    | One directory per lock, with the marker | 0 | 164–200 |
 
-    The longest acquire took 0.34 s with the marker, and 0.38 s with xflock 0.2.
+    The longest acquire took 0.4 s with the marker, and 1.1 s with xflock 0.2.
     With one other process that lists `<parent>` as fast as it can, the variant with the
-    marker made 126–183 holds per second, and xflock 0.2 made 8–10. With one listing of
-    `<lock>` per second, it had 1 stall in 90 s, in each of 2 runs. So a program that
+    marker made 126–192 holds per second, and xflock 0.2 made 8–10. With one listing of
+    `<lock>` per second, it had 3 stalls in 6 runs of 90 s. So a program that
     lists `<lock>` itself (`ls`, a file manager, a backup) can still cause such a stall,
     and one that lists `<parent>` rarely does.
+    A process still lists `<lock>` when it prunes, so a program that locks once and exits
+    does that each time, as with xflock 0.2 in the sibling directory. With 4 such programs
+    at a time, 36 holds per second, that caused no stall in 3 runs of 90 s, so pruning needs
+    no rule of its own there.
     The marker is made only after a listing that found no old record, while the own stage
     keeps `<lock>` non-empty, and nothing removes it. xflock 0.2 and earlier publish only
     onto an absent or empty `<lock>`, so once the marker is there they cannot publish any

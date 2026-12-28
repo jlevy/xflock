@@ -30,8 +30,10 @@ The `f01` owner record format is unchanged.
   - On Linux SMB mounts, xflock never lists `job.lock/held/`. Each lock directory there
     keeps a small empty file, `job.lock/.xflock`, which xflock makes after the first
     listing of `job.lock/` that finds no lock of xflock 0.2 or earlier, and never
-    removes. Without it, each acquire would list `job.lock/`, and such listings now and
-    then stall every process that uses the lock on that mount, for 5 to 9 s each time.
+    removes. Without it, each acquire would list `job.lock/` while others change it, and
+    such listings now and then stall every process that uses the lock on that mount, for
+    5 to 9 s each time. With it, a process lists `job.lock/` only when it prunes: after its
+    first acquire with a timeout, and then at most every 15 minutes.
     So `rmdir job.lock` fails there: to remove a lock directory that no program uses,
     delete `job.lock/.xflock` first. xflock makes the file on no other
     platform, but also on other Linux file systems if it cannot tell what they are.
