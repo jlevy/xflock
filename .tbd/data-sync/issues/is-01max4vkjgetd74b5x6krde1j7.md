@@ -5,14 +5,14 @@ title: "PR #25 A9: Update spec cross-format layout guarantee alongside XF-LAY-02
 kind: task
 status: closed
 priority: 3
-version: 2
-spec_path: docs/project/specs/active/plan-2026-12-27-post-v01-ergonomics-and-cli.md
+version: 4
+spec_path: docs/project/specs/done/plan-2026-12-27-post-v01-ergonomics-and-cli.md
 labels: []
 dependencies: []
 parent_id: is-01max4t7gbtbgwd9tryezwzrxc
 review: null
 created_at: 2026-12-28T01:39:50.991Z
-updated_at: 2026-12-28T01:44:50.639Z
+updated_at: 2026-12-28T11:42:01.101Z
 closed_at: 2026-12-28T01:44:50.639Z
 close_reason: "Fixed in PR #25 commit 4695a8b (revised docs/project/specs/active/plan-2026-12-27-post-v01-ergonomics-and-cli.md)."
 resolution: null

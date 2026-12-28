@@ -5,14 +5,14 @@ title: "PR #25 A4: Preserve native paths in Python/Rust and reject U+FFFD in POS
 kind: bug
 status: closed
 priority: 1
-version: 2
-spec_path: docs/project/specs/active/plan-2026-12-27-post-v01-ergonomics-and-cli.md
+version: 4
+spec_path: docs/project/specs/done/plan-2026-12-27-post-v01-ergonomics-and-cli.md
 labels: []
 dependencies: []
 parent_id: is-01max4t7gbtbgwd9tryezwzrxc
 review: null
 created_at: 2026-12-28T01:39:47.729Z
-updated_at: 2026-12-28T01:44:50.608Z
+updated_at: 2026-12-28T11:41:41.829Z
 closed_at: 2026-12-28T01:44:50.608Z
 close_reason: "Fixed in PR #25 commit 4695a8b (revised docs/project/specs/active/plan-2026-12-27-post-v01-ergonomics-and-cli.md)."
 resolution: null

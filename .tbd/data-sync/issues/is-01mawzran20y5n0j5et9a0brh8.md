@@ -3,10 +3,10 @@ type: is
 id: is-01mawzran20y5n0j5et9a0brh8
 title: "Plan spec: post-v0.1.0 ergonomics, read-only inspection, and standalone CLI (Issue #24)"
 kind: epic
-status: in_progress
+status: closed
 priority: 2
-version: 14
-spec_path: docs/project/specs/active/plan-2026-12-27-post-v01-ergonomics-and-cli.md
+version: 16
+spec_path: docs/project/specs/done/plan-2026-12-27-post-v01-ergonomics-and-cli.md
 delegate: antigravity-0f4aca5e@spud10.local
 labels: []
 dependencies: []
@@ -23,9 +23,14 @@ child_order_hints:
   - is-01max43tpnejgp1y2mgb4bmd36
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-28T00:10:40.672Z
-updated_at: 2026-12-28T01:48:50.711Z
+updated_at: 2026-12-28T11:42:08.032Z
 started_at: 2026-12-28T00:10:47.545Z
+closed_at: 2026-12-28T11:42:08.032Z
+close_reason: "v0.2.0 Phases 1 and 2 implemented, independently reviewed, and verified 31/31 green across Stack #27 (PRs #25, #26, #28); spec moved to docs/project/specs/done/ and optional Rust/TS CLIs tracked in xf-vmvo under xf-kw0u"
+resolution: null
+duplicate_of: null
 ---
 Tracks the v0.2.0 planning specification addressing GitHub Issue #24 (inspect_xflock, standalone zero-dep xflock CLI, is_valid_lock_name, XfLockError base class, double-dot sidecar and error-handling docs, and deliberate non-goals).
 

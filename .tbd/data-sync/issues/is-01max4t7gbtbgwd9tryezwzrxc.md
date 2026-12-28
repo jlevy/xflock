@@ -5,8 +5,8 @@ title: "Address PR #25 reviews A, B, C, D: v0.2.0 plan spec design and correctne
 kind: task
 status: closed
 priority: 1
-version: 50
-spec_path: docs/project/specs/active/plan-2026-12-27-post-v01-ergonomics-and-cli.md
+version: 51
+spec_path: docs/project/specs/done/plan-2026-12-27-post-v01-ergonomics-and-cli.md
 delegate: antigravity-0f4aca5e@spud10.local
 labels: []
 dependencies: []
@@ -63,7 +63,7 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-28T01:39:05.866Z
-updated_at: 2026-12-28T01:48:49.331Z
+updated_at: 2026-12-28T11:41:40.290Z
 started_at: 2026-12-28T01:39:44.833Z
 closed_at: 2026-12-28T01:48:49.331Z
 close_reason: "All 47 findings across PR #25 Reviews A, B, C, and D addressed in commit 4695a8b (28/28 CI green) with marked disposition replies posted."

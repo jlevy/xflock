@@ -5,8 +5,8 @@ title: "Phase 2a: docs/xflock-cli.md contract and Python zero-dependency CLI (ru
 kind: feature
 status: closed
 priority: 1
-version: 4
-spec_path: docs/project/specs/active/plan-2026-12-27-post-v01-ergonomics-and-cli.md
+version: 5
+spec_path: docs/project/specs/done/plan-2026-12-27-post-v01-ergonomics-and-cli.md
 delegate: antigravity-0f4aca5e@spud10.local
 labels: []
 dependencies:
@@ -17,7 +17,7 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-28T01:45:16.578Z
-updated_at: 2026-12-28T04:30:52.615Z
+updated_at: 2026-12-28T11:41:46.978Z
 started_at: 2026-12-28T03:21:31.438Z
 closed_at: 2026-12-28T04:30:52.615Z
 close_reason: "Implemented and verified green across all 31 CI, Windows/macOS/Linux CLI conformance, and network-FS checks in stacked Phase 2 PR #28"

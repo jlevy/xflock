@@ -5,8 +5,8 @@ title: "Independent senior and correctness reviews of PR #25 (reviews C and D)"
 kind: task
 status: closed
 priority: 2
-version: 3
-spec_path: docs/project/specs/active/plan-2026-12-27-post-v01-ergonomics-and-cli.md
+version: 5
+spec_path: docs/project/specs/done/plan-2026-12-27-post-v01-ergonomics-and-cli.md
 delegate: claude-code@vm
 labels: []
 dependencies: []
@@ -15,7 +15,7 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-28T01:26:51.858Z
-updated_at: 2026-12-28T01:38:27.243Z
+updated_at: 2026-12-28T11:41:49.400Z
 started_at: 2026-12-28T01:26:52.461Z
 closed_at: 2026-12-28T01:38:27.243Z
 close_reason: "Published on PR #25 at head 550df1f: Review C (senior: 8 Medium, 4 Low, 7 suggestions) https://github.com/jlevy/xflock/pull/25#pullrequestreview-6525016006 and Review D (correctness: 1 High, 9 Medium, 2 Low) https://github.com/jlevy/xflock/pull/25#pullrequestreview-6525016294. Not reproduced, needs Windows or NFS: C8, D3, D10, D12."
