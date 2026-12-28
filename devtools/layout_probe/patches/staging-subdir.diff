@@ -1,0 +1,75 @@
+diff --git a/python/src/xflock/_protocol.py b/python/src/xflock/_protocol.py
+index 4f795f1..fcc210d 100644
+--- a/python/src/xflock/_protocol.py
++++ b/python/src/xflock/_protocol.py
+@@ -506,8 +506,12 @@ def _held_path(container: Path) -> Path:
+     return container / _HELD_NAME
+ 
+ 
++_STAGING_NAME = "staging"
++
++
+ def _locktmp_dir(lock_path: Path) -> Path:
+-    return lock_path.parent
++    """The permanent `P/staging/` directory for stage, retire and clean entries."""
++    return lock_path.parent / _STAGING_NAME
+ 
+ 
+ def _new_lock_token() -> str:
+diff --git a/python/src/xflock/locking.py b/python/src/xflock/locking.py
+index 1a71f4d..e8c6eac 100644
+--- a/python/src/xflock/locking.py
++++ b/python/src/xflock/locking.py
+@@ -309,27 +309,32 @@ def _ensure_locktmp_dir(lock_path: Path, *, deadline: float = math.inf) -> Path:
+     make every step in it fail in ways that differ between file systems.
+     """
+     locktmp = _protocol._locktmp_dir(lock_path)
+-    try:
+-        _fs._retry_win_permission(functools.partial(os.mkdir, locktmp, _LOCK_DIR_MODE))
+-    except FileExistsError:
++    for directory in (locktmp.parent, locktmp):
+         try:
+-            st = _fs._lstat_dir_or_recheck_smb(locktmp, deadline=deadline)
+-        except NotADirectoryError:
+-            st = None
+-        if st is None or _fs._is_symlink_or_reparse_point(st):
+-            raise NotADirectoryError(
+-                f"lock administration path is not a directory: {locktmp}"
+-            ) from None
+-        if sys.platform != "win32":
+-            # Same rule as the kernel's fs.protected_regular: in a sticky directory, use a
+-            # directory that someone else made only if the owner of that sticky directory made it.
+-            parent_st = os.lstat(locktmp.parent)
+-            if parent_st.st_mode & stat.S_ISVTX and st.st_uid not in (os.geteuid(), parent_st.st_uid):
+-                raise PermissionError(
+-                    errno.EPERM,
+-                    "this directory is in a sticky directory and belongs to another user",
+-                    str(locktmp),
+-                )
++            _fs._retry_win_permission(functools.partial(os.mkdir, directory, _LOCK_DIR_MODE))
++        except FileExistsError:
++            try:
++                st = _fs._lstat_dir_or_recheck_smb(directory, deadline=deadline)
++            except NotADirectoryError:
++                st = None
++            if st is None or _fs._is_symlink_or_reparse_point(st):
++                raise NotADirectoryError(
++                    f"lock administration path is not a directory: {directory}"
++                ) from None
++            if sys.platform != "win32" and directory == locktmp.parent:
++                # Same rule as the kernel's fs.protected_regular: in a sticky directory, use a
++                # directory that someone else made only if the owner of that sticky directory
++                # made it.
++                parent_st = os.lstat(directory.parent)
++                if parent_st.st_mode & stat.S_ISVTX and st.st_uid not in (
++                    os.geteuid(),
++                    parent_st.st_uid,
++                ):
++                    raise PermissionError(
++                        errno.EPERM,
++                        "this directory is in a sticky directory and belongs to another user",
++                        str(directory),
++                    )
+     return locktmp
+ 
+ 

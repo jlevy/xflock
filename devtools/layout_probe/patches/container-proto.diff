@@ -1,0 +1,181 @@
+diff --git a/python/src/xflock/_protocol.py b/python/src/xflock/_protocol.py
+index 477261d..4f795f1 100644
+--- a/python/src/xflock/_protocol.py
++++ b/python/src/xflock/_protocol.py
+@@ -498,10 +498,16 @@ def _owner_filename(token: str) -> str:
+     return f"{LOCK_OWNER_FILE_PREFIX}{token}.json"
+ 
+ 
++_HELD_NAME = "held"
++
++
++def _held_path(container: Path) -> Path:
++    """The directory that exists with a record in it exactly while the lock is held."""
++    return container / _HELD_NAME
++
++
+ def _locktmp_dir(lock_path: Path) -> Path:
+-    name = lock_path.name
+-    sidecar = f"{name}{_LOCKTMP_SUFFIX}" if name.startswith(".") else f".{name}{_LOCKTMP_SUFFIX}"
+-    return lock_path.parent / sidecar
++    return lock_path.parent
+ 
+ 
+ def _new_lock_token() -> str:
+diff --git a/python/src/xflock/locking.py b/python/src/xflock/locking.py
+index e8a68ba..1a71f4d 100644
+--- a/python/src/xflock/locking.py
++++ b/python/src/xflock/locking.py
+@@ -61,6 +61,7 @@ verification boundary:
+ from __future__ import annotations
+ 
+ import contextlib
++import dataclasses
+ import errno
+ import functools
+ import logging
+@@ -263,7 +264,7 @@ class XfLock:
+             if self._released:
+                 return False
+             try:
+-                released = _release_checked(self.lock_path, token=self.token)
++                released = _release_checked(_protocol._held_path(self.lock_path), token=self.token)
+             except ForeignEntriesLeftoverError:
+                 # Ownership was retired cleanly; only directory removal was blocked by foreign files.
+                 object.__setattr__(self, "_released", True)
+@@ -319,6 +320,16 @@ def _ensure_locktmp_dir(lock_path: Path, *, deadline: float = math.inf) -> Path:
+             raise NotADirectoryError(
+                 f"lock administration path is not a directory: {locktmp}"
+             ) from None
++        if sys.platform != "win32":
++            # Same rule as the kernel's fs.protected_regular: in a sticky directory, use a
++            # directory that someone else made only if the owner of that sticky directory made it.
++            parent_st = os.lstat(locktmp.parent)
++            if parent_st.st_mode & stat.S_ISVTX and st.st_uid not in (os.geteuid(), parent_st.st_uid):
++                raise PermissionError(
++                    errno.EPERM,
++                    "this directory is in a sticky directory and belongs to another user",
++                    str(locktmp),
++                )
+     return locktmp
+ 
+ 
+@@ -1443,7 +1454,7 @@ def _stage_for_acquire(state: _AcquireState) -> tuple[str, Path] | None:
+             path, stage_token, fsync=state.fsync, deadline=state.deadline
+         )
+     except _StageVanishedError as vanished:
+-        if not _fs._is_dir(path.parent):
++        if not _fs._is_dir(path.parent.parent):
+             raise vanished.error from None
+         state.stage_error = vanished.error
+         return None
+@@ -1466,6 +1477,24 @@ def _abandon_vanished_stage(state: _AcquireState) -> None:
+     state.stage_dir = None
+ 
+ 
++def _legacy_owner_name(container: Path) -> str | None:
++    """The record of an xflock 0.2 or earlier holder: `owner-<token>.json` directly in P."""
++    names = _fs._retry_eintr(os.listdir, container)
++    return next((n for n in names if _protocol._OWNER_FILE_RE.fullmatch(n) is not None), None)
++
++
++def _legacy_lock_message(container: Path, owner_name: str) -> str:
++    name = container.name
++    sidecar = f"{name}.locktmp" if name.startswith(".") else f".{name}.locktmp"
++    return (
++        f"lock {container} is held by xflock 0.2 or earlier ({container}/{owner_name} names its "
++        "process), and this version cannot share a lock with it: stop every program that uses "
++        f"xflock 0.2 or earlier on this lock, delete {container} and, if present, "
++        f"{container.parent}/{sidecar}, upgrade those programs to xflock 0.3 or later, and run "
++        "this again"
++    )
++
++
+ def _ensure_fresh_stage(state: _AcquireState) -> bool:
+     if state.stage_dir is None:
+         staged = _stage_for_acquire(state)
+@@ -1473,6 +1502,13 @@ def _ensure_fresh_stage(state: _AcquireState) -> bool:
+             return False
+         state.token, state.stage_dir = staged
+         state.last_refresh_mono = time.monotonic()
++        legacy = _legacy_owner_name(state.path.parent)
++        if legacy is not None:
++            with contextlib.suppress(OSError):
++                _remove_flat_dir(state.stage_dir, owner_file=_protocol._owner_filename(state.token))
++            state.stage_dir = None
++            container = state.path.parent
++            raise XfLockError(_legacy_lock_message(container, legacy), lock_path=container)
+         return True
+     if (time.monotonic() - state.last_refresh_mono) >= _SIDECAR_INTERVAL_S:
+         if not _fs._touch_dir_nofollow(state.stage_dir):
+@@ -1495,7 +1531,7 @@ def _build_timeout_error(state: _AcquireState, insp: _protocol._LockInspection)
+             last_denied=state.last_denied,
+             stage_error=state.stage_error,
+         ),
+-        lock_path=state.path,
++        lock_path=state.path.parent,
+         holder_token=insp.token if insp.kind == "valid" else None,
+         holder_state=_HOLDER_STATES[verdict],
+     )
+@@ -1507,7 +1543,7 @@ def _finish_acquisition(state: _AcquireState) -> XfLock:
+     exception or interrupt before `acquire_xflock()` returns enters outer rollback.
+     """
+     state.stage_consumed = True
+-    lease = XfLock(lock_path=state.path, token=state.token)
++    lease = XfLock(lock_path=state.path.parent, token=state.token)
+     _fs._touch_dir_nofollow(state.path)
+     _maybe_prune_expired_sidecars(state)
+     return lease
+@@ -1677,7 +1713,7 @@ def _try_commit_stage(state: _AcquireState) -> Literal["committed", "contended",
+             return "contended"
+         # The stage is gone. A pruner took it, or the rename ran and its reply was lost.
+         _fs._drop_stale_dir_cache(state.path.parent, _protocol._locktmp_dir(state.path), state.path)
+-        if not _fs._is_dir(state.path.parent):
++        if not _fs._is_dir(state.path.parent.parent):
+             raise  # The rename may have run, so the outer cleanup checks.
+         if not _is_record_in_place(state.path, owner_name):
+             _abandon_vanished_stage(state)
+@@ -1840,7 +1876,7 @@ def acquire_xflock(
+     _refuse_fuse_mount(path.parent)
+ 
+     state = _AcquireState(
+-        path=path,
++        path=_protocol._held_path(path),
+         timeout=timeout,
+         poll_interval=poll_interval,
+         reclaim_dead=reclaim_dead,
+@@ -1935,7 +1971,24 @@ def inspect_xflock(lock_path: str | os.PathLike[str]) -> LockInfo:
+         OSError: On operational filesystem errors (`EACCES`, `EIO`, `EMFILE`, etc.)
+             (`XF-INS-04`).
+     """
+-    path = _protocol._validate_lock_path(lock_path)
++    container = _protocol._validate_lock_path(lock_path)
++    info = dataclasses.replace(_inspect_held(_protocol._held_path(container)), lock_path=container)
++    if info.status == "unlocked":
++        try:
++            legacy = _legacy_owner_name(container)
++        except (FileNotFoundError, NotADirectoryError):
++            legacy = None
++        if legacy is not None:
++            return LockInfo(
++                lock_path=container,
++                status="invalid",
++                invalid_reason="unsupported_format",
++                detail=_legacy_lock_message(container, legacy),
++            )
++    return info
++
++
++def _inspect_held(path: Path) -> LockInfo:
+     for attempt in range(_INSPECT_TRANSITION_RETRIES):
+         try:
+             st = _retry_delete_pending(
+@@ -2137,7 +2190,7 @@ def release_xflock(lock_path: str | os.PathLike[str], *, token: str) -> bool:
+     path = _protocol._validate_lock_path(lock_path)
+     if not _protocol._is_valid_token(token):
+         raise ValueError(f"invalid lock token: {token!r}")
+-    return _release_checked(path, token=token)
++    return _release_checked(_protocol._held_path(path), token=token)
+ 
+ 
+ def _release_by_token_hint(lease: XfLock) -> str:
