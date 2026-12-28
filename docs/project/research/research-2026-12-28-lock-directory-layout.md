@@ -276,32 +276,44 @@ mount needs the marker deleted first, which is now documented.
 
 ## Known Issues and Limits
 
-Nothing is known to be open.
+Nothing is known to be open for the choice of the layout.
 
-**Explained: stalls on NFSv4.2 when a process is killed.** In one CI run of #34, five workers of the
-kill test were stuck for the 10 s that the test allows after its stop signal.
-There were never two holders, and the lock was free 0.11 s after the stuck workers were killed.
-A new job then ran the kill test of 0.2.0 and of B in turn, under the same load, in four runs of
-20 minutes, one of them without NFSv4 directory delegations:
+**Explained: hangs on NFSv4.2 when a process is killed.** Both layouts have them.
+Killing a process that uses a lock can make all other users of locks on that NFS mount wait in the
+kernel, for up to 2 minutes.
+Then they go on by themselves.
+There were never two holders.
+
+The test runs the kill test of 0.2.0 and of B in turn, never at the same time, and kills several
+processes a second.
+These are the results of eight runs of 20 minutes, six of them with the directory delegations that
+Linux 7.0 turns on:
 
 | | 0.2.0 | B |
 | --- | --- | --- |
-| Rounds of the kill test | 914 | 912 |
-| Processes killed | 41,591 | 41,750 |
-| Two holders at once | 0 | 0 |
-| Rounds with workers stuck for over 10 s | 9 | 9 |
-| Waits of a process over 1 s | 100 | 69 |
-| Waits of a process over 10 s | 30 | 20 |
-| Longest wait | 15.6 s | 15.6 s |
+| Rounds with directory delegations | 1,269 | 1,269 |
+| Hangs of over 100 s in them | 2 | 3 |
+| Longest wait | 103 s | 118.5 s |
+| Rounds without directory delegations | 522 | 522 |
+| Hangs of over 100 s in them | 0 | 0 |
+| Two holders at once, in all rounds | 0 | 0 |
 
-- Both layouts are affected, and the numbers do not show that either is better.
-- Directory delegations are not the cause, as first suspected. Without them the counts were alike.
-- The most likely cause is in the Linux NFS client. When a killed process leaves a request
-  unfinished, the client checks its session slot, and if the server still works on it, waits a
-  fixed 15 s before it asks again.
-  Kernel stacks show that pending check during many of the long waits, but not all.
-- The kill test now allows for this wait on NFSv4, as it already did for a similar wait on SMB.
-  The limit is documented in #33.
+- **Cause:** the NFS server grants a client a delegation on a directory, and the client does not
+  keep it, most likely because the process that caused the request was killed.
+  When another client renames in that directory, the server asks for the delegation back, and the
+  first client answers that it does not know the directory.
+  The server refuses the rename until the lease of 90 s is over.
+  Traces show this at the start of all three hangs whose start they cover.
+- **The layout makes no measurable difference.** Two against three hangs is too few to rank them.
+- **What users can do:** turn directory delegations off on the clients.
+  #33 documents this.
+- **Shorter waits,** of up to about 15 s, come up without delegations too, and with both layouts.
+- **A failed release:** in 3 of about 10,800 rounds, a release failed with `EREMOTEIO`, once with
+  0.2.0 and twice with B. The client reports that when it gets the reply to a different request.
+  Both layouts pass the error on, and the lock stays held while its process lives.
+  This is tracked as `xf-t0vl`, apart from the layout.
+- Earlier versions of this document first blamed delegations, then ruled them out, and gave 15 s as
+  the longest wait. Those tests stopped the workers too early to see the end of a hang.
 
 **Limits of B that are accepted, unless the review disagrees:**
 
@@ -315,8 +327,8 @@ A new job then ran the kill test of 0.2.0 and of B in turn, under the same load,
 | On Linux SMB with `noserverino`, a cached marker can hide a new record of 0.2 for about 1 s, if somebody deletes the marker and the lock directory while both versions are in use | Reasoned | No |
 | If an administrator made the lock directory in a parent that the user cannot write, B accepts a permission error of `mkdir`, but not `EROFS`. Linux reports that the directory exists before either | Reasoned | No |
 
-**Limits of both layouts:** killing a process on NFSv4 can make others on the same client wait for
-about 15 s, which an acquire timeout cannot interrupt.
+**Limits of both layouts:** killing a process on NFSv4 can make others on the same mount wait for up
+to 2 minutes (above), which an acquire timeout cannot interrupt.
 On Linux SMB, the lock of a crashed holder stays held until an operator
 releases it, and a timeout does not name the holder.
 Deleting the directory with the stages while the lock is in use can cause two holders.
@@ -466,7 +478,7 @@ Decisions for the owner:
 - [x] Benchmark and the network, disk-format, and separate-machine tests in CI
 - [x] Independent review of the design and the implementation
 - [x] Second review, of the changes made after the first
-- [x] Explain the stall on NFSv4.2, and compare both layouts
+- [x] Explain the hangs on NFSv4.2, and compare both layouts
 - [ ] Owner’s decision
 
 ## Methodology
