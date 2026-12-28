@@ -298,11 +298,25 @@ def test_inspect_xflock_all_states_and_invalid_reasons(tmp_path: Path) -> None:
     assert info_m.record_token is None
     assert info_m.foreign_entries == ("stray.txt",)
 
-    # 9. invalid: not_a_lock + 64-entry cap
-    p_notlock = tmp_path / "notlock.lock"
+    # 9. Data in the lock directory itself is not part of the lock: it is unlocked, and acquire
+    #    and release leave the data alone.
+    p_data = tmp_path / "notlock.lock"
+    p_data.mkdir()
+    items = [f"item-{i:03d}" for i in range(70)]
+    for item in items:
+        (p_data / item).write_text("", encoding="utf-8")
+    info_data = xflock.inspect_xflock(p_data)
+    assert (info_data.status, info_data.invalid_reason) == ("unlocked", None)
+    assert (info_data.foreign_entries, info_data.detail) == ((), None)
+    with xflock.xflock(p_data, fsync=False) as lease:
+        assert xflock.inspect_xflock(p_data).token == lease.token
+    assert sorted(os.listdir(p_data)) == items
+
+    # 10. invalid: not_a_lock + 64-entry cap, for data in `held`
+    p_notlock = tmp_path / "notlock_held.lock"
     _held(p_notlock).mkdir(parents=True)
-    for i in range(70):
-        (_held(p_notlock) / f"item-{i:03d}").write_text("", encoding="utf-8")
+    for item in items:
+        (_held(p_notlock) / item).write_text("", encoding="utf-8")
     info_nl = xflock.inspect_xflock(p_notlock)
     assert info_nl.status == "invalid"
     assert info_nl.invalid_reason == "not_a_lock"
@@ -310,7 +324,7 @@ def test_inspect_xflock_all_states_and_invalid_reasons(tmp_path: Path) -> None:
     assert len(info_nl.foreign_entries) == 64
     assert info_nl.detail is not None and "showing 64 of 70" in info_nl.detail
 
-    # 10. Non-directory and invalid lock name errors
+    # 11. Non-directory and invalid lock name errors
     p_file = tmp_path / "regular.lock"
     p_file.write_text("not a dir", encoding="utf-8")
     with pytest.raises(NotADirectoryError):

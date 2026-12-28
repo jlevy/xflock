@@ -69,9 +69,13 @@ def _lock_dir_entries(lock_path: Path) -> list[str]:
     return sorted(p.name for p in lock_path.iterdir() if p.name != "held")
 
 
-def _entries(parent: Path) -> list[Path]:
-    """The entries of `parent`, without each directory that is empty (an unlocked lock stays)."""
-    return sorted(p for p in parent.iterdir() if not (p.is_dir() and not any(p.iterdir())))
+def _entries(parent: Path, *, smb: bool = False) -> list[Path]:
+    """
+    The entries of `parent`, without each directory that is empty (an unlocked lock stays). With
+    `smb`, a directory that holds only the marker `.xflock` of a Linux SMB mount counts as empty.
+    """
+    left: list[list[str]] = [[], [".xflock"]] if smb else [[]]
+    return sorted(p for p in parent.iterdir() if not (p.is_dir() and os.listdir(p) in left))
 
 
 def _owner_file(lock_path: Path, token: str) -> Path:
@@ -2528,7 +2532,9 @@ def test_import_and_xflock_work_without_ctypes(tmp_path: Path) -> None:
         "with xflock.xflock(lock_p, timeout=0.5):\n"
         "    assert (lock_p / 'held').is_dir()\n"
         "assert [p.name for p in root.iterdir()] == ['noctypes.lock']\n"
-        "assert list(lock_p.iterdir()) == []\n"
+        "# Without ctypes, Linux cannot tell an SMB mount, so it keeps the marker as on one.\n"
+        "expected = ['.xflock'] if sys.platform.startswith('linux') else []\n"
+        "assert [p.name for p in lock_p.iterdir()] == expected\n"
     )
     proc = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path)],
@@ -3835,7 +3841,7 @@ def test_linux_smb_applied_publish_that_reported_an_error(
     monkeypatch.undo()
     assert seen["renames"] == 1
     assert hidden == ([wrong_answers] if code == errno.ENOENT else [0])
-    assert _entries(tmp_path) == []
+    assert _entries(tmp_path, smb=True) == []
 
 
 @pytest.mark.parametrize("holder_state", ["valid", "unreadable", "invalid"])
@@ -4370,12 +4376,12 @@ def test_waiter_sleeps_after_repeated_absent_inspection(
 def test_release_retries_transient_denials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, err: int
 ) -> None:
-    """EACCES, EPERM, and EBUSY from the release rename or the `mkdir` of `<lock>` are retried."""
+    """EACCES, EPERM, and EBUSY from the release rename are retried. Release makes no directory."""
     lock_path = tmp_path / "transient.lock"
     real_rename = os.rename
     real_mkdir = os.mkdir
     rename_failures = 0
-    mkdir_failures = 0
+    mkdirs: list[Path] = []
 
     def flaky_rename(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
         nonlocal rename_failures
@@ -4384,19 +4390,16 @@ def test_release_retries_transient_denials(
             raise OSError(err, os.strerror(err), str(src))
         real_rename(src, dst, *args, **kwargs)
 
-    def flaky_mkdir(path: Any, mode: int = 0o777, *, dir_fd: int | None = None) -> None:
-        nonlocal mkdir_failures
-        if Path(path) == lock_path and mkdir_failures < 2:
-            mkdir_failures += 1
-            raise OSError(err, os.strerror(err), str(path))
+    def recorded_mkdir(path: Any, mode: int = 0o777, *, dir_fd: int | None = None) -> None:
+        mkdirs.append(Path(path))
         real_mkdir(path, mode, dir_fd=dir_fd)
 
     lease = acquire_xflock(lock_path)
     monkeypatch.setattr("os.rename", flaky_rename)
-    monkeypatch.setattr("os.mkdir", flaky_mkdir)
+    monkeypatch.setattr("os.mkdir", recorded_mkdir)
     assert lease.release() is True
     monkeypatch.undo()
-    assert (rename_failures, mkdir_failures) == (3, 2)
+    assert (rename_failures, mkdirs) == (3, [])
     assert _entries(tmp_path) == []
 
 
@@ -8357,7 +8360,7 @@ def test_linux_smb_transient_eio_retried_only_on_smb_mounts(
     monkeypatch.setattr("os.rename", real_rename)
     assert persistent_lease.release() is True
     assert not _held(persistent_lock).exists()
-    assert _lock_dir_entries(persistent_lock) == []
+    assert _lock_dir_entries(persistent_lock) == [".xflock"]
 
     # On non-SMB mounts, EIO must still propagate immediately without retrying.
     local_lock = tmp_path / "local_eio.lock"
@@ -8790,7 +8793,7 @@ def test_linux_smb_acquire_waits_out_a_refused_publish(
     with pytest.raises(LockTimeoutError, match="was refused with .*Permission denied"):
         acquire_xflock(lock_path, timeout=90.0)
     monkeypatch.undo()
-    assert _entries(tmp_path) == []
+    assert _entries(tmp_path, smb=True) == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX errno injection")
@@ -8913,7 +8916,7 @@ def test_linux_smb_held_lock_is_never_listed_or_opened(
     assert release_xflock(lock_path, token=dead_token) is False
     assert held.release() is True
     monkeypatch.undo()
-    assert _entries(tmp_path) == []
+    assert _entries(tmp_path, smb=True) == []
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux statfs")
@@ -8966,7 +8969,8 @@ def test_linux_smb_mount_that_fails_statfs_is_not_looked_into(
         if check > calls:
             break
     monkeypatch.undo()
-    assert list(lock_path.iterdir()) == [_held(lock_path)]
+    # The marker too, as on SMB: a file system that `statfs` cannot name may be SMB.
+    assert sorted(lock_path.iterdir()) == [lock_path / ".xflock", _held(lock_path)]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
@@ -8996,7 +9000,7 @@ def test_linux_smb_release_raises_an_lstat_error_of_its_record(
     assert exc_info.value.errno == errno.EIO
     assert held.release() is True
     monkeypatch.undo()
-    assert _entries(tmp_path) == []
+    assert _entries(tmp_path, smb=True) == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux SMB is simulated on POSIX only")
@@ -9045,7 +9049,7 @@ def test_linux_smb_lost_release_is_settled_by_names(
     assert time.monotonic() - began < 0.5
     monkeypatch.undo()
     assert successor is None or successor.release() is True
-    assert _entries(tmp_path) == []
+    assert _entries(tmp_path, smb=True) == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux-only code: needs a no-follow utime")
@@ -9659,7 +9663,10 @@ def test_invalid_lock_message_never_advises_removal(tmp_path: Path) -> None:
 def test_recovers_when_an_existing_lock_dir_looks_absent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
-    """`mkdir(<lock>)` says it exists, `lstat` says absent, until the parent is touched."""
+    """
+    `mkdir(<lock>)` says it exists, `lstat` says absent, until the parent is touched. Release
+    makes no directory: it leaves that answer about `<lock>` to the look at `held`.
+    """
     monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _never_local)
     lock_path = tmp_path / "x.lock"
     held = acquire_xflock(lock_path) if operation == "release" else None
@@ -9683,7 +9690,7 @@ def test_recovers_when_an_existing_lock_dir_looks_absent(
     if held is None:
         held = acquire_xflock(lock_path, timeout=1)
     assert held.release() is True
-    assert is_stale == [False]
+    assert is_stale == ([True] if operation == "release" else [False])
     assert not _held(lock_path).exists()
 
 
@@ -10556,4 +10563,4 @@ def test_rollback_unsettled_tokens_skips_inspect_when_lstat_confirms_absent(
     assert open_calls_c == 0
     assert not any("may still hold" in n for n in getattr(exc_c.value, "__notes__", []))
     assert lease2.release() is True
-    assert _entries(tmp_path) == []
+    assert _entries(tmp_path, smb=True) == []

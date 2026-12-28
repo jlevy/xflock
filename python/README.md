@@ -137,9 +137,11 @@ handles both protocol failures and filesystem errors.
   lock is unlocked. While the lock is held it contains `held/owner-<token>.json`, and waiters
   stage in it. Use a fixed set of lock names, not a new one for each job.
 - **No sharing with xflock 0.2 or earlier:** those versions keep the record in the lock
-  directory itself, and use a hidden `.<name>.locktmp/` beside it. Acquiring a lock that
-  one of them holds fails at once with an `XfLockError` that says how to clean up: stop
-  those programs, delete the lock directory and the hidden one, and upgrade them.
+  directory itself. Acquiring a lock that one of them holds fails at once with an
+  `XfLockError` that says what to do: stop those programs, delete that record if it is still
+  there, and upgrade them. Never delete the lock directory itself, as a program of this
+  version may hold the lock by then. The hidden `.<name>.locktmp/` that those versions left
+  beside the lock is no longer used, and can be deleted afterwards.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
   (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
@@ -152,6 +154,10 @@ handles both protocol failures and filesystem errors.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
   the holder. An operator finds the token and releases the lock with `release_xflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
+  The lock directory there also keeps an empty `.xflock` file, so that acquiring need not
+  list the directory: a listing while another client changes it can stall that client for
+  5 to 9 seconds. To remove an unused lock, delete `.xflock` first, then the directory, and
+  never delete a lock that may be in use.
 - **Paths on Windows:** A path relative to a drive (`C:name`, `\name`), on a non-letter
   drive (`1:\name`), or naming a device (`\\.\C:\name`) is refused. Paths whose staged
   record exceeds `MAX_PATH` (260 characters) need Windows `LongPathsEnabled` or a `\\?\`

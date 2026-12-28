@@ -506,16 +506,15 @@ def _owner_filename(token: str) -> str:
 def _old_version_lock_message(lock_path: Path, record_name: str) -> str:
     """
     What to do about a lock of xflock 0.2 or earlier, whose record `record_name` is in
-    `lock_path`. Those versions keep their other entries in a sibling directory, which 0.2.0
-    names `.<name>.locktmp`, or `<name>.locktmp` if the name starts with a dot.
+    `lock_path`. It never says to delete `lock_path`: a program of this version may hold the
+    lock by then, and deleting `lock_path` would give the lock two holders.
     """
-    name = lock_path.name
-    sibling = lock_path.parent / f"{name if name.startswith('.') else '.' + name}{_LOCKTMP_SUFFIX}"
+    record = lock_path / record_name
     return (
-        f"lock {lock_path} {_OLD_VERSION_DETAIL} ({lock_path / record_name} names its process), "
-        f"and this version cannot share a lock with it: stop every program that uses xflock 0.2 "
-        f"or earlier on this lock, delete {lock_path} and, if present, {sibling}, upgrade those "
-        f"programs to xflock 0.3 or later, and run this again"
+        f"lock {lock_path} {_OLD_VERSION_DETAIL} ({record} names its process), and this version "
+        f"cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on this "
+        f"lock, delete {record} if it is still there, upgrade those programs to xflock 0.3 or "
+        f"later, and run this again"
     )
 
 

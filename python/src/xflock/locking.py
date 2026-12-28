@@ -46,7 +46,8 @@ Contract in brief (full specification in the reference below):
 - The library exclusively owns `lock_path` and everything in it; never create, edit, or
   delete entries there by hand. Operators release a stuck lock with
   `release_xflock(lock_path, token=...)`. When no process uses the lock, `lock_path` may be
-  deleted.
+  deleted. On a Linux SMB mount, it keeps an empty `.xflock` file, which saves each acquire a
+  listing of `lock_path`; delete that file first.
 - Not for FUSE mounts of any kind in `v0.1` (`gcsfuse`, `s3fs`, `rclone mount`, `sshfs`,
   `virtiofs` host-folder shares, or rootless container `fuse-overlayfs`). On Linux, acquire
   refuses `FUSE_SUPER_MAGIC` (`0x65735546`) mounts with `ENOTSUP`; macOS FUSE mounts remain
@@ -128,6 +129,9 @@ _MAX_PRUNE_EXPIRED_ATTEMPT_MULTIPLIER = 4
 _MAX_PRUNE_SCAN_MULTIPLIER = 16
 _MAX_LAST_PRUNE_ENTRIES = 4096
 _LOCK_DIR_MODE = 0o775
+# On Linux SMB only: an empty file in `<lock>` that says a listing found no record of xflock 0.2
+# or earlier there, and that keeps those versions out for good (see `_vet_lock_dir`).
+_SMB_MARKER = ".xflock"
 # How often a waiter refreshes its stage, and how often one process prunes the entries of a lock.
 _REFRESH_INTERVAL_S = _protocol._ENTRY_RETENTION_S / 4.0
 
@@ -308,6 +312,33 @@ def _not_a_lock_dir(lock_dir: Path, *, symlink: bool) -> NotADirectoryError:
     return NotADirectoryError(errno.ENOTDIR, f"lock path is {what}", str(lock_dir))
 
 
+def _mkdir_lock_dir(lock_dir: Path) -> None:
+    """
+    `mkdir(<lock>)`, failing with `FileExistsError` also when it is refused for a `<lock>` that
+    exists. A system can answer a permission error before `EEXIST`, as Windows does for a
+    `<lock>` that an administrator made in a directory that this process cannot write.
+    """
+    try:
+        _fs._retry_eintr(os.mkdir, lock_dir, _LOCK_DIR_MODE)
+    except PermissionError as exc:
+        if not os.path.lexists(lock_dir):
+            raise
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(lock_dir)) from exc
+
+
+def _refuse_lock_dir_that_is_not_one(lock_dir: Path, *, deadline: float = math.inf) -> None:
+    """
+    Raise `NotADirectoryError` if `<lock>` is a symlink, a reparse point or no directory.
+    An absent `<lock>`, or another error, is left to the steps that follow.
+    """
+    try:
+        st = _fs._lstat_dir_or_recheck_smb(lock_dir, deadline=deadline)
+    except NotADirectoryError:
+        raise _not_a_lock_dir(lock_dir, symlink=False) from None
+    if _fs._is_symlink_or_reparse_point(st):
+        raise _not_a_lock_dir(lock_dir, symlink=True)
+
+
 def _ensure_lock_dir(held: Path, *, deadline: float = math.inf) -> Path:
     """
     Create `<lock>` (the parent of `held`) if it is missing, refusing symlinks and non-dirs.
@@ -317,14 +348,11 @@ def _ensure_lock_dir(held: Path, *, deadline: float = math.inf) -> Path:
     """
     lock_dir = held.parent
     try:
-        _fs._retry_win_permission(functools.partial(os.mkdir, lock_dir, _LOCK_DIR_MODE))
+        _fs._retry_win_permission(functools.partial(_mkdir_lock_dir, lock_dir))
+        return lock_dir
     except FileExistsError:
-        try:
-            st = _fs._lstat_dir_or_recheck_smb(lock_dir, deadline=deadline)
-        except NotADirectoryError:
-            raise _not_a_lock_dir(lock_dir, symlink=False) from None
-        if _fs._is_symlink_or_reparse_point(st):
-            raise _not_a_lock_dir(lock_dir, symlink=True) from None
+        pass
+    _refuse_lock_dir_that_is_not_one(lock_dir, deadline=deadline)
     return lock_dir
 
 
@@ -1262,6 +1290,14 @@ def _retire_lock(
         attempt_id = _protocol._new_lock_token()
         retire_name = f"retire-{attempt_id}.json"
         lock_dir = path.parent
+        # Before anything changes: through a link at `<lock>`, `lstat` would find the record in
+        # the target, and the release would touch it.
+        try:
+            _refuse_lock_dir_that_is_not_one(lock_dir)
+        except NotADirectoryError:
+            raise
+        except OSError:
+            pass  # Missing, or unreadable: the inspection below gives the answer.
         missing_retries = 0
         look = False  # Whether to inspect `held` although `lstat` shows the record in place.
         smb_rename_eio_retries = 0
@@ -1333,7 +1369,6 @@ def _retire_lock(
                         deadline=effective_deadline,
                     )
                 else:
-                    _ensure_lock_dir(path)
                     rename_tried = True
                     _fs._rename_file_exclusive_on_win32(path / owner_name, lock_dir / retire_name)
                 break
@@ -1505,21 +1540,43 @@ def _vet_lock_dir(lock_dir: Path, record_uid: int) -> None:
 
     `<lock>` that is missing or stale raises `_StageVanishedError`, to stage again.
     """
+    # Those versions publish their record in `<lock>` itself, and only onto an absent or empty
+    # `<lock>`. The new stage keeps `<lock>` non-empty from before the listing until `held`
+    # exists, so one listing per stage is enough. On Linux SMB, where `held` is not listed
+    # (XF-INS-05), a listing of `<lock>` while another client changes it can stall that client
+    # for 5 to 9 s (Samba `source3/lib/g_lock.c`). There, the marker `<lock>/.xflock`, made
+    # after a clean listing, keeps `<lock>` non-empty for good, so later stages need no listing.
+    # The test is that of XF-INS-05 for `held`, which looks at the mount of `<lock>` (that can be
+    # a mount point), and counts a file system that `statfs` cannot name as SMB: the marker is
+    # sound anywhere, and a wrong guess costs one small file.
+    marker = None if _fs._may_look_into(_protocol._held_dir(lock_dir)) else lock_dir / _SMB_MARKER
     try:
         _refuse_foreign_dir_in_sticky_parent(lock_dir, record_uid)
+        if marker is not None and _entry_exists(marker):
+            return
         names = _fs._retry_eintr(os.listdir, lock_dir)
     except OSError as exc:
         if _is_missing_error(exc) or _fs._is_linux_smb_transient_error(exc, lock_dir):
             raise _StageVanishedError(exc) from exc
         raise
-    # Those versions publish their record in `<lock>` itself, and only onto an absent or empty
-    # `<lock>`. The new stage keeps `<lock>` non-empty from before this listing until `held`
-    # exists, so one listing per stage is enough.
     found = sorted(name for name in names if _protocol._OWNER_FILE_RE.fullmatch(name))
     if found:
         raise XfLockError(
             _protocol._old_version_lock_message(lock_dir, found[0]), lock_path=lock_dir
         )
+    if marker is not None:
+        # Best effort: if it is not made, the next stage lists `<lock>` again.
+        with contextlib.suppress(OSError):
+            _create_empty_exclusive_file(marker)
+
+
+def _entry_exists(path: Path) -> bool:
+    """Whether `lstat` finds an entry, of any type, at `path`. Errors other than `ENOENT` raise."""
+    try:
+        _fs._retry_eintr(os.lstat, path)
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def _refuse_foreign_dir_in_sticky_parent(lock_dir: Path, record_uid: int) -> None:
@@ -1535,7 +1592,9 @@ def _refuse_foreign_dir_in_sticky_parent(lock_dir: Path, record_uid: int) -> Non
         return
     # Follow a link: the parent can be one, such as `/tmp` on macOS.
     parent_st = _fs._retry_eintr(os.stat, lock_dir.parent)
-    if not parent_st.st_mode & stat.S_ISVTX:
+    # A sticky directory that only a group can write, such as a team's `1770` directory, holds
+    # no strangers' entries.
+    if not (parent_st.st_mode & stat.S_ISVTX and parent_st.st_mode & stat.S_IWOTH):
         return
     owner = _fs._retry_eintr(os.lstat, lock_dir).st_uid
     if owner not in {record_uid, parent_st.st_uid}:
