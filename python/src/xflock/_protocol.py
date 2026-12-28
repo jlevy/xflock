@@ -65,10 +65,11 @@ __all__ = (
     "_PlatformOS",
     "_REFERENCE_URL",
     "_RETIRE_ENTRY_RE",
-    "_SIDECAR_RETENTION_S",
+    "_ENTRY_RETENTION_S",
     "_STAGE_ENTRY_RE",
     "_START_TOLERANCE_MS",
     "_TIMENS_UNSUPPORTED",
+    "_OLD_VERSION_DETAIL",
     "_UNSUPPORTED_FORMAT_DETAIL",
     "_anchor_lock_path",
     "_evaluate_earlier_boot",
@@ -80,7 +81,8 @@ __all__ = (
     "_is_macos_local_fs",
     "_is_valid_lock_name",
     "_is_valid_token",
-    "_locktmp_dir",
+    "_held_dir",
+    "_old_version_lock_message",
     "_mountinfo_covers_path",
     "_new_lock_token",
     "_normalize_boot_id",
@@ -109,10 +111,10 @@ DEFAULT_LOCK_POLL_INTERVAL_S: float = 0.05
 """Default seconds to sleep between contention retries."""
 
 LOCK_OWNER_FILE_PREFIX: str = "owner-"
-"""Filename prefix of the token-named owner record `<lock>/owner-<token>.json`."""
+"""Filename prefix of the token-named owner record `<lock>/held/owner-<token>.json`."""
 
-_SIDECAR_RETENTION_S = 3600.0
-"""How old an entry of `.<name>.locktmp/` must be before the holder of the lock prunes it."""
+_ENTRY_RETENTION_S = 3600.0
+"""How old a `stage-`, `retire-` or `clean-` entry of `<lock>/` must be before the holder prunes it."""
 
 _RECORD_FORMAT = "f01"
 _RECORD_FORMAT_NUM = 1
@@ -140,7 +142,10 @@ _RECORD_RE = re.compile(
 )
 
 _LOCKTMP_SUFFIX = ".locktmp"
+_HELD_DIR_NAME = "held"
 _UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format"
+# xflock 0.2 and earlier publish `owner-<token>.json` in `<lock>/` itself, not in `<lock>/held/`.
+_OLD_VERSION_DETAIL = "is held by xflock 0.2 or earlier"
 _MAX_OWNER_BYTES = 4096
 
 _BASE36_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -239,7 +244,7 @@ LockHolderState = Literal["running", "contended", "unknown", "dead", "invalid"]
 """Diagnostic state of the lock path reported on `LockTimeoutError.holder_state`."""
 
 LockStatus = Literal["unlocked", "empty", "locked", "unlisted", "contended", "invalid"]
-"""Structural state of `<lock>` returned by `inspect_xflock()`."""
+"""Structural state of `<lock>/held` returned by `inspect_xflock()`."""
 
 LockOwnerLiveness = Literal["running", "dead", "unknown"]
 """Evaluated Rule 6 liveness of a parsed owner record returned by `inspect_xflock()`."""
@@ -346,7 +351,7 @@ class LockLostError(XfLockError):
 class ForeignEntriesLeftoverError(XfLockError):
     """
     Raised when a release retired the owner record, but entries that `xflock` did not create
-    kept it from removing the `<lock>` directory.
+    kept it from removing the `<lock>/held` directory.
 
     The lock is released, and so is the handle. Nobody can acquire the lock until the listed
     entries are gone, and `xflock` never deletes them itself.
@@ -354,7 +359,7 @@ class ForeignEntriesLeftoverError(XfLockError):
     Attributes:
         lock_path: The absolute lock path.
         token: The token whose owner record was retired.
-        entries: The names left inside `lock_path`, sorted in Unicode scalar order.
+        entries: The names left inside `<lock_path>/held`, sorted in Unicode scalar order.
     """
 
     def __init__(
@@ -442,7 +447,7 @@ class LockInfo:
         invalid_reason: Structured reason when `status == "invalid"`, otherwise `None`.
         owner: Parsed `LockOwner` record when a sole valid `owner-<token>.json` exists
             (including `"foreign_entries"` dirty locks), otherwise `None`.
-        record_token: Filename token when `<lock>/` contains a sole regular
+        record_token: Filename token when `<lock>/held/` contains a sole regular
             `owner-<token>.json`—even if unreadable or newer format (`f02+`)—so operators
             can recover damaged regular records via `release_xflock()`. `None` for symlinks,
             FIFOs, multiple owners, or non-lock directories.
@@ -498,10 +503,30 @@ def _owner_filename(token: str) -> str:
     return f"{LOCK_OWNER_FILE_PREFIX}{token}.json"
 
 
-def _locktmp_dir(lock_path: Path) -> Path:
+def _old_version_lock_message(lock_path: Path, record_name: str) -> str:
+    """
+    What to do about a lock of xflock 0.2 or earlier, whose record `record_name` is in
+    `lock_path`. Those versions keep their other entries in a sibling directory, which 0.2.0
+    names `.<name>.locktmp`, or `<name>.locktmp` if the name starts with a dot.
+    """
     name = lock_path.name
-    sidecar = f"{name}{_LOCKTMP_SUFFIX}" if name.startswith(".") else f".{name}{_LOCKTMP_SUFFIX}"
-    return lock_path.parent / sidecar
+    sibling = lock_path.parent / f"{name if name.startswith('.') else '.' + name}{_LOCKTMP_SUFFIX}"
+    return (
+        f"lock {lock_path} {_OLD_VERSION_DETAIL} ({lock_path / record_name} names its process), "
+        f"and this version cannot share a lock with it: stop every program that uses xflock 0.2 "
+        f"or earlier on this lock, delete {lock_path} and, if present, {sibling}, upgrade those "
+        f"programs to xflock 0.3 or later, and run this again"
+    )
+
+
+def _held_dir(lock_path: Path) -> Path:
+    """
+    `<lock>/held`, which exists with a record in it exactly while the lock is held.
+
+    Its parent `<lock>` holds the `stage-`, `retire-` and `clean-` entries, and xflock never
+    removes it.
+    """
+    return lock_path / _HELD_DIR_NAME
 
 
 def _new_lock_token() -> str:

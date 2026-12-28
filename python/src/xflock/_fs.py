@@ -588,7 +588,7 @@ def _is_linux_smb_filesystem(path: Path) -> bool:
 
 def _may_look_into(path: Path) -> bool:
     """
-    Return whether the lock directory `path` may be listed, and a record in it opened. Not on a
+    Return whether `path` (`<lock>/held`) may be listed, and a record in it opened. Not on a
     Linux SMB mount (XF-INS-05), and not on Linux if `statfs` fails, as it can on a soft SMB mount
     while it reconnects.
     """
@@ -767,7 +767,7 @@ def _revalidate_parent_dir(parent: Path, *, allow_utime: bool = True) -> None:
     Make this client look at `parent` again on a network drive (best effort).
 
     Call this only after an operation contradicted what this client sees, for example when
-    `mkdir(.locktmp)` fails with `EEXIST` but `lstat` says it is absent. A client can keep
+    `mkdir(<lock>)` fails with `EEXIST` but `lstat` says it is absent. A client can keep
     such a stale entry in two ways:
 
     - Default NFS caching trusts a directory for `acdirmin` (30 s by default). Listing it
@@ -792,7 +792,7 @@ def _drop_stale_dir_cache(parent: Path, *children: Path) -> None:
     Like `_revalidate_parent_dir()`, but also refresh the directories `children` in `parent`.
 
     A stale entry can rest on a delegation for the directory itself instead of its parent:
-    `lstat(.locktmp)` then succeeds on the old directory, and using it fails with `ENOENT`.
+    `lstat(<lock>)` then succeeds on the old directory, and using it fails with `ENOENT`.
     """
     if _is_verified_local_filesystem(parent):
         return

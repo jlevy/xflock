@@ -112,7 +112,7 @@ Top-level `xflock` exports:
 - `xflock(lock_path, *, timeout=30.0, poll_interval=0.05, reclaim_dead=True, make_parents=False, fsync=True)`
 - `acquire_xflock(...) -> XfLock`
 - `release_xflock(lock_path, *, token: str) -> bool`
-- `inspect_xflock(lock_path) -> LockInfo` (strictly read-only; never creates sidecars, modifies timestamps, or reclaims)
+- `inspect_xflock(lock_path) -> LockInfo` (strictly read-only; never creates directories, modifies timestamps, or reclaims)
 - `is_valid_lock_name(name: str) -> bool`
 - `XfLock` (`lock_path`, `token`, `released`, `release()`)
 - `XfLockError` (common base class for all protocol exceptions; carries `lock_path`)
@@ -133,11 +133,13 @@ handles both protocol failures and filesystem errors.
 
 ## Known Limits
 
-- **One hidden directory stays:** `.<name>.locktmp/` (or `<name>.locktmp/` when `<name>`
-  already starts with `.`, such as `.settings.lock`) stays, empty, next to an unlocked
-  lock. Use a fixed set of distinct lock names (avoid confusingly similar names in the
-  same directory, such as `foo.lock` and `.foo.lock` at once, which share
-  `.foo.lock.locktmp/`), not a new one for each job.
+- **The lock directory stays:** the lock path is a directory that stays, empty, once the
+  lock is unlocked. While the lock is held it contains `held/owner-<token>.json`, and waiters
+  stage in it. Use a fixed set of lock names, not a new one for each job.
+- **No sharing with xflock 0.2 or earlier:** those versions keep the record in the lock
+  directory itself, and use a hidden `.<name>.locktmp/` beside it. Acquiring a lock that
+  one of them holds fails at once with an `XfLockError` that says how to clean up: stop
+  those programs, delete the lock directory and the hidden one, and upgrade them.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
   (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS

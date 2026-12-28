@@ -95,7 +95,7 @@ def test_cli_linux_fuse_enotsup_on_run_and_skipped_on_inspect_and_release(
         out_rel = capsys.readouterr()
         assert rc_rel == cli.EXIT_OK
         assert json.loads(out_rel.out)["released"] is True
-        assert not lock_path.exists()
+        assert os.listdir(lock_path) == []
     finally:
         monkeypatch.undo()
 

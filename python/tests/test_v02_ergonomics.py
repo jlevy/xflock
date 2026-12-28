@@ -1,4 +1,4 @@
-"""Tests for v0.2.0 ergonomics: XfLockError, is_valid_lock_name, single-dot sidecars, and inspect_xflock."""
+"""Tests for v0.2.0 ergonomics: XfLockError, is_valid_lock_name, dotfile names, and inspect_xflock."""
 
 from __future__ import annotations
 
@@ -20,13 +20,18 @@ import xflock._protocol as _protocol
 import xflock.locking as ml
 
 
+def _held(lock_path: Path) -> Path:
+    """`<lock>/held`, which exists with the record in it while the lock is held."""
+    return lock_path / "held"
+
+
 def _write_raw_owner(
-    lock_dir: Path,
+    lock_path: Path,
     token: str,
     payload: bytes | dict[str, Any],
 ) -> Path:
-    lock_dir.mkdir(exist_ok=True)
-    p = lock_dir / f"owner-{token}.json"
+    _held(lock_path).mkdir(parents=True, exist_ok=True)
+    p = _held(lock_path) / f"owner-{token}.json"
     if isinstance(payload, dict):
         raw = json.dumps(payload, separators=(",", ":")).encode("ascii") + b"\n"
     else:
@@ -84,35 +89,25 @@ def test_is_valid_lock_name_public_api() -> None:
     assert xflock.is_valid_lock_name(cast("Any", 123)) is False
 
 
-def test_dotfile_sidecar_naming_and_shared_sidecar_safety(tmp_path: Path) -> None:
-    cases = [
-        ("settings.lock", ".settings.lock.locktmp"),
-        (".settings.lock", ".settings.lock.locktmp"),
-        (".xflock", ".xflock.locktmp"),
-        ("_job.lock", "._job.lock.locktmp"),
-        ("..job.lock", "..job.lock.locktmp"),
-    ]
-    for name, expected_sidecar in cases:
+def test_dotfile_lock_names_keep_every_entry_inside_the_lock_directory(tmp_path: Path) -> None:
+    """A lock makes nothing beside its own directory, so `x.lock` and `.x.lock` share nothing."""
+    names = ["settings.lock", ".settings.lock", ".xflock", "_job.lock", "..job.lock"]
+    for name in names:
         lp = tmp_path / name
-        sidecar = _protocol._locktmp_dir(lp)
-        assert sidecar.name == expected_sidecar
-        if not name.startswith(".."):
-            assert not sidecar.name.startswith("..")
-        with xflock.xflock(lp, fsync=False):
-            assert sidecar.is_dir()
-        assert not lp.exists()
-        assert sidecar.is_dir()
+        with xflock.xflock(lp, fsync=False) as lease:
+            assert (_held(lp) / f"owner-{lease.token}.json").is_file()
+        assert os.listdir(lp) == []
+    assert sorted(os.listdir(tmp_path)) == sorted(names)
 
-    # Holding `settings.lock` and `.settings.lock` simultaneously shares `.settings.lock.locktmp/` safely.
     with (
         xflock.xflock(tmp_path / "settings.lock", fsync=False) as plain,
         xflock.xflock(tmp_path / ".settings.lock", fsync=False) as dot,
     ):
         assert plain.token != dot.token
-        assert (tmp_path / "settings.lock").is_dir()
-        assert (tmp_path / ".settings.lock").is_dir()
-    assert not (tmp_path / "settings.lock").exists()
-    assert not (tmp_path / ".settings.lock").exists()
+        assert _held(tmp_path / "settings.lock").is_dir()
+        assert _held(tmp_path / ".settings.lock").is_dir()
+    assert not _held(tmp_path / "settings.lock").exists()
+    assert not _held(tmp_path / ".settings.lock").exists()
 
 
 def test_xflock_error_single_inheritance_and_b5_regressions(tmp_path: Path) -> None:
@@ -127,40 +122,40 @@ def test_xflock_error_single_inheritance_and_b5_regressions(tmp_path: Path) -> N
     lock_path = tmp_path / "b5_body.lock"
     with pytest.raises(ArithmeticError, match="boom") as exc_info:
         with xflock.xflock(lock_path, fsync=False):
-            (lock_path / ".DS_Store").write_text("junk", encoding="utf-8")
+            (_held(lock_path) / ".DS_Store").write_text("junk", encoding="utf-8")
             raise ArithmeticError("boom")
     notes = getattr(exc_info.value, "__notes__", [])
     assert any(".DS_Store" in note for note in notes), notes
-    # Owner record was retired cleanly even though directory remains with .DS_Store.
-    assert [p.name for p in lock_path.iterdir()] == [".DS_Store"]
+    # Owner record was retired cleanly even though `held` remains with .DS_Store.
+    assert [p.name for p in _held(lock_path).iterdir()] == [".DS_Store"]
 
     # B5 case 2: acquisition rollback with foreign entry attaches note cleanly (no AttributeError).
     lock_rb = tmp_path / "b5_rollback.lock"
     lease = xflock.acquire_xflock(lock_rb, fsync=False)
-    (lock_rb / "stray.txt").write_text("x", encoding="utf-8")
+    (_held(lock_rb) / "stray.txt").write_text("x", encoding="utf-8")
     cause = KeyboardInterrupt("ctrl-c")
     assert (
-        ml._rollback_token(lock_rb, lease.token, cause, give_up_at=1e18)  # pyright: ignore[reportPrivateUsage]
+        ml._rollback_token(_held(lock_rb), lease.token, cause, give_up_at=1e18)  # pyright: ignore[reportPrivateUsage]
         is True
     )
     assert any("stray.txt" in note for note in getattr(cause, "__notes__", []))
-    assert [p.name for p in lock_rb.iterdir()] == ["stray.txt"]
+    assert [p.name for p in _held(lock_rb).iterdir()] == ["stray.txt"]
 
     # B5 case 3: dead-owner reclaim with foreign entry does not crash; returns False cleanly.
     lock_dead = tmp_path / "b5_reclaim.lock"
     dead_tok = _protocol._new_lock_token()
     _write_raw_owner(lock_dead, dead_tok, _sample_record(dead_tok))
-    (lock_dead / "stray.txt").write_text("x", encoding="utf-8")
+    (_held(lock_dead) / "stray.txt").write_text("x", encoding="utf-8")
     insp = _protocol._LockInspection(
         "valid", owner_file=f"owner-{dead_tok}.json", info=_sample_record(dead_tok)
     )
-    assert ml._reclaim_dead_lock(lock_dead, insp) is False  # pyright: ignore[reportPrivateUsage]
-    assert [p.name for p in lock_dead.iterdir()] == ["stray.txt"]
+    assert ml._reclaim_dead_lock(_held(lock_dead), insp) is False  # pyright: ignore[reportPrivateUsage]
+    assert [p.name for p in _held(lock_dead).iterdir()] == ["stray.txt"]
 
     # ForeignEntriesLeftoverError carries token and survives pickle.
     lock_fe = tmp_path / "fe_token.lock"
     lease_fe = xflock.acquire_xflock(lock_fe, fsync=False)
-    (lock_fe / "junk").write_text("j", encoding="utf-8")
+    (_held(lock_fe) / "junk").write_text("j", encoding="utf-8")
     with pytest.raises(xflock.ForeignEntriesLeftoverError) as fe_info:
         lease_fe.release()
     assert isinstance(fe_info.value, xflock.XfLockError)
@@ -192,9 +187,13 @@ def test_inspect_xflock_all_states_and_invalid_reasons(tmp_path: Path) -> None:
     assert info_mp.status == "unlocked"
     assert info_mp.detail == "parent directory does not exist"
 
-    # 2. Empty directory
+    # 2. A lock directory without `held` is unlocked, and an empty `held` is empty.
     p_empty = tmp_path / "empty.lock"
     p_empty.mkdir()
+    (p_empty / ".DS_Store").write_text("junk", encoding="utf-8")
+    info_u = xflock.inspect_xflock(p_empty)
+    assert (info_u.status, info_u.detail, info_u.foreign_entries) == ("unlocked", None, ())
+    _held(p_empty).mkdir()
     info_e = xflock.inspect_xflock(p_empty)
     assert info_e.status == "empty"
     assert info_e.holder_state is None
@@ -225,7 +224,7 @@ def test_inspect_xflock_all_states_and_invalid_reasons(tmp_path: Path) -> None:
     # 5. invalid: foreign_entries alongside valid owner (XF-INS-02)
     p_dirty = tmp_path / "dirty.lock"
     with xflock.xflock(p_dirty, fsync=False) as lease:
-        (p_dirty / ".DS_Store").write_text("junk", encoding="utf-8")
+        (_held(p_dirty) / ".DS_Store").write_text("junk", encoding="utf-8")
         info_d = xflock.inspect_xflock(p_dirty)
         assert info_d.status == "invalid"
         assert info_d.invalid_reason == "foreign_entries"
@@ -234,7 +233,7 @@ def test_inspect_xflock_all_states_and_invalid_reasons(tmp_path: Path) -> None:
         assert info_d.record_token == lease.token
         assert info_d.owner is not None
         assert info_d.foreign_entries == (".DS_Store",)
-        (p_dirty / ".DS_Store").unlink()
+        (_held(p_dirty) / ".DS_Store").unlink()
 
     # 6. invalid: unreadable_record (0-byte, oversized, and token-mismatched regular files expose record_token)
     p_zero = tmp_path / "zero.lock"
@@ -250,7 +249,7 @@ def test_inspect_xflock_all_states_and_invalid_reasons(tmp_path: Path) -> None:
     assert info_z.record_token is not None
     # Operator recovers damaged record cleanly using record_token!
     assert xflock.release_xflock(p_zero, token=info_z.record_token) is True
-    assert not p_zero.exists()
+    assert not _held(p_zero).exists()
 
     p_over = tmp_path / "oversized.lock"
     tok_o = _protocol._new_lock_token()
@@ -291,7 +290,7 @@ def test_inspect_xflock_all_states_and_invalid_reasons(tmp_path: Path) -> None:
     t1, t2 = _protocol._new_lock_token(), _protocol._new_lock_token()
     _write_raw_owner(p_multi, t1, _sample_record(t1))
     _write_raw_owner(p_multi, t2, _sample_record(t2))
-    (p_multi / "stray.txt").write_text("x", encoding="utf-8")
+    (_held(p_multi) / "stray.txt").write_text("x", encoding="utf-8")
     info_m = xflock.inspect_xflock(p_multi)
     assert info_m.status == "invalid"
     assert info_m.invalid_reason == "multiple_owners"
@@ -301,9 +300,9 @@ def test_inspect_xflock_all_states_and_invalid_reasons(tmp_path: Path) -> None:
 
     # 9. invalid: not_a_lock + 64-entry cap
     p_notlock = tmp_path / "notlock.lock"
-    p_notlock.mkdir()
+    _held(p_notlock).mkdir(parents=True)
     for i in range(70):
-        (p_notlock / f"item-{i:03d}").write_text("", encoding="utf-8")
+        (_held(p_notlock) / f"item-{i:03d}").write_text("", encoding="utf-8")
     info_nl = xflock.inspect_xflock(p_notlock)
     assert info_nl.status == "invalid"
     assert info_nl.invalid_reason == "not_a_lock"
@@ -332,11 +331,11 @@ def test_inspect_xflock_non_regular_owner_and_unicode_sort(tmp_path: Path) -> No
 
     # Symlink owner file inside lock dir yields unreadable_record with record_token=None.
     p_sym_owner = tmp_path / "sym_owner.lock"
-    p_sym_owner.mkdir()
+    _held(p_sym_owner).mkdir(parents=True)
     tok = _protocol._new_lock_token()
     decoy = tmp_path / "decoy.json"
     decoy.write_text(json.dumps(_sample_record(tok)), encoding="utf-8")
-    (p_sym_owner / f"owner-{tok}.json").symlink_to(decoy)
+    (_held(p_sym_owner) / f"owner-{tok}.json").symlink_to(decoy)
     info = xflock.inspect_xflock(p_sym_owner)
     assert info.status == "invalid"
     assert info.invalid_reason == "unreadable_record"
@@ -344,9 +343,9 @@ def test_inspect_xflock_non_regular_owner_and_unicode_sort(tmp_path: Path) -> No
 
     # Unicode scalar sort order: U+E000 sorts before U+10000 (unlike UTF-16 code-unit sort).
     p_sort = tmp_path / "sort.lock"
-    p_sort.mkdir()
-    (p_sort / "\U00010000").write_text("", encoding="utf-8")
-    (p_sort / "\ue000").write_text("", encoding="utf-8")
+    _held(p_sort).mkdir(parents=True)
+    (_held(p_sort) / "\U00010000").write_text("", encoding="utf-8")
+    (_held(p_sort) / "\ue000").write_text("", encoding="utf-8")
     info_s = xflock.inspect_xflock(p_sort)
     assert info_s.foreign_entries == ("\ue000", "\U00010000")
 
@@ -357,8 +356,9 @@ def test_inspect_xflock_non_regular_owner_and_unicode_sort(tmp_path: Path) -> No
     # Non-UTF-8 byte filename replaced with U+FFFD (valid JSON with zero lone surrogates).
     if sys.platform.startswith("linux"):
         p_raw = tmp_path / "raw_bytes.lock"
-        p_raw.mkdir()
-        os.close(os.open(os.fsencode(p_raw) + b"/bad_\xff_name", os.O_CREAT | os.O_WRONLY, 0o600))
+        _held(p_raw).mkdir(parents=True)
+        raw_name = os.fsencode(_held(p_raw)) + b"/bad_\xff_name"
+        os.close(os.open(raw_name, os.O_CREAT | os.O_WRONLY, 0o600))
         info_r = xflock.inspect_xflock(p_raw)
         assert info_r.foreign_entries == ("bad_\ufffd_name",)
         encoded = json.dumps(list(info_r.foreign_entries), ensure_ascii=False)
@@ -379,14 +379,12 @@ def test_inspect_xflock_strictly_read_only_smb_fuse_estale_and_d9_recheck(
 
     # Set up fixtures before arming write traps for inspect_xflock calls.
     p_smb = tmp_path / "smb.lock"
-    p_smb.mkdir()
+    _held(p_smb).mkdir(parents=True)
     p_churn = tmp_path / "churn.lock"
-    p_churn.mkdir()
     tok_c = _protocol._new_lock_token()
     _write_raw_owner(p_churn, tok_c, _sample_record(tok_c))
 
     p_d9 = tmp_path / "d9.lock"
-    p_d9.mkdir()
     tok_d9 = _protocol._new_lock_token()
     owner_d9 = _write_raw_owner(p_d9, tok_d9, _sample_record(tok_d9))
 
@@ -452,7 +450,7 @@ def test_inspect_xflock_strictly_read_only_smb_fuse_estale_and_d9_recheck(
                 return "dead"
 
             def disappearing_lstat(p: Any, *args: Any, **kwargs: Any) -> os.stat_result:
-                if probe_calls > 0 and Path(p) in {owner_d9, p_d9}:
+                if probe_calls > 0 and Path(p) in {owner_d9, _held(p_d9)}:
                     raise FileNotFoundError(errno.ENOENT, "gone", str(p))
                 return orig_lstat(p, *args, **kwargs)
 

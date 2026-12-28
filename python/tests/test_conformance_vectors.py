@@ -139,7 +139,6 @@ def test_vectors_names_and_paths() -> None:
     # A new family must be wired here, and in the same test of each port.
     assert {key for key, value in doc.items() if isinstance(value, list)} == {
         "lock_name_cases",
-        "sidecar_dir_cases",
         "lock_path_cases",
         "win_lock_path_cases",
     }
@@ -147,11 +146,6 @@ def test_vectors_names_and_paths() -> None:
     for case in doc["lock_name_cases"]:
         cid = case["id"]
         assert proto._is_valid_lock_name(case["input"]) is case["expected"]["valid"], cid
-
-    for case in doc["sidecar_dir_cases"]:
-        cid = case["id"]
-        actual = proto._locktmp_dir(Path("d") / case["input"]).name
-        assert actual == case["expected"]["sidecar_name"], cid
 
     for case in doc["lock_path_cases"]:
         cid = case["id"]

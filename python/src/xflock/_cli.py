@@ -691,6 +691,10 @@ def _inspect_hint(info: _locking.LockInfo) -> str | None:
     if info.status == "unlisted":
         return "inspect on the server or after stopping waiters (XF-INS-05)"
     if info.status == "invalid":
+        if info.invalid_reason == "unsupported_format" and _protocol._OLD_VERSION_DETAIL in (
+            info.detail or ""
+        ):
+            return None  # The detail says how to clean up.
         if info.invalid_reason == "unsupported_format":
             return "a newer xflock format holds this lock; upgrade xflock instead of removing it"
         if info.invalid_reason == "unreadable_record" and info.record_token is not None:
