@@ -31,7 +31,7 @@ from typing import Any, cast
 CONFORMANCE_CLI_DIR = Path(__file__).resolve().parent
 REPO_ROOT = CONFORMANCE_CLI_DIR.parent.parent
 
-_VERSION_RE = re.compile(r"^xflock \d+\.\d+\.\d+[^\s]* \([a-z]+\)\n$")
+_VERSION_RE = re.compile(r"^xflock \d+\.\d+\.\d+[^\s]* \([a-z]+\)\r?\n$")
 
 _EXPECTED_INSPECT_JSON_KEYS = frozenset(
     {
