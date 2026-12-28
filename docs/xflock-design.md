@@ -645,22 +645,28 @@ closing the flaws of Candidates 7D and 7E:
       `EACCES` or `EROFS` instead of `EEXIST` on an existing directory inside a read-only
       `<parent>`). Then verify `lstat(<lock>)`, `XF-NAM-05` on `<lock>`, and the POSIX
       sticky-directory ownership check.
-   2. List `<lock>/` (note the Linux SMB `XF-INS-05` cutover boundary below: listing is
-      safe on a fresh or idle container, but unsafe against a concurrently contended
-      legacy `f01` `<lock>/` on Linux SMB):
+   2. **Linux SMB fast-init (`XF-INS-05`):** On a Linux SMB mount, skip `listdir(<lock>/)`
+      completely and create `<lock>/.xflock-f02` directly via
+      `open(O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o664)` and `close` (reconciling
+      `EEXIST` with `lstat` verifying a regular non-symlink file). This keeps `XF-INS-05`
+      unconditional on Linux SMB—never listing `<lock>/` even if an `f01` peer holds it—at
+      the explicit trade-off that non-empty `app_data/` refusal and `f01` fail-fast
+      detection are skipped on Linux SMB.
+      **All other filesystems (local disks, NFS, macOS and Windows SMB):** List
+      `<lock>/`:
       - If `.xflock-f02` is present (a peer finished initialization), verify via `lstat`
         that it is a regular non-symlink file and enter the fast path.
-      - If `owner-*.json` is present (`f01` places `owner-*.json` inside `<lock>/` and
-        `retire-*.json` in `.<name>.locktmp/`), fail fast with structured reason
-        `legacy_f01_lock` (parsing the `f01` record under `XF-JSN-01` to name the holder
-        where inspection is permitted).
+      - If `owner-<token>.json` is present (`f01` places `owner-*.json` inside `<lock>/`
+        and `retire-*.json` in `.<name>.locktmp/`), fail fast with
+        `InvalidLockContainerError` (`reason="legacy_f01_lock"`, extracting `record_token`
+        from the filename without parsing legacy `f01` JSON).
       - Verify every remaining entry matches `.init-<TOKEN>` and is a 0-byte regular
         non-symlink file. If `lstat` on a listed `.init-<TOKEN>` returns `ENOENT` or
         `ESTALE` (because a racing peer just renamed it to `.xflock-f02` or Rule 5 pruned
         it), re-check `lstat(<lock>/.xflock-f02)` and re-list (bounded retries). If any
-        other entry is present, refuse immediately (`not_a_lock`) without writing a byte:
-        accidental non-empty directories such as `app_data/` are never polluted and
-        `app_data/held/` is never touched.
+        other entry is present, refuse immediately with `InvalidLockContainerError`
+        (`reason="not_a_lock"`) without writing a byte: accidental non-empty directories
+        such as `app_data/` are never polluted and `app_data/held/` is never touched.
    3. Create `<lock>/.init-<token>` (`O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW`, 0 bytes).
       From this instant `<lock>/` is non-empty, so no legacy `f01` peer can publish onto
       `<lock>/`.
@@ -734,37 +740,36 @@ closing the flaws of Candidates 7D and 7E:
      valid `.xflock-f02` inspects `<lock>/held/` only (`ENOENT` → `unlocked`, empty →
      `empty`, held → `locked`/`invalid`, or `unlisted` on Linux SMB) without ever listing
      `<lock>/`. When `.xflock-f02` is absent, **Linux SMB MUST return `unlisted` without
-     calling `listdir(<lock>/)`** (preserving `XF-INS-05` against contended `f01` locks);
-     other filesystems list `<lock>/` once (`owner-*.json` → `invalid` with
-     `legacy_f01_lock` and parsed `f01` owner; empty or only valid 0-byte regular
-     `.init-<TOKEN>` → `unlocked`; anything else → `invalid` with `not_a_lock`).
+     calling `listdir(<lock>/)`** (preserving `XF-INS-05` unconditionally); other
+     filesystems list `<lock>/` once (`owner-<token>.json` → `invalid` with
+     `invalid_reason="legacy_f01_lock"` and `record_token` extracted from the filename;
+     empty or only valid 0-byte regular `.init-<TOKEN>` → `unlocked`; anything else →
+     `invalid` with `invalid_reason="not_a_lock"`).
    - Unlike `f01` (where `acquire_xflock` waits until timeout on unexpected directory
-     content), `f02` `acquire_xflock` fails fast on `legacy_f01_lock` and `not_a_lock`
-     containers.
+     content), `f02` `acquire_xflock` fails fast with a typed
+     `InvalidLockContainerError` (Rust `LockError::InvalidContainer`, TypeScript
+     `InvalidLockContainerError`) carrying structured `reason` (`"legacy_f01_lock"` or
+     `"not_a_lock"`) and optional `record_token`, eliminating prose substring matching.
    - `release_xflock` retires `<lock>/held/owner-<token>.json` without requiring
      `.xflock-f02`, so an accidental `xflock clean` never traps a live holder.
    - To keep pre-created `<lock>/` working under a read-only `<parent>`, POSIX
      `PermissionError` `access(W_OK | X_OK)` checks, `ENOENT` existence checks, and NFS
      cache-invalidation refreshes all target `<lock>` (and `<lock>/held`), not `<parent>`.
-6. **Format versioning (`f02` marker and record tag, and the decoupled alternative):**
-   Adopting `f02` is an explicit breaking revision to
-   [`xflock-spec.md`](xflock-spec.md#2-owner-record) §2 (which currently states that the
-   `f01` sibling-sidecar layout stays fixed across all formats).
-   Pairing `.xflock-f02` with `"xflock": "f02"` in `owner-<token>.json` keeps one format
-   vocabulary across disk, logs, and `xflock inspect --json` (and `f02` readers continue
-   to parse `f01` records under `XF-JSN-01`; note that an `f01` client pointed at an
-   `f02` `<lock>` sees `.xflock-f02` and `held/` and times out as `"invalid"` without
-   ever reading `held/owner-<token>.json`).
+6. **Clean `f02` format baseline (no legacy `f01` reader support):**
+   Adopting `f02` is an explicit breaking cutover in `v0.3.0` (`xflock` is brand new, so
+   `f02` drops legacy `f01` record-reading machinery completely rather than carrying
+   two-version reader code).
+   `f02` pairs `.xflock-f02` with `"xflock": "f02"` in `held/owner-<token>.json`,
+   rejects `"f01"` records as an unsupported legacy format, and starts one-way forward
+   compatibility cleanly at `f02` → `f03` → ….
    To preserve two-phase rolling upgrades ([`development.md`](development.md)) for future
    *record-only* changes, `.xflock-f02` identifies the container layout introduced in
    `f02`: a future `f03` that only adds JSON fields keeps `.xflock-f02` on disk and bumps
    only `"xflock": "f03"` inside the record, so `f02` and `f03` peers share
    `<lock>/held/`.
-   *Alternative worth weighing before shipping `v0.3`:* keeping `"xflock": "f01"` inside
-   `held/owner-<token>.json` until record fields actually change avoids burning record
-   tag `f02` for an unchanged JSON schema and avoids a future `"xflock": "f03"` record
-   sitting beside `.xflock-f02`. Either choice is wire-safe because the container layout
-   itself prevents `f01` and `f02` peers from publishing onto the same directory.
+   When `f02` encounters a legacy `f01` `<lock>/owner-<token>.json` (off Linux SMB), it
+   reports a clear `legacy_f01_lock` error naming the file and token so operators know
+   to stop `f01` peers and upgrade.
 7. **Offline operator cleanup (`xflock clean <LOCK_PATH>`):** Removing an idle `f02`
    container is an explicit **offline** operator action—safe only when no contenders use
    `<LOCK_PATH>`, just like deleting `.<name>.locktmp/` by hand in `f01`. `xflock clean`
@@ -788,8 +793,8 @@ closing the flaws of Candidates 7D and 7E:
 | `<parent>` quiet after init | No | No | Yes | Yes | Yes | **Yes** |
 | Steady-state acquire `listdir`s (excl. holder Rule 5 prune) | 0 | 0 | 0 or 1 | 1 (0 Linux SMB) | 0 | **0 everywhere** |
 | Protects macOS and Windows SMB | Yes | Yes | No if listing | No | Yes | **Yes** |
-| Refuses non-empty `app_data/` | Yes (times out; no `.locktmp`) | Yes (times out; creates `.locktmp`) | No without marker | No | No | **Yes (fails fast, 0 writes)** |
-| Fails fast on legacy `f01` lock | N/A | N/A | If listing | Yes | No | **Yes** (non-rolling on Linux SMB) |
+| Refuses non-empty `app_data/` | Yes (times out; no `.locktmp`) | Yes (times out; creates `.locktmp`) | No without marker | No | No | **Yes (off Linux SMB; 0 writes)** |
+| Fails fast on legacy `f01` lock | N/A | N/A | If listing | Yes | No | **Yes (off Linux SMB)** |
 | Works under read-only `<parent>` | No | No | Yes | Yes | Yes | **Yes** |
 | `test -d job.lock` means held | Yes | Yes | No (`job.lock/held`) | No (`job.lock/held`) | No (`job.lock/held`) | No (`job.lock/held`) |
 | `rmdir job.lock` removes idle lock | Yes | N/A (absent when idle; `.locktmp` stays) | No (`staging/` stays) | Not on Linux SMB | Yes | No (`xflock clean` offline) |
@@ -815,15 +820,17 @@ Even the cleanest container layout carries six real costs compared with `f01`:
    btrfs, xfs, FAT, exFAT, tmpfs, and overlayfs, and 4–8% slower on NFSv3 (though
    2.1× faster on contended Windows NTFS and 4.6×–28× faster on crowded FAT/exFAT).
 5. **Non-rolling cutover from `f01`:** `f01` (`v0.1`–`v0.2`) and `f02` (`v0.3+`) cannot
-   share a lock path concurrently. Both directions fail closed—`f02` fails fast with
-   `legacy_f01_lock`, while `f01` blocks until its full timeout and fails with
-   `"invalid"`—but mixing them live carries two cutover hazards: on Linux SMB, an `f02`
-   peer initializing against a contended `f01` `<lock>/` lists `<lock>/` (violating
-   `XF-INS-05` and risking a `cifs.ko` hang); and if an `f01` peer wins an empty
-   `<lock>/` between `f02` init steps 2 and 3, `f02` writes `.init-<token>` inside
-   `f01`’s live `<lock>/`, causing `f01` release to report `ForeignEntriesLeftoverError`
-   (or stranding `f01` if `f02` is killed before step 4). Upgrading a shared path
-   therefore requires stopping `f01` peers first.
+   share a lock path concurrently, and `f02` carries no legacy `f01` record-reading
+   support. Both directions fail closed—off Linux SMB, `f02` fails fast with
+   `InvalidLockContainerError(reason="legacy_f01_lock")`, while `f01` blocks until its
+   full timeout and fails with `"invalid"`. Mixing them live still carries narrow cutover
+   hazards: on Linux SMB, `f02` skips `listdir(<lock>/)` to keep `XF-INS-05`
+   unconditional (so it writes `.xflock-f02` directly instead of detecting a live `f01`
+   lock); and on other filesystems, if an `f01` peer wins an empty `<lock>/` between
+   `f02` init steps 2 and 3, `f02` writes `.init-<token>` inside `f01`’s live `<lock>/`,
+   causing `f01` release to report `ForeignEntriesLeftoverError` (or stranding `f01` if
+   `f02` is killed before step 4). Upgrading a shared path therefore requires stopping
+   `f01` peers first.
 6. **Linux SMB dead-owner reclaim and NFSv4.2 release cross-dir rename remain unsolved by
    layout alone:** Because `<token>` must stay in `owner-<token>.json` for ABA-safe
    retirement (Fork 2), discovering an unknown holder’s token on Linux SMB still collides
