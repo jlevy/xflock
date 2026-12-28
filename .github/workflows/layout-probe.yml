@@ -143,20 +143,16 @@ jobs:
         include:
           # Contenders alone, three times, in a different order each time.
           - group: alone-1
-            cases: v0.2.0 container container-proto staging
+            cases: v0.2.0 container container-marker
           - group: alone-2
-            cases: staging container-proto container v0.2.0
+            cases: container-marker v0.2.0 container
           - group: alone-3
-            cases: container staging v0.2.0 container-proto
-          # Contenders and one lister per mount: each case twice, in two jobs per round.
-          - group: listers-1a
-            cases: v0.2.0:sidecar container:lock container:lock@1 v0.2.0:parent
-          - group: listers-1b
-            cases: container:parent staging:lock staging:staging-dir
-          - group: listers-2a
-            cases: staging:staging-dir staging:lock container:parent v0.2.0:parent
-          - group: listers-2b
-            cases: container:lock@1 container:lock v0.2.0:sidecar
+            cases: container container-marker v0.2.0
+          # Contenders and one lister per mount: each case twice.
+          - group: listers-1
+            cases: container-marker:parent v0.2.0:parent@1 container-marker:lock@1 v0.2.0:sidecar@1
+          - group: listers-2
+            cases: v0.2.0:sidecar@1 container-marker:lock@1 v0.2.0:parent@1 container-marker:parent
     env:
       GROUP: ${{ matrix.group }}
       CASES: ${{ matrix.cases }}
@@ -206,8 +202,7 @@ jobs:
           for c in $CASES; do args+=(--case "$c"); done
           uv run --project python --locked python devtools/layout_probe/smb_list_stress.py \
             --tree "v0.2.0=$TREES/v0.2.0" --tree container=. \
-            --tree "container-proto=$TREES/container-proto" --tree "staging=$TREES/staging" \
-            "${args[@]}" --samba --seconds 90 --label "smb3 $GROUP" \
+            --tree "container-marker=$TREES/container-marker" "${args[@]}" --samba --seconds 90 --label "smb3 $GROUP" \
             --json-out "$OUT/smb-stalls-$GROUP.json" --md-out "$OUT/smb-stalls-$GROUP.md"
 
       - name: Upload results
