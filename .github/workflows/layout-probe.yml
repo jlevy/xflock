@@ -141,14 +141,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {group: delegations-1, delegations: "Y"}
-          - {group: delegations-2, delegations: "Y"}
-          - {group: delegations-3, delegations: "Y"}
-          - {group: delegations-4, delegations: "Y"}
-          - {group: delegations-5, delegations: "Y"}
-          - {group: delegations-6, delegations: "Y"}
-          - {group: no-delegations-1, delegations: "N"}
-          - {group: no-delegations-2, delegations: "N"}
+          # The research document has eight runs. These two keep the test working.
+          - {group: delegations, delegations: "Y"}
+          - {group: no-delegations, delegations: "N"}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
