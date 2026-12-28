@@ -302,25 +302,25 @@ fn cmd_identity(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let owner_file = probe_lock.join(format!("owner-{}.json", lease.token()));
-    let raw = match fs::read_to_string(&owner_file) {
+    let owner_file = probe_lock
+        .join("held")
+        .join(format!("owner-{}.json", lease.token()));
+    let raw = fs::read_to_string(&owner_file);
+    let _ = lease.release();
+    // xflock keeps the lock directory, so the probe removes its own.
+    let _ = fs::remove_dir(&probe_lock);
+    let raw = match raw {
         Ok(s) => s,
         Err(e) => {
-            let _ = lease.release();
             emit(&json!({ "ok": false, "error_kind": "io_error", "message": e.to_string() }));
             return ExitCode::FAILURE;
         }
     };
-    let _ = lease.release();
     let record: Value = serde_json::from_str(&raw).expect("valid owner JSON");
     let owner = record;
 
     // Behavioral local-FS probe using ONLY public acquire_xflock(reclaim_dead=true).
     let synth_lock = target_dir.join(format!("xflock-localprobe-{probe_id}.lock"));
-    let synth_locktmp = target_dir.join(format!(
-        ".{}.locktmp",
-        synth_lock.file_name().unwrap().to_string_lossy()
-    ));
     let synth_token = format!("20000101T000000Z-000000-{}", random_base36(8));
     let own_boot = owner["boot_id"].as_str().unwrap_or("").to_ascii_lowercase();
     let synth_boot = if own_boot == "00000000-0000-4000-8000-000000000001" {
@@ -335,8 +335,10 @@ fn cmd_identity(args: &[String]) -> ExitCode {
     synth_record["start"] = Value::Null;
 
     let mut is_verified_local_fs = false;
-    if fs::create_dir(&synth_lock).is_ok() {
-        let synth_owner = synth_lock.join(format!("owner-{synth_token}.json"));
+    if fs::create_dir(&synth_lock).is_ok() && fs::create_dir(synth_lock.join("held")).is_ok() {
+        let synth_owner = synth_lock
+            .join("held")
+            .join(format!("owner-{synth_token}.json"));
         if fs::write(&synth_owner, serde_json::to_string(&synth_record).unwrap()).is_ok() {
             let probe_opts = LockOptions::new()
                 .timeout(Duration::ZERO)
@@ -356,7 +358,6 @@ fn cmd_identity(args: &[String]) -> ExitCode {
                 }
                 Err(other) => {
                     let _ = fs::remove_dir_all(&synth_lock);
-                    let _ = fs::remove_dir_all(&synth_locktmp);
                     emit(&json!({
                         "ok": false,
                         "error_kind": "io_error",
@@ -368,7 +369,6 @@ fn cmd_identity(args: &[String]) -> ExitCode {
         }
     }
     let _ = fs::remove_dir_all(&synth_lock);
-    let _ = fs::remove_dir_all(&synth_locktmp);
 
     emit(&json!({
         "owner": owner,
@@ -720,18 +720,24 @@ fn run_with_lock_body(
             Ok(())
         }
         "unlink-owner" => {
-            let owner_path = lk.lock_path().join(format!("owner-{}.json", lk.token()));
+            let owner_path = lk
+                .lock_path()
+                .join("held")
+                .join(format!("owner-{}.json", lk.token()));
             fs::remove_file(owner_path).map_err(|e| BodyError(e.to_string()))?;
             Ok(())
         }
         "corrupt-owner" => {
-            let owner_path = lk.lock_path().join(format!("owner-{}.json", lk.token()));
+            let owner_path = lk
+                .lock_path()
+                .join("held")
+                .join(format!("owner-{}.json", lk.token()));
             fs::write(owner_path, "{corrupt").map_err(|e| BodyError(e.to_string()))?;
             Ok(())
         }
         other if other.starts_with("add-foreign:") => {
             let foreign_name = &other["add-foreign:".len()..];
-            fs::write(lk.lock_path().join(foreign_name), b"junk")
+            fs::write(lk.lock_path().join("held").join(foreign_name), b"junk")
                 .map_err(|e| BodyError(e.to_string()))?;
             Ok(())
         }

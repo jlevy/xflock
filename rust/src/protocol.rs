@@ -21,11 +21,12 @@ pub const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default interval to sleep between contention retries (`50ms`).
 pub const DEFAULT_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Filename prefix of the token-named owner record `<lock>/owner-<token>.json`.
+/// Filename prefix of the token-named owner record `<lock>/held/owner-<token>.json`.
 pub const LOCK_OWNER_FILE_PREFIX: &str = "owner-";
 
-pub(crate) const SIDECAR_RETENTION_S: f64 = 3600.0;
+pub(crate) const ENTRY_RETENTION_S: f64 = 3600.0;
 pub(crate) const LOCKTMP_SUFFIX: &str = ".locktmp";
+pub(crate) const HELD_DIR_NAME: &str = "held";
 pub(crate) const UNSUPPORTED_FORMAT_DETAIL: &str = "unsupported lock format";
 pub(crate) const MAX_OWNER_BYTES: usize = 4096;
 pub(crate) const MAX_INSPECT_FOREIGN_ENTRIES: usize = 64;
@@ -130,21 +131,22 @@ impl fmt::Display for LockHolderState {
     }
 }
 
-/// Structural state of `<lock>` returned by [`crate::inspect_xflock`].
+/// Structural state of the lock `<lock>` returned by [`crate::inspect_xflock`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 #[non_exhaustive]
 pub enum LockStatus {
-    /// `<lock>` (or its parent directory) does not exist (`ENOENT`).
+    /// `<lock>/held` (or `<lock>`, or its parent directory) does not exist (`ENOENT`).
     Unlocked,
-    /// `<lock>/` exists as a directory with zero entries (unlocked or mid-transition).
+    /// `<lock>/held/` exists as a directory with zero entries (unlocked or mid-transition).
     Empty,
-    /// `<lock>/` holds one sole valid `owner-<token>.json` record.
+    /// `<lock>/held/` holds one sole valid `owner-<token>.json` record.
     Locked,
-    /// `<lock>/` exists on a mount where directory listing is prohibited (`XF-INS-05`).
+    /// `<lock>/held/` exists on a mount where directory listing is prohibited (`XF-INS-05`).
     Unlisted,
-    /// `<lock>/` changed concurrently across all bounded inspection retries.
+    /// `<lock>/held/` changed concurrently across all bounded inspection retries.
     Contended,
-    /// `<lock>/` holds foreign entries, corrupt or unsupported records, or multiple owners.
+    /// `<lock>/held/` holds foreign entries, corrupt or unsupported records, or multiple owners;
+    /// or `<lock>/` holds a record of xflock 0.2 or earlier.
     Invalid,
 }
 
@@ -206,10 +208,11 @@ pub enum LockInvalidReason {
     /// A sole valid owner record sits alongside foreign non-owner entries (`XF-INS-02`).
     ForeignEntries,
     /// A sole regular owner record uses a newer format tag (`f02+`); upgrade instead of deleting.
+    /// Also a record of xflock 0.2 or earlier directly in `<lock>/`, which has no `held` directory.
     UnsupportedFormat,
     /// A sole owner entry is 0-byte, truncated, corrupt, oversized, or non-regular.
     UnreadableRecord,
-    /// Two or more `owner-*.json` entries exist inside `<lock>/`.
+    /// Two or more `owner-*.json` entries exist inside `<lock>/held/`.
     MultipleOwners,
     /// One or more non-owner entries exist with no `owner-*.json` entry.
     NotALock,
@@ -273,7 +276,7 @@ pub struct LockInfo {
     pub invalid_reason: Option<LockInvalidReason>,
     /// Parsed owner metadata when a sole valid record exists (including `ForeignEntries` dirty locks).
     pub owner: Option<LockOwner>,
-    /// Filename token when `<lock>/` contains a sole regular `owner-<token>.json` (even if
+    /// Filename token when `<lock>/held/` contains a sole regular `owner-<token>.json` (even if
     /// unreadable or newer format `f02+`), otherwise `None`.
     pub record_token: Option<String>,
     /// Sorted non-owner entry names (Unicode scalar order, capped at 64).
@@ -411,7 +414,7 @@ pub enum LockError {
         /// Human-readable diagnostic message.
         message: String,
     },
-    /// Lock path or `.<name>.locktmp` is a symlink, reparse point, or non-directory, or
+    /// Lock path or its `held` directory is a symlink, reparse point, or non-directory, or
     /// `make_parents` could not create a parent directory below something that is not one.
     #[non_exhaustive]
     NotADirectory {
@@ -440,7 +443,7 @@ pub enum LockError {
         message: String,
     },
     /// The owner record was retired, so the lock and its handle are released, but entries that
-    /// xflock did not create prevented removing the `<lock>` directory.
+    /// xflock did not create prevented removing the `<lock>/held` directory.
     ///
     /// The lock path stays blocked for the next acquirer until someone removes those entries.
     #[non_exhaustive]
@@ -677,7 +680,7 @@ impl OwnerRecord {
     }
 }
 
-/// Classification of `<lock>/` produced by inspection (Rule 2).
+/// Classification of `<lock>/held/` produced by inspection (Rule 2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InspectionKind {
     Absent,
@@ -690,7 +693,7 @@ pub(crate) enum InspectionKind {
     IoError,
 }
 
-/// Result of inspecting `<lock>/`.
+/// Result of inspecting `<lock>/held/`.
 #[derive(Clone, Debug)]
 pub(crate) struct LockInspection {
     pub kind: InspectionKind,
@@ -821,17 +824,33 @@ pub(crate) fn owner_filename(token: &str) -> String {
     format!("{LOCK_OWNER_FILE_PREFIX}{token}.json")
 }
 
-pub(crate) fn locktmp_dir(lock_path: &Path) -> PathBuf {
-    let parent = lock_path.parent().unwrap_or_else(|| Path::new(""));
-    let name = lock_path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let sidecar = if name.starts_with('.') {
-        format!("{name}{LOCKTMP_SUFFIX}")
-    } else {
-        format!(".{name}{LOCKTMP_SUFFIX}")
-    };
-    parent.join(sidecar)
+/// `<lock>/held`, the directory that exists with a record in it exactly while the lock is held.
+pub(crate) fn held_dir(lock_path: &Path) -> PathBuf {
+    lock_path.join(HELD_DIR_NAME)
+}
+
+/// The lock directory `<lock>` of `held`, which holds the stage, retire, and clean entries too.
+pub(crate) fn lock_dir_of(held: &Path) -> &Path {
+    held.parent().unwrap_or_else(|| Path::new(""))
+}
+
+/// The error of an acquisition, and the detail of an inspection, that finds `owner_file` directly
+/// in the lock directory `lock`: a record of xflock 0.2 or earlier. Those versions kept the other
+/// entries of `<parent>/<name>` in `<parent>/.<name>.locktmp`, or in `<parent>/<name>.locktmp` if
+/// `<name>` starts with a dot.
+pub(crate) fn old_layout_lock_message(lock: &Path, owner_file: &str) -> String {
+    let name = lock.file_name().unwrap_or_default().to_string_lossy();
+    let dot = if name.starts_with('.') { "" } else { "." };
+    let old_dir = lock.with_file_name(format!("{dot}{name}{LOCKTMP_SUFFIX}"));
+    format!(
+        "lock {lock} is held by xflock 0.2 or earlier ({record} names its process), and this \
+         version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier \
+         on this lock, delete {lock} and, if present, {old_dir}, upgrade those programs to xflock \
+         0.3 or later, and run this again",
+        lock = lock.display(),
+        record = lock.join(owner_file).display(),
+        old_dir = old_dir.display(),
+    )
 }
 
 pub(crate) fn validate_timing(timeout_s: f64, poll_interval_s: f64) -> Result<(), LockError> {
@@ -2181,17 +2200,6 @@ mod tests {
             );
         }
 
-        for case in doc["sidecar_dir_cases"].as_array().unwrap() {
-            let cid = case["id"].as_str().unwrap();
-            let inp = case["input"].as_str().unwrap();
-            let actual = locktmp_dir(&Path::new("d").join(inp));
-            assert_eq!(
-                actual.file_name().unwrap().to_str().unwrap(),
-                case["expected"]["sidecar_name"].as_str().unwrap(),
-                "{cid}"
-            );
-        }
-
         for case in doc["lock_path_cases"].as_array().unwrap() {
             let cid = case["id"].as_str().unwrap();
             let inp = case["input"].as_str().unwrap();
@@ -2240,21 +2248,18 @@ mod tests {
             );
         }
 
-        // A new list of cases must be read above, and must not pass unseen.
+        // A new list of cases must be read above, and must not pass unseen. Vectors of the old
+        // layout also list the sidecar directory of each name, which no lock has any more.
         let lists: Vec<&str> = doc
             .as_object()
             .unwrap()
             .iter()
             .filter_map(|(key, value)| value.is_array().then_some(key.as_str()))
+            .filter(|&key| key != "sidecar_dir_cases")
             .collect();
         assert_eq!(
             BTreeSet::from_iter(lists),
-            BTreeSet::from([
-                "lock_name_cases",
-                "lock_path_cases",
-                "sidecar_dir_cases",
-                "win_lock_path_cases",
-            ])
+            BTreeSet::from(["lock_name_cases", "lock_path_cases", "win_lock_path_cases"])
         );
     }
 
@@ -2793,14 +2798,12 @@ mod tests {
                 "expected rejected: {rejected:?}"
             );
         }
-        assert_eq!(
-            locktmp_dir(Path::new("/tmp/.app.lock")),
-            PathBuf::from("/tmp/.app.lock.locktmp")
-        );
-        assert_eq!(
-            locktmp_dir(Path::new("/tmp/..a")),
-            PathBuf::from("/tmp/..a.locktmp")
-        );
+        // Every entry of a lock is inside it, so a dotfile lock has no sibling.
+        for lock in ["/tmp/.app.lock", "/tmp/..a", "/tmp/app.lock"] {
+            let held = held_dir(Path::new(lock));
+            assert_eq!(held, Path::new(lock).join("held"));
+            assert_eq!(lock_dir_of(&held), Path::new(lock));
+        }
     }
 
     #[test]
@@ -2873,19 +2876,7 @@ mod tests {
             }
             "name" => {
                 let raw = inp["raw"].as_str().expect("name.raw");
-                let valid = is_valid_lock_name(raw);
-                let sidecar = valid.then(|| {
-                    locktmp_dir(&Path::new("d").join(raw))
-                        .file_name()
-                        .expect("valid lock name has sidecar file_name")
-                        .to_str()
-                        .expect("valid lock name is ASCII")
-                        .to_owned()
-                });
-                serde_json::json!({
-                    "valid_lock_name": valid,
-                    "sidecar": sidecar,
-                })
+                serde_json::json!({ "valid_lock_name": is_valid_lock_name(raw) })
             }
             "file_name" => {
                 let raw = inp["raw"].as_str().expect("file_name.raw");
@@ -3146,23 +3137,23 @@ mod tests {
                     // 4-7: name
                     (
                         serde_json::json!({"id":"s04","family":"name","input":{"raw":"app.lock"}}),
-                        serde_json::json!({"valid_lock_name":true,"sidecar":".app.lock.locktmp"}),
+                        serde_json::json!({"valid_lock_name":true}),
                     ),
                     (
                         serde_json::json!({"id":"s04b","family":"name","input":{"raw":".app.lock"}}),
-                        serde_json::json!({"valid_lock_name":true,"sidecar":".app.lock.locktmp"}),
+                        serde_json::json!({"valid_lock_name":true}),
                     ),
                     (
                         serde_json::json!({"id":"s05","family":"name","input":{"raw":"con.lock"}}),
-                        serde_json::json!({"valid_lock_name":false,"sidecar":Value::Null}),
+                        serde_json::json!({"valid_lock_name":false}),
                     ),
                     (
                         serde_json::json!({"id":"s06","family":"name","input":{"raw":"my index.lock"}}),
-                        serde_json::json!({"valid_lock_name":false,"sidecar":Value::Null}),
+                        serde_json::json!({"valid_lock_name":false}),
                     ),
                     (
                         serde_json::json!({"id":"s07","family":"name","input":{"raw":""}}),
-                        serde_json::json!({"valid_lock_name":false,"sidecar":Value::Null}),
+                        serde_json::json!({"valid_lock_name":false}),
                     ),
                     // 8-9: owner_json
                     (

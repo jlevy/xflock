@@ -25,7 +25,8 @@
 //!         Ok(42)
 //!     });
 //! assert_eq!(result.expect("lock acquired"), 42);
-//! assert!(!lock_path.exists());
+//! // The lock directory stays, free: the record was in `held`.
+//! assert!(lock_path.is_dir() && !lock_path.join("held").exists());
 //! ```
 //!
 //! # When a Release Fails

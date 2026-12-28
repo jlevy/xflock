@@ -42,6 +42,8 @@ pub(crate) struct StatInfo {
     pub mtime_s: f64,
     pub ctime_s: f64,
     pub mode: u32,
+    /// The owner's user ID on POSIX, `0` elsewhere.
+    pub uid: u32,
 }
 
 /// Outcome of a bounded non-blocking regular-file read.
@@ -135,13 +137,16 @@ pub(crate) trait FsOps: Send + Sync {
     fn rename_file_for_retire(&self, src: &Path, dst: &Path) -> io::Result<()>;
     fn listdir(&self, path: &Path) -> io::Result<Vec<String>>;
     fn scan_dir_names(&self, path: &Path, max_scan: usize) -> io::Result<Vec<String>>;
+    /// Create the new file `path` with `data`, and return the owner that `fstat` reports for it
+    /// while it is still open (POSIX; `None` elsewhere). That is the user that the file system
+    /// gives this process, which an NFS server that maps users can make differ from `geteuid()`.
     fn write_exclusive_file(
         &self,
         path: &Path,
         data: &[u8],
         mode: u32,
         fsync: bool,
-    ) -> io::Result<()>;
+    ) -> io::Result<Option<u32>>;
     fn fsync_dir_if_supported(&self, path: &Path) -> io::Result<bool>;
     fn read_regular_file(&self, path: &Path, max_bytes: usize) -> io::Result<ReadRegularResult>;
     fn utime_now(&self, path: &Path, follow_symlinks: bool) -> io::Result<()>;
@@ -245,7 +250,7 @@ impl FsOps for EintrRetry<'_> {
         data: &[u8],
         mode: u32,
         fsync: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<u32>> {
         retry_eintr(|| self.0.write_exclusive_file(path, data, mode, fsync))
     }
 
@@ -555,7 +560,7 @@ pub(crate) fn is_linux_smb_transient_error(fs: &dyn FsOps, err: &io::Error, path
 // ---- Windows `\\?\` Verbatim Long-Path Normalization ----
 
 /// Normalize an absolute Windows path to a `\\?\` (or `\\?\UNC\`) verbatim path so deep
-/// `.<name>.locktmp/stage-<token>/owner-<token>.json` paths never hit legacy `MAX_PATH` (260).
+/// `<name>/stage-<token>/owner-<token>.json` paths never hit legacy `MAX_PATH` (260).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn normalize_win_verbatim_str(raw: &str) -> String {
     let normalized = raw.replace('/', "\\");
@@ -936,6 +941,7 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         mtime_s,
         ctime_s,
         mode: meta.mode(),
+        uid: meta.uid(),
     }
 }
 
@@ -965,6 +971,7 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         mtime_s,
         ctime_s,
         mode: 0,
+        uid: 0,
     }
 }
 
@@ -1271,7 +1278,7 @@ impl FsOps for RealFs {
         data: &[u8],
         mode: u32,
         fsync: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<u32>> {
         #[cfg(unix)]
         {
             let c_path = path_to_cstring(path)?;
@@ -1309,8 +1316,22 @@ impl FsOps for RealFs {
                 fsync_fd_if_supported(guard.fd)?;
             }
 
+            let mut st: libc::stat = {
+                #[expect(
+                    unsafe_code,
+                    reason = "Zero-initializing C struct stat before libc::fstat"
+                )]
+                // SAFETY: `libc::stat` is a POD C struct.
+                unsafe {
+                    std::mem::zeroed()
+                }
+            };
+            #[expect(unsafe_code, reason = "Calling libc::fstat on owned open fd")]
+            // SAFETY: `guard.fd` is an open fd and `st` is valid mutable memory.
+            raw_call(|| unsafe { libc::fstat(guard.fd, &raw mut st) })?;
+
             checked_close_guard(guard)?;
-            Ok(())
+            Ok(Some(st.st_uid))
         }
         #[cfg(windows)]
         {
@@ -1327,7 +1348,7 @@ impl FsOps for RealFs {
                 win_flush_handle(file.as_raw_handle())?;
             }
             drop(file);
-            Ok(())
+            Ok(None)
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -2151,7 +2172,16 @@ mod tests {
         assert_ne!(r1, r2);
 
         let f = dir.path().join("owner.json");
-        fs.write_exclusive_file(&f, b"hello", 0o664, true).unwrap();
+        let owner = fs.write_exclusive_file(&f, b"hello", 0o664, true).unwrap();
+        #[cfg(unix)]
+        assert_eq!(
+            owner,
+            Some(std::os::unix::fs::MetadataExt::uid(
+                &std::fs::metadata(&f).unwrap()
+            ))
+        );
+        #[cfg(not(unix))]
+        assert_eq!(owner, None);
         assert!(fs.write_exclusive_file(&f, b"dup", 0o664, false).is_err());
         assert_eq!(
             fs.read_regular_file(&f, 64).unwrap(),

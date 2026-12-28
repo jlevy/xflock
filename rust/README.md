@@ -65,7 +65,7 @@ Top-level `xflock` exports:
 - `release_xflock(lock_path, token) -> Result<bool, LockError>`
 - `with_xflock(lock_path, &options, f) -> Result<T, WithLockError<E>>`
 - `inspect_xflock(lock_path) -> Result<LockInfo, LockError>` (strictly read-only; never
-  creates sidecars, modifies timestamps, or reclaims)
+  creates directories, modifies timestamps, or reclaims)
 - `is_valid_lock_name(name) -> bool`
 - `XfLock` (`lock_path()`, `token()`, `is_released()`, `release()`, panic-safe `Drop`)
 - `LockOptions` (built with `LockOptions::new()` and the methods `timeout`,
@@ -104,11 +104,19 @@ Use `release()` or `with_xflock` when the result matters.
 
 ## Known Limits
 
-- **One hidden directory stays:** `.<name>.locktmp/` (or `<name>.locktmp/` when `<name>`
-  already starts with `.`, such as `.settings.lock`) stays, empty, next to an unlocked
-  lock. Use a fixed set of distinct lock names (avoid confusingly similar names in the
-  same directory, such as `foo.lock` and `.foo.lock` at once, which share
-  `.foo.lock.locktmp/`), not a new one for each job.
+- **The lock directory stays:** the lock path is a directory that `xflock` creates on first
+  use and never removes. While the lock is held, its record is in `<lock_path>/held/`; the
+  other entries of the protocol are in `<lock_path>/` itself. Use a fixed set of lock
+  names, not a new one for each job.
+- **No locks of xflock 0.2 or earlier:** those versions kept the record directly in the lock
+  directory and the other entries in a `.locktmp` directory next to it. An acquisition that
+  finds such a record fails at once with `LockError::Io` (`ErrorKind::Unsupported`), whose
+  message says how to clean up, and inspection reports it as `Invalid`
+  (`UnsupportedFormat`); upgrade every program that uses the lock.
+- **Sticky directories such as `/tmp`:** on POSIX, an acquisition refuses a lock directory
+  there that belongs neither to the owner of the sticky directory nor to the user that
+  this process writes as, with `LockError::Io` (`EPERM`): that user could remove or replace
+  the entries of the lock. Use a directory that only the programs of the lock can write.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
   (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
