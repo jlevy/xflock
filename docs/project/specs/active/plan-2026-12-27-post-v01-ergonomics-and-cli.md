@@ -1,92 +1,116 @@
 ---
 title: Post-v0.1.0 Ergonomics, Sidecar Cleanup, Read-Only Inspection, and Standalone CLI
-description: Architectural plan for v0.2.0 library ergonomics (inspect_xflock, is_valid_lock_name, XfLockError, single-dot sidecar naming for dotfile locks), documentation improvements, and a zero-dependency standalone xflock CLI across Python, Rust, and TypeScript.
+description: Architectural plan for v0.2.0 library ergonomics (inspect_xflock, is_valid_lock_name, XfLockError, single-dot sidecar naming for dotfile locks), Python standalone CLI and conformance suite, and v0.3.0 Rust and TypeScript CLI ports.
 author: Joshua Levy (github.com/jlevy) with LLM assistance
 date: 2026-12-27
-status: draft
+status: approved
 ---
 # Feature: Post-v0.1.0 Ergonomics, Sidecar Cleanup, Read-Only Inspection, and Standalone CLI
 
-**Date:** 2026-12-27 (last updated 2026-12-27)
+**Date:** 2026-12-27 (last updated 2026-12-28)
 
 **Author:** Joshua Levy (with LLM assistance)
 
-**Status:** Draft
+**Status:** Approved (incorporating PR #25 Reviews A, B, C, and D; owner decision recorded
+for clean pre-1.0 `0.2.0` library APIs and unchanged `f01` wire format)
 
 ## Overview
 
 Early adoption of `xflock` `v0.1.0` across context-manager blocks and split-lifecycle
 daemons validated the core locking semantics and public API, while surfacing practical
 ergonomics gaps documented in [Issue #24](https://github.com/jlevy/xflock/issues/24).
-Downstream callers and operator runbooks currently have to poke into `<lock>/owner-*.json`
-by hand, re-implement `XF-NAM-02` filename checks, catch unrelated exception base classes
-for protocol errors, work around double-dot sidecar directories (`..settings.lock.locktmp/`)
+Downstream callers and operator runbooks currently have to read `<lock>/owner-*.json` by
+hand, re-implement `XF-NAM-02` filename checks, catch unrelated exception base classes for
+protocol errors, work around double-dot sidecar directories (`..settings.lock.locktmp/`)
 for dotfile lock names, and wrap Python one-liners to inspect or release stuck locks.
 At the same time, shell scripts and AI coding agents lack a standalone `xflock` CLI for
 debugging locks or running critical-section shell commands without kernel `flock(1)`.
 
-Because `xflock` is a brand-new pre-1.0 library (`0.1.x` to `0.2.0`), the owner has
-explicitly prioritized **clean API design over backward compatibility** for `0.2.0`.
-The on-disk owner record format (`f01`) already meets every requirement and stays
-completely unchanged.
+Because `xflock` is a brand-new pre-1.0 library (`0.1.x` to `0.2.0`), the owner explicitly
+directed on 2026-12-28 that `0.2.0` should prioritize **clean, focused designs over
+backward compatibility** and **avoid overengineering**, while keeping the on-disk `f01`
+owner record format completely unchanged.
+
+Following independent design and correctness reviews (PR #25 Reviews A–D), this plan keeps
+`v0.2.0` tightly scoped to:
+
+- **Phase 1 (Python, Rust, and TypeScript libraries and docs):** Single-dot dotfile
+  sidecars (`.-<name[1:]>.locktmp/`), strictly read-only `inspect_xflock`, public
+  `is_valid_lock_name`, clean single-inheritance `XfLockError`, frozen `v0.1.0` compat
+  baseline (`xf-5dn3`), and unified error/recovery docs.
+- **Phase 2 (Python reference CLI and CI-gated CLI conformance suite):** Zero-dependency
+  `xflock run`, `xflock inspect`, and `xflock release` (`uvx xflock`, `xflock`,
+  `python -P -m xflock`), black-box `conformance/cli/` wired into `make conformance` and
+  CI, and CLI-first Operator Recovery docs.
+- **Phase 3 (`v0.3.0`, tracked separately in `xf-vmvo`):** Porting the settled CLI
+  contract symmetrically to Rust and TypeScript once real-world usage validates the CLI.
 
 ## Goals
 
 - **Encapsulate strictly read-only lock inspection:** Export `inspect_xflock` /
   `inspectXflock` / `inspectXflockSync` across Python, Rust, and TypeScript so operators,
   tools, and the CLI never read `<lock>/owner-*.json` directly and always inherit
-  `O_NOFOLLOW` and reparse-point safety (`XF-PUB-03`), foreign-entry visibility
-  (`XF-INS-02`), Rule 6 liveness, and the Linux SMB directory-listing ban (`XF-INS-05`).
-- **Fix double-dot sidecar naming for dotfile locks:** Replace `..settings.lock.locktmp/`
-  with an injective single-dot naming scheme (`.-settings.lock.locktmp/`) that avoids
-  leading `..`, avoids macOS AppleDouble `._*`, keeps non-dotfile sidecars unchanged, and
-  preserves `f01` wire compatibility.
-- **Ship a protocol-safe standalone `xflock` CLI:** Provide `xflock run` (recommended
-  default), `xflock inspect`, `xflock release`, and an explicit opt-in
-  `xflock acquire --pid <PID>` for split-lifecycle shell scripting—with zero extra runtime
-  dependencies, clean structured JSON output, transparent stdio for shell pipelines, and
-  deterministic exit codes.
+  `O_NOFOLLOW` safety (`XF-PUB-03`), foreign-entry and damaged-record recovery metadata
+  (`XF-INS-02`), Rule 6 liveness without false `dead` races, and the Linux SMB
+  directory-listing ban (`XF-INS-05`).
+- **Fix double-dot sidecar naming for dotfile locks:** Map dotfile locks `.foo.lock` to
+  `.-foo.lock.locktmp/` while keeping non-dotfile locks at `.foo.lock.locktmp/` and keeping
+  every previously valid `XF-NAM-02` lock name (including `..`-prefixed names) accepted
+  for exact-token recovery.
+- **Ship a lean, protocol-safe standalone `xflock` CLI:** Provide `xflock run`,
+  `xflock inspect`, and `xflock release` with zero extra runtime dependencies, structured
+  JSON output, transparent stdio and inherited file descriptors for shell pipelines,
+  correct signal and exit-status handling, and a CI-gated conformance suite.
 - **Eliminate `XF-NAM-02` validation drift:** Export `is_valid_lock_name` /
   `isValidLockName` across all three languages directly from Layer 0.
-- **Design a clean, unified `XfLockError` exception hierarchy:** Replace ad-hoc exception
-  bases in Python and TypeScript with clean single-inheritance subclasses of `XfLockError`,
-  matching Rust’s unified `LockError` enum.
+- **Unify protocol exception handling:** Replace ad-hoc exception bases in Python and
+  TypeScript with clean single-inheritance subclasses of `XfLockError`, matching Rust’s
+  unified `LockError` enum.
 - **Close documentation gaps:** Document single-dot dotfile sidecars, `XF-NAM-02` naming
-  constraints, unified error handling, and CLI-first operator recovery across `README.md`,
-  `docs/xflock-reference.md`, and all three package READMEs.
+  constraints, `0.1` to `0.2` Python exception catch migration, unified error handling,
+  and CLI-first Operator Recovery (while retaining manual SMB and foreign-entry fallback
+  steps where `inspect` cannot supply a token).
 - **Preserve core architectural invariants:** Keep zero runtime dependencies (`libc` and
   `windows-sys` only in Rust), universal `py3-none-any` wheels, the 4-artifact
   `release.yml` model, and an unchanged `f01` owner record format.
 
 ## Non-Goals
 
-- **Implicit or PID-less `xflock acquire` (acquire-and-exit without `--pid`):** Broken by
-  construction under PID-bound owner records (see
-  [Fundamental Protocol Constraint for CLI Locking](#fundamental-protocol-constraint-for-cli-locking)).
-  Guessing `$PPID` is also forbidden because `$PPID` is a transient subshell inside
-  `$(...)` command substitution.
-- **Coprocess or fd-style shell holder (`xflock hold`):** Brittle across POSIX shells
-  (macOS ships Bash 3.2 without `coproc`, Alpine uses `ash`, Windows uses PowerShell),
-  prone to inherited-fd deadlocks, and superseded by `xflock run` and explicit
-  `xflock acquire --pid "$$"`.
+- **Delegated-PID `xflock acquire --pid <PID>` in `v0.2.0` (deferred to `xf-b053`):**
+  Both independent reviews confirmed that adding delegated-PID acquisition would require a
+  new cross-language library publication API, spec changes for owner-versus-writer rules,
+  Rust `Drop` disarming, stdout `EPIPE`/closed-fd rollback, and shell-specific recipes
+  (`$BASHPID`, `dash` traps, Git Bash `winpid`), whereas multi-step bash scripts can
+  already re-exec cleanly under `xflock run` in one line. Deferred unless genuine demand
+  justifies that surface area.
+- **Implicit or PID-less `xflock acquire` and `xflock hold` coprocesses:** PID-less
+  acquire-and-exit is broken by construction under PID-bound owner records; coprocesses
+  break POSIX portability (`bash 3.2`, `ash`, PowerShell) and invite inherited-fd leaks.
+- **Recording the child as owner via an `sh -c 'read && exec'` trampoline:** Requires
+  deferred delegated-PID library support, does not work portably on Windows, and breaks
+  exit `76` (`LockLostError`) detection.
 - **Time-based expiry, token-less force release, or `.locktmp` deletion in CLI:** Flags
   such as `--stale-after`, `--ttl`, `--force`, or `xflock clean` violate `XF-LIV-05`,
   ABA-safe recovery (`XF-RET-03`), and persistent sidecar invariants (`XF-LAY-02`,
   `XF-PRN-05`).
+- **Ambient `XFLOCK_LOCK_PATH`/`XFLOCK_TOKEN` env vars or multi-path batch `inspect`:**
+  Declined for `v0.2.0` to avoid stale ambient state and mixed-batch exit-code ambiguity;
+  single-path `inspect --json` composes cleanly in shell loops.
+- **`xflock inspect --token <TOKEN>` for Linux SMB (deferred to `xf-rswv`):** Useful
+  optional enhancement deferred past `v0.2.0` to keep the first CLI minimal.
 - **`display_path` or `dir_fd` (`*at` syscalls) in the core path API (Issue #24 Item 4):**
-  Excluded from `v0.2.0` because `dir_fd` is non-portable (absent in Node `node:fs` and
-  Win32) and `display_path` creates split-brain error invariants and masks fd-lifetime ABA
-  hazards on `/proc/self/fd/<fd>/...`.
+  Excluded because `dir_fd` has no Node `node:fs` or Win32 equivalent and `display_path`
+  creates split-brain error invariants and masks caller-managed fd-lifetime hazards on
+  `/proc/self/fd/<fd>/...`.
 - **Opinionated `safe_lock_name` sanitizer in core `v0.2.0` (Issue #24 Item 2b):**
-  Deferred in favor of `is_valid_lock_name` plus a documented collision-free hash-suffix
-  recipe (see [Open Questions](#open-questions)).
+  Deferred in favor of `is_valid_lock_name` plus a documented bounded-key
+  collision-resistant hash-suffix recipe.
 - **Public scoped process-liveness and `machine_id` library API (Issue #24 Item 6):**
   Out of scope for `xflock` core; keep the public surface focused on locking, inspection,
   and recovery.
 - **Rust binary wrapped in a Python wheel (`maturin`) or prebuilt GitHub Release binaries
-  in `v0.2.0`:** Python stays pure stdlib (`py3-none-any`), and Rust’s `[[bin]]` ships
-  inside the existing `.crate` (`cargo install xflock`) without expanding `release.yml`’s
-  4-artifact pipeline. Prebuilt binaries remain an independent future enhancement.
+  in `v0.2.0`:** Python stays pure stdlib (`py3-none-any`), keeping `release.yml`’s
+  4-artifact pipeline intact.
 
 ## Background
 
@@ -97,37 +121,43 @@ standalone scripting CLI maps to one explicit engineering decision:
 
 | Item | Surface | Decision | First-Principles Rationale |
 | --- | --- | --- | --- |
-| **1a. `inspect_xflock(lock_path)`** | Python, Rust, TypeScript | **Ship (Phase 1)** | Closes the encapsulation hole forcing manual `<lock>/owner-*.json` reads; inherits `O_NOFOLLOW`, `XF-INS-02`, Rule 6 liveness, and `XF-INS-05` Linux SMB hang protection without mutating disk. |
-| **1b. Standalone `xflock` CLI (`run`, `inspect`, `release`, `acquire --pid`)** | Python (Phase 2), Rust and TypeScript (Phase 3) | **Ship (Phases 2–3)** | Replaces multi-line `python -c` and `ls` operator runbooks with `uvx`/`npx`/`cargo`-runnable commands and gives shell scripts and AI agents a cross-platform `flock(1)` alternative. |
-| **2a. `is_valid_lock_name(name)`** | Python, Rust, TypeScript | **Ship (Phase 1)** | Pure Layer 0 helper already implemented and fuzzed in all three languages; eliminates regex drift on `XF-NAM-02` (leading `-`, trailing `.`, `.locktmp`, Windows device stems). |
-| **2b. `safe_lock_name(key)`** | Library | **Defer (Open Question)** | Naive sanitization causes lossy lock collisions; a cross-language hash-suffix encoding freezes wire-visible filenames forever and encourages unbounded dynamic lock names that leak persistent `.<name>.locktmp/` directories. Document the bounded-key `slug` and `sha256` recipe instead unless clear demand justifies freezing a shared format. |
+| **1a. `inspect_xflock(lock_path)`** | Python, Rust, TypeScript | **Ship (Phase 1)** | Closes the encapsulation hole forcing manual `<lock>/owner-*.json` reads; inherits `O_NOFOLLOW`, `XF-INS-02`, structured `invalid_reason`, `record_token` for damaged records, false-`dead` recheck, and `XF-INS-05` Linux SMB hang protection without mutating disk. |
+| **1b. Standalone `xflock` CLI (`run`, `inspect`, `release`)** | Python (Phase 2, `v0.2.0`); Rust and TypeScript (Phase 3, `v0.3.0`, `xf-vmvo`) | **Ship Python first (Option A)** | Replaces multi-line `python -c` and `ls` operator runbooks with `uvx xflock` / `xflock` and gives shell scripts and AI agents a cross-platform `flock(1)` alternative while letting the CLI contract settle before porting to Rust and TypeScript. |
+| **2a. `is_valid_lock_name(name)`** | Python, Rust, TypeScript | **Ship (Phase 1)** | Pure Layer 0 helper already implemented and fuzzed in all three languages; eliminates regex drift on `XF-NAM-02`. |
+| **2b. `safe_lock_name(key)`** | Library | **Defer** | Naive sanitization causes lossy lock collisions; a shared hash-suffix format freezes wire filenames forever and encourages unbounded dynamic lock names that leak persistent sidecars. Document a bounded-key collision-resistant `slug` and `sha256` recipe instead. |
 | **3. Shared `XfLockError` base class** | Python, TypeScript (Rust already unified) | **Ship (Phase 1)** | Clean single-inheritance hierarchy (`XfLockError` base for `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError`, and `LockWrongProcessError`) with zero C-level `OSError` MRO traps and 1:1 parity with Rust `LockError`. |
-| **4. `display_path` and `dir_fd`** | Library | **Out of Scope for v0.2** | Passing `/proc/self/fd/<fd>/<lock>` is Linux-only and caller-managed: `XfLock` does not `dup()` the fd, so closing or reusing the fd breaks or misdirects `release()`. Rewriting only `XfLockError` messages leaves raw `OSError.filename` leaking `/proc/self/fd/...`, while rewriting `exc.lock_path` breaks `release_xflock(exc.lock_path, token=...)`. True `*at(dir_fd)` has no Node `node:fs` or Win32 equivalent. With `XfLockError` and structured attributes (`holder_token`, `holder_state`, `entries`), callers needing custom formatting can render domain errors without string replacement. |
-| **5. Double-dot sidecar naming (`..name.locktmp/`)** | Spec, all 3 implementations, docs | **Fix cleanly (Phase 1)** | Map dotfile locks `.foo.lock` to `.-foo.lock.locktmp/` (keeping non-dotfiles at `.foo.lock.locktmp/`), which is provably injective because `XF-NAM-02` forbids leading `-`, eliminates `..*` sidecars, avoids macOS AppleDouble `._*`, and keeps `f01` unchanged. Also close README and error-handling doc gaps. |
-| **6. Scoped process liveness and `machine_id` export** | Library | **Out of Scope** | Internally decoupled (Layer 0 and Layer 2), so extraction into a separate small package remains easy later without widening `xflock`’s public contract or exposing pure-Node Windows liveness caveats to non-locking callers. |
+| **4. `display_path` and `dir_fd`** | Library | **Out of Scope** | `/proc/self/fd/<fd>/<lock>` without `dup()` has caller-managed fd-close/reuse ABA hazards; `*at(dir_fd)` has no Node `node:fs` or Win32 equivalent; rewriting `exc.lock_path` breaks `release_xflock(exc.lock_path, token=...)`. |
+| **5. Double-dot sidecar naming (`..name.locktmp/`)** | Spec, all 3 implementations, docs | **Fix cleanly (Phase 1)** | Map dotfile locks `.foo.lock` to `.-foo.lock.locktmp/` (keeping non-dotfiles at `.foo.lock.locktmp/` and keeping `..`-prefixed names valid under `XF-NAM-02`), eliminating `..*` sidecars while preserving `f01` wire compatibility. |
+| **6. Scoped process liveness and `machine_id` export** | Library | **Out of Scope** | Internally decoupled (Layer 0 and Layer 2), so extraction into a separate package remains straightforward later without widening `xflock`’s public surface. |
 
 ### Backward Compatibility Requirements
 
-Per `tbd guidelines backward-compatibility-rules` and the owner’s explicit decision for
-pre-1.0 minor release `0.2.0`:
+Per `tbd guidelines backward-compatibility-rules` and the owner’s explicit decision
+(2026-12-28) for pre-1.0 minor release `0.2.0`:
 
 - **Internal code:** **DO NOT MAINTAIN.** Refactor internal inspection, liveness, and
-  sidecar helpers cleanly across Python, Rust, and TypeScript without retaining legacy
-  internal shims.
-- **Library APIs (`0.1.x` to `0.2.0`):** **DO NOT MAINTAIN.** Pre-1.0 minor bump `0.2.0`
-  prioritizes clean, symmetric APIs (for example, clean single inheritance on
-  `XfLockError` without multiple-inheritance `RuntimeError`/`OSError` shims, and clean
-  `LockInfo` typing). `cargo-semver-checks` treats `0.1.x` to `0.2.0` as a SemVer-breaking
-  minor transition automatically.
+  sidecar helpers cleanly across Python, Rust, and TypeScript without legacy shims.
+- **Library APIs (`0.1.x` to `0.2.0`):** **DO NOT MAINTAIN for Python/TypeScript
+  exception bases; ADDITIVE for Rust and all accepted `XF-NAM-02` lock names.** Pre-1.0
+  minor bump `0.2.0` adopts clean single inheritance on `XfLockError` (no
+  multiple-inheritance `RuntimeError`/`OSError` shims). All previously accepted
+  `XF-NAM-02` lock names (including `..`-prefixed names) remain valid so `v0.2.0` can
+  always inspect and release locks created by `v0.1.x`. Document the Python catch
+  migration explicitly in `CHANGELOG.md`:
+  - `except RuntimeError:` catching timeouts/loss → `except LockTimeoutError:` / `except LockLostError:` / `except XfLockError:`
+  - `except OSError:` catching leftover foreign entries → `except ForeignEntriesLeftoverError:` / `except (XfLockError, OSError):`
+  - `except RuntimeError:` catching forked-child release → `except LockWrongProcessError:` / `except XfLockError:`
 - **Server APIs:** **N/A.** `xflock` has no server API.
 - **Plugin and extension APIs:** **N/A.** `xflock` has no plugin API.
 - **File formats (`owner-<token>.json` `f01`):** **SUPPORT BOTH (unchanged `f01`).**
-  Nothing in this plan requires changing `owner-<token>.json`; `f01` remains identical.
-- **Persisted client state:** **DO NOT MAINTAIN for dotfile sidecars; UNCHANGED for
-  non-dotfile sidecars.** Non-dotfile locks keep `.<name>.locktmp/`; dotfile locks switch
-  from `..<name>.locktmp/` to `.-<name[1:]>.locktmp/`. Even if a `0.1.x` peer and a `0.2.0`
-  peer contend on the same dotfile lock during an upgrade, atomic `rename` onto `<lock>`
-  inside the same `<parent>` still preserves mutual exclusion.
+  Nothing in this plan changes `owner-<token>.json`; `f01` stays identical.
+- **Persisted client state:** **UNCHANGED for non-dotfile sidecars; UPDATED for dotfile
+  sidecars (`.-<name[1:]>.locktmp/`).** Even while `0.1.x` and `0.2.0` peers share a
+  dotfile lock during an upgrade, atomic `rename` onto `<lock>` inside the same `<parent>`
+  keeps mutual exclusion intact (independently verified in PR #25 Review D over 25,911
+  mixed holds with zero overlaps). Old `..<name>.locktmp/` directories left by `0.1.x`
+  peers may remain until quiescent manual removal; document this alongside `XF-LAY-02` and
+  the cross-format layout guarantee (`docs/xflock-spec.md:177–187`).
 - **Database schemas:** **N/A.**
 
 ## Design
@@ -135,27 +165,29 @@ pre-1.0 minor release `0.2.0`:
 ### Approach
 
 The design preserves `xflock`’s four-layer acyclic DAG (`protocol` → `fs` → `liveness` →
-`locking`) and adds an optional Layer 4 (`cli`) strictly above `locking`, keeping Layers
-0–3 free of CLI concerns:
+`locking`) and adds Layer 4 (`cli`) strictly above `locking`, keeping Layers 0–3 free of
+CLI concerns:
 
 ```text
 Layer 0: protocol   (is_valid_lock_name, sidecar naming, LockOwner, LockInfo, XfLockError)
 Layer 1: fs         (O_NOFOLLOW/reparse read, XF-INS-05 _may_look_into, read-only recheck)
-Layer 2: liveness   (Rule 6 holder liveness; 4-state verdict; target-PID snapshot for acquire)
-Layer 3: locking    (acquire, release, with, read-only inspect_xflock, Rust cancel flag)
-Layer 4: cli        (run, inspect, release, acquire --pid; zero-dep arg parsing and JSON)
+Layer 2: liveness   (Rule 6 holder liveness; single-probe 4-state verdict)
+Layer 3: locking    (acquire, release, with, strictly read-only inspect_xflock)
+Layer 4: cli        (run, inspect, release; zero-dependency stdlib arg parsing and JSON)
 ```
 
-### 1. Fixing Double-Dot Sidecar Naming (`XF-LAY-02` and `XF-NAM-02`)
+### 1. Fixing Double-Dot Sidecar Naming (`XF-LAY-02`)
 
-In `v0.1`, `<parent>/.<name>.locktmp/` turns dotfile locks such as `.settings.lock` into
-`..settings.lock.locktmp/` (and `..app.lock.locktmp/` in `docs/xflock-spec.md:100`).
-Names starting with `..` look like bugs, confuse naive path-traversal checks and file
-watchers, and clutter hidden state directories such as `.state/`.
+In `v0.1`, `<parent>/.<name>.locktmp/` turns dotfile locks such as `.app.lock` into
+`..app.lock.locktmp/` (`docs/xflock-spec.md:100`). Names starting with `..` look like
+bugs, confuse naive path-traversal checks and file watchers, and clutter hidden state
+directories such as `.state/`.
 
 #### Injective Single-Dot Sidecar Rule
 
-Because `XF-NAM-02` already forbids any valid lock `<name>` from starting with `-`:
+Keep `XF-NAM-02` **completely unchanged** (including `..`-prefixed names so existing locks
+remain recoverable). Because `XF-NAM-02` already forbids any valid lock `<name>` from
+starting with `-`:
 
 - If `<name>` does **not** start with `.`: sidecar is `<parent>/.<name>.locktmp/`
   (character at index 1 is always in `[A-Za-z0-9_]`).
@@ -168,40 +200,42 @@ Examples:
 .state/settings.lock   -> .state/.settings.lock.locktmp/
 .state/.settings.lock  -> .state/.-settings.lock.locktmp/
 .xflock                -> .-xflock.locktmp/
+_job.lock              -> ._job.lock.locktmp/   (non-dotfile unchanged)
+..job.lock             -> .-.job.lock.locktmp/  (still valid and single-dot)
 ```
 
 Invariants guaranteed by this mapping:
 
 1. **Provably injective and collision-free:** The image sets `.[A-Za-z0-9_]*.locktmp` and
    `.-*.locktmp` are disjoint at character index 1. No two distinct lock names ever share
-   a sidecar directory (preserving cross-user permissions, holder-only pruning, and safe
-   manual cleanup of unused sidecars).
-2. **Never starts with `..` and never collides with AppleDouble `._*`:** Every sidecar
-   starts with `.` followed by `[A-Za-z0-9_-]` (never `.`, never `._` for dotfiles).
+   a sidecar directory (even under ASCII case-folding on APFS/NTFS/SMB), preserving
+   cross-user permissions, holder-only pruning, and safe manual cleanup of unused sidecars.
+2. **Never starts with `..` and avoids introducing AppleDouble `._*` for dotfiles:**
+   Every sidecar starts with `.` followed by `[A-Za-z0-9_-]` (never `..`). Non-dotfile
+   names that already begin with `_` (such as `_job.lock`) keep their existing
+   `._job.lock.locktmp/` sidecar; dotfile locks use `.-` rather than `._` so they never
+   resemble macOS AppleDouble files.
 3. **Never collides with any valid lock name:** Every sidecar ends in `.locktmp`, which
    `XF-NAM-02` forbids case-insensitively.
-4. **Identical bounds and tooling compatibility:** Maximum length remains 137 bytes
-   (`1 + 128 + 8` and `2 + 127 + 8`), ASCII case-insensitivity on APFS/NTFS/SMB holds
-   because `-` has no case variants, and `.gitignore` pattern `.*.locktmp/` continues to
+4. **Identical bounds and `.gitignore` compatibility:** Maximum length remains 137 bytes
+   (`1 + 128 + 8` and `2 + 127 + 8`), and `.gitignore` pattern `.*.locktmp/` continues to
    match every sidecar.
-5. **Optional `XF-NAM-02` tightening:** Since `0.2.0` prioritizes clean design, also
-   forbid lock names starting with `..` (e.g., `..foo.lock`), keeping dotfile lock names
-   to standard single-leading-dot names (`.xflock`, `.settings.lock`) and ensuring
-   `.-.foo.lock.locktmp` never arises either.
+5. **Spec updates:** Update both `XF-LAY-02` and the cross-format layout guarantee
+   (`docs/xflock-spec.md:177–187`) to describe the two sidecar forms and document that
+   quiescent manual removal of old `..<name>.locktmp/` directories is safe after upgrades.
 
 ### 2. Read-Only Lock Inspection (`inspect_xflock`)
 
 #### Strict Non-Mutating Invariant
 
-Auditing internal `_inspect_lock_path` across Python (`locking.py:857`, `_try_rmdir_empty_lock`
-at `:950`), Rust (`locking.rs:990`, `try_rmdir_empty_lock` at `:1095`), and TypeScript
-(`locking.ts:1192`, `tryRmdirEmptyLock` at `:1294`), as well as `_lstat_dir_or_recheck_smb`
-(`_fs.py:804–833`, `fs.rs:785–816`, `locking.ts:468–498`), uncovered **three** mutating
-side effects that acquirers perform but read-only inspection **must never perform**:
+Internal `_inspect_lock_path` across Python (`locking.py:857`, `_try_rmdir_empty_lock` at
+`:950`), Rust (`locking.rs:990`, `try_rmdir_empty_lock` at `:1095`), and TypeScript
+(`locking.ts:1192`, `tryRmdirEmptyLock` at `:1294`), plus `_lstat_dir_or_recheck_smb`
+(`_fs.py:804–833`, `fs.rs:785–816`, `locking.ts:468–498`), performs **three** writes that
+are safe for acquirers but **must never occur** in read-only inspection:
 
-1. Calling `_try_rmdir_empty_lock(lock_path)` on the final `ENOENT`/`ESTALE` retry when
-   an owner file disappears mid-read.
-2. Calling `touch_owner_file_best_effort` (`utime`) on Linux SMB when probing known tokens.
+1. Calling `_try_rmdir_empty_lock(lock_path)` on the final `ENOENT`/`ESTALE` retry.
+2. Calling `touch_owner_file_best_effort` (`utime`) on Linux SMB for known tokens.
 3. Calling `_revalidate_parent_dir(parent)` inside `_lstat_dir_or_recheck_smb`, which
    executes `os.utime(parent)` / `fs.utime_now(parent, true)` / `ops.fs.utimes(parent, ...)`
    on Linux (`_fs.py:778–785`, `fs.rs:754–762`, `fs.ts:861–876`).
@@ -209,9 +243,9 @@ side effects that acquirers perform but read-only inspection **must never perfor
 Public `inspect_xflock` MUST enforce a strict `read_only=True` path:
 
 - Never `mkdir` `<parent>`, `<lock>/`, or the sidecar directory.
-- Never `rmdir`, `unlink`, `rename`, or `utime` any path (including `<parent>` during
-  Linux SMB non-directory rechecks: in `read_only=True` mode, skip `utime` in
-  `_revalidate_parent_dir` and use plain `listdir(parent)` / `lstat` recheck only).
+- Never `rmdir`, `unlink`, `rename`, or `utime` any path (in `read_only=True` mode, skip
+  `utime` in `_revalidate_parent_dir` and use plain `listdir(parent)` / `lstat` recheck
+  only).
 - Never reclaim a dead holder.
 - Obey **`XF-INS-05` unconditionally:** When `_may_look_into(lock_path)` is `False`
   (Linux SMB mounts or when `statfs` fails on both `<parent>` and `<lock>/`), NEVER call
@@ -223,96 +257,103 @@ Public `inspect_xflock` MUST enforce a strict `read_only=True` path:
   operators can inspect lock paths even on unsupported FUSE mounts.
 - Validate the path with `XF-NAM-04` and `XF-NAM-02` first (raising `ValueError` /
   `LockError::InvalidInput` / `RangeError` on invalid syntax).
-- Treat missing `<parent>` the same as missing `<lock>` (`ENOENT` → `status = "unlocked"`),
-  matching `release_xflock`.
+- Treat missing `<parent>` as `status = "unlocked"` (matching `release_xflock`), setting
+  `detail = "parent directory does not exist"` so mistyped paths stand out clearly.
 - Propagate symlink, reparse-point, or non-directory targets at `<lock>` as
   `NotADirectoryError` / `LockError::NotADirectory` / `ENOTDIR` (matching `XF-INS-01`),
-  and propagate operational I/O errors (`EACCES`, `EIO`, `EMFILE`) as OS errors rather
-  than hiding failures in normal return values.
+  and propagate operational I/O errors (`EACCES`, `EIO`, `EMFILE`) as OS errors. Update
+  `XF-INS-04` in `docs/xflock-spec.md` to clarify that classifying transient inspection
+  I/O errors as `unknown` applies to contending acquirers, whereas read-only
+  `inspect_xflock` surfaces the OS error directly.
+- **Explicit platform caveats (documented in API docs, CLI help, and conformance matrix):**
+  - On **Windows in pure Node.js (TypeScript)**, `fs.Stats` lacks Win32 reparse-point
+    attributes (`fs.ts:312–320`), regular-file reads fall back to check-then-open
+    (`fs.ts:568–578`), and Windows PID liveness is unsupported (`holderState = "unknown"`).
+    Users requiring Win32 `FILE_FLAG_OPEN_REPARSE_POINT` handles and Windows liveness
+    should use Python or Rust.
+  - On **remote NFS mounts**, a strictly read-only snapshot without timestamp refresh can
+    reflect a stale client cache view (verified via `devtools/netfs/stale_cache_fuzz.py`).
 
-#### Disappearing-Entry and NFS `ESTALE` Handling Without Mutation
+#### Disappearing-Entry, NFS `ESTALE`, and False-`dead` Recheck
 
-- Reuse the existing `INSPECT_TRANSITION_RETRIES = 4` constant across all three languages
-  (`locking.py:126`, `locking.rs:46`, `locking.ts:98`).
+- Reuse `INSPECT_TRANSITION_RETRIES = 4` across all three languages (`locking.py:126`,
+  `locking.rs:46`, `locking.ts:98`).
 - Do **not** pass `raise_on_error=True` blindly to `_lstat_lock_dir`, because
-  `_lstat_lock_dir` currently raises on `ESTALE` before classifying it as absent
-  (`locking.py:831–834`, `locking.rs:953–955`). In `inspect_xflock`, treat `ESTALE` on
-  `lstat` as a retryable transition (re-trying up to 4 times; if absent, return
-  `status = "unlocked"`; if still churning on `ESTALE`/`ENOENT` after 4 attempts, re-`lstat`
-  and return `status = "unlocked"` if gone or `status = "contended"` if still a directory).
-- Never call `_try_rmdir_empty_lock`.
+  `_lstat_lock_dir` raises on `ESTALE` before classifying it as absent
+  (`locking.py:831–834`, `locking.rs:953–955`). Retry `ESTALE` up to 4 times; if absent on
+  re-`lstat`, return `status = "unlocked"`; if still churning after 4 attempts, return
+  `status = "contended"`. Never call `_try_rmdir_empty_lock`.
+- **False-`dead` race prevention (PR #25 D9):** When Rule 6 liveness evaluates a sole
+  valid owner as `"dead"`, perform one non-mutating `lstat(<lock>/owner-<token>.json)`
+  recheck. If the file is already gone (`ENOENT` or `ESTALE`), the holder released
+  normally between read and probe—retry the inspection loop within the 4-attempt bound so
+  normal short-lived holders never register false `dead` alerts.
 
-#### Foreign Entries Alongside a Valid Owner (`XF-INS-02`)
+#### Invalid Directory Partitioning, `invalid_reason`, `record_token`, and `foreign_entries`
 
-When `listdir(<lock>)` returns `len(entries) > 1`, partition entries into `owner_files`
-(matching `^owner-(<TOKEN>)\.json$`) and `foreign_entries` (all other names, sorted
-lexicographically):
+When `<lock>/` is not empty and does not hold a single valid `f01` owner record, classify
+`status = "invalid"` with a structured **`invalid_reason`** enum so scripts and agents
+never parse English `detail` text:
 
-1. Always classify the directory as `status = "invalid"` (matching contenders’ fail-closed
-   `XF-INS-02` behavior).
-2. If **exactly one** `owner-<token>.json` exists alongside one or more `foreign_entries`,
-   read it safely via `read_regular_file` (`O_NOFOLLOW | O_NONBLOCK` on POSIX;
-   `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) and handle all five outcomes explicitly:
-   - **Valid `f01` record with matching filename token:** Populate `owner`, evaluate Rule 6
-     liveness to populate `holder_state` (`"running"` | `"dead"` | `"unknown"`), populate
-     `foreign_entries`, and explain in `detail` that foreign entries sit alongside an
-     owner record. Operators immediately see both the token/owner/liveness (for ABA-safe
-     `release_xflock`) and the leftover filenames.
-   - **Unsupported newer format (`f02+`):** Leave `owner = None` and `holder_state = None`,
-     populate `foreign_entries`, and preserve `"unsupported lock format: fXX"` in `detail`
-     so operators upgrade instead of deleting a newer format’s lock.
-   - **Non-regular, symlink, FIFO, oversized, or corrupt owner file:** Leave `owner = None`
-     and `holder_state = None`, populate `foreign_entries`, and note both the unreadable
-     owner file and foreign entries in `detail` (never expose a `token` from an unreadable
-     or non-regular entry).
-   - **Disappearing owner file (`ENOENT` or `ESTALE`):** Retry the bounded 4-attempt
-     inspection loop (`XF-INS-03`) rather than returning stale `foreign_entries`.
-   - **Operational read error (`EACCES`, `EIO`, `EMFILE`):** Propagate the OS error
-     consistently with single-entry reads.
-3. If **multiple** `owner-*.json` files exist, leave `owner = None` and
-   `holder_state = None`, place only non-owner names in `foreign_entries`, and report the
-   owner-file count in `detail`.
-4. If **zero** `owner-*.json` files exist, leave `owner = None` and `holder_state = None`,
-   place all entries in `foreign_entries`, and explain in `detail`.
+| `invalid_reason` | Meaning | `owner` / `token` | `record_token` | `holder_state` | `foreign_entries` |
+| --- | --- | --- | --- | --- | --- |
+| `"foreign_entries"` | Sole valid `f01` `owner-<token>.json` alongside non-owner entries (`XF-INS-02`). | populated | `owner.token` | `"running"` \| `"dead"` \| `"unknown"` | sorted non-owner names |
+| `"unsupported_format"` | Sole regular `owner-<token>.json` with newer format tag (`f02+`; upgrade, do not delete). | `None` | filename `<token>` | `None` | sorted non-owner names (if any) |
+| `"unreadable_record"` | Sole `owner-<token>.json` that is 0-byte, truncated, corrupt, oversized, or non-regular/symlink/FIFO. | `None` | filename `<token>` **only if regular file**; `None` if symlink/FIFO/dir | `None` | sorted non-owner names (if any) |
+| `"multiple_owners"` | Two or more `owner-*.json` entries in `<lock>/`. | `None` | `None` | `None` | sorted non-owner names (if any) |
+| `"not_a_lock"` | One or more non-owner entries with zero `owner-*.json` entries. | `None` | `None` | `None` | sorted non-owner names |
 
-#### Clean `LockStatus`, `LockOwnerLiveness`, `LockOwner`, and `LockInfo` Model
+Explicit subcase rules:
 
-Separating directory status from owner liveness eliminates redundant or misleading
-mappings (such as calling an unlisted Linux SMB lock `"contended"`) and preserves owner
-liveness on `XF-INS-02` dirty locks without adding a third enum:
+- **Damaged regular-file recovery (`record_token`):** Because `release_xflock` authorizes
+  strictly by filename token (`XF-RET-01`), exposing `record_token` for a sole regular
+  0-byte or truncated `owner-<token>.json` lets operators recover power-cut leftovers with
+  `release_xflock(path, token=info.record_token)` instead of `rm -r`, while keeping
+  `info.token` and `info.owner` `None` (so callers never mistake an unverified record for
+  a parsed holder) and keeping `invalid_reason == "unsupported_format"` clearly distinct
+  for `f02+` (where the runbook instructs upgrading rather than releasing).
+- **Disappearing or I/O-erroring owner file alongside foreign entries:** Retry on
+  `ENOENT`/`ESTALE` (`XF-INS-03`, within the 4-attempt bound); propagate `EACCES`/`EIO`/`EMFILE`
+  consistently with single-entry reads.
+- **`foreign_entries` encoding, sort order, and cap:**
+  - Preserve native OS paths for filesystem lookup in Python and Rust. Convert undecodable
+    Linux filenames to display strings using UTF-8 replacement (`U+FFFD`)—never emitting
+    lone surrogates such as `\udcff` in Python JSON.
+  - Sort `foreign_entries` in **Unicode scalar-value order** across all three languages
+    (in TypeScript, use a code-point comparator rather than UTF-16 `.sort()`, which
+    reverses `U+E000` and `U+10000`). Include both `U+E000`/`U+10000` and non-UTF-8 byte
+    fixtures in tests.
+  - Cap `LockInfo.foreign_entries` at **64 entries** (recording the total entry count in
+    `detail` when truncated so `xflock inspect node_modules` never explodes memory or
+    JSON output); text output shows up to 10 names plus `(+N more)`, matching
+    `ForeignEntriesLeftoverError`.
 
-- `LockStatus`: `"unlocked"` | `"empty"` | `"locked"` | `"unlisted"` | `"contended"` | `"invalid"`
-- `LockOwnerLiveness`: `"running"` | `"dead"` | `"unknown"` (or `None` when no valid owner
-  record was parsed)
+#### Clean `LockStatus`, `LockOwnerLiveness`, `LockInvalidReason`, `LockOwner`, and `LockInfo` Model
 
-| `status` | `holder_state` (`LockOwnerLiveness \| None`) | `owner` | `foreign_entries` | Meaning |
-| --- | --- | --- | --- | --- |
-| `"unlocked"` | `None` | `None` | empty | `<lock>` (or `<parent>`) does not exist (`ENOENT`). |
-| `"empty"` | `None` | `None` | empty | `<lock>/` exists with `0` entries (unlocked or mid-transition). |
-| `"locked"` | `"running"` \| `"dead"` \| `"unknown"` | populated | empty | Sole valid `owner-<token>.json` evaluated under Rule 6 liveness. |
-| `"unlisted"` | `None` | `None` | empty | Directory exists on Linux SMB or unidentifiable Linux mount (`XF-INS-05`). |
-| `"contended"` | `None` | `None` | empty | Lock rotated concurrently across all 4 bounded inspection retries. |
-| `"invalid"` | `"running"` \| `"dead"` \| `"unknown"` (sole valid owner with foreign entries) or `None` (all other invalid cases) | populated only for sole valid owner with foreign entries; else `None` | sorted non-owner names | Foreign entries, multiple owners, corrupt/non-regular owner file, or `f02+` format. |
+| `status` | `holder_state` (`LockOwnerLiveness \| None`) | `invalid_reason` | `owner` / `token` | `record_token` | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `"unlocked"` | `None` | `None` | `None` | `None` | `<lock>` (or `<parent>`) does not exist (`ENOENT`). |
+| `"empty"` | `None` | `None` | `None` | `None` | `<lock>/` exists with `0` entries (unlocked or mid-transition). |
+| `"locked"` | `"running"` \| `"dead"` \| `"unknown"` | `None` | populated | `owner.token` | Sole valid `owner-<token>.json` evaluated under Rule 6 liveness. |
+| `"unlisted"` | `None` | `None` | `None` | `None` | Directory exists on Linux SMB or unidentifiable Linux mount (`XF-INS-05`). |
+| `"contended"` | `None` | `None` | `None` | `None` | Lock rotated concurrently across all 4 bounded inspection retries. |
+| `"invalid"` | `"running"` \| `"dead"` \| `"unknown"` (only for `foreign_entries` with sole valid owner) or `None` | `LockInvalidReason` | populated only for `foreign_entries` with sole valid owner | filename token for sole regular `owner-*.json`; else `None` | Invalid directory contents per table above. |
 
 Additional model invariants:
 
 - **`LockOwner.host` is nullable** (`str | None`, `Option<String>`, `string | null`),
-  matching `docs/xflock-spec.md:154` and all three parsers.
+  matching `docs/xflock-spec.md:154`.
 - **Store the parsed format tag** (`"f01"`) on internal Rust and TypeScript `OwnerRecord`
-  structs rather than hardcoding `"f01"` (preserving forward compatibility for future
-  readers).
-- **`LockInfo.token` convenience accessor:** Derived strictly from `owner.token`
-  (`info.token == (info.owner.token if info.owner else None)`), exposed as a read-only
-  property in Python, `pub fn token(&self) -> Option<&str>` in Rust, and `readonly token: string | null`
-  in TypeScript.
+  structs rather than hardcoding `"f01"`.
+- **`LockInfo.token` invariant:** Always equals `info.owner.token if info.owner else None`.
 - **Single-probe Layer 2 liveness:** Refactor Layer 2’s internal liveness probe to return
   a 4-state verdict (`verified` | `unverified` | `dead` | `unknown`), mapping `verified`
   to `"running"`, `dead` to `"dead"`, and both `unverified` and `unknown` to `"unknown"`
-  (preserving `locking.py:979` while eliminating the current double `pid_identity` probe).
+  (preserving `locking.py:979` while eliminating the double `pid_identity` probe).
 
 ### 3. Lock-Name Validation (`is_valid_lock_name`)
 
-Export the Layer 0 `XF-NAM-02` predicate across all three languages:
+Export the Layer 0 `XF-NAM-02` predicate verbatim across all three languages:
 
 - **Python:** `is_valid_lock_name(name: str) -> bool`
 - **Rust:** `pub fn is_valid_lock_name(name: &str) -> bool`
@@ -324,104 +365,50 @@ Validates a single filename component (not a path; `/` and `\` return `False`/`f
 
 ### 4. Clean `XfLockError` Exception Hierarchy (Python and TypeScript)
 
-Taking full advantage of the clean `0.2.0` design mandate, Python and TypeScript adopt a
-single-inheritance protocol error hierarchy mirroring Rust’s unified `LockError` enum:
-
 - **Python (`python/src/xflock/_protocol.py` and `locking.py`):**
   - `class XfLockError(Exception):` with `__init__(self, message: str, *, lock_path: Path)`
     and `self.lock_path: Path = lock_path`.
   - `class LockTimeoutError(XfLockError):` (`lock_path`, `holder_token`, `holder_state`).
   - `class LockLostError(XfLockError):` (`lock_path`, `token`).
   - `class ForeignEntriesLeftoverError(XfLockError):` (`lock_path`, `token: str`,
-    `entries: tuple[str, ...]`). Removing `OSError` inheritance eliminates C-level
-    `OSError` MRO and `__slots__` constraints, avoids conflating a successful release with
-    an OS I/O failure inside `except OSError:` blocks, and aligns `token: str` with Rust’s
-    `LockError::ForeignEntriesLeftover` (threading `token` into
-    `_finalize_lock_dir_after_retire`).
+    `entries: tuple[str, ...]`), threading `token` into `_finalize_lock_dir_after_retire`.
   - `class LockWrongProcessError(XfLockError):` (`lock_path`, `token`, `owner_pid`,
     `current_pid`), replacing bare `RuntimeError` on forked-child release and matching
     Rust’s `LockError::WrongProcess`.
   - Preserve full pickle round-trip support (`__reduce__`) on every `XfLockError` subclass.
+  - **Fix PR #25 B5 (critical internal audit):** Update rollback (`locking.py:1613–1615`),
+    context-manager exit (`locking.py:2000–2004`), and dead-owner reclaim
+    (`locking.py:1393–1407`) so they never read `.strerror` on `ForeignEntriesLeftoverError`,
+    catch `ForeignEntriesLeftoverError` explicitly alongside `OSError`, and preserve any
+    primary body exception with a note. Add dedicated tests covering foreign entries during
+    failing body exit, acquisition rollback, and concurrent dead-owner reclaim.
   - Keep raw operational filesystem errors (`FileNotFoundError`, `NotADirectoryError`,
     `PermissionError`, `OSError`) and invalid-input errors (`ValueError`) as standard Python
-    exceptions; document clearly that teardown hooks catching both protocol and I/O errors
-    write `except (XfLockError, OSError):`.
+    exceptions; teardown hooks catching both protocol and I/O errors write
+    `except (XfLockError, OSError):`.
 - **TypeScript (`typescript/src/protocol.ts` and `locking.ts`):**
   - `export class XfLockError extends Error` with `readonly lockPath: string` and an
     `exactOptionalPropertyTypes`-safe constructor passing `{ cause }` only when defined.
-  - `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError` (with
-    `readonly token: string` and `readonly entries: readonly string[]`, threading `token`
-    into `finalizeLockDirAfterRetireGen`), and `LockWrongProcessError` all extend
-    `XfLockError` without redeclaring `lockPath` (satisfying `noImplicitOverride: true`).
+  - `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError` (`readonly token: string`,
+    `readonly entries: readonly string[]`, threading `token` into
+    `finalizeLockDirAfterRetireGen`), and `LockWrongProcessError` all extend `XfLockError`
+    without redeclaring `lockPath` (satisfying `noImplicitOverride: true`).
 - **Rust (`rust/src/protocol.rs`):**
   - Already unified under `#[non_exhaustive] pub enum LockError` and `WithLockError<E>`.
-  - Add `LockError::Cancelled { lock_path: PathBuf, message: String }` to support
-    clean acquire-phase interruption via `LockOptions::cancel_flag(Arc<AtomicBool>)` (see
-    [Rust Acquire-Phase Cancellation](#rust-acquire-phase-cancellation)).
+    No cancellation hook added in `v0.2.0` (deferred to Phase 3 / `v0.3.0`, where it will
+    be kept separate from `LockOptions` `PartialEq` to avoid `E0369`).
 
-### 5. Standalone `xflock` CLI Design
+### 5. Standalone `xflock` CLI Design (Python in `v0.2.0`; Rust and TypeScript in `v0.3.0`)
 
-#### Fundamental Protocol Constraint for CLI Locking
+#### Subcommands and Grammar
 
-Every `xflock` owner record binds the lock to a live local process identity (`host`,
-`pid`, `machine_id`, `boot_id`, `pidns`, `timens`, `start`).
-
-Therefore, a naive `xflock acquire <lock>` that uses the CLI’s own PID and exits is
-**broken by construction**: the moment the CLI exits, its PID is dead, and the next local
-contender running with default `reclaim_dead=True` positively proves it dead under Rule 6
-and reclaims the lock while the caller believes it holds exclusivity. Guessing `$PPID` is
-also broken because inside `TOKEN=$(xflock acquire ...)` the parent process is a transient
-command-substitution subshell that exits immediately.
-
-Two sound, complementary CLI locking modes satisfy this protocol law:
-
-1. **`xflock run [OPTIONS] <LOCK_PATH> -- <COMMAND> [ARGS...]` (Recommended Default):**
-   The `xflock` wrapper stays alive holding the lock under its own PID, spawns `<COMMAND>`
-   with inherited stdio, forwards termination signals, waits for `<COMMAND>` to exit, and
-   releases the lock cleanly. Works identically on every OS and filesystem (including Linux
-   SMB, cross-host NFS, and pure-Node Windows) with zero chance of forgetting `trap`.
-   Named `run` rather than `exec` because POSIX `exec` implies `execve(2)`, which would
-   leave no wrapper process to release the lock on exit.
-2. **`xflock acquire --pid <PID> [OPTIONS] <LOCK_PATH>` (Explicit Split-Lifecycle Mode):**
-   For bash scripts or non-Python/Rust/TypeScript programs that cannot wrap their critical
-   section in a single command (for example, multi-step scripts relying on shell functions
-   and local variables):
-
-   ```bash
-   TOKEN=$(xflock acquire --pid "$$" /path/to/app.lock)
-   trap 'xflock release /path/to/app.lock --token "$TOKEN"' EXIT
-   ```
-
-   POSIX guarantees `$$` is always the outer shell’s PID even inside `$(...)`, and
-   PowerShell (`$PID`) and other languages pass their own PID explicitly. Invariants:
-   - **`--pid <PID>` is mandatory** (never defaults to self or `$PPID`).
-   - **Pre-acquire identity snapshot:** Before entering the contention loop, probe `<PID>`
-     via Layer 2 to capture `(pid, start, pidns, timens)`. Reject immediately (exit `2` or
-     `74`) if `<PID>` is not running, is a zombie (`Z`/`X`), belongs to another user or
-     unreadable process (`EPERM`/`EACCES`), cannot produce a verified `start` timestamp
-     (including TypeScript pure-Node on Windows, which fails honestly with `ENOTSUP` /
-     exit `74`), or lives in a different Linux PID or time namespace than the CLI.
-   - **No PID-reuse race across contention waits:** Write the exact snapshotted
-     `(pid, start, pidns, timens)` into `owner-<token>.json`. Re-verify `(pid, start)` is
-     still alive immediately before publishing and immediately after publishing (rolling
-     back the newly published token if `<PID>` died in flight). If `<PID>` dies after that
-     post-check, the behavior is identical to any holder crashing after acquisition and is
-     automatically reclaimed locally by Rule 6.
-   - **Output:** In default text mode, prints only `<TOKEN>\n` to `stdout` so
-     `TOKEN=$(xflock acquire --pid "$$" ...)` requires zero parsing.
-   - **Explicit operational trade-off documented in help and docs:** Unlike `xflock run`,
-     if a script using `acquire --pid` exits without running `xflock release`, dead-PID
-     auto-reclaim applies only on local and same-host NFS mounts with `reclaim_dead=True`;
-     on Linux SMB (`XF-INS-05`) or cross-host NFS, forgetting `trap` leaves the lock held
-     until manual `xflock release`.
-
-#### CLI Grammar and Subcommands
+Three focused subcommands—no `acquire`-and-exit, no `hold`, no `--ttl`/`--force`/`clean`:
 
 ```text
 xflock [--version | -V] [--help | -h] <command> ...
 
 xflock run [OPTIONS] <LOCK_PATH> -- <COMMAND> [ARGS...]
-  -w, --timeout <SECONDS>         Max contention wait (finite >= 0; default: 30)
+  -w, --timeout <SECONDS>         Max contention wait (default: 30; unlike flock(1), finite)
   -n, --nonblock                  Try once (--timeout 0); mutually exclusive with --timeout
       --poll-interval <SECONDS>   Mean poll sleep in seconds (default: 0.05)
       --no-reclaim-dead           Disable automatic dead-owner reclaim
@@ -429,18 +416,6 @@ xflock run [OPTIONS] <LOCK_PATH> -- <COMMAND> [ARGS...]
       --no-fsync                  Skip pre-commit fsync
   -E, --conflict-exit-code <N>    Exit code on LockTimeoutError (0..255; default: 75)
   -q, --quiet                     Suppress xflock diagnostics on stderr (child unaffected)
-
-xflock acquire --pid <PID> [OPTIONS] [--json] [--] <LOCK_PATH>
-  --pid <PID>                     Required live owner PID (e.g. "$$" in POSIX sh/bash)
-  -w, --timeout <SECONDS>         Max contention wait (finite >= 0; default: 30)
-  -n, --nonblock                  Try once (--timeout 0); mutually exclusive with --timeout
-      --poll-interval <SECONDS>   Mean poll sleep in seconds (default: 0.05)
-      --no-reclaim-dead           Disable automatic dead-owner reclaim
-  -p, --make-parents              Create missing parent directories before staging
-      --no-fsync                  Skip pre-commit fsync
-  -E, --conflict-exit-code <N>    Exit code on LockTimeoutError (0..255; default: 75)
-  -q, --quiet                     Suppress xflock diagnostics on stderr
-      --json                      Emit structured xflock-cli/v1 JSON on stdout
 
 xflock inspect [--json] [--] <LOCK_PATH>
   Read-only inspection of <LOCK_PATH> via inspect_xflock().
@@ -450,180 +425,174 @@ xflock release [--json] --token <TOKEN> [--] <LOCK_PATH>
   --token is mandatory and validated against XF-TOK-01.
 ```
 
-Grammar rules enforced identically across all languages:
+For multi-step bash scripts that need local variables and shell functions under one lock,
+document the tested self-re-exec pattern (PR #25 C14) instead of adding `acquire --pid`:
 
-- **`--version` / `-V`:** Prints `xflock <VERSION>` to `stdout` and exits `0`.
-- **Option ordering:** Options are accepted before or after `<LOCK_PATH>` on `acquire`,
-  `inspect`, and `release` (with `--` terminating option parsing so parent paths starting
-  with `-`, such as `-dir/app.lock`, are valid per `XF-NAM-02`). For `run`, split `argv`
-  at the first `--` (mandatory before `<COMMAND>`); options before `--` may appear before
-  or after `<LOCK_PATH>`, while paths starting with `-` use `./-dir/app.lock`.
-- **`-q` / `--quiet`:** Suppresses all `xflock:` stderr diagnostics (contention timeouts
-  and error lines) while never touching `<COMMAND>`’s stdout or stderr.
-- **`-E 0` support:** Explicitly accept `0` as a valid conflict exit code (the standard
-  cron skip-if-busy idiom), guarding against falsy-zero argument handling.
-- **No shell invocation:** `xflock run` always spawns `<COMMAND>` directly with
-  `shell=False` / `shell: false`.
+```bash
+[ -n "${APP_LOCKED:-}" ] || exec env APP_LOCKED=1 xflock run /path/to/app.lock -- bash "$0" "$@"
+```
 
-#### Zero-Dependency Implementation Architecture
+Grammar and parser parity rules (enforced in `conformance/cli/`):
 
-- **Python (`python/src/xflock/_cli.py`, `__main__.py`, `[project.scripts]`):**
-  Stdlib `argparse`, `subprocess`, `signal`, and `json`. Universal `py3-none-any` wheel;
-  runnable via `uvx xflock`, `uv tool install xflock`, `pipx run xflock`, and
-  `python -m xflock`.
-- **Rust (`rust/src/bin/xflock/`):**
-  Zero extra runtime crates (`std::env::args_os` parser, dedicated ~30-LOC RFC 8259 JSON
-  string escaper because `protocol::serialize_owner_record` is `pub(crate)` and does not
-  escape `"` or `\`, and a private `signal.rs` submodule inside the binary crate using
-  `#[expect(unsafe_code, reason = "...")]` with plain `AtomicI32`/`AtomicBool`—never
-  `Once`/`OnceLock`/`LazyLock`, which `rust/clippy.toml:6–10` forbids, and never leaking
-  CLI code into `lib.rs` or `fs.rs`). Add `"Win32_System_Console"` to `windows-sys`
-  features in `rust/Cargo.toml` for `SetConsoleCtrlHandler`. Keeps
-  `ALLOWED_RUNTIME_CRATES = {"xflock", "libc", "windows-sys", "windows-link"}` intact.
-- **TypeScript (`typescript/src/cli.ts` → `dist/cli.mjs`):**
-  Node 20+ built-in `node:util` `parseArgs` and **async** `await acquireXflock(..., { signal })`
-  plus `node:child_process` `spawn(..., { stdio: "inherit" })` plus `await lock.release()`
-  (never `spawnSync` or `acquireXflockSync`, which block Node’s event loop and prevent
-  `SIGINT`/`SIGTERM` handlers from running). Emit `dist/cli.mjs` via a separate `tsdown`
-  entry with `dts: false`, external `./index.mjs` (zero hashed split chunks),
-  `#!/usr/bin/env node` banner, executable mode `0o755`, and build-time `define` for
-  `--version`.
-
-#### Rust Acquire-Phase Cancellation
-
-Today Python handles acquire-phase interruption via `KeyboardInterrupt` unwinding
-`_rollback_failed_acquire` (`locking.py:1882–1884`), and TypeScript accepts
-`signal?: AbortSignal` on async `acquireXflock`. Rust’s `LockOptions` has no cancellation
-hook and `RealClock::sleep` restarts `nanosleep` on `EINTR` (`rust/src/fs.rs:110–114`).
-
-To provide faithful acquire-phase rollback (`XF-PUB-02` and `XF-PUB-05`) in Rust without
-looping short `acquire_xflock` calls (which would drop `state.unsettled_tokens`):
-
-- Add `LockOptions::cancel_flag(mut self, flag: Arc<AtomicBool>) -> Self` to Rust’s public
-  API (useful to library callers running threads or signal handlers, not just the CLI).
-- Check `flag.load(Ordering::Acquire)` before staging, before/after commit, and in bounded
-  sleep slices (for example 25 ms slices during long poll sleeps).
-- When cancelled, run the existing bounded rollback on `state.unsettled_tokens` and return
-  `LockError::Cancelled { lock_path, message }`.
+- **`--version` / `-V`:** Prints `xflock <VERSION> (<impl>)` (for example
+  `xflock 0.2.0 (python)`) to `stdout` and exits `0`.
+- **Strict decimal numbers:** Validate `--timeout` and `--poll-interval` against
+  `^[0-9]+(\.[0-9]+)?$` before converting (rejecting `""`, `" 5 "`, `0x10`, `1_0`, `NaN`,
+  `inf`, negatives) and set `allow_abbrev=False` in Python `argparse` so future Rust and
+  TypeScript ports match identically.
+- **Option ordering:** Options are accepted before or after `<LOCK_PATH>` on `inspect`
+  and `release` (with `--` terminating option parsing so parent paths starting with `-`,
+  such as `-dir/app.lock`, work per `XF-NAM-02`). For `run`, split `argv` at the first
+  `--` (mandatory before `<COMMAND>`); options before `--` may appear before or after
+  `<LOCK_PATH>`, while paths starting with `-` use `./-dir/app.lock`.
+- **`-q` / `--quiet`:** Suppresses all `xflock:` stderr diagnostics while never affecting
+  `<COMMAND>`’s stdout or stderr.
+- **`-E 0` support:** `-E` exists strictly on `run` and accepts `0` (cron skip-if-busy),
+  guarding against falsy-zero checks. Document that forwarded child exit codes (`73`–`76`)
+  cannot be distinguished from wrapper codes without inspecting stderr.
+- **No shell invocation and Windows batch files:** Always spawn `<COMMAND>` directly with
+  `shell=False` and `close_fds=False` (preserving `<(...)` process substitutions and
+  `make -j` jobserver fds). On Windows, if launching a `.cmd`/`.bat` file fails with
+  `FileNotFoundError` or `WinError 193` (`ERROR_BAD_EXE_FORMAT`), emit a clear diagnostic
+  suggesting `cmd /c ...` and exit `126` or `127`.
+- **Module invocation hygiene:** Lead documentation with installed `xflock` and
+  `uvx xflock`; where module form is shown, write `python -P -m xflock` so files in the
+  current working directory (such as a local `json.py`) cannot shadow stdlib modules.
 
 #### Exit-Code Contract
 
-Uses `sysexits.h`-aligned wrapper codes so `xflock` errors never collide with ordinary
-child exit codes (`0`, `1`, `2`) or POSIX exec/signal codes (`126`–`128+`):
+Uses `sysexits.h`-aligned wrapper codes so wrapper errors never collide with ordinary
+command exit codes (`0`, `1`, `2`):
 
 | Code | Meaning | Subcommands |
 | --- | --- | --- |
-| `0` | Success: child exited `0` and clean release (`run`); token acquired (`acquire`); inspection completed (`inspect`); token retired (`release`). | all |
+| `0` | Success: child exited `0` and clean release (`run`); inspection completed (`inspect`); token retired (`release`). | all |
 | `1` | Token not held (`released: false`); in `run`, `1` comes exclusively from `<COMMAND>`. | `release` |
-| `2` | CLI usage error, invalid lock path or name (`XF-NAM-02`/`04`), invalid `--token` (`XF-TOK-01`), or invalid `--pid`. | all |
+| `64` (`EX_USAGE`) | CLI usage error, invalid option syntax, invalid lock path or name (`XF-NAM-02`/`04`), or invalid `--token` (`XF-TOK-01`). Matches `flock(1)` and `sysexits.h`. | all |
 | `73` | `ForeignEntriesLeftoverError`: owner record was retired (lock released), but foreign entries remain in `<lock>/`. | `run` (when child exited `0`), `release` |
-| `74` | Operational OS or filesystem error (`ParentNotFound`, `NotADirectory`, Linux FUSE `ENOTSUP`, `EACCES`, `ENOSPC`, `EIO`, target PID dead/unreadable/unsupported on `acquire --pid`, or release `OSError` when child exited `0`). | all |
-| `75` | `LockTimeoutError` (contention, `-n`, or timeout; overridable via `-E`). | `run`, `acquire` |
+| `74` | Operational OS or filesystem error (`ParentNotFound`, `NotADirectory`, Linux FUSE `ENOTSUP`, `EACCES`, `ENOSPC`, `EIO`, missing child status, or release `OSError` when child exited `0`). | all |
+| `75` | `LockTimeoutError` (contention, `-n`, or timeout; overridable via `-E`). | `run` |
 | `76` | `LockLostError`: lock was already gone at release time (exclusivity may have been compromised). | `run` (when child exited `0`) |
 | `126` | `<COMMAND>` found but not executable (`EACCES`, `EISDIR`, `ENOEXEC`; Windows `ERROR_BAD_EXE_FORMAT` / `ERROR_ACCESS_DENIED`). | `run` |
 | `127` | `<COMMAND>` not found (`ENOENT`; Windows `ERROR_FILE_NOT_FOUND` / `ERROR_PATH_NOT_FOUND`). | `run` |
-| `128 + sig` | POSIX `<COMMAND>` terminated by signal `sig`, or wrapper interrupted during acquire. | `run`, `acquire` |
-| `<C>` | Exact exit code of `<COMMAND>` when release succeeds (or when `C != 0` and release also fails; release diagnostic still goes to `stderr`). On Windows, pass through the child’s 32-bit `DWORD` exit status cleanly. | `run` |
+| `128 + sig` | POSIX signal termination (implemented via Wait and Cooperative Exit: after release, restore `SIG_DFL` and self-signal `sig` so enclosing Bash loops stop on Ctrl-C). | `run` |
+| `<C>` | Exact exit code of `<COMMAND>` when release succeeds (or when `C != 0` and release also fails; release diagnostic still goes to `stderr`). On Windows in Python, convert unsigned exit codes `>= 2**31` to signed 32-bit (`code - 2**32`) before `sys.exit()` so crash codes like `0xC0000005` pass through cleanly. | `run` |
 
 `xflock inspect` exits `0` for `unlocked`, `empty`, `locked`, `unlisted`, `contended`, and
-`invalid` (exiting non-zero only on usage `2` or operational/non-directory error `74`) so
-diagnostics work cleanly under `set -e` and AI agent tool harnesses and discourage TOCTOU
-`if xflock inspect ...` shell guards.
+`invalid` (exiting non-zero only on usage `64` or operational/non-directory error `74`).
 
-#### Structured JSON Output Contract (`--json` on `inspect`, `release`, and `acquire`)
+#### Text and Structured JSON Output Contract (`inspect` and `release`)
 
-Versioned (`"schema": "xflock-cli/v1"`), emitted on `stdout` (with human diagnostics on
-`stderr`), identical keys across Python, Rust, and TypeScript. Keep `--json` strictly
-structured data: omit redundant `token_utc` (already the first 23 characters of `token`)
-and omit English prose `hint` (render human recovery hints only in text mode and `stderr`).
-Encode non-UTF-8 Linux parent path bytes lossily with UTF-8 replacement (`U+FFFD`) in JSON
-mode so serialization never crashes.
-
-- **`xflock inspect --json <lock>`:**
-  - On exit `0` (`unlocked`, `empty`, `locked`, `unlisted`, `contended`, `invalid`):
-    ```json
-    {
-      "schema": "xflock-cli/v1",
-      "command": "inspect",
-      "lock_path": "/abs/path/state/index.lock",
-      "status": "locked",
-      "holder_state": "running",
-      "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-      "owner": {
-        "xflock": "f01",
+- **Text output (`inspect` and `release`):** Escape control characters on all disk-read
+  paths, hostnames, and foreign filenames (using the library’s diagnostic escaping) so
+  malicious filenames cannot inject terminal escape sequences. `inspect` text mode prints
+  status, holder state, owner (`host`, `pid`, `token`, and human-readable lock age derived
+  from the token’s UTC timestamp), `invalid_reason`, up to 10 `foreign_entries` plus
+  `(+N more)`, and an actionable recovery hint when applicable (for example
+  `xflock release <path> --token <token>` for dead holders or damaged regular records, or
+  an upgrade notice for `f02+`).
+- **JSON output (`--json`, schema `"xflock-cli/v1"`):**
+  - Strictly structured data on `stdout` (diagnostics on `stderr`), omitting prose `hint`
+    and redundant `token_utc`. Check and flush `stdout` before exiting.
+  - Native paths are preserved through lookup in Python (and Rust); lossy UTF-8
+    replacement (`U+FFFD`) applies only when rendering display/JSON strings, ensuring no
+    lone surrogates ever appear in JSON.
+  - **`xflock inspect --json <lock>`:**
+    - Exit `0`:
+      ```json
+      {
+        "schema": "xflock-cli/v1",
+        "command": "inspect",
+        "lock_path": "/abs/path/state/index.lock",
+        "status": "locked",
+        "holder_state": "running",
+        "invalid_reason": null,
         "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
-        "host": "worker-01.example",
-        "pid": 12345,
-        "machine_id": "d37febb2c74b26b885fd490fa98c892c",
-        "boot_id": "550e8400-e29b-41d4-a716-446655440000",
-        "pidns": "pid:[4026531836]",
-        "timens": "time:[4026531834]",
-        "start": 987654
-      },
-      "foreign_entries": [],
-      "detail": null,
-      "error": null
-    }
-    ```
-  - On exit `74` (for example `NotADirectoryError` or `EACCES`/`EIO`): emit valid JSON on
-    `stdout` with `"status": "error"`, `"holder_state": null`, `"token": null`,
-    `"owner": null`, `"foreign_entries": []`, `"detail": null`, and
-    `"error": { "kind": "not_a_directory" | "io_error", "message": "..." }`, plus the
-    diagnostic line on `stderr`.
-- **`xflock release --json --token <tok> <lock>`:**
-  - Always emits `"schema"`, `"command": "release"`, `"lock_path"`, `"token"`, `"released"`
-    (`true` on exit `0` **and** exit `73`; `false` on exit `1` and `74`),
-    `"foreign_entries"`, and `"error"` (`null` on exit `0` and `1`;
-    `{ "kind": "foreign_entries_leftover" | "not_a_directory" | "io_error", "message": "..." }`
-    on exit `73` and `74`).
-- **`xflock acquire --pid <PID> --json <lock>`:**
-  - Emits `"schema"`, `"command": "acquire"`, `"lock_path"`, `"pid"`, `"token"` (string on
-    exit `0`, `null` otherwise), `"holder_state"` (on exit `75` timeout, else `null`),
-    `"holder_token"` (on exit `75` timeout, else `null`), and `"error"` (`null` on exit
-    `0`; structured `{ "kind": ..., "message": ... }` on exit `74` or `75`).
-- On exit `2` (CLI argument usage or invalid syntax before execution), print standard usage
-  or validation diagnostics to `stderr` without emitting partial JSON.
+        "record_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
+        "owner": {
+          "xflock": "f01",
+          "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
+          "host": "worker-01.example",
+          "pid": 12345,
+          "machine_id": "d37febb2c74b26b885fd490fa98c892c",
+          "boot_id": "550e8400-e29b-41d4-a716-446655440000",
+          "pidns": "pid:[4026531836]",
+          "timens": "time:[4026531834]",
+          "start": 987654
+        },
+        "foreign_entries": [],
+        "detail": null,
+        "error": null
+      }
+      ```
+    - Exit `74` (`NotADirectoryError` or OS I/O error): emit valid JSON with
+      `"status": null` (never `"error"`), `"holder_state": null`, `"invalid_reason": null`,
+      `"token": null`, `"record_token": null`, `"owner": null`, `"foreign_entries": []`,
+      `"detail": null`, and `"error": { "kind": "not_a_directory" | "io_error", "message": "..." }`.
+  - **`xflock release --json --token <tok> <lock>`:**
+    - Emits `"schema"`, `"command": "release"`, `"lock_path"`, `"token"`, `"released"`,
+      `"foreign_entries"`, and `"error"`:
+      - Exit `0`: `"released": true`, `"foreign_entries": []`, `"error": null`
+      - Exit `1`: `"released": false`, `"foreign_entries": []`, `"error": null`
+      - Exit `73`: `"released": true`, `"foreign_entries": [...]`, `"error": { "kind": "foreign_entries_leftover", "message": "..." }`
+      - Exit `74`: `"released": null` (indeterminate per `XF-RET-01`—retirement rename may
+        or may not have taken effect; retry only with the same original token),
+        `"foreign_entries": []`, `"error": { "kind": "not_a_directory" | "io_error", "message": "..." }`
+  - Exit `64` (usage/validation error): print standard usage/validation diagnostic on
+    `stderr` without emitting partial JSON.
 
-#### Signal, Process-Group, and Failure-Precedence Semantics for `xflock run`
+#### Signal, Process-Lifetime, and Failure-Precedence Semantics for `xflock run`
 
-1. **Wait for child before releasing:** On `SIGTERM`, `SIGHUP`, or `SIGINT`, never call
-   `lock.release()` until `<COMMAND>` has exited. Releasing while the child still writes
-   breaks mutual exclusion.
-2. **Portable POSIX signal forwarding (zero `tcgetpgrp` fragility):** Keep `<COMMAND>` in
-   the same process group so interactive TTY reads and Ctrl-Z work normally.
-   - Always forward `SIGTERM` and `SIGHUP` to `<COMMAND>`.
-   - For `SIGINT`, check portable, zero-unsafe TTY attachment (`sys.std*.isatty()` in
-     Python, `std::io::IsTerminal` in Rust, `process.std*.isTTY` in Node): if any of
-     stdin, stdout, or stderr is a TTY, wait for `<COMMAND>` without re-sending `SIGINT`
-     (the terminal driver already signaled the foreground group); if none is a TTY,
-     forward `SIGINT` to `<COMMAND>`. Document the edge cases (redirected interactive TTY
-     or targeted `kill -INT <wrapper_pid>` inside a TTY) honestly.
-   - If `<COMMAND>` catches `SIGINT` or `SIGTERM` and exits `0`, `xflock run` exits `0`
-     (reflecting the child’s actual exit status).
-3. **Acquire-phase interruption:** During contention polling before `<COMMAND>` spawns,
-   `SIGINT` or `SIGTERM` aborts polling cleanly, runs `xflock`’s existing bounded rollback
-   if a commit was in flight (`XF-PUB-02` and `XF-PUB-05`), and exits `128 + sig` without
-   spawning `<COMMAND>`.
-4. **Windows `CTRL_C_EVENT` without ignore inheritance:** Never use `signal.SIG_IGN` or
-   `SetConsoleCtrlHandler(NULL, TRUE)` on Windows because Windows inherits the ignore
-   flag into `<COMMAND>`, silently breaking child Ctrl-C. Instead, install a custom
-   no-op/recording handler in the wrapper (`signal.signal(SIGINT, lambda *_: None)` in
-   Python, `SetConsoleCtrlHandler(Some(handler), 1)` returning `1` in Rust,
-   `process.on("SIGINT", () => {})` in Node) so the child receives `CTRL_C_EVENT` while
-   the wrapper stays alive to wait and call `lock.release()`. Document that Windows has no
-   graceful `SIGTERM` and `v0.2` does not attach Win32 Job Objects.
-5. **Document the wrapper `SIGKILL` boundary:** Unlike `flock(1)` (where an inherited fd
-   keeps the lock alive if the wrapper is `SIGKILL`ed), `SIGKILL`ing *only* the
-   `xflock run` wrapper while `<COMMAND>` keeps running kills the PID recorded in
-   `owner-<token>.json`, permitting a local contender to reclaim the lock while the
-   orphaned child still writes. Document prominently: terminate via `SIGTERM`/`SIGINT` or
-   signal the whole process group, never `SIGKILL` only the wrapper.
-6. **Child versus release failure precedence:**
+1. **Four-phase signal table (`SIGTERM`, `SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGUSR1`, `SIGUSR2`):**
+   Install signal handlers **before** calling `acquire_xflock`, while **leaving any signal
+   that was already `SIG_IGN` at startup ignored** (so `nohup xflock run ...` and
+   background script jobs keep their inherited `SIG_IGN` behavior):
+
+   | Phase | First signal | Later signals |
+   | --- | --- | --- |
+   | **Waiting for lock** | Stop acquire via one-shot handler, run full bounded rollback covering both the active token and `unsettled_tokens` (`XF-PUB-02`/`XF-PUB-05`), then exit by that signal (WCE). | Ignored until rollback finishes (prevents double-signal rollback abortion). |
+   | **Acquired, before spawn** | Check cancellation flag before `Popen`; if set (or if spawn fails), release the lock cleanly and exit by that signal (or `126`/`127` on spawn failure). | Ignored until release finishes. |
+   | **Command running** | Forward to `<COMMAND>` (except TTY `SIGINT`/`SIGQUIT` below), keep waiting for `<COMMAND>` to exit; never forward after wait completes. | Same. |
+   | **Command ended, releasing** | Finish `lock.release()`, then report `<COMMAND>`’s result (or WCE if `<COMMAND>` died by signal). | Ignored until release finishes. |
+
+2. **Interactive TTY and group-signal rules:**
+   - Reset `SIGCHLD` to `SIG_DFL` before spawning `<COMMAND>` so an inherited ignored
+     `SIGCHLD` never hides the child’s exit status.
+   - Keep `<COMMAND>` in the same process group so interactive TTY reads and Ctrl-Z work.
+   - For `SIGINT` and `SIGQUIT`, check portable TTY attachment (`sys.std*.isatty()` in
+     Python): if any of stdin, stdout, or stderr is a TTY, catch the signal without
+     re-sending it (the terminal driver already signaled the foreground group, letting
+     `Ctrl-\` trigger Java thread dumps without killing the wrapper); if none is a TTY,
+     forward it to `<COMMAND>`.
+   - Always forward `SIGTERM`, `SIGHUP`, `SIGUSR1`, and `SIGUSR2` to `<COMMAND>` (unless
+     inherited as `SIG_IGN`). Document that group-wide `SIGTERM`/`SIGHUP` (such as from
+     `timeout(1)` or `systemd`) can therefore reach `<COMMAND>` twice.
+   - If `<COMMAND>` catches a signal and exits `0`, `xflock run` exits `0`.
+   - When `<COMMAND>` terminates by a POSIX signal `sig` (or acquire is interrupted by
+     `sig`), after releasing the lock restore `SIG_DFL` for `sig` and self-signal
+     `os.kill(os.getpid(), sig)` (Wait and Cooperative Exit) so enclosing Bash loops stop
+     on Ctrl-C.
+3. **Windows `CTRL_C_EVENT` without ignore inheritance:** Never use `signal.SIG_IGN` on
+   Windows (which is inherited by `<COMMAND>` and breaks child Ctrl-C); install a custom
+   no-op Python handler (`signal.signal(SIGINT, lambda *_: None)`) while waiting on
+   `<COMMAND>` so the wrapper stays alive to call `lock.release()`. Document that Windows
+   has no graceful `SIGTERM` and `v0.2` does not attach Win32 Job Objects.
+4. **Workload lifetime and `SIGKILL` boundaries (documented prominently):**
+   - **Direct child lifetime (contrasted with `flock(1)`):** Unlike `flock(1)` (where an
+     inherited file descriptor keeps the lock held for detached background children),
+     `xflock run` releases the lock as soon as `<COMMAND>` exits. `<COMMAND>` must stay
+     alive until every protected writer stops (use foreground `exec` or wait on workers;
+     detached background writers are unsupported).
+   - **Wrapper-only `SIGKILL`:** `SIGKILL`ing *only* the `xflock run` process (including
+     `subprocess.run(["xflock", "run", ...], timeout=...)`) kills the PID recorded in
+     `owner-<token>.json` while leaving `<COMMAND>` running, permitting a local contender
+     to reclaim the lock. Terminate via `SIGTERM`/`SIGINT` or signal the process group.
+5. **Child versus release failure precedence:**
    - Child exits `0` and release fails → never exit `0`; print actionable `xflock:` message
      on `stderr` (naming `xflock release <path> --token <token>` on I/O error) and exit
      `76` (`LockLostError`), `73` (`ForeignEntriesLeftoverError`), or `74` (`OSError`).
    - Child exits `C != 0` and release fails → print the same `xflock:` diagnostic on
-     `stderr` and preserve exit code `C` (matching `with xflock()` and `WithLockError::Body`).
+     `stderr` and preserve exit code `C`.
 
 ### API Changes
 
@@ -641,34 +610,31 @@ Additions and clean `0.2.0` hierarchy in `__all__`:
   `current_pid: int`)
 - `LockStatus = Literal["unlocked", "empty", "locked", "unlisted", "contended", "invalid"]`
 - `LockOwnerLiveness = Literal["running", "dead", "unknown"]`
+- `LockInvalidReason = Literal["foreign_entries", "unsupported_format", "unreadable_record", "multiple_owners", "not_a_lock"]`
 - `LockOwner` (`@dataclass(frozen=True, slots=True)`: `format: str`, `token: str`,
   `host: str | None`, `pid: int`, `machine_id: str | None`, `boot_id: str | None`,
   `pidns: str | None`, `timens: str | None`, `start: int | None`)
 - `LockInfo` (`@dataclass(frozen=True, slots=True)`: `lock_path: Path`,
-  `status: LockStatus`, `holder_state: LockOwnerLiveness | None`, `owner: LockOwner | None`,
-  `foreign_entries: tuple[str, ...]`, `detail: str | None`, plus `@property def token(self) -> str | None`)
+  `status: LockStatus`, `holder_state: LockOwnerLiveness | None`,
+  `invalid_reason: LockInvalidReason | None`, `owner: LockOwner | None`,
+  `record_token: str | None`, `foreign_entries: tuple[str, ...]`, `detail: str | None`,
+  plus `@property def token(self) -> str | None`)
 - `inspect_xflock(lock_path: str | os.PathLike[str]) -> LockInfo`
 - `is_valid_lock_name(name: str) -> bool`
-- CLI entry points: `[project.scripts]` `xflock = "xflock._cli:main"` and `python -m xflock`
-  (`python/src/xflock/__main__.py`).
+- CLI entry points (Phase 2): `[project.scripts]` `xflock = "xflock._cli:main"` and
+  `python -P -m xflock` (`python/src/xflock/__main__.py`).
 
 #### Rust (`rust/src/lib.rs`)
 
 Crate-root additions:
 
-- `#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)] #[non_exhaustive] pub enum LockStatus { Unlocked, Empty, Locked, Unlisted, Contended, Invalid }`
-  (with `as_str(&self) -> &'static str` and `Display`)
-- `#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)] #[non_exhaustive] pub enum LockOwnerLiveness { Running, Dead, Unknown }`
-  (with `as_str(&self) -> &'static str` and `Display`)
+- `#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)] #[non_exhaustive] pub enum LockStatus { Unlocked, Empty, Locked, Unlisted, Contended, Invalid }` (`as_str`, `Display`)
+- `#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)] #[non_exhaustive] pub enum LockOwnerLiveness { Running, Dead, Unknown }` (`as_str`, `Display`)
+- `#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)] #[non_exhaustive] pub enum LockInvalidReason { ForeignEntries, UnsupportedFormat, UnreadableRecord, MultipleOwners, NotALock }` (`as_str`, `Display`)
 - `#[derive(Clone, Debug, Eq, PartialEq)] #[non_exhaustive] pub struct LockOwner { pub format: String, pub token: String, pub host: Option<String>, pub pid: u32, pub machine_id: Option<String>, pub boot_id: Option<String>, pub pidns: Option<String>, pub timens: Option<String>, pub start: Option<u64> }`
-- `#[derive(Clone, Debug, Eq, PartialEq)] #[non_exhaustive] pub struct LockInfo { pub lock_path: PathBuf, pub status: LockStatus, pub holder_state: Option<LockOwnerLiveness>, pub owner: Option<LockOwner>, pub foreign_entries: Vec<String>, pub detail: Option<String> }`
-  (with `pub fn token(&self) -> Option<&str>`)
-- `LockOptions::cancel_flag(self, flag: Arc<AtomicBool>) -> Self` and
-  `LockError::Cancelled { lock_path: PathBuf, message: String }`
+- `#[derive(Clone, Debug, Eq, PartialEq)] #[non_exhaustive] pub struct LockInfo { pub lock_path: PathBuf, pub status: LockStatus, pub holder_state: Option<LockOwnerLiveness>, pub invalid_reason: Option<LockInvalidReason>, pub owner: Option<LockOwner>, pub record_token: Option<String>, pub foreign_entries: Vec<String>, pub detail: Option<String> }` (`pub fn token(&self) -> Option<&str>`)
 - `pub fn inspect_xflock(lock_path: impl AsRef<Path>) -> Result<LockInfo, LockError>`
 - `pub fn is_valid_lock_name(name: &str) -> bool`
-- CLI binary target `[[bin]] name = "xflock"` (`rust/src/bin/xflock/main.rs` and private
-  submodules), zero extra runtime crates (`Win32_System_Console` added to `windows-sys`).
 
 #### TypeScript (`typescript/src/index.ts`)
 
@@ -680,197 +646,184 @@ Exports additions and clean `0.2.0` hierarchy:
   `readonly ownerPid: number`, `readonly currentPid: number`) all extending `XfLockError`
 - `export type LockStatus = "unlocked" | "empty" | "locked" | "unlisted" | "contended" | "invalid"`
 - `export type LockOwnerLiveness = "running" | "dead" | "unknown"`
+- `export type LockInvalidReason = "foreign_entries" | "unsupported_format" | "unreadable_record" | "multiple_owners" | "not_a_lock"`
 - `export interface LockOwner { readonly format: string; readonly token: string; readonly host: string | null; readonly pid: number; readonly machineId: string | null; readonly bootId: string | null; readonly pidns: string | null; readonly timens: string | null; readonly start: number | null }`
-- `export interface LockInfo { readonly lockPath: string; readonly status: LockStatus; readonly holderState: LockOwnerLiveness | null; readonly token: string | null; readonly owner: LockOwner | null; readonly foreignEntries: readonly string[]; readonly detail: string | null }`
+- `export interface LockInfo { readonly lockPath: string; readonly status: LockStatus; readonly holderState: LockOwnerLiveness | null; readonly invalidReason: LockInvalidReason | null; readonly token: string | null; readonly recordToken: string | null; readonly owner: LockOwner | null; readonly foreignEntries: readonly string[]; readonly detail: string | null }`
 - `export function inspectXflock(lockPath: string): Promise<LockInfo>`
 - `export function inspectXflockSync(lockPath: string): LockInfo`
 - `export function isValidLockName(name: string): boolean`
-- CLI binary `"bin": { "xflock": "./dist/cli.mjs" }` built from `typescript/src/cli.ts`.
 
 ### Packaging, Linting, and Verification Gate Updates
 
-Adding new exports, dotfile sidecar naming, and CLI binaries touches mechanically
-enforced checks across the repository:
-
-- **Python:**
+- **Phase 1:**
+  - Commit frozen `conformance/compat/v0.1.0/` baseline (`xf-5dn3`) **before** changing
+    dotfile sidecar vectors.
   - Update `test_locking_is_zero_dependency_stdlib_only` and
     `test_module_layer_dag_boundaries` in `python/tests/test_xflock.py:242–345` for new
-    exports and Layer 4 (`_cli.py`, `__main__.py`).
-  - Update `conformance/test-mapping/test-mapping.json` for every new test added to
+    public exports.
+  - Update `conformance/test-mapping/test-mapping.json` for every new test in
     `python/tests/test_xflock.py`.
+- **Phase 2 (Python CLI in `v0.2.0`):**
   - Update `_PYTHON_SOURCES` in both `devtools/verify_release_plan.py:62` and
-    `python/tests/test_verify_release_plan.py:94`, update `_inspect_python_wheel` to allow
-    and exact-verify `<dist-info>/entry_points.txt`, update the negative `entry_points.txt`
-    test (`test_verify_release_plan.py:891`), and update `devtools/verify_package.py:113–120`
-    and `python/tests/test_verify_package.py` to smoke-test `xflock` and `python -m xflock`.
-- **Rust:**
-  - Update `_RUST_SOURCES` in both `devtools/verify_release_plan.py` and
-    `python/tests/test_verify_release_plan.py:94–101` plus `REQUIRED_CRATE_RELPATHS` in
-    `devtools/verify_rust_package.py` for `src/bin/xflock/*`.
-  - Add `"Win32_System_Console"` to `windows-sys` features in `rust/Cargo.toml`; keep
-    `ALLOWED_RUNTIME_CRATES` unchanged in `devtools/check_rust_cross_lint.py`.
-  - Cover `src/bin/xflock/*` directly via Rust integration tests (`CARGO_BIN_EXE_xflock`)
-    so `cargo llvm-cov --fail-under-lines 90` stays above 90%.
-- **TypeScript:**
-  - Configure `typescript/tsdown.config.mjs` with a separate CLI build entry (`dts: false`,
-    external `./index.mjs`, `#!/usr/bin/env node` banner, `0o755` executable mode,
-    build-time version `define`) so outputs stay deterministic (`dist/index.mjs`,
-    `dist/index.d.mts`, `dist/cli.mjs`) with zero hashed chunks.
-  - Update `typescript/eslint.config.mjs` DAG rules so `src/cli.ts` sits above Layer 3.
-  - Update `_inspect_npm_tarball` in `devtools/verify_release_plan.py`,
-    `test_verify_release_plan.py`, and `devtools/verify_ts_package.py` (verifying `0o755`
-    mode and packaged `xflock` bin execution after `npm pack`).
+    `python/tests/test_verify_release_plan.py:94` for `_cli.py` and `__main__.py`.
+  - Update `_inspect_python_wheel` to allow and exact-verify `<dist-info>/entry_points.txt`,
+    and update the negative `entry_points.txt` test (`test_verify_release_plan.py:891`).
+  - Update `devtools/verify_package.py:113–120` and `python/tests/test_verify_package.py`
+    to require and smoke-test both `xflock` and `python -P -m xflock`.
+  - Wire `conformance/cli/` into `make conformance` and `.github/workflows/ci.yml` across
+    Linux, macOS, and Windows, failing immediately if a promised entry point is missing.
+- **Phase 3 (`v0.3.0`, tracked in `xf-vmvo`):**
+  - Rust: `src/bin/xflock/*`, separate cancellation parameter/helper (preserving
+    `LockOptions` `PartialEq`), `"Win32_System_Console"` in `windows-sys`, RFC 8259 JSON
+    escaper, `CARGO_BIN_EXE_xflock` integration tests keeping `cargo llvm-cov >= 90%`,
+    and `verify_release_plan.py`/`verify_rust_package.py` allow-list updates.
+  - TypeScript: async `src/cli.ts` (`await acquireXflock` + `spawn`), `tsdown` CLI entry
+    with `resolveId` plugin mapping `./index.js` → external `./index.mjs` (`dts: false`,
+    `0o755`, build-time version `define`), POSIX `U+FFFD` lock-path rejection (preventing
+    lossy `process.argv` aliasing), ESLint Layer 4 rule, and `_inspect_npm_tarball` /
+    `verify_ts_package.py` updates.
 
 ## Implementation Plan
 
-Three incremental phases, each sized as one clean, reviewable PR (or small stack):
+Two `v0.2.0` phases (plus Phase 3 deferred cleanly to `v0.3.0` in `xf-vmvo`):
 
-### Phase 1: Core Ergonomics, Single-Dot Sidecars, Read-Only Inspection, and Docs (Python, Rust, TypeScript)
+### Phase 1: Core Ergonomics, Single-Dot Sidecars, Read-Only Inspection, and Library Docs (Python, Rust, TypeScript)
 
-- [ ] Update `docs/xflock-spec.md` for single-dot dotfile sidecars (`.-<name[1:]>.locktmp/`
-  under `XF-LAY-02`, optionally forbidding leading `..` in `XF-NAM-02`) and explicit
-  read-only inspection invariants under Section 3.2 (`XF-INS-01`, `XF-INS-02`, `XF-INS-05`).
+- [ ] Complete `xf-5dn3`: commit the frozen `conformance/compat/v0.1.0/` wire-regression
+  baseline before modifying Phase 1 vectors.
+- [ ] Update `docs/xflock-spec.md`: single-dot dotfile sidecars (`.-<name[1:]>.locktmp/`
+  under `XF-LAY-02` and cross-format layout guarantee, keeping `XF-NAM-02` unchanged) and
+  read-only inspection rules (`XF-INS-01`, `XF-INS-02`, `XF-INS-04`, `XF-INS-05`).
 - [ ] Update sidecar derivation, Tier 1 vectors (`conformance/vectors/names_and_paths.json`
-  and `conformance/vector-goldens.json`), Tier 2 `lock-name-rule` scenario, and 3-way
+  and `conformance/vector-goldens.json`, adding `_job.lock` and `..job.lock` vectors),
+  Tier 2 `lock-name-rule` scenario, mixed `0.1.x`/`0.2.0` sidecar interop test, and 3-way
   fuzzer across Python, Rust, and TypeScript.
 - [ ] Implement the clean `XfLockError` hierarchy (`LockTimeoutError`, `LockLostError`,
   `ForeignEntriesLeftoverError` with `token`, `LockWrongProcessError`) in Python and
-  TypeScript, and add `LockOptions::cancel_flag` and `LockError::Cancelled` in Rust.
+  TypeScript, fixing Python rollback/context-exit `.strerror` and dead-owner reclaim
+  handling (B5) with full tests.
 - [ ] Export `is_valid_lock_name` / `isValidLockName` across Python, Rust, and TypeScript
   (with TypeScript’s `typeof` runtime guard).
 - [ ] Implement strictly read-only `inspect_xflock` / `inspectXflock` / `inspectXflockSync`
   across Python, Rust, and TypeScript (zero `rmdir`/`utime`/`mkdir`, read-only SMB
-  recheck without `utime`, safe NFS `ESTALE` retry, `XF-INS-02` sole-owner and
-  foreign-entries handling, `XF-INS-05` Linux SMB ban, `XF-NAM-05` skipped, nullable
-  `LockOwner.host`, stored format tag, single-probe Layer 2 liveness).
-- [ ] Add Tier 2 conformance scenarios (`conformance/scenarios/core_scenarios.json`),
-  test-mapping entries, and native unit/fault tests for all new APIs.
+  recheck without `utime`, safe NFS `ESTALE` retry, false-`dead` `lstat` recheck,
+  `invalid_reason`, `record_token`, capped Unicode-scalar-sorted `foreign_entries` with
+  `U+FFFD` replacement and no lone surrogates, missing-parent `detail`, `XF-INS-05` Linux
+  SMB ban, `XF-NAM-05` skipped, nullable `LockOwner.host`, stored format tag, single-probe
+  Layer 2 liveness, and explicit pure-Node Windows limits).
+- [ ] Add Tier 2 conformance scenarios, test-mapping entries, and native unit/fault tests.
 - [ ] Update `README.md`, `docs/xflock-reference.md`, and `{python,rust,typescript}/README.md`
-  for `.-<name[1:]>.locktmp/` dotfile sidecars, `XF-NAM-02` rules and bounded-key
-  hash-suffix recipe, unified error handling, and `inspect_xflock` examples (passing
-  `test_docs_and_workflows.py`).
+  for `.-<name[1:]>.locktmp/` dotfile sidecars, upgrade cleanup notes, `XF-NAM-02` rules
+  and bounded-key collision-resistant hash recipe, unified error handling, and
+  `inspect_xflock` examples (passing `test_docs_and_workflows.py`).
 
-### Phase 2: CLI Specification, Python Reference CLI, and Shared CLI Conformance Suite
+### Phase 2: Python Reference CLI, CI-Gated CLI Conformance Suite, and CLI-First Docs (`v0.2.0`)
 
-- [ ] Document the CLI contract (`run`, `acquire --pid`, `inspect`, `release`, exit codes,
-  `xflock-cli/v1` JSON schema, signal and `SIGKILL` boundaries) in `docs/xflock-cli.md`
-  (linked from `README.md` and `docs/xflock-reference.md`).
-- [ ] Implement target-PID owner-identity snapshotting (rejecting dead, zombie, unreadable,
-  and cross-namespace PIDs; verifying `(pid, start)` before and after publish) and
-  Python CLI (`python/src/xflock/_cli.py`, `__main__.py`, `[project.scripts]`).
-- [ ] Build a language-neutral black-box CLI conformance suite under `conformance/cli/`
-  covering `run` (contention, `-n`, `-w`, `-E 0`, exit-code forwarding, binary stdio pipe
-  transparency, `SIGTERM`/`SIGINT` forwarding and child-wait-before-release, release
-  failure precedence, `126`/`127`, FUSE `ENOTSUP`, Windows `CTRL_C_EVENT`),
-  `acquire --pid` (live shell PID, dead/zombie/invalid PID rejection, PID-reuse safety,
-  `--json` and bare-token text output), `inspect` (all 6 `LockStatus` states, `--json`
-  success and exit `74` error schema, `XF-INS-02`, `XF-INS-05`, non-mutation), and
-  `release` (ABA safety, `--token` validation, exit `0`/`1`/`73`, `--json`).
-- [ ] Update Python wheel and release verifiers (`devtools/verify_release_plan.py`,
-  `devtools/verify_package.py`, `python/tests/test_verify_release_plan.py`,
-  `python/tests/test_verify_package.py`, `test_xflock.py` AST/DAG checks).
+- [ ] Document the CLI contract (`run`, `inspect`, `release`, exit codes, `xflock-cli/v1`
+  JSON schema, strict numeric grammar, 4-phase signal table, direct-child lifetime
+  contrast with `flock(1)`, `SIGKILL` / `subprocess.run(timeout=...)` boundary, and
+  C14 self-re-exec bash recipe) in `docs/xflock-cli.md`.
+- [ ] Implement Python CLI (`python/src/xflock/_cli.py`, `__main__.py`, `[project.scripts]`
+  in `python/pyproject.toml`) using stdlib only (`argparse` with `allow_abbrev=False`,
+  `subprocess` with `shell=False` and `close_fds=False`, `signal` with 4-phase table,
+  `SIGCHLD` reset, inherited `SIG_IGN` preservation, POSIX WCE self-signal, Windows custom
+  `CTRL_C_EVENT` handler, Windows signed 32-bit exit conversion, Windows `.cmd`/`.bat`
+  guidance, escaped text output with lock age, and `xflock <VERSION> (python)`).
+- [ ] Build `conformance/cli/` and wire installed-wheel `xflock` and `python -P -m xflock`
+  directly into `make conformance` and `.github/workflows/ci.yml` across Linux, macOS,
+  and Windows.
+- [ ] Update Python wheel/release verifiers (`verify_release_plan.py`, `verify_package.py`,
+  `test_verify_release_plan.py`, `test_verify_package.py`, `test_xflock.py` AST/DAG tests).
+- [ ] Update `README.md`, `docs/xflock-reference.md` (Operator Recovery, retaining manual
+  SMB and foreign-entry fallback steps), and `python/README.md` to lead with `xflock` /
+  `uvx xflock` / `python -P -m xflock` examples (advertising only the Python CLI shipped
+  in `v0.2.0`).
 
-### Phase 3: Symmetric Rust and TypeScript CLIs, Packaging Gates, and v0.2.0 Docs
+### Phase 3: Symmetric Rust and TypeScript CLIs (`v0.3.0`, tracked in `xf-vmvo`)
 
-- [ ] Implement zero-dependency Rust CLI (`rust/src/bin/xflock/*`, target-PID snapshot,
-  RFC 8259 JSON escaper, private POSIX/Win32 signal module using `LockOptions::cancel_flag`,
-  `Win32_System_Console` feature) with direct Rust integration tests (`CARGO_BIN_EXE_xflock`,
-  `cargo llvm-cov >= 90%`) and full `conformance/cli/` pass.
-- [ ] Implement zero-dependency async TypeScript CLI (`typescript/src/cli.ts` →
-  `dist/cli.mjs` via `tsdown`, `"bin"` in `package.json`, ESLint Layer 4 rule, honest
-  Windows `ENOTSUP` for `acquire --pid`) and full `conformance/cli/` pass.
-- [ ] Update Rust and TypeScript package/release verifiers (`verify_release_plan.py`,
-  `verify_rust_package.py`, `verify_ts_package.py`, `Makefile`, `.github/workflows/ci.yml`)
-  and wire `conformance/cli/` into `make conformance` and CI across Linux, macOS, and
-  Windows.
-- [ ] Update `README.md`, `docs/xflock-reference.md` (Operator Recovery), and package
-  READMEs to lead with `uvx xflock`, `npx xflock`, and `cargo install xflock` examples,
-  replacing legacy manual `ls` and `python -c` runbooks.
+- [ ] Port the settled CLI contract to Rust (`rust/src/bin/xflock/*`, separate cancellation
+  flag preserving `LockOptions` `PartialEq`, `Win32_System_Console`, RFC 8259 JSON escaper,
+  `CARGO_BIN_EXE_xflock` integration tests keeping `cargo llvm-cov >= 90%`) and TypeScript
+  (async `typescript/src/cli.ts`, `tsdown` `resolveId` plugin, POSIX `U+FFFD` path
+  rejection, explicit pure-Node Windows limits), expanding `conformance/cli/` and updating
+  `rust/README.md` and `typescript/README.md` for `cargo install xflock` and `npx xflock`.
 
 ## Testing Strategy
 
 - **Unit and fault tests (all 3 languages):**
-  - `XfLockError` single-inheritance hierarchy, `isinstance`/`instanceof`, `token` on
-    `ForeignEntriesLeftoverError`, `LockWrongProcessError`, and Python pickle round-trips.
-  - `is_valid_lock_name` and single-dot dotfile sidecar naming (`.-<name[1:]>.locktmp/`)
-    across Tier 1 vectors, hand-worked goldens, and 3-way differential fuzzing.
-  - `inspect_xflock` strict non-mutation proofs (fault-injected `ENOENT`, `ESTALE`, and
-    Linux SMB `ENOTDIR` recheck verifying zero `rmdir`, `utime`, `mkdir`, or `unlink`
-    calls), all 5 `XF-INS-02` dirty-lock subcases, and `XF-INS-05` Linux SMB `statfs`
-    refusal (verifying zero `listdir` or `open` calls).
-  - Rust `LockOptions::cancel_flag` interruption during contention polling and mid-commit
-    bounded rollback (`XF-PUB-02` and `XF-PUB-05`).
+  - `XfLockError` single-inheritance hierarchy, `token` on `ForeignEntriesLeftoverError`,
+    `LockWrongProcessError`, Python pickle round-trips, and B5 tests (foreign entries
+    during failing body exit, acquisition rollback, and concurrent dead-owner reclaim).
+  - `is_valid_lock_name` and single-dot dotfile sidecar naming (including `_job.lock` and
+    `..job.lock`) across Tier 1 vectors, hand-worked goldens, 3-way differential fuzzing,
+    and mixed `0.1.1`/`0.2.0` sidecar interop.
+  - `inspect_xflock` strict non-mutation proofs (`ENOENT`, `ESTALE`, and Linux SMB
+    `ENOTDIR` recheck verifying zero `rmdir`, `utime`, `mkdir`, or `unlink` calls), all 5
+    `invalid_reason` states, `record_token` recovery on 0-byte/truncated records, false-`dead`
+    `lstat` recheck, `U+E000`/`U+10000` and non-UTF-8 byte `foreign_entries` fixtures (no
+    lone surrogates in Python JSON), missing-parent `detail`, and `XF-INS-05` Linux SMB
+    refusal.
 - **Tier 2 packaged conformance (`conformance/run_packaged_suite.py`):**
   - Scenarios for single-dot dotfile sidecars, `inspect_xflock`, `is_valid_lock_name`, and
-    `XfLockError` across packaged Python, Rust, and TypeScript artifacts with zero
-    unclassified parity diffs.
-- **Language-neutral black-box CLI conformance (`conformance/cli/`):**
-  - Run the exact same matrix against packaged Python (`xflock` and `python -m xflock`),
-    Rust (`xflock`), and TypeScript (`dist/cli.mjs` / installed bin) on Linux, macOS, and
+    `XfLockError` across packaged Python, Rust, and TypeScript artifacts.
+- **Black-box CLI conformance (`conformance/cli/`, wired into `make conformance` and CI in Phase 2):**
+  - Exercises installed-wheel `xflock` and `python -P -m xflock` on Linux, macOS, and
     Windows:
-    - Cross-language CLI interop: Python `xflock run` and `acquire --pid` contending with
-      Rust and TypeScript CLIs, inspected and recovered via each other’s `inspect` and
-      `release`.
-    - Binary stdout pipe transparency; all `xflock:` diagnostics on `stderr`.
-    - Signal forwarding: `SIGTERM` sent to wrapper while child traps `SIGTERM` and sleeps
-      before exiting—verify lock stays held until child exits, then releases cleanly; also
-      verify child trapping `SIGINT` and exiting `0` produces wrapper exit `0`.
-    - Non-UTF-8 Linux parent path with `inspect --json`.
+    - `run`: contention, `-n`, `-w`, `-E 0`, strict numeric parser cases (`""`, `0x10`,
+      `1_0`, `" 5 "`, `--time`), binary stdio transparency, `<(...)` process substitution
+      (`close_fds=False`), `SIGCHLD` ignored by parent, `nohup` `SIG_IGN` preservation,
+      `SIGTERM` child-wait-before-release, `SIGQUIT`-surviving child, double-signal
+      acquire rollback, pre-spawn cancel/spawn-failure release, shell-plus-background-worker
+      demonstration, Bash `for`-loop Ctrl-C WCE termination, `126`/`127`, Windows `.cmd`
+      handling and crash exit code `>= 2**31`, and Linux FUSE `ENOTSUP`.
+    - `inspect`: all 6 `LockStatus` values, all 5 `invalid_reason` values, `record_token`,
+      `--json` success and exit `74` (`status: null`) schemas, non-UTF-8 parent paths,
+      escaped control characters in text mode, lock age, and `XF-INS-05`.
+    - `release`: ABA safety, `--token` validation (exit `64`), exit `0`/`1`/`73`/`74`,
+      `--json` (`released: true | false | null`), and recovery of a 0-byte record.
 - **Network-FS QA (`verify-network-fs.yml`):**
-  - Run `inspect_xflock` and `xflock inspect` on live loopback Linux SMB 3.0 (proving
-    `status = "unlisted"`, zero `utime` mutations, and zero hangs under concurrent
-    contention) and live NFSv4.2/3.
+  - Run `inspect_xflock` and `xflock inspect` on live loopback Linux SMB 3.0 (`status = "unlisted"`,
+    zero `utime` writes, zero hangs) and live NFSv4.2/3 (including `stale_cache_fuzz.py`).
 - **Packaging and release gates:**
   - `make check`, `make conformance`, and `make verify-package`.
 
 ## Rollout Plan
 
-1. Merge Phase 1, Phase 2, and (if included in `v0.2.0`) Phase 3 PRs sequentially to
-   `main` with full CI (Linux, macOS, Windows, and network-FS) green on every PR.
+1. Complete `xf-5dn3` (frozen `v0.1.0` compat baseline) and merge Phase 1 and Phase 2 PRs
+   to `main` with full CI (Linux, macOS, Windows, and network-FS) green on every PR.
 2. Verify all three registries’ packaged artifacts offline via `make verify-package` and
    `devtools/verify_release_plan.py`.
 3. Bump all manifests and `VERSION` to `0.2.0` via `devtools/set_version.py`, update
-   `CHANGELOG.md` (explicitly documenting the clean `0.2.0` `XfLockError` and single-dot
-   dotfile sidecar changes), and cut the synchronized release across PyPI, crates.io, npm,
-   and GitHub Releases using the tokenless OIDC `release.yml` workflow documented in
-   `docs/publishing.md`.
-4. Close [Issue #24](https://github.com/jlevy/xflock/issues/24) referencing the `v0.2.0`
-   release and summarizing the deliberate non-goals.
+   `CHANGELOG.md` (including the `0.1` to `0.2` Python exception catch migration notes and
+   dotfile sidecar upgrade note), and cut the synchronized release across PyPI, crates.io,
+   npm, and GitHub Releases via `release.yml`.
+4. Close [Issue #24](https://github.com/jlevy/xflock/issues/24) referencing `v0.2.0` and
+   linking deferred items (`xf-vmvo`, `xf-b053`, `xf-rswv`).
 
-## Open Questions
+## Resolved Design Decisions
 
-1. **CLI rollout timing across `v0.2.0` and `v0.3.0`:**
-   - *Option A (Python CLI first in `v0.2.0`, Rust and TypeScript CLIs in `v0.3.0`):* Ships
-     Phase 1 (all 3 libraries and docs) and Phase 2 (Python `uvx xflock` CLI and shared
-     `conformance/cli/` suite) in `v0.2.0` so real-world CLI usage validates flags, exit
-     codes, and `xflock-cli/v1` JSON before writing the Rust and TypeScript CLI ports in
-     `v0.3.0`.
-   - *Option B (All 3 CLIs together in `v0.2.0`):* Ships Phases 1–3 together so `v0.2.0`
-     has immediate 3-language CLI symmetry across `uvx`, `cargo install`, and `npx`.
-2. **Disallow leading `..` in `XF-NAM-02` alongside the `.-<name[1:]>.locktmp/` sidecar fix:**
-   - *Recommendation:* Reject lock names starting with `..` (for example `..foo.lock`) in
-     `XF-NAM-02`, keeping standard single-dot Unix dotfiles (`.xflock`, `.settings.lock`)
-     valid while preventing awkward `.-.foo.lock.locktmp/` sidecars.
-   - *Alternative:* Keep `XF-NAM-02` unchanged and allow `..foo.lock` → `.-.foo.lock.locktmp/`.
-3. **Deterministic `safe_lock_name(key)` helper (Issue #24 Item 2b):**
-   - *Recommendation:* Export only `is_valid_lock_name(name)` in `v0.2.0` and document a
-     short, collision-free `slug` and `sha256` recipe (with the bounded-key warning about
-     persistent sidecar directories).
-   - *Alternative:* Export a cross-language deterministic `safe_lock_name(key, suffix=".lock")`
-     with conformance vectors if multiple polyglot callers need identical derived filenames.
-4. **Behavior of `inspect_xflock` when `<lock>` is a regular file or symlink:**
-   - *Recommendation:* Raise `NotADirectoryError` / `LockError::NotADirectory` / `ENOTDIR`
-     in the library API (matching `XF-INS-01`, `acquire_xflock`, and `release_xflock`),
-     with `xflock inspect` exiting `74` and emitting `"status": "error"` JSON in `--json`
-     mode.
-   - *Alternative:* Return `LockInfo(status="invalid", detail="not a directory")` so
-     callers of `inspect_xflock` never catch `NotADirectoryError` separately.
+All four open questions from the initial draft are resolved following PR #25 Reviews A–D
+and owner guidance:
+
+1. **CLI rollout timing:** **Option A**—ship all 3 library APIs and the Python CLI (plus
+   CI-gated `conformance/cli/` and Python CLI docs) in `v0.2.0`; ship Rust and TypeScript
+   CLIs in `v0.3.0` (`xf-vmvo`).
+2. **`..`-prefixed lock names:** **Keep valid** in `XF-NAM-02` so `v0.2.0` can always
+   inspect and release any lock created by `v0.1.x`; the `.-<name[1:]>.locktmp/` sidecar
+   mapping already handles them collision-free.
+3. **`safe_lock_name(key)`:** **Defer**; export `is_valid_lock_name` and document a
+   bounded-key collision-resistant hash-suffix recipe.
+4. **Non-directory / symlink at `<lock>` in `inspect_xflock`:** **Raise**
+   `NotADirectoryError` / `LockError::NotADirectory` / `ENOTDIR` (matching `XF-INS-01`),
+   with `xflock inspect --json` emitting `"status": null` and `"error": { "kind": "not_a_directory", ... }`
+   at exit `74`.
 
 ## References
 
 - [GitHub Issue #24](https://github.com/jlevy/xflock/issues/24): Post-v0.1.0 ergonomics
-  feedback (`inspect` API and CLI, lock-name validation, shared exception base,
-  `display_path`, double-dot sidecars, scoped liveness).
+  feedback.
+- [GitHub PR #25](https://github.com/jlevy/xflock/pull/25): Planning specification and
+  independent Reviews A, B, C, and D.
 - [docs/xflock-spec.md](../../../xflock-spec.md): Normative protocol (`XF-LAY-02`,
   `XF-NAM-02`, `XF-NAM-04`, `XF-NAM-05`, `XF-INS-01` through `XF-INS-05`, `XF-RET-01`
   through `XF-RET-04`, `XF-LIV-01` through `XF-LIV-07`).
