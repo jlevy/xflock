@@ -244,11 +244,28 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
     expect(infoNl.foreignEntries).toHaveLength(64);
     expect(infoNl.detail).toContain("showing 64 of 70");
 
-    const sortDir = path.join(dir, "sort.lock");
-    fs.mkdirSync(sortDir);
-    fs.writeFileSync(path.join(sortDir, "\u{10000}"), "");
-    fs.writeFileSync(path.join(sortDir, "\uE000"), "");
-    expect(inspectXflockSync(sortDir).foreignEntries).toEqual(["\uE000", "\u{10000}"]);
+    // Use injected readdir entries so Node 20 on Windows (whose libuv rejects bare
+    // supplementary-plane filenames in fs.writeFileSync with EISDIR) still exercises the
+    // real U+E000 < U+10000 Unicode-scalar sort path in inspectXflock.
+    const rtSort = createFaultRuntime();
+    try {
+      const sortDir = path.join(rtSort.rootDir, "sort.lock");
+      fs.mkdirSync(sortDir);
+      const sortOps = {
+        ...rtSort.ops,
+        fs: {
+          ...rtSort.ops.fs,
+          readdir: (p: string) =>
+            p === sortDir ? ["\u{10000}", "\uE000"] : rtSort.baseFs.readdir(p),
+        },
+      };
+      expect(inspectXflockSyncWithOps(sortDir, sortOps).foreignEntries).toEqual([
+        "\uE000",
+        "\u{10000}",
+      ]);
+    } finally {
+      rtSort.cleanup();
+    }
 
     // 9. Non-dir and invalid name errors
     const reg = path.join(dir, "regular.lock");
