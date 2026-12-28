@@ -144,7 +144,7 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     waiting process is killed.
     Mutual exclusion is preserved (token-named retirement also remains safe if `nfsiod`
     retries a `SIGKILL`ed async `rename` in the background); the Linux client workaround is
-    `nfsv4.directory_delegations=N` (tracked in
+    setting `nfsv4.directory_delegations=N` before mounting (tracked in
     [#31](https://github.com/jlevy/xflock/issues/31)).
   - An error from the publish `rename` does not decide anything by its number.
     While the stage is in place, the lock is not acquired, and the next attempt follows after
