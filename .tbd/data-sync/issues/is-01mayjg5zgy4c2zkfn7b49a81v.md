@@ -5,12 +5,12 @@ title: "Linux 7.0+ NFSv4 kernel bug: SIGKILL mid-GET_DIR_DELEGATION orphans dele
 kind: bug
 status: open
 priority: 3
-version: 2
+version: 3
 labels: []
 dependencies: []
 parent_id: is-01maphkrncb2318m0q43jh5qbj
 created_at: 2026-12-28T14:57:31.118Z
-updated_at: 2026-12-28T15:17:18.411Z
+updated_at: 2026-12-28T15:36:46.271Z
 ---
 ## Root Cause (Verified in Linux v7.0 through v7.5-rc1 `master`)
 
@@ -35,3 +35,7 @@ updated_at: 2026-12-28T15:17:18.411Z
    - Capture pre-kill diagnostics while blocked workers are still live (slot/mount labels, unreaped `victim.join` timeout tracking, `/proc/<pid>/syscall`, `/proc/<pid>/stack`, `/sys/kernel/debug/sunrpc/rpc_clnt/*/tasks`, `nfsstat -s`, timestamped `clients/*/states`).
    - Decide whether loopback `sigkill-stress` should disable directory delegations on Linux 7.0+ (`DIR_DELEGATIONS=N`) while keeping a separate non-`SIGKILL` pass with directory delegations enabled.
 3. **Upstream Linux kernel report (optional):** `_nfs4_proc_getattr()` (`fs/nfs/nfs4proc.c:4450-4475`) needs an async RPC path when `args.get_dir_deleg` is set (matching `nfs4_run_open_task()`/`nfs4_open_release()`), so a `SIGKILL`ed caller still decodes `gdd_res` on `nfsiod` and sends `DELEGRETURN` if `GDD4_OK` was granted.
+
+## Notes
+
+Tracked on GitHub: https://github.com/jlevy/xflock/issues/31
