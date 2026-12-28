@@ -77,14 +77,11 @@ state/
    `index.lock/owner-<token>.json` into `.index.lock.locktmp/retire-<attempt_id>.json`
    (or unlink it in place if the disk is full), call `rmdir(index.lock)`, and unlink the
    receipt. Because every retirement names an exact token, a delayed actor can never remove
-   a successor’s live lock. One empty hidden sidecar directory remains next to an unlocked
-   lock: `.<name>.locktmp/` for ordinary lock names, or `<name>.locktmp/` when `<name>`
-   already starts with `.` (for example `.settings.lock` uses `.settings.lock.locktmp/`
-   and `.xflock` uses `.xflock.locktmp/`).
+   a successor’s live lock. One empty hidden sidecar directory (`.index.lock.locktmp/`)
+   remains next to an unlocked lock.
 
-All three libraries also export `inspect_xflock` (`inspectXflock` / `inspectXflockSync`
-in TypeScript) for strictly read-only inspection of lock state and owner metadata, and
-`is_valid_lock_name` (`isValidLockName`) to validate lock filenames before use.
+All three libraries also provide read-only lock inspection (`inspect_xflock`) and
+lock-name validation (`is_valid_lock_name`).
 
 ## Multi-Language Repository
 
@@ -200,14 +197,10 @@ For locks named `*.lock`:
 .*.locktmp/
 ```
 
-The sidecar directory (`<parent>/.<name>.locktmp/`, or `<parent>/<name>.locktmp/` when
-`<name>` already starts with `.`—both matched by `.*.locktmp/`) stays when the lock is
-released, so use a fixed set of distinct lock names and avoid confusingly similar names
-in the same directory (such as `foo.lock` and `.foo.lock` at once, which share
-`.foo.lock.locktmp/`, or names differing only in case).
-A new name for each job leaves one empty directory per job, and the parent directory cannot
-be removed with `rmdir` until they are gone. You can delete them when no program uses the
-lock.
+The empty sidecar directory (`.*.locktmp/`) stays after release, so use a fixed set of
+distinct lock names rather than a new name per job (see
+[On-Disk Layout, Paths, and Naming Grammar](docs/xflock-spec.md#1-on-disk-layout-paths-and-naming-grammar)
+for dotfile sidecars and naming rules). You can delete it when no program uses the lock.
 
 ## Choosing a Lock
 
