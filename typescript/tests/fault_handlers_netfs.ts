@@ -10,7 +10,7 @@ import {
   inspectLockPathGen,
   releaseXflockSyncWithOps,
 } from "../src/locking.js";
-import { LockTimeoutError, locktmpDir, newLockToken, ownerFilename } from "../src/protocol.js";
+import { LockTimeoutError, newLockToken, ownerFilename } from "../src/protocol.js";
 import type { FaultHandler } from "./fault_handlers_core.js";
 import { expectRefusedPublishRollsBack } from "./fault_handlers_io.js";
 import {
@@ -21,6 +21,8 @@ import {
   writeOwnerFile,
   entriesOf,
   thrownBy,
+  heldOf,
+  isHeldOf,
 } from "./fault_helpers.js";
 
 export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
@@ -35,7 +37,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         fs: {
           ...rt.ops.fs,
           rename(src: string, dst: string) {
-            if (dst === lockPath) {
+            if (dst === heldOf(lockPath)) {
               throw makeErrnoError("EEXIST", "held on server", dst);
             }
             rt.baseFs.rename(src, dst);
@@ -67,12 +69,12 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         fs: {
           ...rt1.ops.fs,
           rename(src: string, dst: string) {
-            if (!injected && dst === lockPath) {
+            if (!injected && dst === heldOf(lockPath)) {
               injected = true;
               rt1.baseFs.rename(src, dst);
               // Simulate operator retiring owner immediately leaving empty same-inode dir!
-              for (const f of fs.readdirSync(lockPath)) {
-                fs.unlinkSync(path.join(lockPath, f));
+              for (const f of fs.readdirSync(heldOf(lockPath))) {
+                fs.unlinkSync(path.join(heldOf(lockPath), f));
               }
               throw makeErrnoError("ENOENT", "lost reply", src);
             }
@@ -107,7 +109,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
           },
         };
         expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toBe(true);
-        expect(fs.existsSync(lockPath)).toBe(false);
+        expect(fs.existsSync(heldOf(lockPath))).toBe(false);
 
         // 3. The same error after another process released the lock returns false.
         const raced = path.join(rt.rootDir, `race_${code}.lock`);
@@ -117,9 +119,9 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
           fs: {
             ...rt.ops.fs,
             rename(src: string, dst: string) {
-              if (path.dirname(src) === raced && fs.existsSync(raced)) {
+              if (path.dirname(src) === heldOf(raced) && fs.existsSync(heldOf(raced))) {
                 fs.unlinkSync(src);
-                fs.rmdirSync(raced);
+                fs.rmdirSync(heldOf(raced));
                 throw makeErrnoError(code, `retire race (${code})`, dst);
               }
               rt.baseFs.rename(src, dst);
@@ -139,13 +141,13 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
       // 1. Stale READDIR listing vanished owner on empty dir recovers to absent even with raiseOnError=true!
       const lockEmpty = path.join(rt.rootDir, "stale_rd_empty.lock");
       const fakeOwner = ownerFilename("20261219T143012Z-481920-stale0000001");
-      fs.mkdirSync(lockEmpty);
+      fs.mkdirSync(heldOf(lockEmpty), { recursive: true });
       const opsEmpty = {
         ...rt.ops,
         fs: {
           ...rt.ops.fs,
           readdir(p: string) {
-            return p === lockEmpty ? [fakeOwner] : rt.baseFs.readdir(p);
+            return p === heldOf(lockEmpty) ? [fakeOwner] : rt.baseFs.readdir(p);
           },
           open(p: string, flags: number, mode?: number) {
             if (p.endsWith(fakeOwner)) {
@@ -155,7 +157,8 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
           },
         },
       };
-      const insp = inspectLockPathGen(opsEmpty, lockEmpty, { raiseOnError: true }).next().value;
+      const insp = inspectLockPathGen(opsEmpty, heldOf(lockEmpty), { raiseOnError: true }).next()
+        .value;
       expect(insp).toMatchObject({ kind: "absent" });
 
       // 2. Live non-empty dir with ESTALE on owner propagates ESTALE when raiseOnError=true!
@@ -166,16 +169,16 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         fs: {
           ...rt.ops.fs,
           open(p: string, flags: number, mode?: number) {
-            if (p === path.join(lockLive, ownerFilename(liveTok))) {
+            if (p === path.join(heldOf(lockLive), ownerFilename(liveTok))) {
               throw makeErrnoError("ESTALE", "live ESTALE", p);
             }
             return rt.ops.fs.open(p, flags, mode);
           },
         },
       };
-      expect(() => inspectLockPathGen(opsLive, lockLive, { raiseOnError: true }).next()).toThrow(
-        /live ESTALE/,
-      );
+      expect(() =>
+        inspectLockPathGen(opsLive, heldOf(lockLive), { raiseOnError: true }).next(),
+      ).toThrow(/live ESTALE/);
     } finally {
       rt.cleanup();
     }
@@ -192,14 +195,14 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         fs: {
           ...rt.ops.fs,
           lutimes(p: string, a: number, m: number) {
-            if (p === lockPath || p === locktmpDir(lockPath)) {
+            if (p === heldOf(lockPath) || p === lockPath) {
               refreshed = true;
             }
             rt.baseFs.lutimes(p, a, m);
           },
           rename(src: string, dst: string) {
             if (src.includes("owner-") && !refreshed) {
-              throw makeErrnoError("ENOENT", "stale cached .locktmp", dst);
+              throw makeErrnoError("ENOENT", "stale cached lock directory", dst);
             }
             rt.baseFs.rename(src, dst);
           },
@@ -207,7 +210,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
       };
       expect(releaseXflockSyncWithOps(lockPath, { token: tok }, ops)).toBe(true);
       expect(refreshed).toBe(true);
-      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.existsSync(heldOf(lockPath))).toBe(false);
     } finally {
       rt.cleanup();
     }
@@ -225,13 +228,13 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
           fs: {
             ...rt.ops.fs,
             utimes(p: string, a: number, m: number) {
-              if (p === rt.rootDir) {
+              if (p === lockPath) {
                 refreshed = true;
               }
               rt.baseFs.utimes(p, a, m);
             },
             lstat(p: string) {
-              if (p === lockPath && !refreshed) {
+              if (p === heldOf(lockPath) && !refreshed) {
                 if (staleView === "absent") {
                   throw makeErrnoError("ENOENT", "stale absent", p);
                 }
@@ -242,7 +245,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
               return rt.baseFs.lstat(p);
             },
             readdir(p: string) {
-              if (p === lockPath && !refreshed && staleView === "empty") {
+              if (p === heldOf(lockPath) && !refreshed && staleView === "empty") {
                 return [];
               }
               return rt.baseFs.readdir(p);
@@ -267,8 +270,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     const rt = createFaultRuntime({ verifiedLocal: false });
     try {
       const lockPath = path.join(rt.rootDir, "touchparent.lock");
-      const lt = locktmpDir(lockPath);
-      fs.mkdirSync(lt, { recursive: true });
+      fs.mkdirSync(lockPath, { recursive: true });
       const ops = {
         ...rt.ops,
         fs: {
@@ -280,8 +282,8 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
             rt.baseFs.utimes(p, a, m);
           },
           lstat(p: string) {
-            if (p === lt && !parentTouched) {
-              throw makeErrnoError("ENOENT", "delegation hides .locktmp", p);
+            if (p === lockPath && !parentTouched) {
+              throw makeErrnoError("ENOENT", "delegation hides the lock directory", p);
             }
             return rt.baseFs.lstat(p);
           },
@@ -322,7 +324,8 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
       expect(() => acquireXflockSyncWithOps(path.join(mount, "x.lock"), options, ops)).toThrow(
         expect.objectContaining({ code: "ENOTSUP", path: mount }),
       );
-      expect(entriesOf(rt.rootDir)).toEqual(["c", "held.lock"]);
+      // `entriesOf` leaves out empty directories, such as `c`.
+      expect(fs.readdirSync(rt.rootDir).sort()).toEqual(["c", "held.lock"]);
       expect(entriesOf(mount)).toEqual([]);
       expect(releaseXflockSyncWithOps(held.lockPath, { token: held.token }, ops)).toBe(true);
     } finally {
@@ -397,7 +400,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         fs: {
           ...rt.ops.fs,
           rename(src: string, dst: string) {
-            if (dst === lockPath && enotdirOnce) {
+            if (dst === heldOf(lockPath) && enotdirOnce) {
               enotdirOnce = false;
               throw makeErrnoError("ENOTDIR", "cifs_rename2 transient ENOTDIR", dst);
             }
@@ -428,14 +431,14 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         fs: {
           ...rt.ops.fs,
           rename(src: string, dst: string) {
-            if (dst === lockPath) {
+            if (dst === heldOf(lockPath)) {
               throw makeErrnoError("ENOTDIR", "SMB ENOTDIR", dst);
             }
             rt.baseFs.rename(src, dst);
           },
           lstat(p: string) {
             const st = rt.baseFs.lstat(p);
-            if (p === lockPath && fakeNonDir) {
+            if (p === heldOf(lockPath) && fakeNonDir) {
               fakeNonDir = false;
               return patchStat(st, { isDirectory: false, isFile: true });
             }
@@ -458,7 +461,8 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     try {
       // 1. Short timeout expires before 2s SMB non-dir cache window -> LockTimeoutError (unknown), NOT ENOTDIR!
       const lock1 = path.join(rt.rootDir, "smb_cached_short.lock");
-      fs.writeFileSync(lock1, "cached-wrong");
+      fs.mkdirSync(lock1);
+      fs.writeFileSync(heldOf(lock1), "cached-wrong");
       try {
         acquireXflockSyncWithOps(
           lock1,
@@ -473,7 +477,8 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
 
       // 2. Timeout > 2s outlasts SMB non-dir cache window on a real regular file -> raises ENOTDIR!
       const lock2 = path.join(rt.rootDir, "smb_real_file.lock");
-      fs.writeFileSync(lock2, "real-file");
+      fs.mkdirSync(lock2);
+      fs.writeFileSync(heldOf(lock2), "real-file");
       try {
         acquireXflockSyncWithOps(
           lock2,
@@ -496,14 +501,14 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
       fsOverrides: (baseFs) => ({
         lstat(p: string): StatInfo {
           const st = baseFs.lstat(p);
-          const isWrong = p.endsWith(".locktmp") && wrongAnswers-- > 0;
+          const isWrong = path.basename(p) === "x.lock" && wrongAnswers-- > 0;
           return isWrong ? patchStat(st, { isDirectory: false, isFile: true }) : st;
         },
       }),
     });
     try {
       const lockPath = path.join(rt.rootDir, "x.lock");
-      fs.mkdirSync(path.join(rt.rootDir, ".x.lock.locktmp"));
+      fs.mkdirSync(lockPath);
       const slept = (): number => rt.clock.sleeps.reduce((sum, ms) => sum + ms, 0);
       const acquire = (timeoutMs: number): XfLock =>
         acquireXflockSyncWithOps(lockPath, { timeoutMs, fsync: false }, rt.ops);
@@ -558,7 +563,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         fs: {
           ...rt.ops.fs,
           unlink(p: string) {
-            if (p.startsWith(lockPath) && p.includes("owner-")) {
+            if (p.startsWith(heldOf(lockPath)) && p.includes("owner-")) {
               directUnlinks += 1;
             }
             rt.baseFs.unlink(p);
@@ -638,11 +643,11 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
       // A release does not list a lock that a foreign entry keeps.
       for (failsAt = 1; ; failsAt += 1) {
         const held = writeOwnerFile(lockPath);
-        fs.mkdirSync(path.join(lockPath, "junk"));
+        fs.mkdirSync(path.join(heldOf(lockPath), "junk"));
         calls = 0;
         expect(releaseXflockSyncWithOps(lockPath, { token: held }, rt.ops)).toBe(true);
-        expect(fs.readdirSync(lockPath)).toEqual(["junk"]);
-        fs.rmSync(lockPath, { recursive: true });
+        expect(fs.readdirSync(heldOf(lockPath))).toEqual(["junk"]);
+        fs.rmSync(heldOf(lockPath), { recursive: true });
         if (failsAt > calls) {
           break;
         }
@@ -687,9 +692,9 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
     try {
       const lockPath = path.join(rt.rootDir, "x.lock");
       const token = newLockToken();
-      fs.mkdirSync(path.join(lockPath, ownerFilename(token)), { recursive: true });
+      fs.mkdirSync(path.join(heldOf(lockPath), ownerFilename(token)), { recursive: true });
       expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(false);
-      expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(token)]);
+      expect(fs.readdirSync(heldOf(lockPath))).toEqual([ownerFilename(token)]);
     } finally {
       rt.cleanup();
     }
@@ -707,11 +712,11 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         const token = writeOwnerFile(lockPath);
         if (there === "cached record") {
           // For a second, another mount still shows it. Each change to it fails.
-          for (const p of [lockPath, path.join(lockPath, ownerFilename(token))]) {
+          for (const p of [lockPath, path.join(heldOf(lockPath), ownerFilename(token))]) {
             cached.set(p, rt.baseFs.lstat(p));
           }
         }
-        fs.rmSync(lockPath, { recursive: true });
+        fs.rmSync(heldOf(lockPath), { recursive: true });
         const successor = there === "successor" ? writeOwnerFile(lockPath) : null;
         expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(false);
         expect(rt.clock.sleeps.reduce((a, b) => a + b, 0)).toBeLessThan(500);
@@ -771,7 +776,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
           ...rt.ops.fs,
           lutimes(p: string, a: number, m: number) {
             // One interrupt, right after the commit. The rollback touches `<lock>` again.
-            if (p === lockPath && !interrupted) {
+            if (p === heldOf(lockPath) && !interrupted) {
               interrupted = true;
               throw new Error("PostCommitInterrupt");
             }
@@ -809,7 +814,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
           ...rt.ops.fs,
           lstat(p: string) {
             const st = rt.baseFs.lstat(p);
-            if (p === lockPath && fakeOnce) {
+            if (p === heldOf(lockPath) && fakeOnce) {
               fakeOnce = false;
               return patchStat(st, { isDirectory: false, isFile: true });
             }
@@ -850,13 +855,13 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
         fsOverrides: (inner) => ({
           rename(src, dst) {
             inner.rename(src, dst);
-            if (path.basename(dst) === "x.lock" && !published) {
+            if (isHeldOf(dst, "x.lock") && !published) {
               published = true;
               throw makeErrnoError("ENOENT", "rename ran and reported an error", dst);
             }
           },
           lstat(p) {
-            if (published && hidden < 2 && path.basename(p) === "x.lock") {
+            if (published && hidden < 2 && isHeldOf(p, "x.lock")) {
               hidden += 1;
               throw makeErrnoError("ENOENT", "a wrong answer from a cache", p);
             }

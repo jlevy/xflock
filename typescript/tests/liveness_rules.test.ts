@@ -30,6 +30,7 @@ import {
   TEST_MAC_UUID,
   TEST_OTHER_BOOT_UUID,
   createFaultRuntime,
+  heldOf,
   testOwner,
   writeOwnerFile,
 } from "./fault_helpers.js";
@@ -178,7 +179,10 @@ describe("which owners are in scope (XF-LIV-01)", () => {
       onMachine(platform === "linux" ? config : { ...config, pidns: null, timens: null }, (rt) => {
         const lockPath = path.join(rt.rootDir, "x.lock");
         const lock = acquireXflockSyncWithOps(lockPath, NOW, rt.ops);
-        const text = fs.readFileSync(path.join(lockPath, ownerFilename(lock.token)), "utf8");
+        const text = fs.readFileSync(
+          path.join(heldOf(lockPath), ownerFilename(lock.token)),
+          "utf8",
+        );
         expect(text).toContain(`"machine_id":"${hashMachineId(Buffer.from(raw, "ascii"))}"`);
         expect(text.toLowerCase()).not.toContain(raw.toLowerCase());
         expect(lock.releaseSync()).toBe(true);

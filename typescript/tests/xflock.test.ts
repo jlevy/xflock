@@ -41,7 +41,7 @@ import {
   acquireXflockSyncWithOps,
   acquireXflockWithOps,
   clearRuntimeState,
-  pruneExpiredSidecarsSync,
+  pruneExpiredEntriesSync,
   releaseForContextExitAsync,
   releaseForContextExitSync,
   releaseXflockSyncWithOps,
@@ -51,7 +51,6 @@ import {
 import {
   INITIAL_PIDNS,
   MAX_OWNER_BYTES,
-  locktmpDir,
   newLockToken,
   ownerFilename,
   parseOwnerRecord,
@@ -66,6 +65,7 @@ import {
   patchStat,
   testOwner,
   writeOwnerFile,
+  heldOf,
 } from "./fault_helpers.js";
 
 const TS_ROOT = path.resolve(import.meta.dirname, "..");
@@ -236,8 +236,8 @@ describe("xflock native mapped tests", () => {
 
       const expectedTotal = (asyncActorCount + workerCount + childCount) * incrementsPerActor;
       expect(Number(fs.readFileSync(counterPath, "utf8").trim())).toBe(expectedTotal);
-      expect(fs.existsSync(lockPath)).toBe(false);
-      expect(fs.readdirSync(locktmpDir(lockPath))).toEqual([]);
+      expect(fs.existsSync(heldOf(lockPath))).toBe(false);
+      expect(fs.readdirSync(lockPath)).toEqual([]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -258,9 +258,9 @@ describe("xflock native mapped tests", () => {
       expect(lease.lockPath).toBe(expectedAbs);
 
       process.chdir(dirB);
-      expect(fs.existsSync(expectedAbs)).toBe(true);
+      expect(fs.existsSync(heldOf(expectedAbs))).toBe(true);
       expect(lease.releaseSync()).toBe(true);
-      expect(fs.existsSync(expectedAbs)).toBe(false);
+      expect(fs.readdirSync(expectedAbs)).toEqual([]);
       expect(fs.existsSync(path.join(dirB, "anchored.lock"))).toBe(false);
 
       // Final symlink component must NOT be dereferenced via realpath (refused with ENOTDIR).
@@ -325,7 +325,7 @@ describe("xflock native mapped tests", () => {
       ) as unknown;
       expect(JSON.parse(stdout)).toEqual({ refusals: [refused, refused], absolute: true });
       const left = fs.readdirSync(tmpDir, { encoding: "buffer" }).map((n) => n.toString("latin1"));
-      expect(left.sort()).toEqual([".absolute.lock.locktmp", "caf\xe9", "child.mjs"]);
+      expect(left.sort()).toEqual(["absolute.lock", "caf\xe9", "child.mjs"]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -604,7 +604,7 @@ describe("xflock native mapped tests", () => {
       );
       expect(lease.token).not.toBe(oldToken);
       expect(lease.releaseSync()).toBe(true);
-      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.existsSync(heldOf(lockPath))).toBe(false);
     } finally {
       rt.cleanup();
     }
@@ -678,13 +678,12 @@ describe("xflock native mapped tests", () => {
   });
 
   it("timeout_zero_skips_fs_clock_probe_and_macos_machine_id", () => {
-    // 1. timeoutMs=0 skips sidecar pruning and fs-clock probe completely.
+    // 1. timeoutMs=0 skips pruning and fs-clock probe completely.
     const rt = createFaultRuntime();
     try {
       const lockPath = path.join(rt.rootDir, "tz.lock");
-      const lt = locktmpDir(lockPath);
-      fs.mkdirSync(lt, { recursive: true });
-      const oldRetire = path.join(lt, `retire-${newLockToken()}.json`);
+      fs.mkdirSync(lockPath, { recursive: true });
+      const oldRetire = path.join(lockPath, `retire-${newLockToken()}.json`);
       fs.writeFileSync(oldRetire, "{}", "utf8");
       const oldTime = new Date(Date.now() - 86_400_000);
       fs.utimesSync(oldRetire, oldTime, oldTime);
@@ -788,14 +787,13 @@ describe("xflock native mapped tests", () => {
     const rt = createFaultRuntime();
     try {
       const lockPath = path.join(rt.rootDir, "cap.lock");
-      const lt = locktmpDir(lockPath);
-      fs.mkdirSync(lt, { recursive: true });
+      fs.mkdirSync(lockPath, { recursive: true });
 
       const totalExpired = 80;
       const oldEpochS = rt.clock.nowMs() / 1000.0 - 7200;
       for (let i = 0; i < totalExpired; i += 1) {
         const tok = newLockToken();
-        const sd = path.join(lt, `stage-${tok}`);
+        const sd = path.join(lockPath, `stage-${tok}`);
         fs.mkdirSync(sd);
         const rec = serializeOwnerRecord({
           token: tok,
@@ -814,43 +812,42 @@ describe("xflock native mapped tests", () => {
       }
 
       // Pass 1: default cap is 64 -> leaves exactly 16!
-      const pruned1 = pruneExpiredSidecarsSync(lockPath, {
+      const pruned1 = pruneExpiredEntriesSync(lockPath, {
         nowS: rt.clock.nowMs() / 1000.0,
         ops: rt.ops,
       });
       expect(pruned1).toBe(true);
-      expect(fs.readdirSync(lt).length).toBe(totalExpired - 64);
+      expect(fs.readdirSync(lockPath).length).toBe(totalExpired - 64);
 
       // Pass 2: drains the remaining 16.
-      const pruned2 = pruneExpiredSidecarsSync(lockPath, {
+      const pruned2 = pruneExpiredEntriesSync(lockPath, {
         nowS: rt.clock.nowMs() / 1000.0,
         ops: rt.ops,
       });
       expect(pruned2).toBe(true);
-      expect(fs.readdirSync(lt)).toEqual([]);
+      expect(fs.readdirSync(lockPath)).toEqual([]);
     } finally {
       rt.cleanup();
     }
   });
 
   it("prune_reads_a_bounded_number_of_names", () => {
-    // A huge `.locktmp/` of names that xflock ignores does not slow down every acquire.
+    // A lock directory with many names that xflock ignores does not slow down every acquire.
     const rt = createFaultRuntime();
     const readSync = vi.spyOn(fs.Dir.prototype, "readSync");
     const closeSync = vi.spyOn(fs.Dir.prototype, "closeSync");
     try {
       const lockPath = path.join(rt.rootDir, "x.lock");
-      const lt = locktmpDir(lockPath);
-      fs.mkdirSync(lt);
+      fs.mkdirSync(lockPath);
       const limit = 1024; // MAX_PRUNE_CANDIDATES_PER_ACQUIRE * MAX_PRUNE_SCAN_MULTIPLIER
       for (let i = 0; i < 2 * limit; i += 1) {
-        fs.writeFileSync(path.join(lt, `.nfs${i.toString(16).padStart(8, "0")}`), "");
+        fs.writeFileSync(path.join(lockPath, `.nfs${i.toString(16).padStart(8, "0")}`), "");
       }
       const nowS = rt.clock.nowMs() / 1000.0;
-      expect(pruneExpiredSidecarsSync(lockPath, { nowS, ops: rt.ops })).toBe(false);
+      expect(pruneExpiredEntriesSync(lockPath, { nowS, ops: rt.ops })).toBe(false);
       expect(readSync).toHaveBeenCalledTimes(limit);
       expect(closeSync).toHaveBeenCalledTimes(1);
-      expect(fs.readdirSync(lt)).toHaveLength(2 * limit);
+      expect(fs.readdirSync(lockPath)).toHaveLength(2 * limit);
     } finally {
       readSync.mockRestore();
       closeSync.mockRestore();
@@ -862,14 +859,13 @@ describe("xflock native mapped tests", () => {
     const rt = createFaultRuntime();
     try {
       const lockPath = path.join(rt.rootDir, "throttle.lock");
-      const lt = locktmpDir(lockPath);
-      fs.mkdirSync(lt, { recursive: true });
+      fs.mkdirSync(lockPath, { recursive: true });
 
       const addExpiredRetire = (count: number): void => {
         const oldEpochS = rt.clock.nowMs() / 1000.0 - 7200;
         for (let i = 0; i < count; i += 1) {
           const tok = newLockToken();
-          const f = path.join(lt, `retire-${tok}.json`);
+          const f = path.join(lockPath, `retire-${tok}.json`);
           const rec = serializeOwnerRecord({
             token: tok,
             owner: {
@@ -889,7 +885,7 @@ describe("xflock native mapped tests", () => {
 
       // Place 200 foreign entries alongside 5 expired retire receipts so HoL entries come first.
       for (let i = 0; i < 200; i += 1) {
-        fs.writeFileSync(path.join(lt, `000-foreign-${String(i).padStart(4, "0")}`), "keep");
+        fs.writeFileSync(path.join(lockPath, `000-foreign-${String(i).padStart(4, "0")}`), "keep");
       }
       addExpiredRetire(5);
 
@@ -921,7 +917,7 @@ describe("xflock native mapped tests", () => {
       // 2. timeoutMs > 0 prunes expired receipts past 200 foreign entries (no HoL starvation!).
       const l1 = acquireXflockSyncWithOps(lockPath, { timeoutMs: 1000, fsync: false }, ops);
       expect(scanCount).toBe(1);
-      const afterFirst = fs.readdirSync(lt).filter((n) => n.startsWith("retire-"));
+      const afterFirst = fs.readdirSync(lockPath).filter((n) => n.startsWith("retire-"));
       expect(afterFirst.length).toBe(0);
       expect(l1.releaseSync()).toBe(true);
 
@@ -935,7 +931,7 @@ describe("xflock native mapped tests", () => {
       rt.clock.sleepSync(910_000);
       const l3 = acquireXflockSyncWithOps(lockPath, { timeoutMs: 1000, fsync: false }, ops);
       expect(scanCount).toBe(2);
-      const afterThird = fs.readdirSync(lt).filter((n) => n.startsWith("retire-"));
+      const afterThird = fs.readdirSync(lockPath).filter((n) => n.startsWith("retire-"));
       expect(afterThird.length).toBe(0);
       expect(l3.releaseSync()).toBe(true);
     } finally {
@@ -1104,7 +1100,7 @@ describe("public API ergonomics, disposables, and validation", () => {
       expect(syncHandle.released).toBe(false);
       syncHandle[Symbol.dispose]();
       expect(syncHandle.released).toBe(true);
-      expect(fs.existsSync(lockSyncPath)).toBe(false);
+      expect(fs.existsSync(heldOf(lockSyncPath))).toBe(false);
       // Calling dispose a second time is a safe no-op.
       syncHandle[Symbol.dispose]();
 
@@ -1113,7 +1109,7 @@ describe("public API ergonomics, disposables, and validation", () => {
       expect(asyncHandle.released).toBe(false);
       await asyncHandle[Symbol.asyncDispose]();
       expect(asyncHandle.released).toBe(true);
-      expect(fs.existsSync(lockAsyncPath)).toBe(false);
+      expect(fs.existsSync(heldOf(lockAsyncPath))).toBe(false);
       await asyncHandle[Symbol.asyncDispose]();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1126,11 +1122,11 @@ describe("public API ergonomics, disposables, and validation", () => {
       const p1 = path.join(tmpDir, "two-arg.lock");
       const r1 = await withXflock(p1, (lk) => {
         expect(lk).toBeInstanceOf(XfLock);
-        expect(fs.existsSync(p1)).toBe(true);
+        expect(fs.existsSync(heldOf(p1))).toBe(true);
         return "async-2arg";
       });
       expect(r1).toBe("async-2arg");
-      expect(fs.existsSync(p1)).toBe(false);
+      expect(fs.existsSync(heldOf(p1))).toBe(false);
 
       const p2 = path.join(tmpDir, "two-arg-sync.lock");
       const r2 = withXflockSync(p2, (lk) => {
@@ -1139,7 +1135,7 @@ describe("public API ergonomics, disposables, and validation", () => {
         return "sync-early-release";
       });
       expect(r2).toBe("sync-early-release");
-      expect(fs.existsSync(p2)).toBe(false);
+      expect(fs.existsSync(heldOf(p2))).toBe(false);
 
       // External deletion during critical section raises LockLostError on normal exit.
       const p3 = path.join(tmpDir, "lost.lock");
@@ -1206,9 +1202,9 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         makeParents: true,
         fsync: false,
       });
-      expect(fs.existsSync(nested)).toBe(true);
+      expect(fs.existsSync(heldOf(nested))).toBe(true);
       expect(await lease.release()).toBe(true);
-      expect(fs.existsSync(nested)).toBe(false);
+      expect(fs.readdirSync(nested)).toEqual([]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -1246,18 +1242,18 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       const lock1 = path.join(rt.rootDir, "foreign1.lock");
       const h1 = acquireXflockSyncWithOps(lock1, { timeoutMs: 0, fsync: false }, rt.ops);
       for (let i = 0; i < 12; i += 1) {
-        fs.writeFileSync(path.join(lock1, `extra-${String(i).padStart(2, "0")}.txt`), "x");
+        fs.writeFileSync(path.join(heldOf(lock1), `extra-${String(i).padStart(2, "0")}.txt`), "x");
       }
       expect(() => h1.releaseSync()).toThrow(/\(\+2 more\)/);
       expect(h1.released).toBe(true);
-      expect(fs.existsSync(path.join(lock1, ownerFilename(h1.token)))).toBe(false);
+      expect(fs.existsSync(path.join(heldOf(lock1), ownerFilename(h1.token)))).toBe(false);
       // Duplicate release after ForeignEntriesLeftoverError returns false cleanly.
       expect(h1.releaseSync()).toBe(false);
 
       // 2. Async release with foreign entry marks handle released and rejects.
       const lock2 = path.join(rt.rootDir, "foreign2.lock");
       const h2 = await acquireXflockWithOps(lock2, { timeoutMs: 0, fsync: false }, rt.ops);
-      fs.writeFileSync(path.join(lock2, "stray.bin"), "y");
+      fs.writeFileSync(path.join(heldOf(lock2), "stray.bin"), "y");
       await expect(h2.release()).rejects.toThrow(/stray\.bin/);
       expect(h2.released).toBe(true);
       expect(await h2.release()).toBe(false);
@@ -1265,29 +1261,28 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       // 3. Operator release on lock with foreign entry + another valid owner token returns false (doesn't touch successor).
       const lock3 = path.join(rt.rootDir, "foreign3.lock");
       const h3 = acquireXflockSyncWithOps(lock3, { timeoutMs: 0, fsync: false }, rt.ops);
-      fs.writeFileSync(path.join(lock3, "note.txt"), "keep");
+      fs.writeFileSync(path.join(heldOf(lock3), "note.txt"), "keep");
       expect(releaseXflockSyncWithOps(lock3, { token: newLockToken() }, rt.ops)).toBe(false);
-      expect(fs.existsSync(path.join(lock3, ownerFilename(h3.token)))).toBe(true);
+      expect(fs.existsSync(path.join(heldOf(lock3), ownerFilename(h3.token)))).toBe(true);
     } finally {
       rt.cleanup();
     }
   });
 
-  it("covers fs-clock probeFsNowGen and its fallback, and diverse sidecar kinds", () => {
+  it("covers fs-clock probeFsNowGen and its fallback, and diverse entry kinds", () => {
     const rt = createFaultRuntime();
     try {
       const lockPath = path.join(rt.rootDir, "fsclock.lock");
-      const lt = locktmpDir(lockPath);
-      fs.mkdirSync(lt, { recursive: true });
+      fs.mkdirSync(lockPath, { recursive: true });
 
       const oldS = rt.clock.nowMs() / 1000.0 - 7200;
       // Expired empty stage-* dir
-      const emptyStage = path.join(lt, `stage-${newLockToken()}`);
+      const emptyStage = path.join(lockPath, `stage-${newLockToken()}`);
       fs.mkdirSync(emptyStage);
       fs.utimesSync(emptyStage, oldS, oldS);
 
       // Expired clean-* dir with valid owner file
-      const cleanValid = path.join(lt, `clean-${newLockToken()}`);
+      const cleanValid = path.join(lockPath, `clean-${newLockToken()}`);
       fs.mkdirSync(cleanValid);
       const cleanTok = newLockToken();
       fs.writeFileSync(
@@ -1308,24 +1303,24 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       fs.utimesSync(cleanValid, oldS, oldS);
 
       // Expired clean-* dir with 0-byte abandoned owner file
-      const cleanEmptyRec = path.join(lt, `clean-${newLockToken()}`);
+      const cleanEmptyRec = path.join(lockPath, `clean-${newLockToken()}`);
       fs.mkdirSync(cleanEmptyRec);
       fs.writeFileSync(path.join(cleanEmptyRec, ownerFilename(newLockToken())), "");
       fs.utimesSync(cleanEmptyRec, oldS, oldS);
 
       // Expired stage-* dir with foreign entry -> must NOT be pruned (skipped)!
-      const badStage = path.join(lt, `stage-${newLockToken()}`);
+      const badStage = path.join(lockPath, `stage-${newLockToken()}`);
       fs.mkdirSync(badStage);
       fs.writeFileSync(path.join(badStage, "not-an-owner.txt"), "keep");
       fs.utimesSync(badStage, oldS, oldS);
 
       // Expired retire-* file with invalid JSON -> must NOT be pruned (skipped)!
-      const badRetire = path.join(lt, `retire-${newLockToken()}.json`);
+      const badRetire = path.join(lockPath, `retire-${newLockToken()}.json`);
       fs.writeFileSync(badRetire, "not json!!!");
       fs.utimesSync(badRetire, oldS, oldS);
 
       // Omit nowS so probeFsNowGen() runs live!
-      const pruned = pruneExpiredSidecarsSync(lockPath, { ops: rt.ops });
+      const pruned = pruneExpiredEntriesSync(lockPath, { ops: rt.ops });
       expect(pruned).toBe(true);
       expect(fs.existsSync(emptyStage)).toBe(false);
       expect(fs.existsSync(cleanValid)).toBe(false);
@@ -1334,7 +1329,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       expect(fs.existsSync(badRetire)).toBe(true);
 
       // Also verify fallback to clock.nowMs() when probeFsNowGen open fails with EACCES.
-      const emptyStage2 = path.join(lt, `stage-${newLockToken()}`);
+      const emptyStage2 = path.join(lockPath, `stage-${newLockToken()}`);
       fs.mkdirSync(emptyStage2);
       fs.utimesSync(emptyStage2, oldS, oldS);
       const opsFallback: RuntimeOps = {
@@ -1349,7 +1344,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           },
         },
       };
-      expect(pruneExpiredSidecarsSync(lockPath, { ops: opsFallback })).toBe(true);
+      expect(pruneExpiredEntriesSync(lockPath, { ops: opsFallback })).toBe(true);
       expect(fs.existsSync(emptyStage2)).toBe(false);
     } finally {
       rt.cleanup();
@@ -1393,9 +1388,9 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       // 3. Record of a newer version -> holderState="invalid", newer version message.
       const v2Lock = path.join(rt.rootDir, "v2.lock");
       const v2Tok = newLockToken();
-      fs.mkdirSync(v2Lock);
+      fs.mkdirSync(heldOf(v2Lock), { recursive: true });
       fs.writeFileSync(
-        path.join(v2Lock, ownerFilename(v2Tok)),
+        path.join(heldOf(v2Lock), ownerFilename(v2Tok)),
         JSON.stringify({ xflock: "f02", token: v2Tok }),
       );
       try {
@@ -1494,14 +1489,14 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtWin.ops.fs,
           readdir(p: string) {
-            if (p === lockWin && readdirFails > 0) {
+            if (p === heldOf(lockWin) && readdirFails > 0) {
               readdirFails -= 1;
               throw makeErrnoError("EACCES", "win DELETE_PENDING readdir", p);
             }
             return rtWin.baseFs.readdir(p);
           },
           open(p: string, flags: number, mode?: number) {
-            if (p.includes("owner-") && p.startsWith(lockWin) && openFails > 0) {
+            if (p.includes("owner-") && p.startsWith(heldOf(lockWin)) && openFails > 0) {
               openFails -= 1;
               throw makeErrnoError("EACCES", "win DELETE_PENDING open", p);
             }
@@ -1521,20 +1516,20 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
 
       // Empty lock on win32 with transient EACCES on rmdir succeeds via retryWinPermissionGen!
       const emptyWin = path.join(rtWin.rootDir, "emptywin.lock");
-      fs.mkdirSync(emptyWin);
+      fs.mkdirSync(heldOf(emptyWin), { recursive: true });
       let rmdirFails = 2;
       const opsWinRmdir: RuntimeOps = {
         ...rtWin.ops,
         fs: {
           ...rtWin.ops.fs,
           rename(src: string, dst: string) {
-            if (dst === emptyWin && fs.existsSync(emptyWin)) {
+            if (dst === heldOf(emptyWin) && fs.existsSync(heldOf(emptyWin))) {
               throw makeErrnoError("EEXIST", "empty exists", dst);
             }
             rtWin.baseFs.rename(src, dst);
           },
           rmdir(p: string) {
-            if (p === emptyWin && rmdirFails > 0) {
+            if (p === heldOf(emptyWin) && rmdirFails > 0) {
               rmdirFails -= 1;
               throw makeErrnoError("EACCES", "win transient rmdir EACCES", p);
             }
@@ -1578,8 +1573,8 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         ),
       ).toThrow(/sync-mid-sleep-abort/);
       // Staged directory cleaned up; holder's lock still intact!
-      expect(fs.readdirSync(locktmpDir(lockAbort))).toEqual([]);
-      expect(fs.existsSync(lockAbort)).toBe(true);
+      expect(fs.readdirSync(lockAbort)).toEqual(["held"]);
+      expect(fs.existsSync(heldOf(lockAbort))).toBe(true);
     } finally {
       rtAbort.cleanup();
     }
@@ -1597,8 +1592,8 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       }
 
       const badDir = path.join(rtErr.rootDir, "bad.lock");
-      fs.mkdirSync(badDir);
-      fs.writeFileSync(path.join(badDir, "foreign.txt"), "data");
+      fs.mkdirSync(heldOf(badDir), { recursive: true });
+      fs.writeFileSync(path.join(heldOf(badDir), "foreign.txt"), "data");
       try {
         releaseXflockSyncWithOps(badDir, { token: newLockToken() }, rtErr.ops);
         expect.unreachable();
@@ -1610,12 +1605,12 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     }
   });
 
-  it("covers locktmp ENOTDIR/SMB recovery, retire races, and win32 lstat/open exhaustion", () => {
-    // 1. Existing regular file at .locktmp raises ENOTDIR.
+  it("covers lock directory ENOTDIR/SMB recovery, retire races, and win32 lstat/open exhaustion", () => {
+    // 1. A regular file at the lock path raises ENOTDIR.
     const rtFileLt = createFaultRuntime();
     try {
       const lockPath = path.join(rtFileLt.rootDir, "filelt.lock");
-      fs.writeFileSync(locktmpDir(lockPath), "not-a-dir");
+      fs.writeFileSync(lockPath, "not-a-dir");
       try {
         acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rtFileLt.ops);
         expect.unreachable();
@@ -1626,12 +1621,11 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       rtFileLt.cleanup();
     }
 
-    // 2. Linux SMB transient ENOTDIR on locktmp lstat + transient EIO on locktmp mkdir both recover!
+    // 2. Linux SMB transient ENOTDIR on lock directory lstat + transient EIO on its mkdir both recover!
     const rtSmbLt = createFaultRuntime({ linuxSmb: true });
     try {
       const lockPath = path.join(rtSmbLt.rootDir, "smblt.lock");
-      const lt = locktmpDir(lockPath);
-      fs.mkdirSync(lt);
+      fs.mkdirSync(lockPath);
       let lstatEnotdirOnce = true;
       let mkdirEioOnce = true;
       const opsSmbLt: RuntimeOps = {
@@ -1639,16 +1633,16 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtSmbLt.ops.fs,
           mkdir(p: string, mode: number, recursive?: boolean) {
-            if (p === lt && mkdirEioOnce) {
+            if (p === lockPath && mkdirEioOnce) {
               mkdirEioOnce = false;
               throw makeErrnoError("EIO", "transient SMB mkdir EIO", p);
             }
             rtSmbLt.baseFs.mkdir(p, mode, recursive);
           },
           lstat(p: string) {
-            if (p === lt && lstatEnotdirOnce) {
+            if (p === lockPath && lstatEnotdirOnce) {
               lstatEnotdirOnce = false;
-              throw makeErrnoError("ENOTDIR", "stale SMB locktmp ENOTDIR", p);
+              throw makeErrnoError("ENOTDIR", "stale SMB lock directory ENOTDIR", p);
             }
             return rtSmbLt.baseFs.lstat(p);
           },
@@ -1673,7 +1667,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtRet.ops.fs,
           lutimes(p: string, atimeS: number, mtimeS: number) {
-            if (path.dirname(p) === lockVanish) {
+            if (path.dirname(p) === heldOf(lockVanish)) {
               fs.rmSync(lockVanish, { recursive: true, force: true });
             }
             rtRet.baseFs.lutimes(p, atimeS, mtimeS);
@@ -1691,7 +1685,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtRet.ops.fs,
           lstat(p: string) {
-            if (p === lockSmbRel) {
+            if (p === heldOf(lockSmbRel)) {
               relLstats += 1;
               if (relLstats <= 2) {
                 throw makeErrnoError("EIO", "SMB EIO", p);
@@ -1718,7 +1712,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtWin.ops.fs,
           lstat(p: string) {
-            if (p === lockW1 && lstatFails > 0) {
+            if (p === heldOf(lockW1) && lstatFails > 0) {
               lstatFails -= 1;
               throw makeErrnoError("EACCES", "win lstat DELETE_PENDING", p);
             }
@@ -1741,7 +1735,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtWin.ops.fs,
           lstat(p: string) {
-            if (p === lockW1) {
+            if (p === heldOf(lockW1)) {
               throw makeErrnoError("EACCES", "persistent win lstat EACCES", p);
             }
             return rtWin.baseFs.lstat(p);
@@ -1769,7 +1763,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtWin.ops.fs,
           lstat(p: string) {
-            if (p === lockW2 && winRelInspectFails > 0) {
+            if (p === heldOf(lockW2) && winRelInspectFails > 0) {
               winRelInspectFails -= 1;
               throw makeErrnoError("EACCES", "win release lstat EACCES", p);
             }
@@ -1796,15 +1790,15 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtAdopt.ops.fs,
           rename(src: string, dst: string) {
-            renameCount += dst === lockPath ? 1 : 0;
-            if (renameCount === 1 && dst === lockPath) {
+            renameCount += dst === heldOf(lockPath) ? 1 : 0;
+            if (renameCount === 1 && dst === heldOf(lockPath)) {
               rtAdopt.baseFs.rename(src, dst);
               throw makeErrnoError("ENOENT", "lost reply on rename 1", src);
             }
             rtAdopt.baseFs.rename(src, dst);
           },
           lstat(p: string) {
-            if (renameCount === 1 && p === lockPath) {
+            if (renameCount === 1 && p === heldOf(lockPath)) {
               throw makeErrnoError("ENOENT", "stale negative cache", p);
             }
             return rtAdopt.baseFs.lstat(p);
@@ -1818,9 +1812,9 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       );
       expect(renameCount).toBe(2);
       // Adopted token 1 is live on disk and stage 2 was cleaned up!
-      expect(fs.existsSync(path.join(lockPath, ownerFilename(adopted.token)))).toBe(true);
+      expect(fs.existsSync(path.join(heldOf(lockPath), ownerFilename(adopted.token)))).toBe(true);
       expect(adopted.releaseSync()).toBe(true);
-      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.existsSync(heldOf(lockPath))).toBe(false);
     } finally {
       rtAdopt.cleanup();
     }
@@ -1835,7 +1829,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtUnsetRoll.ops.fs,
           rename(src: string, dst: string) {
-            if (dst === lockPath) {
+            if (dst === heldOf(lockPath)) {
               renameCount += 1;
               if (renameCount === 1) {
                 rtUnsetRoll.baseFs.rename(src, dst);
@@ -1846,7 +1840,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
             rtUnsetRoll.baseFs.rename(src, dst);
           },
           lstat(p: string) {
-            if (renameCount === 1 && p === lockPath) {
+            if (renameCount === 1 && p === heldOf(lockPath)) {
               throw makeErrnoError("ENOENT", "stale negative cache", p);
             }
             return rtUnsetRoll.baseFs.lstat(p);
@@ -1858,7 +1852,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       ).toThrow(/no space for stage 2 commit/);
       expect(renameCount).toBe(2);
       // Rollback found unsettled token 1 via findUnsettledTokenGen and retired it!
-      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.existsSync(heldOf(lockPath))).toBe(false);
     } finally {
       rtUnsetRoll.cleanup();
     }
@@ -1873,7 +1867,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtTrans.ops.fs,
           open(p: string, flags: number, mode?: number) {
-            if (p.includes("owner-") && p.startsWith(lockPath)) {
+            if (p.includes("owner-") && p.startsWith(heldOf(lockPath))) {
               throw makeErrnoError("ENOENT", "phantom missing owner file", p);
             }
             return rtTrans.ops.fs.open(p, flags, mode);
@@ -1895,7 +1889,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtTrans.ops.fs,
           readdir(p: string) {
-            if (p === lockPath) {
+            if (p === heldOf(lockPath)) {
               throw makeErrnoError("ESTALE", "stale readdir", p);
             }
             return rtTrans.baseFs.readdir(p);
@@ -1939,7 +1933,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       expect(h1.releaseSync()).toBe(true);
       clearRuntimeState(rtStage.ops);
 
-      // Locktmp vanishes right when mkdir(stageDir) runs -> retries locktmp creation!
+      // The lock directory vanishes right when mkdir(stageDir) runs -> it is made again!
       const lock2 = path.join(rtStage.rootDir, "ltvanish_mkdir.lock");
       let vanishLtOnce = true;
       const opsVanishLt: RuntimeOps = {
@@ -1949,8 +1943,8 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           mkdir(p: string, mode: number, recursive?: boolean) {
             if (vanishLtOnce && path.basename(p).startsWith("stage-")) {
               vanishLtOnce = false;
-              fs.rmSync(locktmpDir(lock2), { recursive: true, force: true });
-              throw makeErrnoError("ENOENT", "locktmp vanished before stage mkdir", p);
+              fs.rmSync(lock2, { recursive: true, force: true });
+              throw makeErrnoError("ENOENT", "lock directory vanished before stage mkdir", p);
             }
             rtStage.baseFs.mkdir(p, mode, recursive);
           },
@@ -1973,7 +1967,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtInsp.ops.fs,
           open(p: string, flags: number, mode?: number) {
-            if (p.includes("owner-") && p.startsWith(lockEstale)) {
+            if (p.includes("owner-") && p.startsWith(heldOf(lockEstale))) {
               throw makeErrnoError("ESTALE", "persistent open ESTALE", p);
             }
             return rtInsp.ops.fs.open(p, flags, mode);
@@ -1994,7 +1988,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtInsp.ops.fs,
           lstat(p: string) {
-            if (p === lockEstale) {
+            if (p === heldOf(lockEstale)) {
               throw makeErrnoError("EIO", "lstat disk EIO", p);
             }
             return rtInsp.baseFs.lstat(p);
@@ -2047,7 +2041,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtInsp.ops.fs,
           rmdir(p: string) {
-            if (p === lockFinal && rmdirOnce) {
+            if (p === heldOf(lockFinal) && rmdirOnce) {
               rmdirOnce = false;
               throw makeErrnoError("ENOTEMPTY", "transient ENOTEMPTY on empty dir", p);
             }
@@ -2071,7 +2065,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtWin.ops.fs,
           readdir(p: string) {
-            if (p === lockW) {
+            if (p === heldOf(lockW)) {
               throw makeErrnoError("EACCES", "persistent win readdir EACCES", p);
             }
             return rtWin.baseFs.readdir(p);
@@ -2093,7 +2087,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtWin.ops.fs,
           lstat(p: string) {
-            if (p === lockW) {
+            if (p === heldOf(lockW)) {
               lstatCount += 1;
               if (lstatCount === 4) {
                 throw makeErrnoError("EACCES", "transient requireRealDir EACCES", p);
@@ -2108,17 +2102,16 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       rtWin.cleanup();
     }
 
-    // 4. Pruner: fresh (non-expired) sidecars kept, vanishing stage/retire ENOENT races skipped cleanly!
+    // 4. Pruner: fresh (non-expired) entries kept, vanishing stage/retire ENOENT races skipped cleanly!
     const rtPrune = createFaultRuntime();
     try {
       const lockP = path.join(rtPrune.rootDir, "prunerace.lock");
-      const lt = locktmpDir(lockP);
-      fs.mkdirSync(lt, { recursive: true });
-      const freshStage = path.join(lt, `stage-${newLockToken()}`);
-      const freshRetire = path.join(lt, `retire-${newLockToken()}.json`);
-      const vanishEmpty = path.join(lt, `stage-${newLockToken()}`);
-      const vanishRename = path.join(lt, `stage-${newLockToken()}`);
-      const vanishUnlink = path.join(lt, `retire-${newLockToken()}.json`);
+      fs.mkdirSync(lockP, { recursive: true });
+      const freshStage = path.join(lockP, `stage-${newLockToken()}`);
+      const freshRetire = path.join(lockP, `retire-${newLockToken()}.json`);
+      const vanishEmpty = path.join(lockP, `stage-${newLockToken()}`);
+      const vanishRename = path.join(lockP, `stage-${newLockToken()}`);
+      const vanishUnlink = path.join(lockP, `retire-${newLockToken()}.json`);
       fs.mkdirSync(freshStage);
       fs.writeFileSync(freshRetire, "{}");
       fs.mkdirSync(vanishEmpty);
@@ -2185,27 +2178,26 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           },
         },
       };
-      pruneExpiredSidecarsSync(lockP, { nowS: freshMs / 1000.0, ops: opsPruneRace });
+      pruneExpiredEntriesSync(lockP, { nowS: freshMs / 1000.0, ops: opsPruneRace });
       expect(fs.existsSync(freshStage)).toBe(true);
       expect(fs.existsSync(freshRetire)).toBe(true);
     } finally {
       rtPrune.cleanup();
     }
 
-    // 5. Linux SMB ensureLocktmpDirGen: lstat ENOTDIR -> recheck EIO -> retries and succeeds;
-    //    plus verifyRetireReceiptGen SMB EIO on locktmp lstat retries and verifies receipt!
+    // 5. Linux SMB ensureLockDirGen: lstat ENOTDIR -> recheck EIO -> retries and succeeds;
+    //    plus verifyRetireReceiptGen SMB EIO on lock directory lstat retries and verifies receipt!
     const rtSmb = createFaultRuntime({ linuxSmb: true });
     try {
       const lockSmb = path.join(rtSmb.rootDir, "smb_ens_recheck.lock");
-      const lt = locktmpDir(lockSmb);
-      fs.mkdirSync(lt);
+      fs.mkdirSync(lockSmb);
       let ltHit = 0;
       const opsSmbEns: RuntimeOps = {
         ...rtSmb.ops,
         fs: {
           ...rtSmb.ops.fs,
           lstat(p: string) {
-            if (p === lt) {
+            if (p === lockSmb) {
               ltHit += 1;
               if (ltHit === 1) {
                 throw makeErrnoError("ENOTDIR", "stale SMB ENOTDIR", p);
@@ -2222,7 +2214,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       expect(ltHit).toBeGreaterThanOrEqual(3);
       expect(h.releaseSync()).toBe(true);
 
-      // verifyRetireReceiptGen: lost rename throws SMB EIO, first locktmp lstat during receipt check throws SMB EIO, second succeeds!
+      // verifyRetireReceiptGen: lost rename throws SMB EIO, first lock directory lstat during receipt check throws SMB EIO, second succeeds!
       const lockRcpt = path.join(rtSmb.rootDir, "smb_rcpt_lstat.lock");
       const tokR = writeOwnerFile(lockRcpt);
       let renameRan = false;
@@ -2240,9 +2232,9 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
             rtSmb.baseFs.rename(src, dst);
           },
           lstat(p: string) {
-            if (renameRan && rcptLstatEio && p === locktmpDir(lockRcpt)) {
+            if (renameRan && rcptLstatEio && p === lockRcpt) {
               rcptLstatEio = false;
-              throw makeErrnoError("EIO", "SMB EIO on receipt locktmp lstat", p);
+              throw makeErrnoError("EIO", "SMB EIO on receipt lock directory lstat", p);
             }
             return rtSmb.baseFs.lstat(p);
           },
@@ -2259,8 +2251,8 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     const rtExtra = createFaultRuntime({ verifiedLocal: false });
     try {
       const lockDirOwner = path.join(rtExtra.rootDir, "dirowner.lock");
-      fs.mkdirSync(lockDirOwner);
-      fs.mkdirSync(path.join(lockDirOwner, ownerFilename(newLockToken())));
+      fs.mkdirSync(heldOf(lockDirOwner), { recursive: true });
+      fs.mkdirSync(path.join(heldOf(lockDirOwner), ownerFilename(newLockToken())));
       try {
         acquireXflockSyncWithOps(lockDirOwner, { timeoutMs: 0, fsync: false }, rtExtra.ops);
         expect.unreachable();
@@ -2270,9 +2262,9 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       }
 
       const lockOversized = path.join(rtExtra.rootDir, "oversized.lock");
-      fs.mkdirSync(lockOversized);
+      fs.mkdirSync(heldOf(lockOversized), { recursive: true });
       fs.writeFileSync(
-        path.join(lockOversized, ownerFilename(newLockToken())),
+        path.join(heldOf(lockOversized), ownerFilename(newLockToken())),
         Buffer.alloc(MAX_OWNER_BYTES + 10, 0x20),
       );
       try {
@@ -2293,7 +2285,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtExtra.ops.fs,
           rename(src: string, dst: string) {
-            if (dst === lockOther) {
+            if (dst === heldOf(lockOther)) {
               if (!firstStageRemoved) {
                 firstStageRemoved = true;
                 fs.rmSync(src, { recursive: true, force: true });
@@ -2308,7 +2300,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       expect(() =>
         acquireXflockSyncWithOps(lockOther, { timeoutMs: 500, fsync: false }, opsOther),
       ).toThrow(/no space for stage 2/);
-      expect(fs.existsSync(path.join(lockOther, ownerFilename(otherTok)))).toBe(true);
+      expect(fs.existsSync(path.join(heldOf(lockOther), ownerFilename(otherTok)))).toBe(true);
     } finally {
       rtExtra.cleanup();
     }
@@ -2371,7 +2363,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
           ).rejects.toThrow(/abort-async/);
         }
         expect(unlinkFails).toBe(0);
-        expect(fs.readdirSync(locktmpDir(lockPath))).toEqual([]);
+        expect(fs.readdirSync(lockPath)).toEqual(["held"]);
       } finally {
         rt.cleanup();
       }
@@ -2387,7 +2379,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtSmb.ops.fs,
           lstat(p: string) {
-            if (p === lockEio) {
+            if (p === heldOf(lockEio)) {
               throw makeErrnoError("EIO", "lstat EIO", p);
             }
             return rtSmb.baseFs.lstat(p);
@@ -2415,7 +2407,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         fs: {
           ...rtSmb.ops.fs,
           lstat(p: string) {
-            if (p === lockEnotdir && enotdirOnce) {
+            if (p === heldOf(lockEnotdir) && enotdirOnce) {
               enotdirOnce = false;
               throw makeErrnoError("ENOTDIR", "stale SMB lock ENOTDIR", p);
             }
@@ -2501,11 +2493,12 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       const traversedLock = `${symPath}/../app.lock`;
       const lease = await acquireXflock(traversedLock, { timeoutMs: 2000, fsync: false });
       expect(lease.lockPath).toBe(traversedLock);
-      expect(fs.existsSync(path.join(realParent, "app.lock", ownerFilename(lease.token)))).toBe(
-        true,
-      );
+      expect(
+        fs.existsSync(
+          path.join(heldOf(path.join(realParent, "app.lock")), ownerFilename(lease.token)),
+        ),
+      ).toBe(true);
       expect(fs.existsSync(path.join(otherDir, "app.lock"))).toBe(false);
-      expect(fs.existsSync(path.join(otherDir, ".app.lock.locktmp"))).toBe(false);
 
       // Contended inspection via the same traversed path sees the exact holder token.
       await expect(
@@ -2515,7 +2508,7 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
       );
 
       expect(await lease.release()).toBe(true);
-      expect(fs.existsSync(path.join(realParent, "app.lock"))).toBe(false);
+      expect(fs.readdirSync(path.join(realParent, "app.lock"))).toEqual([]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -2580,14 +2573,14 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
         }) as unknown as () => number),
       ).toThrow(TypeError);
       expect(asyncBodyRan).toBe(false);
-      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.existsSync(heldOf(lockPath))).toBe(false);
 
       // Plain function returning a Promise/thenable is rejected and releases the lock cleanly.
       expect(() =>
         withXflockSync(lockPath, { timeoutMs: 1000, fsync: false }, (() =>
           Promise.resolve(42)) as unknown as () => number),
       ).toThrow(TypeError);
-      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.existsSync(heldOf(lockPath))).toBe(false);
 
       // Normal synchronous callback succeeds.
       expect(withXflockSync(lockPath, { timeoutMs: 1000, fsync: false }, () => 99)).toBe(99);

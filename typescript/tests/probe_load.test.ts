@@ -14,6 +14,7 @@ import {
   TEST_MACHINE_ID_HASH,
   createFaultRuntime,
   createVirtualClock,
+  heldOf,
   writeOwnerFile,
 } from "./fault_helpers.js";
 
@@ -112,7 +113,7 @@ describe("macOS: probes of the holder while waiting", () => {
             await rt.clock.sleepAsync(ms, signal);
             if (!replaced && rt.clock.sleeps.length === 5) {
               replaced = true;
-              fs.rmSync(lockPath, { recursive: true });
+              fs.rmSync(heldOf(lockPath), { recursive: true });
               publish(SUCCESSOR);
               started.length = 0;
             }
@@ -155,7 +156,7 @@ describe("macOS: probes of the holder while waiting", () => {
           ops,
         );
         expect(rt.clock.monotonicMs() - start).toBe(acquiredAtMs);
-        expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(held.token)]);
+        expect(fs.readdirSync(heldOf(lockPath))).toEqual([ownerFilename(held.token)]);
         expect(held.releaseSync()).toBe(true);
       } finally {
         rt.cleanup();
@@ -237,7 +238,7 @@ describe("Windows: runs of reg.exe", () => {
       const lockPath = path.join(rt.rootDir, "x.lock");
       const recorded = (): unknown => {
         const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
-        const file = path.join(lockPath, ownerFilename(held.token));
+        const file = path.join(heldOf(lockPath), ownerFilename(held.token));
         const record = JSON.parse(fs.readFileSync(file, "utf8")) as {
           machine_id: unknown;
         };

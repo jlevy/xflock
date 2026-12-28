@@ -26,14 +26,14 @@ describe("the fsync option", () => {
         const realFsync = fs.fsyncSync;
         vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => {
           const { ino } = fs.fstatSync(fd, { bigint: true });
-          synced.push({ ino, published: fs.existsSync(lockPath) });
+          synced.push({ ino, published: fs.existsSync(path.join(lockPath, "held")) });
           realFsync(fd);
         });
 
         // `true` is the default.
         for (const options of [{ timeoutMs: 0, fsync: true }, { timeoutMs: 0 }]) {
           const held = await fn(lockPath, options);
-          const ownerFile = path.join(lockPath, ownerFilename(held.token));
+          const ownerFile = path.join(lockPath, "held", ownerFilename(held.token));
           const { ino } = fs.statSync(ownerFile, { bigint: true });
           expect(synced).toContainEqual({ ino, published: false });
           expect(held.releaseSync()).toBe(true);

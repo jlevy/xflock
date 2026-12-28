@@ -20,7 +20,7 @@ import {
   type XfLock,
   acquireXflockSyncWithOps,
   acquireXflockWithOps,
-  pruneExpiredSidecarsSync,
+  pruneExpiredEntriesSync,
   releaseXflockSyncWithOps,
   runAsync,
   runSync,
@@ -36,7 +36,6 @@ import {
   evaluateLivenessScope,
   evaluatePidProbe,
   isValidToken,
-  locktmpDir,
   newLockToken,
   parseTokenTimestampUtc,
   reprString,
@@ -49,6 +48,7 @@ import {
   createFaultRuntime,
   writeOwnerFile,
   entriesOf,
+  heldOf,
 } from "./fault_helpers.js";
 
 const TS_ROOT = path.resolve(import.meta.dirname, "..");
@@ -200,7 +200,7 @@ describe("Async AbortSignal cancellation torture", () => {
 
       // Let aborting waiters cancel while holder still owns the lock.
       await new Promise((resolve) => setTimeout(resolve, 120));
-      expect(fs.existsSync(lockPath)).toBe(true);
+      expect(fs.existsSync(heldOf(lockPath))).toBe(true);
       expect(await holder.release()).toBe(true);
 
       await Promise.all(waiters);
@@ -269,7 +269,7 @@ describe("an abort while an acquisition cleans up", () => {
             fs: {
               ...rt.ops.fs,
               readdir(p) {
-                if (p === lockPath && listings === 0) {
+                if (p === heldOf(lockPath) && listings === 0) {
                   listings += 1;
                   throw makeErrnoError("EIO", "listing failed", p);
                 }
@@ -281,7 +281,7 @@ describe("an abort while an acquisition cleans up", () => {
                   throw makeErrnoError("EIO", "retire failed", src);
                 }
                 rt.baseFs.rename(src, dst);
-                if (dst === lockPath) {
+                if (dst === heldOf(lockPath)) {
                   throw makeErrnoError("EIO", "publish applied, reply lost", dst);
                 }
               },
@@ -298,7 +298,7 @@ describe("an abort while an acquisition cleans up", () => {
         ).catch((e: unknown) => e);
         expect(ctrl.signal.aborted).toBe(true);
         expect(err).toBeInstanceOf(LockTimeoutError);
-        expect(fs.existsSync(lockPath)).toBe(false);
+        expect(fs.existsSync(heldOf(lockPath))).toBe(false);
         const next = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
         expect(next.releaseSync()).toBe(true);
         expect(entriesOf(rt.rootDir)).toEqual([]);
@@ -314,7 +314,7 @@ describe("an abort while an acquisition cleans up", () => {
         try {
           // After the publish, the removal of an expired stage has to wait, and the abort comes.
           const lockPath = path.join(rt.rootDir, "stays.lock");
-          const expired = path.join(locktmpDir(lockPath), `stage-${newLockToken()}`);
+          const expired = path.join(lockPath, `stage-${newLockToken()}`);
           fs.mkdirSync(expired, { recursive: true });
           const oldS = rt.clock.nowMs() / 1000 - 7200;
           fs.utimesSync(expired, oldS, oldS);
@@ -340,11 +340,11 @@ describe("an abort while an acquisition cleans up", () => {
             },
             ctrl,
             reason,
-            () => fs.existsSync(lockPath),
+            () => fs.existsSync(heldOf(lockPath)),
           );
           const options = { timeoutMs: 5000, fsync: false, signal: ctrl.signal };
           const err: unknown = await acquire(lockPath, options, ops).catch((e: unknown) => e);
-          const [ownerFile] = fs.readdirSync(lockPath);
+          const [ownerFile] = fs.readdirSync(heldOf(lockPath));
           const token = /^owner-(.*)\.json$/.exec(ownerFile!)![1]!;
           expect(err).toBeInstanceOf(Error);
           expect((err as Error).message).toContain(`{ token: ${reprString(token)} }) releases it`);
@@ -669,7 +669,7 @@ describe("Event-loop non-starvation & worker_threads contention", () => {
           const outcomes = await Promise.all([mainPromise, ...workerPromises]);
           const winners = outcomes.filter((x) => x).length;
           expect(winners).toBe(1);
-          expect(fs.existsSync(lockPath)).toBe(false);
+          expect(fs.existsSync(heldOf(lockPath))).toBe(false);
         }
       }
 
@@ -682,7 +682,7 @@ describe("Event-loop non-starvation & worker_threads contention", () => {
         releaseXflock(lockPath, { token: opLease.token }),
       ]);
       expect(sameLoopOpResults.filter((x) => x).length).toBe(1);
-      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.existsSync(heldOf(lockPath))).toBe(false);
 
       const h = await acquireXflock(lockPath, { timeoutMs: 5000, fsync: false });
       const sameHandleResults = await Promise.all([
@@ -904,9 +904,9 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
             expect(released).toBe(false);
           }
         } else {
-          // Periodic sidecar pruning pass.
+          // Periodic pruning pass.
           rt.clock.sleepSync(1000);
-          pruneExpiredSidecarsSync(lockPath, {
+          pruneExpiredEntriesSync(lockPath, {
             nowS: rt.clock.nowMs() / 1000.0,
             ops: rt.ops,
           });
@@ -920,7 +920,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
         expect(releaseXflockSyncWithOps(lockPath, { token: onDiskToken }, rt.ops)).toBe(true);
         onDiskToken = null;
       }
-      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.existsSync(heldOf(lockPath))).toBe(false);
       expect(reclaims).toBeGreaterThan(0);
 
       // Verify one final fresh acquire succeeds via real API.
@@ -976,7 +976,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
         ),
       ).rejects.toBe(customErrnoAbort);
       // Original dead lock still intact (never acquired after abort).
-      expect(fs.existsSync(lockPath)).toBe(true);
+      expect(fs.existsSync(heldOf(lockPath))).toBe(true);
     } finally {
       rt1.cleanup();
     }
@@ -985,8 +985,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     const rt2 = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
     try {
       const lockPath = path.join(rt2.rootDir, "abort-prune.lock");
-      const locktmp = path.join(rt2.rootDir, ".abort-prune.lock.locktmp");
-      fs.mkdirSync(path.join(locktmp, "stage-20000101T000000Z-000000-stale001"), {
+      fs.mkdirSync(path.join(lockPath, "stage-20000101T000000Z-000000-stale001"), {
         recursive: true,
       });
       const ac = new AbortController();
@@ -997,7 +996,11 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
         fs: {
           ...rt2.ops.fs,
           lstat(targetPath: string) {
-            if (targetPath === lockPath && fs.existsSync(lockPath) && postCommitLstats < 2) {
+            if (
+              targetPath === heldOf(lockPath) &&
+              fs.existsSync(heldOf(lockPath)) &&
+              postCommitLstats < 2
+            ) {
               postCommitLstats += 1;
               throw makeErrnoError("ENOENT", "force probeFsNowGen fallback", targetPath);
             }
@@ -1031,7 +1034,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
           ops,
         ),
       ).rejects.toBe(abortErr);
-      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.existsSync(heldOf(lockPath))).toBe(false);
     } finally {
       rt2.cleanup();
     }

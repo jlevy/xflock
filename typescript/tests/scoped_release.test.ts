@@ -14,7 +14,7 @@ import {
   withXflockWithOps,
 } from "../src/locking.js";
 import { ownerFilename, reprString } from "../src/protocol.js";
-import { type FaultRuntime, createFaultRuntime, entriesOf } from "./fault_helpers.js";
+import { type FaultRuntime, createFaultRuntime, entriesOf, heldOf } from "./fault_helpers.js";
 
 const OPTIONS = { timeoutMs: 0, fsync: false };
 
@@ -115,8 +115,8 @@ describe("the end of a lock scope (one release attempt, never silent)", () => {
         const err = await errorOf(() =>
           scope(lockPath, rt.ops, (held) => {
             seen.push(held);
-            fs.writeFileSync(path.join(lockPath, "z.txt"), "");
-            fs.writeFileSync(path.join(lockPath, "a.txt"), "");
+            fs.writeFileSync(path.join(heldOf(lockPath), "z.txt"), "");
+            fs.writeFileSync(path.join(heldOf(lockPath), "a.txt"), "");
           }),
         );
         const [held] = seen;
@@ -127,7 +127,7 @@ describe("the end of a lock scope (one release attempt, never silent)", () => {
         expect((err as Error).message).not.toContain("releaseXflock(");
         expect(held!.released).toBe(true);
         expect(held!.releaseSync()).toBe(false);
-        expect(fs.readdirSync(lockPath).sort()).toEqual(["a.txt", "z.txt"]);
+        expect(fs.readdirSync(heldOf(lockPath)).sort()).toEqual(["a.txt", "z.txt"]);
       } finally {
         rt.cleanup();
       }
@@ -142,7 +142,7 @@ describe("the end of a lock scope (one release attempt, never silent)", () => {
         const err = (await errorOf(() =>
           scope(lockPath, rt.ops, (held) => {
             seen.push(held);
-            fs.writeFileSync(path.join(lockPath, "a.txt"), "");
+            fs.writeFileSync(path.join(heldOf(lockPath), "a.txt"), "");
             throw boom;
           }),
         )) as Error & { error?: Error; suppressed?: Error };
@@ -171,7 +171,7 @@ describe("the end of a lock scope (one release attempt, never silent)", () => {
         const forked = { ...rt.ops, fs: { ...rt.ops.fs, getPid: () => pid } };
         const inChild = () => void (pid += 1);
         expect(await errorOf(() => scope(lockPath, forked, inChild))).toBeUndefined();
-        expect(fs.readdirSync(lockPath)).toHaveLength(1);
+        expect(fs.readdirSync(heldOf(lockPath))).toHaveLength(1);
       } finally {
         rt.cleanup();
       }

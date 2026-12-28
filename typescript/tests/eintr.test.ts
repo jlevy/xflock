@@ -104,7 +104,7 @@ describe("interrupted system calls (EINTR)", () => {
         return real.read(...args);
       });
       vi.spyOn(fs, "renameSync").mockImplementation((src, dst) => {
-        const step = String(dst) === lockPath ? "publish" : "retire";
+        const step = String(dst) === path.join(lockPath, "held") ? "publish" : "retire";
         seen[step] += 1;
         if (seen[step] === 1) {
           throw interrupted();

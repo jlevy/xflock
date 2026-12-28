@@ -9,8 +9,8 @@ import { describe, expect, it } from "vitest";
 
 import { LockTimeoutError } from "../src/index.js";
 import { acquireXflockSyncWithOps, releaseXflockSyncWithOps } from "../src/locking.js";
-import { locktmpDir, newLockToken, ownerFilename } from "../src/protocol.js";
-import { type FaultRuntime, createFaultRuntime, entriesOf } from "./fault_helpers.js";
+import { newLockToken, ownerFilename } from "../src/protocol.js";
+import { type FaultRuntime, createFaultRuntime, entriesOf, heldOf } from "./fault_helpers.js";
 
 const NOW = { timeoutMs: 0, fsync: false };
 
@@ -28,8 +28,8 @@ describe("owner records that no reader understands", () => {
     const record = (token: string): string =>
       JSON.stringify({ xflock: "f01", token, host: null, pid: 99999, start: null });
     const acquireFails = (rt: FaultRuntime, lockPath: string, fileName: string): string => {
-      fs.mkdirSync(lockPath);
-      fs.writeFileSync(path.join(lockPath, fileName), record("abc_DEF-123"));
+      fs.mkdirSync(heldOf(lockPath), { recursive: true });
+      fs.writeFileSync(path.join(heldOf(lockPath), fileName), record("abc_DEF-123"));
       try {
         acquireXflockSyncWithOps(lockPath, NOW, rt.ops);
       } catch (err) {
@@ -111,12 +111,10 @@ describe("names of new locks", () => {
       }
 
       const dotLock = path.join(rt.rootDir, ".app.lock");
-      const dotSidecar = path.join(rt.rootDir, ".app.lock.locktmp");
-      expect(locktmpDir(dotLock)).toBe(dotSidecar);
       const held = acquireXflockSyncWithOps(dotLock, NOW, rt.ops);
       try {
-        expect(fs.readdirSync(dotLock)).toEqual([ownerFilename(held.token)]);
-        expect(fs.statSync(dotSidecar).isDirectory()).toBe(true);
+        expect(fs.readdirSync(dotLock)).toEqual(["held"]);
+        expect(fs.readdirSync(heldOf(dotLock))).toEqual([ownerFilename(held.token)]);
         let caught: unknown;
         try {
           acquireXflockSyncWithOps(dotLock, NOW, rt.ops);
@@ -129,9 +127,7 @@ describe("names of new locks", () => {
       } finally {
         expect(held.releaseSync()).toBe(true);
       }
-      expect(fs.existsSync(dotLock)).toBe(false);
-      expect(fs.statSync(dotSidecar).isDirectory()).toBe(true);
-      expect(fs.readdirSync(dotSidecar)).toEqual([]);
+      expect(fs.readdirSync(dotLock)).toEqual([]);
       expect(entriesOf(rt.rootDir)).toEqual([]);
     });
   });

@@ -112,7 +112,7 @@ Top-level `xflock` exports:
 - **Operator release:** `releaseXflock(lockPath, { token })` and
   `releaseXflockSync(lockPath, { token })`
 - **Read-only inspection:** `inspectXflock(lockPath)` and `inspectXflockSync(lockPath)`
-  (never creates sidecars, modifies timestamps, or reclaims)
+  (never creates directories, modifies timestamps, or reclaims)
 - **Lock-name validation:** `isValidLockName(name)`
 - **Handle:** `XfLock` (`lockPath`, `token`, `released`, `release()`, `releaseSync()`,
   `Symbol.dispose`, `Symbol.asyncDispose`)
@@ -163,9 +163,9 @@ Top-level `xflock` exports:
     with `releaseXflock`, or let a Python or Rust process reclaim it.
   - Two concurrent `releaseXflock` calls for one token in different processes can both
     return `true` (libuv’s `fs.renameSync` opens with `FILE_SHARE_DELETE`).
-  - A file or link at the lock path is refused, but the check and the rename are two steps
-    (libuv hardcodes `MOVEFILE_REPLACE_EXISTING`); a file or link created by another program
-    between them can be replaced by the lock.
+  - A file or link at `<lock>/held` is refused, but the check and the rename are two steps
+    (libuv hardcodes `MOVEFILE_REPLACE_EXISTING`); a file or link created there by another
+    program between them can be replaced by the lock.
   - Reparse points that Node.js does not report as symbolic links are not detected, and
     owner records are not opened with `FILE_FLAG_OPEN_REPARSE_POINT`.
   - Each acquire runs `reg.exe` once to read the machine ID.
@@ -174,11 +174,20 @@ Top-level `xflock` exports:
   See
   [conformance/fs-policy-matrix.md](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md)
   for the exact syscall differences per system.
-- **One hidden directory stays:** `.<name>.locktmp/` (or `<name>.locktmp/` when `<name>`
-  already starts with `.`, such as `.settings.lock`) stays, empty, next to an unlocked
-  lock. Use a fixed set of distinct lock names (avoid confusingly similar names in the
-  same directory, such as `foo.lock` and `.foo.lock` at once, which share
-  `.foo.lock.locktmp/`), not a new one for each job.
+- **The lock directory stays:** The lock path is a directory that `xflock` makes on first
+  use and never removes. While the lock is held, it contains `held/owner-<token>.json`;
+  while processes wait for it or release it, it also contains entries named `stage-*`,
+  `retire-*`, and `clean-*`, which `xflock` prunes. It ignores other files in it, such as
+  `.DS_Store`. Use a fixed set of lock names, not a new one for each job.
+  In a directory with the sticky bit, such as `/tmp`, an acquire refuses with `EPERM` a lock
+  directory that a user made who owns neither that directory nor the files of this process.
+- **Locks of xflock 0.2 and earlier:** Those versions keep `owner-<token>.json` directly in
+  the lock path, and their other entries next to it in `.<name>.locktmp/` (`<name>.locktmp/`
+  for a name that starts with `.`). This version cannot share a lock with them: an acquire
+  that finds such a record fails at once with an `XfLockError` that says how to clean up,
+  and `inspectXflock` reports the lock as `invalid` with `invalidReason`
+  `"unsupported_format"`. Upgrade every program that uses a lock together. Such a directory
+  left behind is ignored, and you can delete it.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
   (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS

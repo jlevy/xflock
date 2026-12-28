@@ -13,7 +13,7 @@ import { createHmac, randomBytes } from "node:crypto";
 export const DEFAULT_LOCK_TIMEOUT_MS = 30_000;
 export const DEFAULT_LOCK_POLL_INTERVAL_MS = 50;
 export const LOCK_OWNER_FILE_PREFIX = "owner-";
-export const SIDECAR_RETENTION_S = 3600.0;
+export const ENTRY_RETENTION_S = 3600.0;
 export const MAX_OWNER_BYTES = 4096;
 export const MAX_INSPECT_FOREIGN_ENTRIES = 64;
 
@@ -21,6 +21,7 @@ export const RECORD_FORMAT = "f01";
 const RECORD_FORMAT_NUM = 1;
 const RECORD_FORMAT_RE = /^f(0[1-9]|[1-9][0-9]{1,3})$/;
 const LOCKTMP_SUFFIX = ".locktmp";
+export const HELD_DIR_NAME = "held";
 export const UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format";
 export const CROSS_USER_HINT =
   "every process sharing a lock must run as the same user, or share a group with " +
@@ -459,10 +460,36 @@ export function ownerFilename(token: string): string {
   return `${LOCK_OWNER_FILE_PREFIX}${token}.json`;
 }
 
-export function locktmpDir(lockPath: string, win: boolean = HOST_WIN): string {
+/**
+ * The directory inside the lock directory `lockPath` that holds the owner record, and exists exactly
+ * while the lock is held (`<lock>/held`). Stage, retire and clean entries are in `lockPath` itself.
+ */
+export function heldDirPath(lockPath: string, win: boolean = HOST_WIN): string {
+  return joinChildPath(lockPath, HELD_DIR_NAME, win);
+}
+
+/**
+ * What to do about the record `recordName` that xflock 0.2 or earlier published directly in the lock
+ * directory `lockPath`. Those versions kept their other entries in a directory next to it.
+ */
+export function oldLockMessage(
+  lockPath: string,
+  recordName: string,
+  win: boolean = HOST_WIN,
+): string {
   const [parent, base] = splitParentAndBase(lockPath, win);
-  const sidecar = base.startsWith(".") ? `${base}${LOCKTMP_SUFFIX}` : `.${base}${LOCKTMP_SUFFIX}`;
-  return joinChildPath(parent, sidecar, win);
+  const record = joinChildPath(lockPath, recordName, win);
+  const oldDir = joinChildPath(
+    parent,
+    `${base.startsWith(".") ? "" : "."}${base}${LOCKTMP_SUFFIX}`,
+    win,
+  );
+  return (
+    `lock ${lockPath} is held by xflock 0.2 or earlier (${record} names its process), and this ` +
+    `version cannot share a lock with it: stop every program that uses xflock 0.2 or earlier on ` +
+    `this lock, delete ${lockPath} and, if present, ${oldDir}, upgrade those programs to xflock ` +
+    `0.3 or later, and run this again`
+  );
 }
 
 export function newLockToken(): string {

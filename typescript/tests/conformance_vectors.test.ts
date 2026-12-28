@@ -23,7 +23,6 @@ import {
   isMacosLocalFs,
   isValidLockName,
   isValidToken,
-  locktmpDir,
   mountinfoCoversPath,
   normalizeBootId,
   normalizeLinuxMachineId,
@@ -144,11 +143,6 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       input: string;
       expected: { valid: boolean };
     }
-    interface SidecarDirCase {
-      id: string;
-      input: string;
-      expected: { sidecar_name: string };
-    }
     interface WinLockPathCase {
       id: string;
       input: string;
@@ -157,22 +151,18 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       expected: { valid: boolean; anchored?: string };
     }
     const doc = loadVectorFile("names_and_paths.json");
-    const families = Object.keys(doc).filter((key) => Array.isArray(doc[key]));
+    // `sidecar_dir_cases` named a directory that this layout does not have.
+    const families = Object.keys(doc).filter(
+      (key) => Array.isArray(doc[key]) && key !== "sidecar_dir_cases",
+    );
     expect(families.sort(), "a new family needs a loop below").toEqual([
       "lock_name_cases",
       "lock_path_cases",
-      "sidecar_dir_cases",
       "win_lock_path_cases",
     ]);
 
     for (const lc of doc.lock_name_cases as SimpleValidCase[]) {
       expect(isValidLockName(lc.input), lc.id).toBe(lc.expected.valid);
-    }
-
-    for (const sc of doc.sidecar_dir_cases as SidecarDirCase[]) {
-      expect(path.posix.basename(locktmpDir(`d/${sc.input}`, false)), sc.id).toBe(
-        sc.expected.sidecar_name,
-      );
     }
 
     for (const pc of doc.lock_path_cases as SimpleValidCase[]) {

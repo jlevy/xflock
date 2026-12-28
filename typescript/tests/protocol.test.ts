@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  heldDirPath,
   isValidLockName,
-  locktmpDir,
   normalizeWindowsMachineId,
   parseLinuxProcStat,
 } from "../src/protocol.js";
@@ -43,9 +43,9 @@ describe("lock names (XF-NAM-02)", () => {
     ]) {
       expect(isValidLockName(rejected), rejected).toBe(false);
     }
-    expect(locktmpDir("/tmp/.app.lock", false)).toBe("/tmp/.app.lock.locktmp");
-    expect(locktmpDir("/tmp/..a", false)).toBe("/tmp/..a.locktmp");
-    expect(locktmpDir("C:\\dir\\.app.lock", true)).toBe("C:\\dir\\.app.lock.locktmp");
+    expect(heldDirPath("/tmp/.app.lock", false)).toBe("/tmp/.app.lock/held");
+    expect(heldDirPath("/tmp/..a", false)).toBe("/tmp/..a/held");
+    expect(heldDirPath("C:\\dir\\.app.lock", true)).toBe("C:\\dir\\.app.lock\\held");
   });
 });
 

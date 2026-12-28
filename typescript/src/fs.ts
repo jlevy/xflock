@@ -75,6 +75,8 @@ export interface StatInfo {
   readonly mode: number;
   readonly size: number;
   readonly dev: number;
+  /** The owner. Node gives 0 on Windows. */
+  readonly uid: number;
   readonly mtimeMs: number;
   readonly ctimeMs: number;
 }
@@ -321,6 +323,7 @@ function statsToStatInfo(st: fs.BigIntStats): StatInfo {
     mode: Number(st.mode),
     size: Number(st.size),
     dev: Number(st.dev),
+    uid: Number(st.uid),
     mtimeMs: nsToMs(st.mtimeNs),
     ctimeMs: nsToMs(st.ctimeNs),
   };
