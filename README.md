@@ -33,8 +33,10 @@ Portable file locking has been a brittle systems problem for decades, even on lo
   with a shared conformance suite, 3-way differential fuzzing, commit-boundary fault
   injection, and live kernel tests on NFS, SMB, and local disk formats.
 
-For first-principles design rationale, kernel evidence, and an 8-alternative comparison,
-see the [lock reference](docs/xflock-reference.md); for the normative `xflock` wire
+For lock selection, kernel evidence, and an 8-alternative comparison, see the
+[lock reference](docs/xflock-reference.md); for the first-principles walkthrough of
+protocol design forks and on-disk layout trade-offs, see
+[docs/xflock-design.md](docs/xflock-design.md); and for the normative `xflock` wire
 specification, see [docs/xflock-spec.md](docs/xflock-spec.md).
 
 ### Filesystem Scope
@@ -87,10 +89,10 @@ lock-name validation (`is_valid_lock_name`).
 
 | Language | Directory | Status | LOC | Runtime Dependencies |
 | --- | --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Full conformance | ~4.3k (~14.2k tests) | 0 (stdlib only) |
-| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Full conformance | ~7.2k (~9.0k tests) | OS bindings only (`libc`, `windows-sys`) |
-| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Full on Linux and macOS; limited on Windows | ~5.2k (~12.9k tests) | 0 (Node.js built-ins only) |
-| Conformance Suite | [conformance/](conformance/) | Active (vectors, scenarios, fault tests, 3-way interop) | ~4.9k harness (~2.4k tests, ~10.7k JSON) | 0 (stdlib only) |
+| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Full conformance | ~5.7k (~4.8k core + ~0.9k CLI; ~15.5k tests) | 0 (stdlib only) |
+| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Full conformance | ~7.8k (~9.5k tests) | OS bindings only (`libc`, `windows-sys`) |
+| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Full on Linux and macOS; limited on Windows | ~5.7k (~13.5k tests) | 0 (Node.js built-ins only) |
+| Conformance Suite | [conformance/](conformance/) | Active (vectors, scenarios, fault tests, 3-way interop, CLI) | ~6.6k harness (~2.6k tests, ~14.7k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification
 ([docs/xflock-spec.md](docs/xflock-spec.md)) and are verified together by the shared
@@ -220,7 +222,7 @@ for dotfile sidecars and naming rules). You can delete it when no program uses t
 | --- | --- | --- | --- | --- | --- |
 | Safe on local Linux, macOS, Windows | ✅ (Py/Rs; TS limited on Win) | ✅ | ✅ | ✅ | ✅ |
 | Safe on default-option NFS (v3/v4) | ✅ (hard; Linux nfsd verified) | ❌ | ❌ | ⚠️ (`noac` only) | ❌ |
-| Safe on SMB and FAT/exFAT | ⚠️ (Linux SMB: no inspect/break; Win/macOS SMB unverified) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
+| Safe on SMB and FAT/exFAT | ⚠️ (Linux SMB: no listing/auto-reclaim; Win/macOS SMB unverified) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
 | Auto-recovers after local `SIGKILL` / crash | ⚠️ (Py/Rs; not Linux SMB, TS/Win, or container reboots) | ✅ (kernel) | ⚠️ (empty-file gap; local disks only) | ❌ (manual) | ✅ |
 | ABA-safe release and reclaim | ✅ | ⚠️ (unlink race) | ⚠️ (local reclaim; racy release) | ✅ | ✅ |
@@ -233,7 +235,7 @@ for dotfile sidecars and naming rules). You can delete it when no program uses t
 ### Is file locking really this complex?
 
 The locking protocol itself is small (stage, atomic directory rename, token-named retire).
-What takes ~4.3k LOC of Python—still just over a quarter of
+What takes ~4.8k core LOC of Python (plus ~0.9k LOC for the CLI)—under a third of
 [`tox-dev/filelock`](https://github.com/tox-dev/filelock)’s ~16.1k LOC (a 69-file
 multi-lock package covering kernel, soft, strict, read-write, lease, and async locks)—is
 handling real OS and filesystem behavior without cutting safety corners:
@@ -310,19 +312,21 @@ token name.
 
 It is new (first released December 2026), unlike `filelock.FileLock`, `flufl.lock`, or SQLite,
 which have over a decade of production use. To build confidence early, `xflock` pairs a
-normative specification with extensive multi-tier testing (~38.5k LOC of tests across the
+normative specification with extensive multi-tier testing (~41.0k LOC of tests across the
 repository):
 
-- **~1,150 automated unit, integration, and conformance tests** across Python (586 total:
-  367 library tests plus 219 repo and release verifier tests), TypeScript (274–276 per OS),
-  Rust (90–106 per OS; 112 across targets, with one test exercising all 111 catalog faults),
-  and the conformance harness (191), running on Linux, macOS, and Windows in CI.
-- **100% normative spec traceability:** All 43 `XF-*` requirements are mapped to 468
-  language-neutral JSON vectors (backed by 144 hand-worked goldens), 37 cross-language
-  black-box scenarios executed against packaged artifacts (36 on Linux and macOS, 32 on
-  Windows, with 6 declined by pure-Node TypeScript on Windows), 111 commit-boundary fault
-  injections per language, and seeded 3-way differential fuzzing of Layer 0 protocol
-  functions (2,000 cases per run).
+- **~1,200 automated unit, integration, and conformance tests** across Python (622 total:
+  395 library and CLI tests plus 227 repo and release verifier tests), TypeScript
+  (279–281 per OS), Rust (85–104 per OS; 110 across targets, with one test exercising all
+  111 catalog faults), and the conformance harness (199), running on Linux, macOS, and
+  Windows in CI.
+- **100% normative spec traceability:** All 43 `XF-*` requirements are mapped to 478
+  language-neutral JSON vectors (backed by 149 hand-worked goldens, plus 296 `v0.1.0`
+  backward-compatibility vectors), 39 cross-language black-box scenarios executed against
+  packaged artifacts (38 on Linux and macOS, 34 on Windows, with 6 declined by pure-Node
+  TypeScript on Windows), 13 packaged black-box CLI conformance scenarios, 111
+  commit-boundary fault injections per language, and seeded 3-way differential fuzzing of
+  Layer 0 protocol functions (2,000 cases per run).
 - **Live kernel and multi-host filesystem tests:** CI exercises Python and simultaneous
   3-language (Python, Rust, and TypeScript) contention with `SIGKILL` crash stress on real
   kernel **NFSv3, NFSv4.1, and NFSv4.2** (two distinct NFS clients), **SMB 3.0** (with and
@@ -332,7 +336,7 @@ repository):
   power-cut stress). A weekly and pre-release Python multi-host QEMU VM lab exercises remote
   crashes, server restarts, and network partitions.
 
-Each implementation is also compact (~4.3k–7.2k LOC) enough to inspect directly.
+Each implementation is also compact (~4.8k–7.8k core LOC) enough to inspect directly.
 
 ### Why does `.<name>.locktmp/` stay behind after release?
 
@@ -346,9 +350,11 @@ and delete `.<name>.locktmp/` by hand only when no process uses the lock.
 - [docs/xflock-cli.md](docs/xflock-cli.md): Standalone CLI reference (`xflock run`,
   `xflock inspect`, `xflock release`, exit codes, `xflock-cli/v1` JSON schema, and signal
   handling)
-- [docs/xflock-reference.md](docs/xflock-reference.md): First-principles design
-  rationale, lock selection, supported and unsupported filesystems, operational boundaries,
-  and operator recovery
+- [docs/xflock-reference.md](docs/xflock-reference.md): Lock selection, supported and
+  unsupported filesystems, operational boundaries, and operator recovery
+- [docs/xflock-design.md](docs/xflock-design.md): First-principles derivation of the key
+  protocol design forks, why simpler alternatives fail, and the `f01` versus proposed
+  `f02` container layout evaluation
 - [docs/xflock-spec.md](docs/xflock-spec.md): Normative, language-neutral RFC 2119
   `xflock` wire and interoperability specification
 - [docs/xflock-notes.md](docs/xflock-notes.md): Living non-normative implementation
