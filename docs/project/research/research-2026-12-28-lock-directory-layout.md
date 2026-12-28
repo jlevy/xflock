@@ -4,7 +4,7 @@
 
 **Author:** Claude (LLM), for review by the project owner
 
-**Status:** In Progress
+**Status:** One measurement on Linux SMB is pending; then ready for the owner’s decision
 
 ## Overview
 
@@ -68,7 +68,7 @@ without an error on POSIX, so it does not exclude.
 <parent>/job.lock/clean-<id>/               an expired entry that a pruner detached
 ```
 
-An idle lock is an empty directory.
+An idle lock is an empty directory, or on Linux SMB a directory with the marker file only.
 
 | State on disk | Meaning |
 | --- | --- |
@@ -86,6 +86,7 @@ An idle lock is an empty directory.
 3. List `job.lock/` once for a record of an earlier version (see
    [Locks of Earlier Versions](#locks-of-earlier-versions)).
    If there is one, remove the stage and fail.
+   On Linux SMB, do this only until the marker file `job.lock/.xflock` is there.
 4. `rename(job.lock/stage-<token>, job.lock/held)`. This is the atomic step.
 5. Set the timestamp of the record by path, which proves that it is there (`XF-PUB-05`).
 6. Prune expired entries, as the holder.
@@ -134,12 +135,19 @@ over:
 
 > lock `<path>` is held by xflock 0.2 or earlier (`<path>/owner-<token>.json` names its process),
 > and this version cannot share a lock with it: stop every program that uses xflock 0.2 or
-> earlier on this lock, delete `<path>` and, if present, `<parent>/.<name>.locktmp`, upgrade
-> those programs to xflock 0.3 or later, and run this again
+> earlier on this lock, delete `<path>/owner-<token>.json` if it is still there, upgrade those
+> programs to xflock 0.3 or later, and run this again
 
 The check is sound because an old client can publish only onto an absent or empty `job.lock/`,
 and the new client’s stage keeps the directory non-empty from before the listing until `held/`
 exists.
+
+On a Linux SMB mount, listing the lock directory for each stage stalls other clients (see
+[Results in CI](#results-in-ci)).
+There, a clean listing is followed by the creation of an empty, permanent file,
+`job.lock/.xflock`.
+From then on the directory is never empty, so an old client can never publish onto it, and later
+stages only look for that file.
 
 In the other direction, an old client that finds the new layout in use times out with its
 existing error about an unexpected entry.
@@ -155,9 +163,9 @@ This was reproduced on 0.1.1 and on `4b0aa1b`, which is 0.2.0, although the refe
 protocol fails closed there.
 
 In the proposed layout the attack is easier, because `held/` itself is inside that directory.
-So the design adds a rule, modelled on Linux’s `fs.protected_regular`: in a sticky
-directory, refuse a lock directory that belongs neither to this user nor to the owner of the
-sticky directory.
+So the design adds a rule, modelled on Linux’s `fs.protected_regular`: in a sticky directory
+that everybody can write, refuse a lock directory that belongs neither to this user nor to
+the owner of the sticky directory.
 “This user” is the owner that the file system reports for the record that the process has just
 written, because an NFS server can map users.
 The rule would close the hole in today’s layout too.
@@ -169,9 +177,98 @@ Today they can share it until a holder dies.
 
 ### Results in CI
 
-*Pending. The implementation is stacked on this pull request; its CI runs supply this section:
-the platform matrix, NFS and SMB, disk formats, separate machines, and a benchmark against
-today’s layout.*
+The implementation is stacked on this pull request (#33), and the probes on top of it (#34).
+The numbers come from GitHub-hosted runners on 2026-12-28, with Linux 7.0 and Samba 4.23.6
+where they apply.
+“B” is the proposed design, and “C” has a `staging/` directory in the lock directory.
+C was measured as a prototype against an equal prototype of B.
+
+**Correctness.** All three ports passed the conformance suite on Linux, macOS, and Windows, and
+the network and disk-format jobs: NFSv4.2, NFSv4.1, NFSv3, SMB 3.0, btrfs, xfs, FAT, tmpfs, and
+overlayfs.
+The tests on separate virtual machines over NFS and 9p passed too, with power loss, a server
+restart, and a network partition.
+No run of B had two holders at once.
+
+**Speed.** One process that takes and releases a free lock, and four that compete for one lock.
+Where a job ran several times, the range is over its runs.
+
+| Where | One process, B against 0.2.0 | Competing, B against 0.2.0 | Competing, C against B |
+| --- | --- | --- | --- |
+| Linux, ext4 | 5% slower (0.48 to 0.50 ms) | 7% slower | 7% slower |
+| macOS, APFS | no clear difference | no clear difference | no clear difference |
+| Windows, NTFS | no clear difference | **2.1 times as fast** | half as fast |
+| btrfs, xfs, FAT, exFAT, tmpfs, overlayfs | 5 to 11% slower (0.02 to 0.04 ms) | from 1% faster to 11% slower | 4 to 14% slower |
+| NFSv4.2 and NFSv4.1 | no clear difference | no clear difference | no clear difference |
+| NFSv3 | 4 to 8% slower | 4 to 7% slower | no clear difference |
+
+**The caller’s directory.** A program that scans the directory around a busy lock on NFS caused
+about 4,700 to 5,200 requests to the server for each scan with 0.2.0, and about 85 to 150 with B,
+because B leaves that directory alone.
+
+**Linux SMB.** This is where the first version of B failed.
+Four processes on two mounts competed for one lock for 90 s, with no other process involved:
+
+| Layout | Runs | Locks per second | Stalls per run | Longest acquire |
+| --- | --- | --- | --- | --- |
+| 0.2.0 | 9 | 162 to 241 | 0 | 1.0 s |
+| B, first version | 9 | 71 to 135 | 5 to 9 | 9.1 s |
+| C, prototype | 3 | 138 to 183 | 3 to 4 | 8.0 s |
+| B with a marker file, prototype | 3 | 196 to 229 | 0 | 0.3 s |
+| B with a marker file, as implemented | 3 | 164 to 200 | 0 | 0.4 s |
+
+The speed depends on the machine that a job gets. On the three machines of the last row, 0.2.0 made
+162 to 199 locks per second, and the first version of B stalled 7 times on each.
+
+Each stall lasted 5 to 9 s and ended by itself.
+They appear when one client changes a directory that another client lists, and B listed the lock
+directory for each stage to look for a lock of an earlier version.
+The length matches a timer in Samba: a wait for its internal lock on a directory is repeated
+after `5 + random % 5` seconds (`source3/lib/g_lock.c`).
+The marker file, described in [Locks of Earlier Versions](#locks-of-earlier-versions), makes that
+listing unnecessary.
+
+Programs that list directories around a lock on SMB can still cause such stalls:
+
+| What another program lists | 0.2.0 | B with the marker |
+| --- | --- | --- |
+| The caller’s directory, without a pause | 8 to 10 locks per second | 126 to 192, one stall in four runs |
+| The caller’s directory, once a second | 164 to 204, no stall | 164 to 228, no stall |
+| The directory with the stages, without a pause | 15 to 18 | 7 to 13, 12 stalls in each run |
+| The directory with the stages, once a second | 167 to 205, no stall | 149 to 229, two stalls in four runs |
+
+**Still open on Linux SMB.** The processes in these runs lock many times.
+A program that locks once and exits, such as `xflock run`, lists the lock directory once to prune
+expired entries, whether or not the marker is there.
+0.2.0 prunes in the same way, but in the sibling directory.
+Whether this stalls B, and whether one shared throttle for each lock prevents it, is being
+measured in #34.
+
+**Earlier versions.** Checked with 0.1.1 and 0.2.0 on Linux, macOS, Windows, and NFSv4.2:
+
+- B finds a lock of either version and fails within 0.05 s with the error quoted above.
+  After the clean-up that it describes, the next acquire works.
+- The old version never gets a lock that B holds.
+  It waits for its whole timeout and then says that the lock directory has an unexpected entry
+  and is not a valid xflock lock.
+- An old program that releases its lock while a B program is trying to acquire it can report
+  leftover entries (`ForeignEntriesLeftoverError`), although it did release the lock.
+  In a stress test, 176 of 971 releases did.
+
+**Independent review.** A separate reviewer found no new way to get two holders in supported use,
+and these problems, which are fixed in #33:
+
+- The upgrade error told the reader to delete the whole lock directory.
+  If a program of the new version had taken the lock by then, `rm -rf` gave two holders.
+  It now names only the old record.
+- The rule for sticky directories also refused a private team directory with mode `1770`.
+  It now applies only to directories that everybody can write.
+- In a Linux user namespace all foreign owners look the same, so that rule cannot protect there.
+  This is documented as a limit.
+
+A second review, of the changes made after the first, found no error in the locking. It found the
+open question about short-lived programs above, and that going back to 0.2 on a Linux SMB mount
+needs the marker deleted first.
 
 ## Options Considered
 
@@ -205,7 +302,9 @@ today’s layout.*
 **Pros:**
 
 - One lock is one directory, with one name and one `.gitignore` pattern.
-- After first use, xflock never changes the caller’s directory.
+- After first use, xflock does not add or remove anything in the caller’s directory.
+  Programs that scan it cost an NFS server far less, and on SMB they no longer slow the lock down.
+- Twice as fast on Windows when several processes compete.
 - Permissions belong to the lock.
   An administrator can prepare a lock directory for several users, also in a directory that
   they cannot write.
@@ -223,6 +322,9 @@ today’s layout.*
   Users must stop, clean up, and upgrade together.
 - Needs the rule for sticky directories, which refuses some uses that released versions
   accept.
+- 5 to 11% slower on local Linux file systems, or 0.02 to 0.04 ms for each lock.
+- On Linux SMB it needs a marker file, so `rmdir job.lock` is refused there even when the lock is
+  idle, and a program that lists `job.lock/` itself can stall the lock for some seconds.
 - A wide change to the specification, three ports, and their tests.
 
 ### Option C: One Directory with `held/` and `staging/`
@@ -233,14 +335,14 @@ today’s layout.*
 **Pros:**
 
 - Tidier to look at.
-- On Linux SMB, pruning lists only `staging/`, not the parent of the directory that comes and
-  goes.
+- On Linux SMB it stalled less often than B without the marker, but it did stall.
 
 **Cons:**
 
 - Two permanent directories for each lock, so a plain `rmdir job.lock` does not work.
 - One more directory that can be deleted while it is in use.
 - The rename goes from one directory to another.
+  That was slower than B on Linux, and half as fast on Windows with several processes.
 
 ### Eliminated Options
 
@@ -280,26 +382,34 @@ changes.
 
 ## Recommendations
 
-Provisional, until the CI results are in: adopt Option B in `v0.3.0`.
+Adopt Option B with the marker file in `v0.3.0`, once the open question on Linux SMB is settled.
 
-- If listing the lock directory on Linux SMB hangs or stalls under contention, use Option C.
-- If scripts that test for the existence of the lock path matter more than the gains, keep
-  Option A and fix the defects above.
+- It passed every correctness test that today’s layout passes, and it is as fast or faster where
+  locks are slow (Windows, NFSv4, SMB). The cost on local Linux file systems is a few hundredths of a
+  millisecond.
+- Its strongest gain is that the caller’s directory stays still.
+  The strongest argument against it is that the existence of the lock path stops meaning anything.
+- Option C is not recommended.
+  It was slower on most platforms, and it stalled on SMB too.
+- Option A stays reasonable if scripts that test for the lock path matter more than the gains.
+  The [defects above](#defects-found-on-the-way) then need fixes in it.
 
-Three choices are the owner’s whatever the results are:
+Decisions for the owner:
 
-1. Whether the existence of the lock path may stop meaning that the lock is held.
-2. Whether to refuse a lock directory of another user in a sticky directory, which released
-   versions accept.
-3. Whether B or C, if both pass.
+1. Adopt B, or keep today’s layout.
+2. May the existence of the lock path stop meaning that the lock is held?
+3. May a lock directory of another user in `/tmp` and similar directories be refused, which
+   released versions accept?
+4. May an existing directory with other files be used as a lock path?
+   Released versions refuse it as `not_a_lock`. B uses it and leaves its files alone.
 
 ## Next Steps
 
-- [ ] Complete the implementation in Python, Rust, and TypeScript, with specification and
-  documentation, as a pull request stacked on this one
-- [ ] Run the benchmark and the network, disk-format, and separate-machine tests in CI
-- [ ] Record the results here and settle the recommendation
-- [ ] Independent review of the design and the implementation
+- [x] Implementation in Python, Rust, and TypeScript, with specification and documentation, as a
+  pull request stacked on this one
+- [x] Benchmark and the network, disk-format, and separate-machine tests in CI
+- [x] Independent review of the design and the implementation
+- [ ] Measure short-lived programs on Linux SMB, and fix the pruning there if they stall
 - [ ] Owner’s decision
 
 ## Methodology
@@ -311,7 +421,11 @@ Three choices are the owner’s whatever the results are:
   prototype: races for one publish, the project’s overlap harness with and without `SIGKILL`,
   hand deletion, stray files, and several users.
   No overlaps occurred in supported use of either layout.
-- Statements about other platforms are marked as reasoned until CI has confirmed them.
+- In the speed table, “no clear difference” means that the ranges over six rounds overlap.
+- The stall test starts a new Samba server and two new mounts for each case and samples the state
+  of each process every 0.1 s.
+  An earlier version of it stopped watching after 20 s and reported a permanent hang, which was
+  wrong.
 
 ## References
 
