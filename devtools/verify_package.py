@@ -202,7 +202,7 @@ def smoke_test_wheel(wheel_path: Path, expected_version: str) -> None:
             "    assert not held.released\n"
             "    out.write_text('packaged-ok', encoding='utf-8')\n"
             "assert held.released\n"
-            "assert not lock_path.exists()\n"
+            "assert list(lock_path.iterdir()) == []  # The lock directory stays, empty.\n"
             "assert out.read_text(encoding='utf-8') == 'packaged-ok'\n"
         )
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}

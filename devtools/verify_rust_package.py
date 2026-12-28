@@ -233,8 +233,8 @@ def verify_unpacked_crate(crate_path: Path, expected_version: str) -> None:
         acq_doc = cast("dict[str, Any]", json.loads(acq_res.stdout.strip().splitlines()[-1]))
         if acq_doc.get("ok") is not True or acq_doc.get("released") is not True:
             raise ValueError(f"Packaged driver acquire smoke test failed: {acq_doc!r}")
-        if smoke_lock.exists():
-            raise ValueError(f"Smoke lock was not cleaned up after release: {smoke_lock}")
+        if left := sorted(os.listdir(smoke_lock)):  # The lock directory stays, empty.
+            raise ValueError(f"Smoke lock was not cleaned up after release: {smoke_lock}: {left}")
 
 
 def main(argv: list[str] | None = None) -> int:

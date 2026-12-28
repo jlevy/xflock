@@ -5928,6 +5928,7 @@ fn sticky_parent_refuses_a_lock_dir_of_another_user() {
             .count()
     };
     let fs = FaultFs::new(PlatformOs::Linux);
+    *fs.record_owner.lock().unwrap() = Some(ME); // Windows itself gives none.
     let (parent, failed) = (dir.path().to_path_buf(), AtomicBool::new(false));
     let lock_dir = lock.clone();
     fs.hooks.lock().unwrap().stat = Some(Box::new(move |path| {
@@ -5950,6 +5951,7 @@ fn sticky_parent_refuses_a_lock_dir_of_another_user() {
     assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
     assert_eq!(stages(&fs), 2);
     let fs = FaultFs::new(PlatformOs::Linux);
+    *fs.record_owner.lock().unwrap() = Some(ME); // Windows itself gives none.
     sticky_parent(&fs, ROOT, true);
     // The first `lstat` of the lock directory is that of its `mkdir`, the second that of the rule.
     fail_calls(&fs, Call::Lstat, &lock, |n| n == 1, err_eacces);
