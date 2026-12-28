@@ -136,7 +136,7 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -193,12 +193,20 @@ jobs:
           DIR_DELEGATIONS=${{ matrix.delegations }} devtools/netfs/loopback.sh nfs up
 
       - name: Kill stress
-        timeout-minutes: 24
+        timeout-minutes: 34
         run: |
           uv run --project python --locked python devtools/layout_probe/nfs_kill_stress.py \
             --tree "v0.2.0=$TREES/v0.2.0" --tree container=. \
             --mount "$LOOP/nfs4a" --mount "$LOOP/nfs4b" --seconds 1200 --label "${{ matrix.group }}" \
             --json-out "$OUT/nfs-kill.json" --md-out "$OUT/nfs-kill.md"
+
+      - name: Upload the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: layout-probe-nfs-kill-${{ matrix.group }}
+          path: ${{ runner.temp }}/layout-results
+          if-no-files-found: warn
 
       - name: Unmount NFS
         if: ${{ always() }}
