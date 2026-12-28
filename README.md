@@ -44,7 +44,7 @@ reliable file locking is reasonably possible, and to be explicit about less comm
 non-POSIX filesystems where file locking is inherently difficult or unreliable.
 
 FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`, macOS and Windows FUSE), closed
-or unverified host-to-VM/container folder shares (including `virtiofs` in `v0.1`), `9p`
+or unverified host-to-VM/container folder shares (including `virtiofs`), `9p`
 (`v9fs`, including WSL2 `/mnt/c`), NFS `soft`/`softerr` mounts and `async` exports, and
 object-store NFS/SMB gateways are not supported. On Linux, acquisition refuses
 `FUSE_SUPER_MAGIC` mounts (including `virtiofs`) with `ENOTSUP` (`Unsupported` in Rust) as
@@ -77,14 +77,11 @@ state/
    `index.lock/owner-<token>.json` into `.index.lock.locktmp/retire-<attempt_id>.json`
    (or unlink it in place if the disk is full), call `rmdir(index.lock)`, and unlink the
    receipt. Because every retirement names an exact token, a delayed actor can never remove
-   a successor’s live lock. One empty hidden sidecar directory remains next to an unlocked
-   lock: `.<name>.locktmp/` for ordinary lock names, or `<name>.locktmp/` when `<name>`
-   already starts with `.` (for example `.settings.lock` uses `.settings.lock.locktmp/`
-   and `.xflock` uses `.xflock.locktmp/`).
+   a successor’s live lock. One empty hidden sidecar directory (`.index.lock.locktmp/`)
+   remains next to an unlocked lock.
 
-All three libraries also export `inspect_xflock` (`inspectXflock` / `inspectXflockSync`
-in TypeScript) for strictly read-only inspection of lock state and owner metadata, and
-`is_valid_lock_name` (`isValidLockName`) to validate lock filenames before use.
+All three libraries also provide read-only lock inspection (`inspect_xflock`) and
+lock-name validation (`is_valid_lock_name`).
 
 ## Multi-Language Repository
 
@@ -96,31 +93,47 @@ in TypeScript) for strictly read-only inspection of lock state and owner metadat
 | Conformance Suite | [conformance/](conformance/) | Active (vectors, scenarios, fault tests, 3-way interop) | ~4.9k harness (~2.4k tests, ~10.7k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification
-([docs/xflock-spec.md](docs/xflock-spec.md)) and are verified by the shared
+([docs/xflock-spec.md](docs/xflock-spec.md)) and are verified together by the shared
 [conformance/](conformance/) vector, parity, differential-fuzzing, and live
-cross-language interoperability suite on Linux, macOS, and Windows (with TypeScript’s
-Windows limits noted below):
+cross-language interoperability suite on Linux, macOS, and Windows.
+Python and Rust conform fully on all three systems.
+TypeScript conforms fully on Linux and macOS and provides mutual exclusion on Windows,
+but is limited on Windows because Node.js has no built-in Win32 FFI (unlike Python’s
+`ctypes` or Rust’s `windows-sys`) and `xflock` ships zero native addons—so automatic
+dead-owner reclaim and single-winner concurrent NTFS release require Python or Rust there
+(details in [typescript/README.md](typescript/README.md#platform-and-implementation-notes)
+and [conformance/fs-policy-matrix.md](conformance/fs-policy-matrix.md)).
 
-- **Python and Rust** conform fully to the specification on all three systems.
-- **TypeScript** is pure Node.js and conforms fully on Linux and macOS.
-  On Windows it is limited: it never reclaims the lock of a dead holder, two concurrent
-  releases of one lock can both report success, a file or link that another program creates
-  at the lock path during an acquire can be replaced by the lock, and it does not see every
-  reparse point.
-  Python and Rust reclaim the locks of dead TypeScript holders there.
-  The suite names each scenario that TypeScript cannot pass there, with the reason.
-
-See [conformance/fs-policy-matrix.md](conformance/fs-policy-matrix.md),
-[python/README.md](python/README.md), [rust/README.md](rust/README.md),
+See [python/README.md](python/README.md), [rust/README.md](rust/README.md),
 [typescript/README.md](typescript/README.md), and
-[docs/development.md](docs/development.md#repository-layout) for the exact platform
-capability matrix, installation and API details, and repository layout.
+[docs/development.md](docs/development.md#repository-layout) for installation, API
+details, and repository layout.
 
 ## Quick Start
 
 All three packages share the same lock directory format and interoperate across processes.
-See [python/README.md](python/README.md), [rust/README.md](rust/README.md), and
+See [docs/xflock-cli.md](docs/xflock-cli.md) for the standalone CLI contract, and
+[python/README.md](python/README.md), [rust/README.md](rust/README.md), and
 [typescript/README.md](typescript/README.md) for installation instructions and full APIs.
+
+### Command-Line Interface
+
+The standalone `xflock` CLI ships in the Python package (`xflock`, `uvx xflock`, or
+`python -P -m xflock`):
+
+```shell
+# Run a shell command under an exclusive lock (creates missing parents with -p):
+uvx xflock run -p state/index.lock -- ./update-index.sh
+
+# Inspect a lock without modifying disk (human-readable or xflock-cli/v1 JSON):
+uvx xflock inspect --json state/index.lock
+
+# Retire a verified dead lock safely by exact token:
+uvx xflock release --token <TOKEN> state/index.lock
+```
+
+See [docs/xflock-cli.md](docs/xflock-cli.md) for exit codes, signal handling, the
+self-re-exec Bash script pattern, and platform caveats.
 
 ### Python
 
@@ -179,14 +192,10 @@ For locks named `*.lock`:
 .*.locktmp/
 ```
 
-The sidecar directory (`<parent>/.<name>.locktmp/`, or `<parent>/<name>.locktmp/` when
-`<name>` already starts with `.`—both matched by `.*.locktmp/`) stays when the lock is
-released, so use a fixed set of distinct lock names and avoid confusingly similar names
-in the same directory (such as `foo.lock` and `.foo.lock` at once, which share
-`.foo.lock.locktmp/`, or names differing only in case).
-A new name for each job leaves one empty directory per job, and the parent directory cannot
-be removed with `rmdir` until they are gone. You can delete them when no program uses the
-lock.
+The empty sidecar directory (`.*.locktmp/`) stays after release, so use a fixed set of
+distinct lock names rather than a new name per job (see
+[On-Disk Layout, Paths, and Naming Grammar](docs/xflock-spec.md#1-on-disk-layout-paths-and-naming-grammar)
+for dotfile sidecars and naming rules). You can delete it when no program uses the lock.
 
 ## Choosing a Lock
 
@@ -299,7 +308,7 @@ token name.
 
 ### Is it mature, and how thoroughly is it tested?
 
-It is new (`v0.1.0`, December 2026), unlike `filelock.FileLock`, `flufl.lock`, or SQLite,
+It is new (first released December 2026), unlike `filelock.FileLock`, `flufl.lock`, or SQLite,
 which have over a decade of production use. To build confidence early, `xflock` pairs a
 normative specification with extensive multi-tier testing (~38.5k LOC of tests across the
 repository):
@@ -334,6 +343,9 @@ and delete `.<name>.locktmp/` by hand only when no process uses the lock.
 
 ## Documentation
 
+- [docs/xflock-cli.md](docs/xflock-cli.md): Standalone CLI reference (`xflock run`,
+  `xflock inspect`, `xflock release`, exit codes, `xflock-cli/v1` JSON schema, and signal
+  handling)
 - [docs/xflock-reference.md](docs/xflock-reference.md): First-principles design
   rationale, lock selection, supported and unsupported filesystems, operational boundaries,
   and operator recovery

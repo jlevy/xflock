@@ -152,27 +152,28 @@ Top-level `xflock` exports:
 - **Aborts:** An abort ends the wait and removes the staged files.
   If the lock was acquired before the abort took effect, you get the lock as if there was no
   abort, so release it as usual.
-- **Limited on Windows:** Pure Node.js cannot call the Win32 functions that these need, so
-  on Windows:
+- **Limited on Windows (no Win32 FFI in pure Node.js):** Core mutual exclusion works on
+  Windows, because `MoveFileExW` never replaces an existing non-empty directory. However,
+  Node.js has no built-in Win32 FFI (unlike Python’s `ctypes` or Rust’s `windows-sys`) and
+  this package ships zero native addons, so four Win32-only guarantees do not apply on
+  Windows:
   - `holderState` is never `"running"` or `"dead"` (both on timeout and in `inspectXflock`),
-    and a lock whose holder died is never reclaimed. Release it with `releaseXflock`, or
-    let a Python or Rust process reclaim it.
+    and a lock whose holder died is never reclaimed automatically (Node lacks `OpenProcess`
+    and `GetProcessTimes`, and `XF-LIV-06` forbids `kill(pid, 0)` on Windows). Release it
+    with `releaseXflock`, or let a Python or Rust process reclaim it.
   - Two concurrent `releaseXflock` calls for one token in different processes can both
-    return `true`.
-  - A file or link at the lock path is refused, but the check and the rename are two steps.
-    If another program creates a file or link there between them, it is replaced by the
-    lock.
+    return `true` (libuv’s `fs.renameSync` opens with `FILE_SHARE_DELETE`).
+  - A file or link at the lock path is refused, but the check and the rename are two steps
+    (libuv hardcodes `MOVEFILE_REPLACE_EXISTING`); a file or link created by another program
+    between them can be replaced by the lock.
   - Reparse points that Node.js does not report as symbolic links are not detected, and
-    owner records are not opened through a no-follow handle.
+    owner records are not opened with `FILE_FLAG_OPEN_REPARSE_POINT`.
   - Each acquire runs `reg.exe` once to read the machine ID.
 
-  These are limits of this pure-Node package.
-  If Windows users come to need reclaim or single-winner release, that will be a separate
-  native package.
   Use the Python or Rust package where you need full conformance on Windows.
   See
   [conformance/fs-policy-matrix.md](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md)
-  for the differences per system.
+  for the exact syscall differences per system.
 - **One hidden directory stays:** `.<name>.locktmp/` (or `<name>.locktmp/` when `<name>`
   already starts with `.`, such as `.settings.lock`) stays, empty, next to an unlocked
   lock. Use a fixed set of distinct lock names (avoid confusingly similar names in the
@@ -180,7 +181,7 @@ Top-level `xflock` exports:
   `.foo.lock.locktmp/`), not a new one for each job.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
-  (including `virtiofs` in `v0.1`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
+  (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
   `soft`/`softerr` mounts and `async` exports, and object-store NFS/SMB gateways are
   unsupported. On Linux, acquisition refuses `FUSE_SUPER_MAGIC` mounts (including
   `virtiofs`) with `ENOTSUP` as a best-effort guardrail; other platforms and unsupported

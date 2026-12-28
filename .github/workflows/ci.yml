@@ -562,3 +562,9 @@ jobs:
           uv run --project python --locked python conformance/run_packaged_suite.py \
             --build-python-wheel --build-rust-crate --build-ts-package \
             --require-capabilities "${{ matrix.capabilities }}"
+
+      - name: Run packaged Python CLI conformance suite
+        shell: bash
+        run: |
+          uv run --project python --locked python conformance/cli/run_cli_conformance.py \
+            --build-python-wheel

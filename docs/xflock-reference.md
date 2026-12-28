@@ -36,8 +36,8 @@ not get lost in the protocol details:
 macOS, and Windows where reliable file locking is reasonably possible, and to be explicit
 about less common or non-POSIX filesystems where file locking is inherently difficult or
 unreliable. FUSE mounts (object-store mounts, `sshfs`, `fuse-overlayfs`, macOS and Windows
-FUSE), closed or unverified host-to-VM/container folder shares (including `virtiofs` in
-`v0.1`), `9p` (`v9fs`), NFS `soft`/`softerr` mounts and `async` exports, and object-store
+FUSE), closed or unverified host-to-VM/container folder shares (including `virtiofs`),
+`9p` (`v9fs`), NFS `soft`/`softerr` mounts and `async` exports, and object-store
 NFS/SMB gateways are out of scope. On Linux, `xflock` refuses `FUSE_SUPER_MAGIC` mounts
 (including `virtiofs`) automatically as a guardrail (`ENOTSUP` / `Unsupported`). See
 [Supported, Planned, and Unsupported Filesystems](#supported-planned-and-unsupported-filesystems).
@@ -563,7 +563,7 @@ runs).
 and reliable under heavy concurrent use. Every other filesystem is explicitly unsupported,
 with no special-case protocol code, options, or guarantees.
 
-#### Supported in `v0.1`
+#### Supported
 
 - **Local block-device and memory filesystems:** Linux (`ext2`, `ext3`, `ext4`, `xfs`,
   `btrfs`, `zfs`, `tmpfs`, `f2fs`, `bcachefs`, `reiserfs`, `jfs`, `nilfs2`, `apfs`), macOS
@@ -581,7 +581,7 @@ with no special-case protocol code, options, or guarantees.
   automatic dead-owner reclaim on Linux SMB mounts; see
   [Operational Boundaries](#operational-boundaries)).
 
-#### Planned after `v0.1` (Not Yet Verified)
+#### Planned (Not Yet Verified)
 
 - **`virtiofs` served by open-source `virtiofsd` (default cache mode):** Planned for
   validation across multiple guests sharing a host directory. Once validated, `XF-NAM-05`
@@ -605,7 +605,7 @@ All filesystem classes below are out of scope for `xflock`:
   GCS) for object storage, or a local/NFS/SMB volume or server database.
 - **Host-to-VM and container folder shares with closed or unverified host servers:**
   Docker Desktop folder sharing, OrbStack, Podman Desktop on macOS, Lima and Colima `vz`,
-  and all `virtiofs` mounts in `v0.1`. Inside a VM or container, place locks on the guest’s
+  and `virtiofs` mounts. Inside a VM or container, place locks on the guest’s
   own local disk or a named volume instead of a host-shared folder.
 - **`9p` (`v9fs`) mounts:** QEMU `virtio-9p`, WSL2 Windows-drive mounts (`/mnt/c`), and
   `minikube mount`. Designed for VM passthrough rather than concurrent multi-client
@@ -800,7 +800,9 @@ firewall:
 
 ## Operator Recovery
 
-Use `inspect_xflock(lock_path)` (`inspectXflock` / `inspectXflockSync` in TypeScript) for
+Use `xflock inspect <LOCK_PATH>` (or `xflock inspect --json <LOCK_PATH>` for machine-readable
+`xflock-cli/v1` output; see [xflock-cli.md](xflock-cli.md)) or the library function
+`inspect_xflock(lock_path)` (`inspectXflock` / `inspectXflockSync` in TypeScript) for
 strictly read-only inspection of a lock path without creating sidecars, modifying
 timestamps, or reclaiming holders. It returns a `LockInfo` snapshot with `status`
 (`"unlocked"`, `"empty"`, `"locked"`, `"unlisted"`, `"contended"`, or `"invalid"`),
@@ -814,8 +816,9 @@ until an operator releases them by token.
 
 Two platform caveats apply to read-only inspection:
 
-- **Linux SMB mounts (`XF-INS-05`):** `inspect_xflock` returns `status == "unlisted"`
-  without listing `<lock_path>/`, and `LockTimeoutError` names no holder.
+- **Linux SMB mounts (`XF-INS-05`):** `xflock inspect` / `inspect_xflock` returns
+  `status == "unlisted"` without listing `<lock_path>/`, and `LockTimeoutError` names no
+  holder.
   Do not list `<lock_path>/` or read the record in it on a Linux SMB client while
   processes wait for the lock.
   Inspect on the server or on another machine where no process uses the lock, or stop the
@@ -828,33 +831,36 @@ Two platform caveats apply to read-only inspection:
   process verification is required.
 
 1. **Valid record, holder gone (`status == "locked"`):** Confirm out of band that `host`
-   and `pid` in `info.owner` (or `owner-<token>.json`) have exited, then call
-   `release_xflock(lock_path, token="<checked token>")`. Always pass the token of
+   and `pid` in `xflock inspect` / `info.owner` (or `owner-<token>.json`) have exited, then
+   run `xflock release <LOCK_PATH> --token <checked token>` (or call
+   `release_xflock(lock_path, token="<checked token>")`). Always pass the token of
    the holder you verified—never a token re-read at release time (a fresh read can name
    a new live successor).
-   Stale or duplicate calls return `False` harmlessly.
+   Stale or duplicate calls exit `1` (`False` in the library) harmlessly.
    **Never `rm -r` `<lock_path>`**: deleting `owner-<token>.json` in place exposes an
    empty directory or deletes a successor’s lock.
 2. **Unexpected content or foreign leftovers (`status == "invalid"`):** No API bypass
-   exists by design; branch on `info.invalid_reason`:
+   exists by design; branch on `invalid_reason`:
    - `"unsupported_format"`: A newer version of `xflock` (`f02+`) wrote the record.
      **Upgrade `xflock` instead of releasing or removing the directory.**
-   - `"unreadable_record"` with `info.record_token` set: A sole regular
-     `owner-<token>.json` was damaged or left 0-byte (for example after an un-synced power
-     cut). Confirm no holder is active, then retire it cleanly via
-     `release_xflock(lock_path, token=info.record_token)` instead of `rm -r`.
+   - `"unreadable_record"` with `record_token` set: A sole regular `owner-<token>.json` was
+     damaged or left 0-byte (for example after an un-synced power cut). Confirm no holder is
+     active, then retire it cleanly via
+     `xflock release <LOCK_PATH> --token <record_token>` (or
+     `release_xflock(lock_path, token=info.record_token)`) instead of `rm -r`.
    - `"foreign_entries"`, `"multiple_owners"`, `"not_a_lock"`, or `"unreadable_record"`
-     with `record_token is None` (symlink, FIFO, or directory): Confirm that `lock_path`
-     is the intended path and inspect `info.foreign_entries` or the directory contents.
+     with `record_token` unset (symlink, FIFO, or directory): Confirm that `lock_path` is
+     the intended path and inspect `foreign_entries` or the directory contents.
      If a held lock merely gained foreign files (`.DS_Store`, `Thumbs.db`, `.nfs*`),
-     release by token first (which raises `ForeignEntriesLeftoverError` carrying `token`
-     and `entries` after retiring the owner record), then remove only the listed foreign
-     entries. For unrelated directories or real leftovers, stop every caller using
-     `lock_path` before removing `<lock_path>/`.
+     release by token first (`xflock release` exits `73`; the library raises
+     `ForeignEntriesLeftoverError` carrying `token` and `entries` after retiring the owner
+     record), then remove only the listed foreign entries. For unrelated directories or real
+     leftovers, stop every caller using `lock_path` before removing `<lock_path>/`.
 3. **Failed acquisition rollback or release failure on context-manager exit:** If
    `acquire_xflock()` raises after a commit attempt and bounded rollback fails, or if
    context-manager exit fails to release, the propagating exception carries a note
-   (`__notes__`) naming `token` and the `release_xflock(...)` call.
+   (`__notes__`) naming `token` and the `release_xflock(...)` call (and `xflock run` prints
+   an `xflock release <LOCK_PATH> --token <TOKEN>` hint to `stderr` on I/O failure).
    `xflock` also logs a warning if another exception hides the release failure.
    Local contenders with `reclaim_dead=True` can also reclaim the lock once that process
    exits, except on a Linux SMB mount.

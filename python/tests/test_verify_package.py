@@ -52,6 +52,8 @@ def test_verify_sdist_accepts_clean_and_rejects_leaked_tooling(tmp_path: Path):
 def test_verify_wheel_checks_contents_and_pep440_tag_match(tmp_path: Path):
     required_files = (
         "xflock/__init__.py",
+        "xflock/__main__.py",
+        "xflock/_cli.py",
         "xflock/locking.py",
         "xflock/_protocol.py",
         "xflock/_fs.py",
@@ -63,6 +65,10 @@ def test_verify_wheel_checks_contents_and_pep440_tag_match(tmp_path: Path):
         for rel in required_files:
             zf.writestr(rel, "")
         zf.writestr("xflock-0.1.0rc1.dist-info/METADATA", "Name: xflock\nVersion: 0.1.0rc1\n")
+        zf.writestr(
+            "xflock-0.1.0rc1.dist-info/entry_points.txt",
+            "[console_scripts]\nxflock = xflock._cli:main\n",
+        )
 
     assert _VERIFY_PKG.verify_wheel(whl, expect_tag="v0.1.0-rc.1") == "0.1.0rc1"
     with pytest.raises(ValueError, match="expects version"):
@@ -70,6 +76,8 @@ def test_verify_wheel_checks_contents_and_pep440_tag_match(tmp_path: Path):
 
     for omitted in (
         "xflock/py.typed",
+        "xflock/__main__.py",
+        "xflock/_cli.py",
         "xflock/_protocol.py",
         "xflock/_fs.py",
         "xflock/_liveness.py",
@@ -80,8 +88,37 @@ def test_verify_wheel_checks_contents_and_pep440_tag_match(tmp_path: Path):
                 if rel != omitted:
                     zf.writestr(rel, "")
             zf.writestr("xflock-0.1.0.dist-info/METADATA", "Name: xflock\nVersion: 0.1.0\n")
+            zf.writestr(
+                "xflock-0.1.0.dist-info/entry_points.txt",
+                "[console_scripts]\nxflock = xflock._cli:main\n",
+            )
         with pytest.raises(ValueError, match=omitted.replace(".", r"\.")):
             _VERIFY_PKG.verify_wheel(missing)
+
+    # Missing, extra, or wrong-section entry_points.txt must be rejected.
+    no_ep = tmp_path / "xflock-0.1.0-no-ep.whl"
+    with zipfile.ZipFile(no_ep, "w") as zf:
+        for rel in required_files:
+            zf.writestr(rel, "")
+        zf.writestr("xflock-0.1.0.dist-info/METADATA", "Name: xflock\nVersion: 0.1.0\n")
+    with pytest.raises(ValueError, match="entry_points\\.txt"):
+        _VERIFY_PKG.verify_wheel(no_ep)
+
+    for label, bad_ep in (
+        (
+            "extra-script",
+            "[console_scripts]\nxflock = xflock._cli:main\nextra = xflock._cli:main\n",
+        ),
+        ("wrong-section", "[gui_scripts]\nxflock = xflock._cli:main\n"),
+    ):
+        bad_whl = tmp_path / f"xflock-0.1.0-{label}.whl"
+        with zipfile.ZipFile(bad_whl, "w") as zf:
+            for rel in required_files:
+                zf.writestr(rel, "")
+            zf.writestr("xflock-0.1.0.dist-info/METADATA", "Name: xflock\nVersion: 0.1.0\n")
+            zf.writestr("xflock-0.1.0.dist-info/entry_points.txt", bad_ep)
+        with pytest.raises(ValueError, match="entry_points\\.txt mismatch"):
+            _VERIFY_PKG.verify_wheel(bad_whl)
 
 
 def test_resolved_uv_env_absolutizes_relative_config():
