@@ -4,8 +4,7 @@
 
 **Author:** Claude (LLM), for review by the project owner
 
-**Status:** Ready for review. One stall on NFSv4.2 is under investigation (see
-[Known Issues and Limits](#known-issues-and-limits)), so the recommendation is provisional.
+**Status:** Ready for the owner’s decision
 
 ## Overview
 
@@ -187,8 +186,9 @@ C was measured as a prototype against an equal prototype of B.
 **Correctness.** All three ports passed the conformance suite on Linux, macOS, and Windows, and
 the network and disk-format jobs: NFSv4.2, NFSv4.1, NFSv3, SMB 3.0, btrfs, xfs, FAT, tmpfs, and
 overlayfs.
-There was one exception: in one of several runs of the NFS job, the kill test stalled on NFSv4.2
-(see [Known Issues and Limits](#known-issues-and-limits)).
+There was one exception: in one of several runs of the NFS job, the kill test stalled on NFSv4.2.
+That happens as often with today’s layout (see
+[Known Issues and Limits](#known-issues-and-limits)).
 The tests on separate virtual machines over NFS and 9p passed too, with power loss, a server
 restart, and a network partition.
 No run of B had two holders at once.
@@ -276,23 +276,32 @@ mount needs the marker deleted first, which is now documented.
 
 ## Known Issues and Limits
 
-**Open:**
+Nothing is known to be open.
 
-- **A stall on NFSv4.2, seen once.** The kill test starts five Python workers on two NFS clients
-  that take one lock, and kills them at random.
-  In one CI run of #34, all five were stuck for the 10 s that the test allows after its stop
-  signal.
-  One waited for an NFS request, one waited in the kernel to open a file, and three were polling.
-  There were never two holders, and the lock was free 0.11 s after the stuck workers were killed.
-  The same job passed on #33 with the same lock code.
-  No such failure was found in the failed NFS runs of the old layout, which does not show that the
-  old layout is free of it.
-  The likely cause, not confirmed: Linux 7.0 gives NFSv4 clients delegations on directories. When
-  another client changes such a directory, the server answers “try later”, and the client retries
-  with pauses that double from 0.1 s up to 15 s.
-  The job `NFSv4.2 kill stress` of #34 compares 0.2.0 and B under the same load, with and without
-  these delegations.
-  If B is worse and there is no good fix, the recommendation changes.
+**Explained: stalls on NFSv4.2 when a process is killed.** In one CI run of #34, five workers of the
+kill test were stuck for the 10 s that the test allows after its stop signal.
+There were never two holders, and the lock was free 0.11 s after the stuck workers were killed.
+A new job then ran the kill test of 0.2.0 and of B in turn, under the same load, in four runs of
+20 minutes, one of them without NFSv4 directory delegations:
+
+| | 0.2.0 | B |
+| --- | --- | --- |
+| Rounds of the kill test | 914 | 912 |
+| Processes killed | 41,591 | 41,750 |
+| Two holders at once | 0 | 0 |
+| Rounds with workers stuck for over 10 s | 9 | 9 |
+| Waits of a process over 1 s | 100 | 69 |
+| Waits of a process over 10 s | 30 | 20 |
+| Longest wait | 15.6 s | 15.6 s |
+
+- Both layouts are affected, and the numbers do not show that either is better.
+- Directory delegations are not the cause, as first suspected. Without them the counts were alike.
+- The most likely cause is in the Linux NFS client. When a killed process leaves a request
+  unfinished, the client checks its session slot, and if the server still works on it, waits a
+  fixed 15 s before it asks again.
+  Kernel stacks show that pending check during many of the long waits, but not all.
+- The kill test now allows for this wait on NFSv4, as it already did for a similar wait on SMB.
+  The limit is documented in #33.
 
 **Limits of B that are accepted, unless the review disagrees:**
 
@@ -306,7 +315,9 @@ mount needs the marker deleted first, which is now documented.
 | On Linux SMB with `noserverino`, a cached marker can hide a new record of 0.2 for about 1 s, if somebody deletes the marker and the lock directory while both versions are in use | Reasoned | No |
 | If an administrator made the lock directory in a parent that the user cannot write, B accepts a permission error of `mkdir`, but not `EROFS`. Linux reports that the directory exists before either | Reasoned | No |
 
-**Limits of both layouts:** on Linux SMB, the lock of a crashed holder stays held until an operator
+**Limits of both layouts:** killing a process on NFSv4 can make others on the same client wait for
+about 15 s, which an acquire timeout cannot interrupt.
+On Linux SMB, the lock of a crashed holder stays held until an operator
 releases it, and a timeout does not name the holder.
 Deleting the directory with the stages while the lock is in use can cause two holders.
 In 0.2.0 that is the hidden sibling, and in B it is the lock directory itself.
@@ -370,8 +381,6 @@ drives, and many short-lived programs a second on SMB.
 - On Linux SMB it needs a marker file, so `rmdir job.lock` is refused there even when the lock is
   idle, and going back to 0.2 needs the marker deleted.
   A program that lists `job.lock/` itself can stall the lock for some seconds.
-- One stall on NFSv4.2 is not explained yet (see
-  [Known Issues and Limits](#known-issues-and-limits)).
 - A wide change to the specification, three ports, and their tests.
 
 ### Option C: One Directory with `held/` and `staging/`
@@ -429,8 +438,7 @@ changes.
 
 ## Recommendations
 
-Adopt Option B with the marker file in `v0.3.0`, if the open stall on NFSv4.2 turns out not to be
-worse than with today’s layout.
+Adopt Option B with the marker file in `v0.3.0`.
 
 - It never had two holders in any test, and it is as fast or faster where
   locks are slow (Windows, NFSv4, SMB). The cost on local Linux file systems is a few hundredths of a
@@ -458,7 +466,7 @@ Decisions for the owner:
 - [x] Benchmark and the network, disk-format, and separate-machine tests in CI
 - [x] Independent review of the design and the implementation
 - [x] Second review, of the changes made after the first
-- [ ] Explain the stall on NFSv4.2, and compare both layouts
+- [x] Explain the stall on NFSv4.2, and compare both layouts
 - [ ] Owner’s decision
 
 ## Methodology
