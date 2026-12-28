@@ -5,12 +5,12 @@ title: "Linux 7.0+ NFSv4 kernel bug: SIGKILL mid-GET_DIR_DELEGATION orphans dele
 kind: bug
 status: open
 priority: 3
-version: 3
+version: 4
 labels: []
 dependencies: []
 parent_id: is-01maphkrncb2318m0q43jh5qbj
 created_at: 2026-12-28T14:57:31.118Z
-updated_at: 2026-12-28T15:36:46.271Z
+updated_at: 2026-12-28T15:50:26.253Z
 ---
 ## Root Cause (Verified in Linux v7.0 through v7.5-rc1 `master`)
 
@@ -38,4 +38,4 @@ updated_at: 2026-12-28T15:36:46.271Z
 
 ## Notes
 
-Tracked on GitHub: https://github.com/jlevy/xflock/issues/31
+Tracked on GitHub: https://github.com/jlevy/xflock/issues/31 (verified untracked/unpatched/unplanned upstream across linux-next, trondmy, anna, cel, Patchwork, Kernel/RH Bugzilla, Launchpad as of 2026-12-28; LP #2178553 warns nfsv4.directory_delegations=N must be set before mounting; clean ~80-120 LOC async getattr fix mirrors OPEN)
