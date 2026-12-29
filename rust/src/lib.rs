@@ -5,9 +5,10 @@
 //! wire and interoperability specification.
 //!
 //! Independent `xflock` implementations in Python, Rust, and TypeScript interoperate safely
-//! on local disks (including inside VMs and containers), SMB, FAT/exFAT, and default-option
-//! NFSv3/v4 lock directories. FUSE mounts (including `virtiofs` host-folder shares and
-//! rootless container `fuse-overlayfs`) are unsupported and refused on Linux.
+//! on local disks (including inside VMs and containers), Windows and Linux SMB, FAT/exFAT, and
+//! default-option NFSv3/v4 lock directories. FUSE mounts (including `virtiofs` host-folder shares
+//! and rootless container `fuse-overlayfs`) and macOS SMB (`smbfs`) are unsupported; Linux
+//! acquisition refuses `FUSE_SUPER_MAGIC` mounts with `ErrorKind::Unsupported`.
 //!
 //! # Quick Start
 //!

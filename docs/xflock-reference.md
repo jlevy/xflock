@@ -1,6 +1,6 @@
 # Cross-Platform File Locking and Filesystem Concurrency
 
-Last updated: 2026-12-28\
+Last updated: 2026-12-29\
 Human oversight: Joshua Levy ([github.com/jlevy](https://github.com/jlevy),
 [x.com/ojoshe](https://x.com/ojoshe))\
 Model credit: Neon, with review by Fable 5.2 and Astra 6.3

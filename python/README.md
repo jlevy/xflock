@@ -1,7 +1,8 @@
 # `xflock` (Python)
 
 Zero-dependency, cross-platform, `flock`-free advisory directory mutex safe across local
-disks (also in VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4.
+disks (also in VMs and containers), Windows and Linux SMB, FAT/exFAT, and default-option
+NFSv3/v4 (macOS SMB `smbfs` is unsupported).
 
 ## Installation
 
@@ -151,13 +152,16 @@ handles both protocol failures and filesystem errors.
   process uses the lock.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
-  (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
+  (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), macOS SMB (`smbfs`), NFS
   `soft`/`softerr` mounts and `async` exports, and object-store NFS/SMB gateways are
   unsupported. On Linux, acquisition refuses `FUSE_SUPER_MAGIC` mounts (including
   `virtiofs`) with `ENOTSUP` as a best-effort guardrail; other platforms and unsupported
   mount types are not refused automatically. Local block-device disks and named volumes
   inside VMs and containers are supported; see
   [Supported, Planned, and Unsupported Filesystems](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
+- **Pre-publish ownership checks (`assert_owned()`):** Performs a point-in-time
+  server-validated ownership check (not a storage-enforced fencing token) and fails closed
+  on remote or unverified mounts if timestamp revalidation is unsupported or denied.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
   the holder. An operator finds the token and releases the lock with `release_xflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
@@ -178,6 +182,7 @@ specification, and implementation notes, see the
 [xflock repository](https://github.com/jlevy/xflock),
 [CLI reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-cli.md),
 [lock reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md),
+[design guide](https://github.com/jlevy/xflock/blob/main/docs/xflock-design.md),
 [wire specification](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md),
 and [implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md).
 

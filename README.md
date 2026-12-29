@@ -93,10 +93,10 @@ offline container cleanup (`clean_xflock`), and lock-name validation (`is_valid_
 
 | Language | Directory | Status | LOC | Runtime Dependencies |
 | --- | --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Full conformance | ~7.0k (~6.0k core + ~1.0k CLI; ~16.7k tests) | 0 (stdlib only) |
-| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Full conformance | ~9.2k (~10.5k tests) | OS bindings only (`libc`, `windows-sys`) |
-| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Full on Linux and macOS; limited on Windows | ~7.0k (~14.8k tests) | 0 (Node.js built-ins only) |
-| Conformance Suite | [conformance/](conformance/) | Active (vectors, scenarios, fault tests, 3-way interop, CLI) | ~6.8k harness (~2.6k tests, ~11.5k JSON) | 0 (stdlib only) |
+| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Full conformance | ~7.7k (~6.7k core + ~1.0k CLI; ~18.0k tests) | 0 (stdlib only) |
+| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Full conformance | ~7.0k (~7.9k tests) | OS bindings only (`libc`, `windows-sys`) |
+| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Full on Linux and macOS; limited on Windows | ~7.6k (~16.3k tests) | 0 (Node.js built-ins only) |
+| Conformance Suite | [conformance/](conformance/) | Active (vectors, scenarios, fault tests, 3-way interop, CLI) | ~6.8k harness (~2.6k tests, ~12.0k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification
 ([docs/xflock-spec.md](docs/xflock-spec.md)) and are verified together by the shared
@@ -248,7 +248,7 @@ Remove an idle container offline with `xflock clean <LOCK_PATH>` or `clean_xfloc
 ### Is file locking really this complex?
 
 The locking protocol itself is small (stage, atomic directory rename, token-named retire).
-What takes ~6.0k core LOC of Python (plus ~1.0k LOC for the CLI)—under half of
+What takes ~6.7k core LOC of Python (plus ~1.0k LOC for the CLI)—under half of
 [`tox-dev/filelock`](https://github.com/tox-dev/filelock)’s ~16.1k LOC (a 69-file
 multi-lock package covering kernel, soft, strict, read-write, lease, and async locks)—is
 handling real OS and filesystem behavior without cutting safety corners:
@@ -325,18 +325,17 @@ and reclaim target only `owner-<token>.json` by token name.
 
 It is new (first released December 2026), unlike `filelock.FileLock`, `flufl.lock`, or SQLite,
 which have over a decade of production use. To build confidence early, `xflock` pairs a
-normative specification with extensive multi-tier testing (~44.6k LOC of tests across the
+normative specification with extensive multi-tier testing (~44.8k LOC of tests across the
 repository):
 
-- **~1,220 automated unit, integration, and conformance tests** across Python (~639 total:
-  ~410 library and CLI tests plus ~229 repo and release verifier tests), TypeScript
-  (285–286 per OS), Rust (90–103 per OS; 112 across targets, with one test exercising all
-  111 catalog faults), and the conformance harness (199), running on Linux, macOS, and
-  Windows in CI.
+- **~1,280 automated unit, integration, and conformance tests** across Python (~673 total:
+  ~440 library and CLI tests plus ~233 repo and release verifier tests), TypeScript
+  (298 per OS), Rust (103–112 per OS, with one test exercising all 112 catalog faults),
+  and the conformance harness (198), running on Linux, macOS, and Windows in CI.
 - **100% normative spec traceability:** All 46 `XF-*` requirements are mapped to 476
   language-neutral JSON vectors (backed by 147 hand-worked goldens), 40 cross-language
   black-box scenarios executed against packaged artifacts (including explicit legacy `f01`
-  refusal and `clean_xflock`), 14 packaged black-box CLI conformance scenarios, 111
+  refusal and `clean_xflock`), 14 packaged black-box CLI conformance scenarios, 112
   commit-boundary fault injections per language, and seeded 3-way differential fuzzing of
   Layer 0 protocol functions (2,000 cases per run).
 - **Live kernel and multi-host filesystem tests:** CI exercises Python and simultaneous
@@ -349,7 +348,7 @@ repository):
   manual `ext4` `SIGKILL` and power-cut stress). A weekly and pre-release Python multi-host
   QEMU VM lab exercises remote crashes, server restarts, and network partitions.
 
-Each implementation is also compact (~6.0k–9.2k core LOC) enough to inspect directly.
+Each implementation is also compact (~6.7k–7.6k core LOC) enough to inspect directly.
 
 ### Why does `<lock>/` (with `.xflock-f02`) stay behind after release?
 

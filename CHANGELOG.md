@@ -8,8 +8,11 @@ TypeScript packages.
 ## [Unreleased]
 
 Self-contained `f02` wire format, fail-fast container validation, offline container cleanup
-(`clean_xflock` / `cleanXflock` / `xflock clean`), and release/cancellation ergonomics
-across Python, Rust, and TypeScript.
+(`clean_xflock` / `cleanXflock` / `xflock clean`), live-verified Windows SMB 3.1.1 support
+(with macOS `smbfs` explicitly unsupported), and ergonomics across Python, Rust, and
+TypeScript (`assert_owned`, `private`, context-managed `XfLock`, `holder_owner` /
+`on_contention`, `LockNameError`, indefinite waits, `on_foreign_entries`, `cancel_event`,
+and `release_command`).
 
 ### Breaking Changes
 
@@ -29,6 +32,45 @@ across Python, Rust, and TypeScript.
     unrelated directory fails fast with `InvalidLockContainerError`
     (`LockError::InvalidContainer` in Rust) carrying `reason="legacy_f01_lock"` (with
     `record_token`) or `reason="not_a_lock"`.
+
+### Operational Trade-Offs vs `v0.2.x` (`f01`)
+
+`f02` introduces zero known correctness regressions and strictly improves throughput,
+parent-directory quiescence, Windows `MAX_PATH` headroom, and read-only `<parent>` support,
+with five deliberate operational trade-offs inherent to the persistent-container layout:
+
+- **Non-rolling cutover and rollback:** `f01` and `f02` cannot share a lock path
+  concurrently; drain `v0.2.x` callers (and remove legacy sibling `.locktmp` directories on
+  Linux SMB) before starting `v0.3.0`, and run `xflock clean` before rolling back to
+  `v0.2.x`.
+- **`test -d <lock>` no longer indicates held state:** Idle `<lock>/` containers stay on
+  disk containing `.xflock-f02` so `<parent>` stays untouched; use `xflock inspect` /
+  `inspect_xflock()` (or `test -d <lock>/held`) to check held state.
+- **Offline cleanup via `clean_xflock()` / `xflock clean`:** Bare `rmdir <lock>` returns
+  `ENOTEMPTY` because `.xflock-f02` stays inside `<lock>/`. If a crash leaves an orphan
+  `stage-*`, `clean_xflock()` refuses with `reason="not_empty"` until one normal
+  acquire-and-release cycle after the 1-hour expiry prunes it.
+- **Sticky-parent multi-user restriction (`XF-PUB-08`):** Containers in POSIX sticky
+  world-writable directories (such as `/tmp`) owned by another non-root UID fail with
+  `PermissionError`; place cross-user locks in a dedicated group-writable non-sticky
+  directory.
+- **One-time init cost, faster steady state:** First creation of a brand-new lock path runs
+  ~15–25 extra initialization syscalls once; steady-state hot-path acquires do zero
+  `listdir`s and match or outperform `f01` (2.1× faster contended Windows NTFS,
+  4.6×–28× faster crowded FAT/exFAT, and ~35×–50× fewer NFSv4 `<parent>` scan RPCs).
+
+### Platform Support and Known Caveats
+
+- **Windows SMB 3.1.1 verified in CI:** Live loopback Windows Server 2025 UNC share tests
+  now verify 3-language mutual exclusion and cross-language crash recovery.
+- **macOS SMB (`smbfs`) explicitly unsupported:** Moved from unverified to unsupported
+  after empirical testing showed Apple `smbfs`/Finder caching and `rename(2)` anomalies.
+- **Pre-existing Linux 7.0+ NFSv4 `SIGKILL` directory-delegation caveat
+  ([#31](https://github.com/jlevy/xflock/issues/31)):** An upstream Linux 7.0+ client bug
+  in `_nfs4_proc_getattr()` (present on `v0.2.0`/`f01` and `v0.3.0`/`f02` alike) can stall
+  conflicting mutations on a delegated directory for ~90–120 s after a `SIGKILL`
+  (`overlaps=0`; set `nfsv4.directory_delegations=N` before mounting to avoid stalls).
+  `f02` cuts cross-directory renames from 2 to 1 per cycle and stops mutating `<parent>`.
 
 ### Upgrading from `v0.2.x` to `v0.3.0`
 
@@ -183,8 +225,6 @@ If you need to roll back a deployment from `v0.3.0` (`f02`) to `v0.2.x` (`f01`):
   eliminating client/server clock-skew pruning hazards on NFS and Windows SMB.
 - **Linux NFSv4 `EREMOTEIO` retry:** Bounded retry (up to 3 attempts) on transient Linux
   NFSv4 `EREMOTEIO` during retirement even after a slow RPC exceeds the 1 s local retry cap.
-- **Linux SMB `SIGKILL` stress tuning:** Adjusted loopback SMB kill intervals and duration
-  so slow runners reliably collect live holds and kills.
 
 ### Documentation
 

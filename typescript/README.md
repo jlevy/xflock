@@ -2,8 +2,9 @@
 
 Zero-dependency, `flock`-free advisory directory mutex for Node.js, wire-compatible
 with the Python and Rust `xflock` implementations on **Linux and macOS** across
-local disks (also in VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4
-(see [Platform and Implementation Notes](#platform-and-implementation-notes) for its
+local disks (also in VMs and containers), Windows and Linux SMB, FAT/exFAT, and
+default-option NFSv3/v4 (macOS SMB `smbfs` is unsupported; see
+[Platform and Implementation Notes](#platform-and-implementation-notes) for pure-Node
 limits on Windows).
 
 ## Installation
@@ -202,7 +203,7 @@ Top-level `xflock` exports:
   process uses the lock.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
-  (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
+  (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), macOS SMB (`smbfs`), NFS
   `soft`/`softerr` mounts and `async` exports, and object-store NFS/SMB gateways are
   unsupported. On Linux, acquisition refuses `FUSE_SUPER_MAGIC` mounts (including
   `virtiofs`) with `ENOTSUP` as a best-effort guardrail; other platforms and unsupported
@@ -230,6 +231,7 @@ Top-level `xflock` exports:
 For design rationale, operational boundaries, normative wire rules, and port notes, see
 the [xflock repository](https://github.com/jlevy/xflock),
 [lock reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md),
+[design guide](https://github.com/jlevy/xflock/blob/main/docs/xflock-design.md),
 [wire specification](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md), and
 [implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md#implementing-xflock-in-typescript).
 
