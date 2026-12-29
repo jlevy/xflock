@@ -14,6 +14,7 @@ import math
 import os
 import re
 import secrets
+import shlex
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -26,6 +27,10 @@ __all__ = (
     "DEFAULT_LOCK_TIMEOUT_S",
     "LOCK_OWNER_FILE_PREFIX",
     "ForeignEntriesLeftoverError",
+    "ForeignEntriesPolicy",
+    "InvalidLockContainerError",
+    "LockCancelledError",
+    "LockContainerInvalidReason",
     "LockHolderState",
     "LockInfo",
     "LockInvalidReason",
@@ -36,6 +41,7 @@ __all__ = (
     "LockTimeoutError",
     "LockWrongProcessError",
     "XfLockError",
+    "format_release_command",
     "is_valid_lock_name",
     "_MAX_INSPECT_FOREIGN_ENTRIES",
     "_lock_owner_from_record",
@@ -44,6 +50,8 @@ __all__ = (
     "_CROSS_USER_HINT",
     "_EARLIER_BOOT_MARGIN_S",
     "_GENERIC_HOST_NAMES",
+    "_HELD_DIR_NAME",
+    "_INIT_ENTRY_RE",
     "_INITIAL_PIDNS",
     "_LINUX_FUSE_FS_MAGIC",
     "_LINUX_LOCAL_FSTYPES",
@@ -56,10 +64,12 @@ __all__ = (
     "_MACHINE_ID_HMAC_MESSAGE",
     "_MACOS_LOCAL_FS_TYPES",
     "_MACOS_MNT_LOCAL",
+    "_MARKER_FILE_NAME",
     "_MAX_OWNER_BYTES",
     "_MAX_POSIX_PID",
     "_MAX_RECORD_INT",
     "_MAX_WIN_PID",
+    "_MIN_RECORD_FORMAT_NUM",
     "_OWNER_FILE_RE",
     "_PidIdentityVerdict",
     "_PlatformOS",
@@ -76,11 +86,12 @@ __all__ = (
     "_evaluate_pid_probe",
     "_format_macos_machine_id",
     "_hash_machine_id",
+    "_held_dir",
     "_is_linux_local_fs",
     "_is_macos_local_fs",
     "_is_valid_lock_name",
     "_is_valid_token",
-    "_locktmp_dir",
+    "_marker_file",
     "_mountinfo_covers_path",
     "_new_lock_token",
     "_normalize_boot_id",
@@ -109,13 +120,16 @@ DEFAULT_LOCK_POLL_INTERVAL_S: float = 0.05
 """Default seconds to sleep between contention retries."""
 
 LOCK_OWNER_FILE_PREFIX: str = "owner-"
-"""Filename prefix of the token-named owner record `<lock>/owner-<token>.json`."""
+"""Filename prefix of the token-named owner record `<lock>/held/owner-<token>.json`."""
 
 _SIDECAR_RETENTION_S = 3600.0
-"""How old an entry of `.<name>.locktmp/` must be before the holder of the lock prunes it."""
+"""How old an entry of `<lock>/` must be before the holder of the lock prunes it."""
 
-_RECORD_FORMAT = "f01"
-_RECORD_FORMAT_NUM = 1
+_RECORD_FORMAT = "f02"
+_RECORD_FORMAT_NUM = 2
+_MIN_RECORD_FORMAT_NUM = 2
+_HELD_DIR_NAME = "held"
+_MARKER_FILE_NAME = ".xflock-f02"
 _RECORD_FORMAT_RE = re.compile(r"f(0[1-9]|[1-9][0-9]{1,3})")
 _LOCK_NAME_RE = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,127}(?<!\.)")
 _WINDOWS_DEVICE_RE = re.compile(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)")
@@ -139,7 +153,6 @@ _RECORD_RE = re.compile(
     _WS + rb"\{" + _WS + b"(?:" + _MEMBER + b"(?:," + _WS + _MEMBER + rb")*)?\}" + _WS
 )
 
-_LOCKTMP_SUFFIX = ".locktmp"
 _UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format"
 _MAX_OWNER_BYTES = 4096
 
@@ -151,10 +164,11 @@ _OWNER_FILE_RE = re.compile(rf"^{re.escape(LOCK_OWNER_FILE_PREFIX)}({_GENERATED_
 _STAGE_ENTRY_RE = re.compile(rf"^stage-({_GENERATED_TOKEN_PAT})$")
 _RETIRE_ENTRY_RE = re.compile(rf"^retire-({_GENERATED_TOKEN_PAT})\.json$")
 _CLEAN_ENTRY_RE = re.compile(rf"^clean-({_GENERATED_TOKEN_PAT})$")
+_INIT_ENTRY_RE = re.compile(rf"^\.init-({_GENERATED_TOKEN_PAT})$")
 
 _CROSS_USER_HINT = (
     "every process sharing a lock must run as the same user, or share a group with "
-    "umask 002 on a setgid, non-sticky parent directory"
+    "umask 002 on a setgid, non-sticky directory"
 )
 _REFERENCE_URL = "https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md"
 
@@ -244,12 +258,19 @@ LockStatus = Literal["unlocked", "empty", "locked", "unlisted", "contended", "in
 LockOwnerLiveness = Literal["running", "dead", "unknown"]
 """Evaluated Rule 6 liveness of a parsed owner record returned by `inspect_xflock()`."""
 
+LockContainerInvalidReason = Literal["legacy_f01_lock", "not_a_lock", "not_empty"]
+"""Machine-readable cause on `InvalidLockContainerError.reason`."""
+
+ForeignEntriesPolicy = Literal["raise", "warn"]
+"""Policy for `ForeignEntriesLeftoverError` on `XfLock.release()` and `xflock()` exit."""
+
 LockInvalidReason = Literal[
     "foreign_entries",
     "unsupported_format",
     "unreadable_record",
     "multiple_owners",
     "not_a_lock",
+    "legacy_f01_lock",
 ]
 """Machine-readable cause when `inspect_xflock()` reports `status == "invalid"`."""
 
@@ -343,18 +364,34 @@ class LockLostError(XfLockError):
         return rebuild, self.args, self.__dict__
 
 
+class LockCancelledError(XfLockError):
+    """
+    Raised by `acquire_xflock()` / `xflock()` when `cancel_event` is set before the lock
+    acquisition completes and returns.
+
+    Any staged directory is cleaned up and any already-committed or unsettled token from
+    this call is retired uninterruptibly before `LockCancelledError` propagates.
+
+    Attributes:
+        lock_path: The absolute lock path whose acquisition was cancelled.
+    """
+
+
 class ForeignEntriesLeftoverError(XfLockError):
     """
     Raised when a release retired the owner record, but entries that `xflock` did not create
-    kept it from removing the `<lock>` directory.
+    kept it from removing `<lock>/held`.
 
-    The lock is released, and so is the handle. Nobody can acquire the lock until the listed
-    entries are gone, and `xflock` never deletes them itself.
+    This is a partial-success condition: the caller's critical section completed under mutual
+    exclusion, the owner token is retired, and the handle is marked released. Nobody can
+    acquire the lock until the listed entries inside `<lock>/held` are gone, and `xflock`
+    never deletes them itself. Pass `on_foreign_entries="warn"` to `xflock()` or
+    `XfLock.release()` to log a warning and continue instead of raising.
 
     Attributes:
         lock_path: The absolute lock path.
         token: The token whose owner record was retired.
-        entries: The names left inside `lock_path`, sorted in Unicode scalar order.
+        entries: The names left inside `<lock>/held`, sorted in Unicode scalar order.
     """
 
     def __init__(
@@ -372,6 +409,46 @@ class ForeignEntriesLeftoverError(XfLockError):
     def __reduce__(self) -> tuple[object, ...]:
         rebuild = functools.partial(
             type(self), lock_path=self.lock_path, token=self.token, entries=self.entries
+        )
+        return rebuild, self.args, self.__dict__
+
+
+class InvalidLockContainerError(XfLockError):
+    """
+    Raised when `<lock>/` is not a valid `f02` container (for example, a legacy `f01` lock
+    holding `owner-<token>.json` directly in `<lock>/`, an accidental non-empty directory,
+    a non-regular `.xflock-f02` marker, or a non-idle container passed to `clean_xflock()`).
+
+    Attributes:
+        lock_path: The absolute lock path involved in the error.
+        reason: `"legacy_f01_lock"`, `"not_a_lock"`, or `"not_empty"` (from `clean_xflock()`
+            when entries other than `.xflock-f02` remain in `<lock>/`).
+        record_token: Extracted filename token when `reason == "legacy_f01_lock"` and a
+            sole `owner-<token>.json` was found, otherwise `None`.
+        entries: Sorted unexpected or remaining entry names observed in `<lock>/` (capped at 64).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        lock_path: Path,
+        reason: LockContainerInvalidReason,
+        record_token: str | None = None,
+        entries: Iterable[str] = (),
+    ):
+        super().__init__(message, lock_path=lock_path)
+        self.reason: LockContainerInvalidReason = reason
+        self.record_token: str | None = record_token
+        self.entries: tuple[str, ...] = tuple(entries)
+
+    def __reduce__(self) -> tuple[object, ...]:
+        rebuild = functools.partial(
+            type(self),
+            lock_path=self.lock_path,
+            reason=self.reason,
+            record_token=self.record_token,
+            entries=self.entries,
         )
         return rebuild, self.args, self.__dict__
 
@@ -442,10 +519,13 @@ class LockInfo:
         invalid_reason: Structured reason when `status == "invalid"`, otherwise `None`.
         owner: Parsed `LockOwner` record when a sole valid `owner-<token>.json` exists
             (including `"foreign_entries"` dirty locks), otherwise `None`.
-        record_token: Filename token when `<lock>/` contains a sole regular
-            `owner-<token>.json`—even if unreadable or newer format (`f02+`)—so operators
-            can recover damaged regular records via `release_xflock()`. `None` for symlinks,
-            FIFOs, multiple owners, or non-lock directories.
+        record_token: Filename token when `<lock>/held` contains a sole regular
+            `owner-<token>.json`—even if unreadable or an unsupported format (`f01`,
+            `f03+`)—or when an unmarked legacy `f01` directory contains a sole regular
+            `owner-<token>.json` (`invalid_reason == "legacy_f01_lock"`). Note that a
+            `legacy_f01_lock` token lives in `<lock>/` rather than `<lock>/held` and cannot
+            be retired by `f02` `release_xflock()`. `None` for symlinks, FIFOs, multiple
+            owners, or non-lock directories.
         foreign_entries: Sorted non-owner entry names (Unicode scalar order, capped at 64).
         detail: Optional human-readable diagnostic detail.
     """
@@ -463,6 +543,78 @@ class LockInfo:
     def token(self) -> str | None:
         """Verified owner token (`owner.token` when `owner` is parsed, otherwise `None`)."""
         return None if self.owner is None else self.owner.token
+
+    def release_command(self) -> str | None:
+        """
+        Return a shell-quoted `xflock release` command for this snapshot when an operator
+        release by token is safe and applicable, otherwise `None`.
+
+        Returns a command only when `self.token` is present (`status == "locked"` or
+        `invalid_reason == "foreign_entries"`), or when `invalid_reason == "unreadable_record"`
+        with a regular `record_token`. Returns `None` for `"unsupported_format"` (where a newer
+        version may own the lock) and `"legacy_f01_lock"` (whose `owner-*.json` sits in
+        `<lock>/` rather than `<lock>/held` and cannot be retired by `f02` `release_xflock`).
+        """
+        if self.token is not None:
+            return format_release_command(self.lock_path, token=self.token)
+        if self.invalid_reason == "unreadable_record" and self.record_token is not None:
+            return format_release_command(self.lock_path, token=self.record_token)
+        return None
+
+
+_WINDOWS_SHELL_META_RE = re.compile(r'[\s"&|<>^();,!%$\'`]')
+
+
+def _quote_windows_cli_arg(arg: str) -> str:
+    """
+    Quote a CLI argument for Windows command lines (`cmd.exe` / PowerShell / CRT argv).
+
+    Unlike `subprocess.list2cmdline`, which leaves shell metacharacters such as `&`, `|`, and `;`
+    unquoted when no space is present, this always wraps arguments containing any whitespace or
+    Windows shell metacharacter in double quotes using CRT backslash-escaping rules.
+    """
+    if not arg or _WINDOWS_SHELL_META_RE.search(arg) is not None:
+        out = ['"']
+        bs_count = 0
+        for ch in arg:
+            if ch == "\\":
+                bs_count += 1
+            elif ch == '"':
+                out.append("\\" * (bs_count * 2 + 1))
+                out.append('"')
+                bs_count = 0
+            else:
+                if bs_count:
+                    out.append("\\" * bs_count)
+                    bs_count = 0
+                out.append(ch)
+        if bs_count:
+            out.append("\\" * (bs_count * 2))
+        out.append('"')
+        return "".join(out)
+    return arg
+
+
+def format_release_command(lock_path: str | os.PathLike[str], *, token: str) -> str:
+    """
+    Format a shell-quoted operator recovery command:
+    `xflock release --token <TOKEN> -- <LOCK_PATH>`.
+
+    Validates `lock_path` (`XF-NAM-02` / `XF-NAM-04`, anchoring relative paths) and `token`
+    (`XF-TOK-01`). Uses `shlex.join` on POSIX and metacharacter-aware double quoting on Windows
+    (note: `cmd.exe` `%VAR%` and PowerShell `$var` expansion inside double quotes remain caller
+    shell concerns).
+
+    Raises:
+        ValueError: If `lock_path` or `token` fails validation.
+    """
+    anchored = _validate_lock_path(lock_path)
+    if not _is_valid_token(token):
+        raise ValueError(f"invalid lock token: {token!r}")
+    argv = ["xflock", "release", "--token", token, "--", str(anchored)]
+    if os.name == "nt":
+        return " ".join(_quote_windows_cli_arg(part) for part in argv)
+    return shlex.join(argv)
 
 
 def _lock_owner_from_record(rec: Mapping[str, Any]) -> LockOwner:
@@ -498,10 +650,14 @@ def _owner_filename(token: str) -> str:
     return f"{LOCK_OWNER_FILE_PREFIX}{token}.json"
 
 
-def _locktmp_dir(lock_path: Path) -> Path:
-    name = lock_path.name
-    sidecar = f"{name}{_LOCKTMP_SUFFIX}" if name.startswith(".") else f".{name}{_LOCKTMP_SUFFIX}"
-    return lock_path.parent / sidecar
+def _held_dir(lock_path: Path) -> Path:
+    """Return the active held-lock directory `<lock>/held`."""
+    return lock_path / _HELD_DIR_NAME
+
+
+def _marker_file(lock_path: Path) -> Path:
+    """Return the immutable container marker path `<lock>/.xflock-f02`."""
+    return lock_path / _MARKER_FILE_NAME
 
 
 def _new_lock_token() -> str:
@@ -547,7 +703,6 @@ def _is_valid_lock_name(raw: object) -> bool:
         isinstance(raw, str)
         and _LOCK_NAME_RE.fullmatch(raw) is not None
         and _WINDOWS_DEVICE_RE.match(raw) is None
-        and not raw.lower().endswith(_LOCKTMP_SUFFIX)
     )
 
 
@@ -557,8 +712,8 @@ def is_valid_lock_name(name: str) -> bool:
 
     Validates a single filename component (not a path; `/` and `\\` return `False`):
     1 to 128 ASCII letters, digits, `.`, `_`, or `-`, not starting with `-`, not ending
-    with `.` or `.locktmp` (any ASCII case), and whose stem before the first `.` is not
-    a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
+    with `.`, and whose stem before the first `.` is not a Windows device name
+    (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
     """
     return _is_valid_lock_name(name)
 
@@ -583,7 +738,7 @@ def _win_split_root(path: str) -> tuple[str, str, str]:
 def _invalid_lock_name(raw: str) -> ValueError:
     return ValueError(
         f"invalid lock path name: {raw!r} (the final component must be 1 to 128 ASCII letters, "
-        f"digits, '_', '-' or '.', not start with '-', not end with '.' or '.locktmp', and not "
+        f"digits, '_', '-' or '.', not start with '-', not end with '.', and not "
         f"be a Windows device name such as NUL)"
     )
 
@@ -689,7 +844,7 @@ def _parse_owner_record_with_detail(
     ver = _parse_record_format(raw_format)
     if ver is None:
         return unreadable
-    if ver > _RECORD_FORMAT_NUM:
+    if ver < _MIN_RECORD_FORMAT_NUM or ver > _RECORD_FORMAT_NUM:
         return None, f"{_UNSUPPORTED_FORMAT_DETAIL}: {raw_format}"
     token, pid, start = rec.get("token"), rec.get("pid"), rec.get("start", False)
     if (

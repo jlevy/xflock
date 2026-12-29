@@ -153,7 +153,7 @@
     },
     "test_locktmp_stays_and_must_be_a_directory": {
       "covered_by": [
-        "scenario:locktmp-stays-and-symlink-refusal"
+        "scenario:container-stays-and-marker-refusal"
       ]
     },
     "test_forked_child_never_releases_parents_lock": {
@@ -714,7 +714,7 @@
         "scenario:release-handles-appledouble-sibling"
       ]
     },
-    "test_foreign_sibling_with_dead_holder_and_locktmp_sidecar": {
+    "test_foreign_sibling_with_dead_holder_and_container_sibling": {
       "covered_by": [
         "scenario:release-retires-owner-with-foreign-siblings",
         "scenario:pruner-preserves-foreign-and-live-locks"
@@ -733,7 +733,7 @@
     "test_windows_native_ntfs_junction_and_verbatim_long_path": {
       "native": {
         "typescript": [
-          "typescript/tests/paths.test.ts::refuses a junction as the lock and as its .locktmp directory",
+          "typescript/tests/paths.test.ts::refuses a junction as the lock and as its held directory",
           "typescript/tests/paths.test.ts::locks a path of more than 260 characters with and without a prefix"
         ],
         "rust": [

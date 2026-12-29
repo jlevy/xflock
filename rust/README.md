@@ -54,8 +54,8 @@ fn example() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The last component of a lock path is its name: up to 128 ASCII letters, digits, `_`, `-`,
-and `.`, not starting with `-`, not ending with `.` or `.locktmp`, and not a Windows device
-name such as `NUL`. Check candidate names with `is_valid_lock_name()`.
+and `.`, not starting with `-`, not ending with `.`, and not a Windows device name such as
+`NUL`. Check candidate names with `is_valid_lock_name()`.
 
 ## Public API
 
@@ -63,9 +63,11 @@ Top-level `xflock` exports:
 
 - `acquire_xflock(lock_path, &options) -> Result<XfLock, LockError>`
 - `release_xflock(lock_path, token) -> Result<bool, LockError>`
+- `clean_xflock(lock_path) -> Result<bool, LockError>` (offline removal of an idle `f02`
+  container)
 - `with_xflock(lock_path, &options, f) -> Result<T, WithLockError<E>>`
 - `inspect_xflock(lock_path) -> Result<LockInfo, LockError>` (strictly read-only; never
-  creates sidecars, modifies timestamps, or reclaims)
+  creates containers, modifies timestamps, or reclaims)
 - `is_valid_lock_name(name) -> bool`
 - `XfLock` (`lock_path()`, `token()`, `is_released()`, `release()`, panic-safe `Drop`)
 - `LockOptions` (built with `LockOptions::new()` and the methods `timeout`,
@@ -77,10 +79,12 @@ Top-level `xflock` exports:
 - `LockStatus` (`Unlocked`, `Empty`, `Locked`, `Unlisted`, `Contended`, `Invalid`)
 - `LockOwnerLiveness` (`Running`, `Dead`, `Unknown`)
 - `LockInvalidReason` (`ForeignEntries`, `UnsupportedFormat`, `UnreadableRecord`,
-  `MultipleOwners`, `NotALock`)
+  `MultipleOwners`, `NotALock`, `LegacyF01Lock`)
+- `ContainerInvalidReason` (`LegacyF01Lock`, `NotALock`, `NotEmpty`)
 - `LockHolderState` (`Running`, `Contended`, `Unknown`, `Dead`, `Invalid`)
-- `LockError` (`Timeout`, `Lost`, `InvalidInput`, `ParentNotFound`, `NotADirectory`,
-  `WrongProcess`, `ForeignEntriesLeftover`, `Io`; methods `lock_path()` and `token()`)
+- `LockError` (`Timeout`, `Lost`, `InvalidInput`, `InvalidContainer`, `ParentNotFound`,
+  `NotADirectory`, `WrongProcess`, `ForeignEntriesLeftover`, `Io`; methods `lock_path()`
+  and `token()`)
 - `WithLockError<E>` (`Acquire(LockError)`, `Body { error, release }`,
   `Release(LockError)`)
 
@@ -104,11 +108,10 @@ Use `release()` or `with_xflock` when the result matters.
 
 ## Known Limits
 
-- **One hidden directory stays:** `.<name>.locktmp/` (or `<name>.locktmp/` when `<name>`
-  already starts with `.`, such as `.settings.lock`) stays, empty, next to an unlocked
-  lock. Use a fixed set of distinct lock names (avoid confusingly similar names in the
-  same directory, such as `foo.lock` and `.foo.lock` at once, which share
-  `.foo.lock.locktmp/`), not a new one for each job.
+- **Idle container stays on disk:** `<lock>/` (containing the immutable 0-byte
+  `.xflock-f02` marker) stays on disk when unlocked so the parent directory stays quiet
+  after first use. Use a fixed set of distinct lock names rather than a new name per job,
+  and remove an idle container offline with `clean_xflock()` when no process uses the lock.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
   (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS

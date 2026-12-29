@@ -32,7 +32,7 @@ TIMEOUT_S = 8.0
 
 def look(directory: Path) -> None:
     """Fill this mount's cache: attributes, listings, and owner records."""
-    for path in (directory, directory / ".x.locktmp", directory / "x"):
+    for path in (directory, directory / "x", directory / "x" / "held"):
         with contextlib.suppress(OSError):
             os.lstat(path)
             for name in os.listdir(path):

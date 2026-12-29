@@ -29,13 +29,18 @@ describe("a stage directory that only the cache of the client still has", () => 
           rename(src, dst) {
             const stat = inner.lstat(src);
             inner.rename(src, dst);
-            if (path.basename(dst) === "x.lock") {
+            if (path.basename(dst) === "held" && path.basename(path.dirname(dst)) === "x.lock") {
               cached = { stage: src, stat };
               throw makeErrnoError(code, "rename ran and reported an error", dst);
             }
           },
           readdir(p) {
-            if (path.basename(p) === "x.lock" && failedListings === 0 && !adopts) {
+            if (
+              path.basename(p) === "held" &&
+              path.basename(path.dirname(p)) === "x.lock" &&
+              failedListings === 0 &&
+              !adopts
+            ) {
               failedListings += 1;
               throw makeErrnoError("EIO", "listing failed", p);
             }
@@ -44,7 +49,7 @@ describe("a stage directory that only the cache of the client still has", () => 
           lstat: (p) => (p === cached?.stage ? cached.stat : inner.lstat(p)),
           lutimes(p, atimeS, mtimeS) {
             // An SMB client sends the path to the server. For the others, the cached name leads to
-            // the moved directory, for NFS until `.locktmp` changes.
+            // the moved directory, for NFS until `<lock>` changes.
             if (client !== "SMB" && cached !== null) {
               if (p === cached.stage) {
                 return;

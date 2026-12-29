@@ -1,8 +1,8 @@
 # `xflock` CLI Reference
 
 `xflock` provides a standalone command-line interface for running shell commands under an
-exclusive `xflock` directory lock, inspecting locks without mutating disk, and releasing
-stuck locks safely by exact token.
+exclusive `xflock` directory lock, inspecting locks without mutating disk, releasing stuck
+locks safely by exact token, and removing idle `f02` lock containers offline.
 
 The CLI ships in the Python package (`xflock`, `uvx xflock`, or `python -P -m xflock`).
 
@@ -43,6 +43,10 @@ xflock inspect [--json] [--] <LOCK_PATH>
 xflock release [--json] --token <TOKEN> [--] <LOCK_PATH>
   ABA-safe operator retirement via release_xflock(lock_path, token=token).
   --token is mandatory and validated against XF-TOK-01.
+
+xflock clean [--json] [--] <LOCK_PATH>
+  Offline cleanup of an idle f02 container via clean_xflock(lock_path).
+  Refuses active, non-empty, unmarked, or legacy f01 directories without mutating disk.
 ```
 
 ### Parsing Rules
@@ -55,11 +59,11 @@ xflock release [--json] --token <TOKEN> [--] <LOCK_PATH>
   `^[0-9]+(\.[0-9]+)?$` (rejecting empty strings, surrounding whitespace, signs, hex
   literals, underscores, scientific notation, `NaN`, and `inf`). `--conflict-exit-code`
   must match `^[0-9]+$` and lie in `0..255` (including `0`, useful for cron skip-if-busy).
-- **Option ordering and `--`:** On `inspect` and `release`, options may appear before or
-  after `<LOCK_PATH>`, and `--` ends option parsing so parent directories starting with `-`
-  work (for example `xflock inspect -- -dir/app.lock`). On `run`, the first `--` is
-  mandatory before `<COMMAND>`; options before `--` may appear before or after
-  `<LOCK_PATH>`, and a lock path whose parent starts with `-` should be written
+- **Option ordering and `--`:** On `inspect`, `release`, and `clean`, options may appear
+  before or after `<LOCK_PATH>`, and `--` ends option parsing so parent directories
+  starting with `-` work (for example `xflock inspect -- -dir/app.lock`). On `run`, the
+  first `--` is mandatory before `<COMMAND>`; options before `--` may appear before or
+  after `<LOCK_PATH>`, and a lock path whose parent starts with `-` should be written
   `./-dir/app.lock`.
 - **Direct execution (`shell=False`, `close_fds=False`):** `xflock run` executes
   `<COMMAND>` directly without a shell and preserves inherited file descriptors (such as
@@ -90,11 +94,11 @@ ordinary command exit codes (`0`, `1`, `2`):
 
 | Code | Meaning | Subcommands |
 | --- | --- | --- |
-| `0` | Success: child exited `0` and released cleanly (`run`); inspection succeeded (`inspect`); token retired (`release`). | all |
-| `1` | Token was not held (`released: false`); in `run`, `1` comes exclusively from `<COMMAND>`. | `release` |
+| `0` | Success: child exited `0` and released cleanly (`run`); inspection succeeded (`inspect`); token retired (`release`); idle container removed (`clean`). | all |
+| `1` | Token was not held (`released: false` on `release`) or container was already absent (`cleaned: false` on `clean`); in `run`, `1` comes exclusively from `<COMMAND>`. | `release`, `clean` |
 | `64` | CLI usage error, invalid option syntax or number, invalid lock path or name (`XF-NAM-02`/`04`), or invalid `--token` (`XF-TOK-01`). | all |
-| `73` | `ForeignEntriesLeftoverError`: owner record was retired (lock released), but foreign entries remain in `<lock>/`. | `run` (when child exited `0`), `release` |
-| `74` | Operational OS or filesystem error (`ParentNotFound`, `NotADirectory`, Linux FUSE `ENOTSUP`, `EACCES`, `ENOSPC`, `EIO`, or release `OSError` when child exited `0`). | all |
+| `73` | `ForeignEntriesLeftoverError`: owner record was retired (lock released), but foreign entries remain in `<lock>/held/`. | `run` (when child exited `0`), `release` |
+| `74` | `InvalidLockContainerError` (`legacy_f01_lock`, `not_a_lock`, or `not_empty`) or operational OS/filesystem error (`ParentNotFound`, `NotADirectory`, Linux FUSE `ENOTSUP`, `EACCES`, `ENOSPC`, `EIO`, or release `OSError` when child exited `0`). | all |
 | `75` | `LockTimeoutError` (contention, `-n`, or timeout; overridable with `-E`). | `run` |
 | `76` | `LockLostError`: the lock was no longer held at release time (exclusivity may have been compromised). | `run` (when child exited `0`) |
 | `126` | `<COMMAND>` found but not executable (`EACCES`, `EISDIR`, `ENOEXEC`, or Windows `ERROR_BAD_EXE_FORMAT` / `ERROR_ACCESS_DENIED`). | `run` |
@@ -112,10 +116,10 @@ wrapper failures from child exit codes.
 
 ## Structured JSON Output (`xflock-cli/v1`)
 
-Pass `--json` to `xflock inspect` or `xflock release` for machine-readable output on
-`stdout`. Usage and validation errors (exit `64`) write diagnostics to `stderr` without
-emitting partial JSON. Non-UTF-8 bytes in paths or foreign filenames are replaced with
-`U+FFFD` so JSON output never contains lone surrogates.
+Pass `--json` to `xflock inspect`, `xflock release`, or `xflock clean` for
+machine-readable output on `stdout`. Usage and validation errors (exit `64`) write
+diagnostics to `stderr` without emitting partial JSON. Non-UTF-8 bytes in paths or foreign
+filenames are replaced with `U+FFFD` so JSON output never contains lone surrogates.
 
 ### `xflock inspect --json <LOCK_PATH>`
 
@@ -132,7 +136,7 @@ Exit `0`:
   "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
   "record_token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
   "owner": {
-    "xflock": "f01",
+    "xflock": "f02",
     "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
     "host": "worker-01.example",
     "pid": 12345,
@@ -170,6 +174,24 @@ Exit `74` (non-directory/symlink or operational OS error): `"status"` is `null` 
 - Exit `73`: `"released": true`, `"foreign_entries": [...]`, `"error": { "kind": "foreign_entries_leftover", "message": "..." }`.
 - Exit `74`: `"released": null` (indeterminate per `XF-RET-01`; retry only with the same
   original token), `"error": { "kind": "not_a_directory" | "io_error", "message": "..." }`.
+
+### `xflock clean --json <LOCK_PATH>`
+
+```json
+{
+  "schema": "xflock-cli/v1",
+  "command": "clean",
+  "lock_path": "/abs/path/state/index.lock",
+  "cleaned": true,
+  "invalid_reason": null,
+  "entries": [],
+  "error": null
+}
+```
+
+- Exit `0`: `"cleaned": true`, `"invalid_reason": null`, `"entries": []`, `"error": null`.
+- Exit `1`: `"cleaned": false`, `"invalid_reason": null`, `"entries": []`, `"error": null` (lock path already absent).
+- Exit `74`: `"cleaned": null`, top-level `"invalid_reason": "legacy_f01_lock" | "not_a_lock" | "not_empty" | null` and `"entries": [...]`, and `"error": { "kind": "invalid_container" | "not_a_directory" | "io_error", "message": "..." }`.
 
 In text mode, all disk-read paths, hostnames, foreign filenames, and detail strings have
 control characters escaped so untrusted filenames cannot inject terminal escape sequences.
@@ -225,8 +247,11 @@ already `SIG_IGN` at startup ignored (so `nohup xflock run ...` stays immune to
 ## Platform Caveats
 
 - **Linux SMB mounts (`XF-INS-05`):** `xflock inspect` returns `status: unlisted` without
-  listing `<lock>/` (exit `0`). Inspect on the server or after stopping waiters, then
-  release with `xflock release --token <TOKEN> <LOCK_PATH>`.
+  listing `<lock>/` or `<lock>/held/` (exit `0`; an idle initialized container without
+  `held/` returns `status: unlocked`). Inspect held locks on the server or after stopping
+  waiters, then release with `xflock release --token <TOKEN> <LOCK_PATH>`. Because
+  `xflock clean` intentionally lists `<lock>/` to verify it is empty, run `xflock clean` on
+  Linux SMB **strictly offline** after every contender has stopped.
 - **Linux FUSE mounts (`XF-NAM-05`):** `xflock run` fails with exit `74` (`ENOTSUP`).
   `xflock inspect` and `xflock release` skip the FUSE check so operators can still inspect
   and recover locks.

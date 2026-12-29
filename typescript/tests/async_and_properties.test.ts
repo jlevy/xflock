@@ -35,8 +35,8 @@ import {
   evaluateEarlierBoot,
   evaluateLivenessScope,
   evaluatePidProbe,
+  heldDir,
   isValidToken,
-  locktmpDir,
   newLockToken,
   parseTokenTimestampUtc,
   reprString,
@@ -47,8 +47,9 @@ import {
   TEST_MACHINE_ID_HASH,
   TEST_TIMENS,
   createFaultRuntime,
-  writeOwnerFile,
   entriesOf,
+  makeContainer,
+  plantLock,
 } from "./fault_helpers.js";
 
 const TS_ROOT = path.resolve(import.meta.dirname, "..");
@@ -260,6 +261,7 @@ describe("an abort while an acquisition cleans up", () => {
       const rt = createFaultRuntime();
       try {
         const lockPath = path.join(rt.rootDir, "rollback.lock");
+        const held = heldDir(lockPath);
         let failedRetires = 0;
         let listings = 0;
         const ctrl = new AbortController();
@@ -269,7 +271,7 @@ describe("an abort while an acquisition cleans up", () => {
             fs: {
               ...rt.ops.fs,
               readdir(p) {
-                if (p === lockPath && listings === 0) {
+                if (p === held && listings === 0) {
                   listings += 1;
                   throw makeErrnoError("EIO", "listing failed", p);
                 }
@@ -281,7 +283,7 @@ describe("an abort while an acquisition cleans up", () => {
                   throw makeErrnoError("EIO", "retire failed", src);
                 }
                 rt.baseFs.rename(src, dst);
-                if (dst === lockPath) {
+                if (dst === held) {
                   throw makeErrnoError("EIO", "publish applied, reply lost", dst);
                 }
               },
@@ -298,7 +300,7 @@ describe("an abort while an acquisition cleans up", () => {
         ).catch((e: unknown) => e);
         expect(ctrl.signal.aborted).toBe(true);
         expect(err).toBeInstanceOf(LockTimeoutError);
-        expect(fs.existsSync(lockPath)).toBe(false);
+        expect(fs.existsSync(held)).toBe(false);
         const next = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
         expect(next.releaseSync()).toBe(true);
         expect(entriesOf(rt.rootDir)).toEqual([]);
@@ -314,7 +316,8 @@ describe("an abort while an acquisition cleans up", () => {
         try {
           // After the publish, the removal of an expired stage has to wait, and the abort comes.
           const lockPath = path.join(rt.rootDir, "stays.lock");
-          const expired = path.join(locktmpDir(lockPath), `stage-${newLockToken()}`);
+          const held = makeContainer(lockPath);
+          const expired = path.join(lockPath, `stage-${newLockToken()}`);
           fs.mkdirSync(expired, { recursive: true });
           const oldS = rt.clock.nowMs() / 1000 - 7200;
           fs.utimesSync(expired, oldS, oldS);
@@ -340,11 +343,11 @@ describe("an abort while an acquisition cleans up", () => {
             },
             ctrl,
             reason,
-            () => fs.existsSync(lockPath),
+            () => fs.existsSync(held),
           );
           const options = { timeoutMs: 5000, fsync: false, signal: ctrl.signal };
           const err: unknown = await acquire(lockPath, options, ops).catch((e: unknown) => e);
-          const [ownerFile] = fs.readdirSync(lockPath);
+          const [ownerFile] = fs.readdirSync(held);
           const token = /^owner-(.*)\.json$/.exec(ownerFile!)![1]!;
           expect(err).toBeInstanceOf(Error);
           expect((err as Error).message).toContain(`{ token: ${reprString(token)} }) releases it`);
@@ -366,7 +369,7 @@ describe("an abort while an acquisition cleans up", () => {
       const rt = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
       try {
         const lockPath = path.join(rt.rootDir, "held.lock");
-        const token = writeOwnerFile(lockPath, { owner: { pidns: null, timens: null } });
+        const token = plantLock(lockPath, { owner: { pidns: null, timens: null } });
         let stageRmdirs = 0;
         const ctrl = new AbortController();
         const ops = abortDuringSleep(
@@ -669,7 +672,7 @@ describe("Event-loop non-starvation & worker_threads contention", () => {
           const outcomes = await Promise.all([mainPromise, ...workerPromises]);
           const winners = outcomes.filter((x) => x).length;
           expect(winners).toBe(1);
-          expect(fs.existsSync(lockPath)).toBe(false);
+          expect(fs.existsSync(heldDir(lockPath))).toBe(false);
         }
       }
 
@@ -682,7 +685,7 @@ describe("Event-loop non-starvation & worker_threads contention", () => {
         releaseXflock(lockPath, { token: opLease.token }),
       ]);
       expect(sameLoopOpResults.filter((x) => x).length).toBe(1);
-      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.existsSync(heldDir(lockPath))).toBe(false);
 
       const h = await acquireXflock(lockPath, { timeoutMs: 5000, fsync: false });
       const sameHandleResults = await Promise.all([
@@ -920,7 +923,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
         expect(releaseXflockSyncWithOps(lockPath, { token: onDiskToken }, rt.ops)).toBe(true);
         onDiskToken = null;
       }
-      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.existsSync(heldDir(lockPath))).toBe(false);
       expect(reclaims).toBeGreaterThan(0);
 
       // Verify one final fresh acquire succeeds via real API.
@@ -936,7 +939,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     const rt1 = createFaultRuntime();
     try {
       const lockPath = path.join(rt1.rootDir, "abort-reclaim.lock");
-      writeOwnerFile(lockPath, { owner: { pid: 99998 } });
+      plantLock(lockPath, { owner: { pid: 99998 } });
       const ac = new AbortController();
       const customErrnoAbort = Object.assign(new Error("caller-cancelled"), { code: "ENOENT" });
       let retireAttempts = 0;
@@ -976,7 +979,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
         ),
       ).rejects.toBe(customErrnoAbort);
       // Original dead lock still intact (never acquired after abort).
-      expect(fs.existsSync(lockPath)).toBe(true);
+      expect(fs.existsSync(heldDir(lockPath))).toBe(true);
     } finally {
       rt1.cleanup();
     }
@@ -985,24 +988,16 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
     const rt2 = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
     try {
       const lockPath = path.join(rt2.rootDir, "abort-prune.lock");
-      const locktmp = path.join(rt2.rootDir, ".abort-prune.lock.locktmp");
-      fs.mkdirSync(path.join(locktmp, "stage-20000101T000000Z-000000-stale001"), {
+      const held = makeContainer(lockPath);
+      fs.mkdirSync(path.join(lockPath, "stage-20000101T000000Z-000000-stale001"), {
         recursive: true,
       });
       const ac = new AbortController();
       const abortErr = new Error("abort-during-prune");
-      let postCommitLstats = 0;
       const ops = {
         ...rt2.ops,
         fs: {
           ...rt2.ops.fs,
-          lstat(targetPath: string) {
-            if (targetPath === lockPath && fs.existsSync(lockPath) && postCommitLstats < 2) {
-              postCommitLstats += 1;
-              throw makeErrnoError("ENOENT", "force probeFsNowGen fallback", targetPath);
-            }
-            return rt2.ops.fs.lstat(targetPath);
-          },
           open(targetPath: string, flags: number, mode?: number) {
             if (path.basename(targetPath).startsWith("retire-")) {
               ac.abort(abortErr);
@@ -1031,7 +1026,7 @@ describe("Randomized multi-actor state-machine fuzzer", () => {
           ops,
         ),
       ).rejects.toBe(abortErr);
-      expect(fs.existsSync(lockPath)).toBe(false);
+      expect(fs.existsSync(held)).toBe(false);
     } finally {
       rt2.cleanup();
     }

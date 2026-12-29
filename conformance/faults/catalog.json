@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "spec_version": "xflock f01",
+  "spec_version": "xflock f02",
   "description": "Declarative Tier 3 commit-boundary and OS-boundary fault catalog covering the fault-injection tests in python/tests/test_xflock.py.",
   "faults": [
     {
@@ -339,8 +339,8 @@
     {
       "id": "contender-waits-for-another-users-lock",
       "category": "posix_compat",
-      "spec_ids": ["XF-LAY-04", "XF-PUB-02"],
-      "syscall_boundary": "rename(stage, lock) -> EPERM",
+      "spec_ids": ["XF-LAY-04", "XF-PUB-02", "XF-PUB-08"],
+      "syscall_boundary": "rename(stage, held) -> EPERM",
       "injected_fault": "In a sticky directory, the commit rename onto the lock of another user is refused with EPERM until that user releases.",
       "expected_outcome": "The contender waits and acquires the lock after the release.",
       "python_test": "test_contender_waits_for_another_users_lock"

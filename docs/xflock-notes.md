@@ -54,8 +54,13 @@ pinned-directory-fd and path-based layers:
   `FILE_SHARE_READ | FILE_SHARE_WRITE`—omitting `FILE_SHARE_DELETE`—plus
   `SetFileInformationByHandle(FileRenameInfo, ReplaceIfExists=0)`) for single-winner
   Rule 4 retirement (`owner -> retire`) so concurrent NTFS retirers cannot both succeed.
-- **Minimal public handle:** `XfLock` exposes only `lock_path`, `token`, `released`,
-  and `release()` publicly; it does not expose or bind `(st_dev, st_ino)` or `pid`.
+- **Minimal public handle and ergonomics:** `XfLock` exposes `lock_path`, `token`,
+  `released`, `release()`, and (in Python) `release_command()` publicly; it does not
+  expose or bind `(st_dev, st_ino)` or `pid`. Python’s `xflock()` and `XfLock.release()`
+  accept `on_foreign_entries: Literal["raise", "warn"] = "raise"`, and `acquire_xflock()`
+  and `xflock()` accept `cancel_event: threading.Event | None = None` (raising
+  `LockCancelledError`). TypeScript’s `XfLock.release()`, `releaseSync()`, `withXflock()`,
+  and `withXflockSync()` accept `onForeignEntries?: (err: ForeignEntriesLeftoverError) => void`.
 
 The small alphabet of lock names (`XF-NAM-02`) avoids names that a system reads as another
 entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the directory
@@ -70,10 +75,20 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   `os.rmdir()` (such as an empty mount point or an open handle on Windows), waiters
   sleep for the jittered poll interval instead of spinning at 100% CPU, retrying
   immediately only after `os.rmdir()` succeeds.
-- **Prune throttling:** Post-acquisition sidecar pruning runs at most once per
-  15 minutes per lock path per process, is skipped for `timeout=0`, and processes
-  at most 64 expired candidates per pass so crash leftovers do not slow steady-state
-  acquisitions.
+- **Prune throttling:** Post-acquisition pruning inside `<lock>/` runs at most once per
+  15 minutes per lock path per process, is skipped for `timeout=0` and on Linux SMB
+  (`XF-PRN-04`), anchors entry ages on the filesystem’s clock across all three languages,
+  and processes at most 64 expired candidates per pass so crash leftovers do not slow
+  steady-state acquisitions.
+- **Cached Linux `libc` / `statfs` handle:** Python caches the `ctypes.CDLL(None)`
+  `statfs` binding lazily on first use in `_linux_statfs_fn()` instead of resolving it on
+  every acquire, eliminating repeated FFI lookup overhead on Linux.
+- **Persisted per-handle `retire_attempt_id` and Linux NFSv4 `EREMOTEIO` retry:** Bound
+  `XfLock` handles persist one `retire_attempt_id` across retries of `handle.release()` so
+  retrying after a lost reply plus temporary unreadable receipt still reconciles its own
+  `retire-<attempt_id>.json` receipt. On Linux, retirement retries transient NFSv4
+  `EREMOTEIO` (XDR reply mismatch after a killed peer) up to 3 times even when a slow RPC
+  exceeds the 1 s local retry cap.
 - **Per-fork cached owner identity:** Truly process-constant identity fields (`boot_id`,
   `pidns`, `timens`, and own start metadata) are cached per fork generation, while
   `host` (via live `os.uname().nodename` / `socket.gethostname()`, bypassing Python’s
@@ -110,17 +125,20 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     annotated the same way on the propagating exception.
     Nested acquire of the same path times out with `holder_state == "running"`.
   - Release raises `ForeignEntriesLeftoverError` (a subclass of `XfLockError`) if it
-    retired the record but foreign entries kept it from removing `<lock>`. The handle is
-    then released, so no note suggests `release_xflock(...)`. If the block raised, the
-    note on its exception says that the lock is released and which entries remain.
+    retired the record but foreign entries kept it from removing `<lock>/held`. The handle
+    is then released, so no note suggests `release_xflock(...)` (passing
+    `on_foreign_entries="warn"` logs a warning and returns `True` instead). If the block
+    raised, the note on its exception says that the lock is released and which entries
+    remain.
 - **Standard library only and pickling:** `import xflock` works without `_ctypes`.
   `ctypes` and the UTF-8 codec are loaded with the package and never inside a lock
   operation, because a fork during another thread’s import would hang the child at its
   next import. macOS `libc.gethostuuid` declares explicit `argtypes` and `restype`.
   All protocol errors (`LockTimeoutError`, `LockLostError`,
-  `ForeignEntriesLeftoverError`, and `LockWrongProcessError`) inherit from
-  `XfLockError(Exception)` (not `RuntimeError` or `OSError`) and implement `__reduce__` so
-  attributes survive `multiprocessing` and `concurrent.futures`.
+  `ForeignEntriesLeftoverError`, `LockWrongProcessError`, `InvalidLockContainerError`, and
+  `LockCancelledError`) inherit from `XfLockError(Exception)` (not `RuntimeError` or
+  `OSError`) and implement `__reduce__` so attributes survive `multiprocessing` and
+  `concurrent.futures`.
 - **Network-mount dentry and Linux CIFS/SMB 3.0 resilience:**
   - On default-caching Linux NFSv3/v4.2 (`acdirmin` is 30 s), `_prepare_stage_dir()`,
     `_retire_lock()`, and `_try_commit_stage()` revalidate the parent directory
@@ -153,8 +171,8 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     a sleep. On a Linux SMB mount, the rename can fail for a moment with `EACCES`, `ENOENT`,
     `EIO`, or `ENOTDIR` although nothing is wrong.
   - On Linux `cifs.ko` mounts (`SMB_SUPER_MAGIC`, `CIFS_SUPER_MAGIC`,
-    `SMB2_SUPER_MAGIC`), `lstat` can say for a moment that `<lock>` or `.<name>.locktmp` is
-    not a directory.
+    `SMB2_SUPER_MAGIC`), `lstat` can say for a moment that `<lock>`, `<lock>/held`, or
+    `<lock>/.xflock-f02` is not a directory (or `ENOTDIR`).
     A symlink there fails at once, and a real regular file after about 2 s. If the timeout
     ends first, `acquire` raises `LockTimeoutError`, because the answer may be wrong.
   - A release on these mounts retries a refused retire rename for up to 60 s, and does not
@@ -165,30 +183,34 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   - Samba renames a directory through a handle, not by name.
     If the process that serves a client is held up after it opened the stage, a holder can
     prune that stage and release in the meantime, and Samba 4.19 and 4.23 then move the
-    removed, empty directory to `<lock>` and answer OK.
-    After each publish, the library therefore sets the timestamp of its record in `<lock>`,
-    which costs one more request, and stages again if the record is not there.
+    removed, empty directory to `<lock>/held` and answer OK.
+    After each publish, the library therefore sets the timestamp of its record in
+    `<lock>/held`, which costs one more request, and stages again if the record is not
+    there.
   - The Linux SMB client can leak a server handle when a process is killed while it opens
     a file: `smb2_handle_cancelled_mid()` looks up the tree ID in the reply header, which
     an asynchronous reply does not carry, so it never sends the close.
     The handle stays open until the share is unmounted.
-    An in-place `unlink` of a record with such a handle stays pending inside `<lock>` and
-    blocks the lock for good, while a rename succeeds once the server gives up on the
+    An in-place `unlink` of a record with such a handle stays pending inside `<lock>/held`
+    and blocks the lock for good, while a rename succeeds once the server gives up on the
     handle (35 s on Samba).
     An open record can also refuse that rename (`EIO`).
-  - On these mounts, a process that lists `<lock>` or opens a record in it can block all
-    processes that publish or release there, in uninterruptible sleep until a reboot.
-    In a test on Linux 7.0 with two mounts, 5 of 2225 listings of a contended `<lock>` did
-    that. An `lstat` before the listing, and a listing through a file descriptor, did not
-    help. An open of a record stalled for more than 75 s, also with the mount option
-    `nohandlecache`.
-    So on these mounts `_inspect_lock_path()` uses `lstat`, and only on `<lock>` and on
-    records whose token the caller has. It also sets the timestamp of such a record, because
-    `lstat` can show a record for a second after another mount moved it away.
-    Listing `.locktmp` is safe (12,657 listings in the same test).
-  - The publish needs no `rmdir` of an empty `<lock>` there: if the server refuses the
-    rename because `<lock>` exists, `cifs_rename2()` removes an empty directory itself and
-    repeats the rename (Linux 4.18 to 7.0).
+  - On these mounts, a process that lists `<lock>/` or `<lock>/held/` or opens a record in
+    `<lock>/held/` can block all processes that publish or release there, in
+    uninterruptible sleep until a reboot.
+    In a test on Linux 7.0 with two mounts, 5 of 2225 listings of a contended lock
+    directory did that. An `lstat` before the listing, and a listing through a file
+    descriptor, did not help. An open of a record stalled for more than 75 s, also with the
+    mount option `nohandlecache`.
+    So on these mounts `xflock` never lists `<lock>/` or `<lock>/held/`: one-time container
+    initialization creates `<lock>/.xflock-f02` directly via `O_CREAT | O_EXCL |
+    O_NOFOLLOW`, holder-only pruning skips `<lock>/`, and `_inspect_lock_path()` uses
+    `lstat` only on `<lock>`, `<lock>/held`, and records whose token the caller has (also
+    setting the timestamp of such a record, because `lstat` can show a record for a second
+    after another mount moved it away).
+  - The publish needs no `rmdir` of an empty `<lock>/held` there: if the server refuses
+    the rename because `<lock>/held` exists, `cifs_rename2()` removes an empty directory
+    itself and repeats the rename (Linux 4.18 to 7.0).
 
 ### Verification Boundary
 
@@ -198,13 +220,13 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   PID namespaces via `unshare` (`XFLOCK_REQUIRE_NAMESPACE_TESTS=1`), independent
   machine-ID cross-checks (`/etc/machine-id`, `ioreg`, `reg query`), fork-into-new-PID-1
   ownership checks, and deterministic fault-injection replays (lost NFSv3 `RENAME`,
-  `ESTALE`, stale directory views, one wrong answer at each release step, a `.locktmp`
-  deleted by hand, empty-`<lock>` races, Linux SMB
+  `ESTALE`, stale directory views, one wrong answer at each release step, a container
+  deleted by hand, empty-`<lock>/held` races, Linux SMB
   `EIO`/`ENOTDIR`, NFS close-time flush errors,
   post-commit interrupts).
-  `test_cli.py`, `test_v02_ergonomics.py`, and the 13-scenario packaged black-box CLI
-  conformance suite (`conformance/cli/run_cli_conformance.py`) also run on Linux, macOS,
-  and Windows in `ci.yml`.
+  `test_cli.py`, `test_v02_ergonomics.py`, `test_v03_f02.py`, and the 14-scenario packaged
+  black-box CLI conformance suite (`conformance/cli/run_cli_conformance.py`) also run on
+  Linux, macOS, and Windows in `ci.yml`.
   Time namespaces are tested with synthetic values only.
 - **Live-executed network-filesystem CI (`verify-network-fs.yml`):** Runs on PRs
   touching lock or harness files, on a weekly schedule, and as a pre-release gate in
@@ -281,11 +303,13 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
 
 ### Public Python API Surface (`xflock`)
 
-- **Top-level `xflock` exports (18 symbols):** `__version__`, `xflock`,
-  `acquire_xflock`, `release_xflock`, `inspect_xflock`, `is_valid_lock_name`, `XfLock`,
-  `XfLockError`, `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError`,
-  `LockWrongProcessError`, `LockInfo`, `LockOwner`, `LockHolderState`, `LockStatus`,
-  `LockOwnerLiveness`, `LockInvalidReason`.
+- **Top-level `xflock` exports (23 symbols):** `__version__`, `xflock`,
+  `acquire_xflock`, `release_xflock`, `clean_xflock`, `inspect_xflock`,
+  `is_valid_lock_name`, `format_release_command`, `XfLock`, `XfLockError`,
+  `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError`,
+  `LockWrongProcessError`, `InvalidLockContainerError`, `LockCancelledError`, `LockInfo`,
+  `LockOwner`, `LockHolderState`, `LockStatus`, `LockOwnerLiveness`, `LockInvalidReason`,
+  `LockContainerInvalidReason`.
 - **`xflock.locking` module constants:**
 
 ```python
@@ -306,7 +330,9 @@ LockInvalidReason = Literal[
     "unreadable_record",
     "multiple_owners",
     "not_a_lock",
+    "legacy_f01_lock",
 ]
+LockContainerInvalidReason = Literal["legacy_f01_lock", "not_a_lock", "not_empty"]
 
 def xflock(
     lock_path: str | os.PathLike[str],
@@ -316,6 +342,8 @@ def xflock(
     reclaim_dead: bool = True,
     make_parents: bool = False,
     fsync: bool = True,
+    cancel_event: threading.Event | None = None,
+    on_foreign_entries: Literal["raise", "warn"] = "raise",
 ) -> Generator[XfLock, None, None]: ...
 
 def acquire_xflock(
@@ -326,6 +354,7 @@ def acquire_xflock(
     reclaim_dead: bool = True,
     make_parents: bool = False,
     fsync: bool = True,
+    cancel_event: threading.Event | None = None,
 ) -> XfLock: ...
 
 def release_xflock(
@@ -334,15 +363,18 @@ def release_xflock(
     token: str,
 ) -> bool: ...
 
+def clean_xflock(lock_path: str | os.PathLike[str]) -> bool: ...
 def inspect_xflock(lock_path: str | os.PathLike[str]) -> LockInfo: ...
 def is_valid_lock_name(name: str) -> bool: ...
+def format_release_command(lock_path: str | os.PathLike[str], token: str) -> str: ...
 
 class XfLock:
     lock_path: Path
     token: str
     @property
     def released(self) -> bool: ...
-    def release(self) -> bool: ...
+    def release(self, *, on_foreign_entries: Literal["raise", "warn"] = "raise") -> bool: ...
+    def release_command(self) -> str: ...
 
 class XfLockError(Exception):
     lock_path: Path
@@ -366,6 +398,15 @@ class LockWrongProcessError(XfLockError):
     token: str
     owner_pid: int
     current_pid: int
+
+class InvalidLockContainerError(XfLockError):
+    lock_path: Path
+    reason: LockContainerInvalidReason
+    record_token: str | None
+    entries: tuple[str, ...]
+
+class LockCancelledError(XfLockError):
+    lock_path: Path
 
 @dataclass(frozen=True, slots=True)
 class LockOwner:
@@ -391,6 +432,7 @@ class LockInfo:
     detail: str | None = None
     @property
     def token(self) -> str | None: ...
+    def release_command(self) -> str | None: ...
 ```
 
 * * *
@@ -468,7 +510,7 @@ diverge silently from `xflock` requirements and are bypassed in `rust/src/fs.rs`
 
 - **Windows long paths (`\\?\`) and non-following reads:** `normalize_win_verbatim_str`
   normalizes absolute Win32 paths to `\\?\` (or `\\?\UNC\`) before Win32 calls so
-  `.<name>.locktmp/stage-<token>/owner-<token>.json` never hits legacy `MAX_PATH` (260).
+  `<name>\stage-<token>\owner-<token>.json` never hits legacy `MAX_PATH` (260).
   Regular-file reads open with `FILE_FLAG_OPEN_REPARSE_POINT |
   FILE_FLAG_BACKUP_SEMANTICS` and verify `GetFileInformationByHandle` on the handle.
 - **No-follow `utimensat` and Linux `statfs` and `mnt_id`:** Uses

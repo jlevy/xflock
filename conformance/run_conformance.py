@@ -60,6 +60,7 @@ _OWNER_FILE_RE = re.compile(rf"^owner-({_TOKEN_PAT})\.json$")
 _STAGE_DIR_RE = re.compile(rf"^stage-({_TOKEN_PAT})$")
 _CLEAN_DIR_RE = re.compile(rf"^clean-({_TOKEN_PAT})$")
 _RETIRE_FILE_RE = re.compile(rf"^retire-({_TOKEN_PAT})\.json$")
+_INIT_FILE_RE = re.compile(rf"^\.init-({_TOKEN_PAT})$")
 _VAR_RE = re.compile(r"\{\{([A-Za-z0-9_]+)\}\}")
 _BASE36_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
@@ -685,6 +686,8 @@ class _Normalizer:
             return f"clean-{self.norm_token(m.group(1))}"
         if (m := _RETIRE_FILE_RE.fullmatch(name)) is not None:
             return f"retire-{self.norm_token(m.group(1))}.json"
+        if (m := _INIT_FILE_RE.fullmatch(name)) is not None:
+            return f".init-{self.norm_token(m.group(1))}"
         return name
 
     def norm_owner_json(self, raw: bytes) -> dict[str, Any] | str:
@@ -708,12 +711,23 @@ class _Normalizer:
         return out
 
 
+def _is_idle_f02_container(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return False
+    try:
+        return os.listdir(path) == [".xflock-f02"]
+    except OSError:
+        return False
+
+
 def leftovers(directory: Path) -> list[str]:
-    """What is in `directory`, but for the empty `.<name>.locktmp` that every used lock keeps."""
+    """What is in `directory`, excluding idle `f02` containers (sole entry `.xflock-f02`)."""
     return sorted(
-        name
-        for name in os.listdir(directory)
-        if not (name.endswith(".locktmp") and not os.listdir(directory / name))
+        name for name in os.listdir(directory) if not _is_idle_f02_container(directory / name)
     )
 
 
@@ -881,6 +895,10 @@ def apply_fs_op(ctx: _ScenarioContext, op_spec: dict[str, Any]) -> None:
 
     if op == "write_owner":
         d = ctx.root / ctx.subst(str(op_spec["dir"]))
+        if op_spec.get("f02_lock"):
+            d.mkdir(parents=True, exist_ok=True)
+            (d / ".xflock-f02").write_bytes(b"")
+            d = d / "held"
         d.mkdir(parents=True, exist_ok=True)
         tok = (
             ctx.subst(str(op_spec["token"]))
@@ -910,7 +928,7 @@ def apply_fs_op(ctx: _ScenarioContext, op_spec: dict[str, Any]) -> None:
                 }
             elif preset == "remote":
                 rec = {
-                    "xflock": "f01",
+                    "xflock": "f02",
                     "host": "elsewhere.example",
                     "pid": 4242,
                     "machine_id": None,
@@ -1062,8 +1080,10 @@ def check_step_expect(
         "status",
         "holder_state",
         "invalid_reason",
+        "entries",
         "foreign_entries",
         "valid",
+        "cleaned",
         "released",
         "handle_released",
         "lock_lost",
@@ -1190,7 +1210,25 @@ def _normalize_step_payload(
     if "handle_released" in raw:
         payload["handle_released"] = raw["handle_released"]
     if "foreign_entries" in raw:
-        payload["foreign_entries"] = raw["foreign_entries"]
+        fe: Any = raw["foreign_entries"]
+        payload["foreign_entries"] = (
+            [ctx.normalizer.norm_name(str(n)) for n in cast("list[Any]", fe)]
+            if isinstance(fe, list)
+            else fe
+        )
+    if "entries" in raw:
+        en: Any = raw["entries"]
+        payload["entries"] = (
+            [ctx.normalizer.norm_name(str(n)) for n in cast("list[Any]", en)]
+            if isinstance(en, list)
+            else en
+        )
+    if "cleaned" in raw:
+        payload["cleaned"] = raw["cleaned"]
+    if "invalid_reason" in raw and "status" not in raw:
+        payload["invalid_reason"] = raw["invalid_reason"]
+    if "record_token" in raw and "status" not in raw:
+        payload["record_token"] = _normalize_optional_token(ctx, raw.get("record_token"))
     if "valid" in raw:
         payload["valid"] = raw["valid"]
     if "status" in raw:
@@ -1247,7 +1285,7 @@ def _build_lock_cli_args(
 
 
 def _assert_owner_schema(lock_path: Path, token: str) -> None:
-    owner_file = lock_path / f"owner-{token}.json"
+    owner_file = lock_path / "held" / f"owner-{token}.json"
     raw = owner_file.read_bytes()
     if len(raw) > 4096:
         raise AssertionError(f"owner record exceeds 4096 bytes: {len(raw)}")
@@ -1255,7 +1293,7 @@ def _assert_owner_schema(lock_path: Path, token: str) -> None:
     expected = "xflock token host pid machine_id boot_id pidns timens start"
     if set(rec) != set(expected.split()):
         raise AssertionError(f"unexpected members: {rec!r}")
-    if rec["xflock"] != "f01":
+    if rec["xflock"] != "f02":
         raise AssertionError(f"unexpected format: {rec['xflock']!r}")
     if rec["token"] != token or not _TOKEN_RE.fullmatch(token):
         raise AssertionError(f"invalid or mismatched token: {rec['token']!r}")
@@ -1428,6 +1466,24 @@ def run_scenario(
                     )
                     continue
 
+                if op == "clean":
+                    lock_path = root / ctx.subst(str(step["lock"]))
+                    args = ["clean", "--lock", str(lock_path)]
+                    rc, res = run_driver_json(driver, args)
+                    _check_expect(ctx, scenario_id, idx, res, dict(step.get("expect", {})))
+                    tree = capture_normalized_tree(root, ctx.normalizer)
+                    records.append(
+                        {
+                            "id": f"{scenario_id}#{idx}",
+                            "kind": "step",
+                            "scenario_id": scenario_id,
+                            "step_index": idx,
+                            "step_op": "clean",
+                            "payload": _normalize_step_payload(ctx, res, rc, tree),
+                        }
+                    )
+                    continue
+
                 if op == "validate_name":
                     raw_name = ctx.subst(str(step["name"]))
                     args = ["validate-name", f"--name={raw_name}"]
@@ -1506,7 +1562,7 @@ def run_scenario(
                         ctx.vars[str(step["save_token_as"])] = tok
                     if "save_owner_as" in step:
                         rec = json.loads(
-                            (lock_path / f"owner-{tok}.json").read_text(encoding="utf-8")
+                            (lock_path / "held" / f"owner-{tok}.json").read_text(encoding="utf-8")
                         )
                         ctx.owners[str(step["save_owner_as"])] = rec
                     tree = capture_normalized_tree(root, ctx.normalizer)

@@ -556,10 +556,7 @@ def run_overlap_oracle(
     completed = sum(len(intervals) for intervals in per_worker)
     overlaps = count_overlaps(per_worker)
 
-    # Best-effort cleanup of any leftover lock dir or locktmp on failure.
-    locktmp = mounts[0] / f".{lock_name}.locktmp"
-    if locktmp.exists():
-        shutil.rmtree(locktmp, ignore_errors=True)
+    # Best-effort cleanup of any leftover lock container on failure.
     leftover = mounts[0] / lock_name
     if leftover.exists():
         shutil.rmtree(leftover, ignore_errors=True)
@@ -739,8 +736,8 @@ def _describe_stall(
     lines += [f"    last {call}" for call in trace[-12:]]
     for mount in mounts:
         lines.append(
-            f"  {mount}: lock={listing(mount / lock_name)} "
-            f"locktmp={listing(mount / f'.{lock_name}.locktmp')}"
+            f"  {mount}: container={listing(mount / lock_name)} "
+            f"held={listing(mount / lock_name / 'held')}"
         )
     return "\n".join(lines)
 
@@ -839,7 +836,7 @@ def _find_dead_holder(lock_on_server: Path) -> str | None:
     """The token of the lock if its holder ran on this machine and has exited."""
     try:
         # Up to Python 3.12, `glob()` itself raises if the lock is released while it starts.
-        for record in lock_on_server.glob("owner-*.json"):
+        for record in (lock_on_server / "held").glob("owner-*.json"):
             try:
                 os.kill(json.loads(record.read_text(encoding="utf-8"))["pid"], 0)
             except ProcessLookupError:
@@ -1074,10 +1071,7 @@ def run_sigkill_stress(
         finally:
             recovery_ms = max(recovery_ms, (time.monotonic() - recovery_start) * 1000.0)
 
-    # Clean up locktmp directory left over from killed stagers/retirers.
-    locktmp = mounts[0] / f".{lock_name}.locktmp"
-    if locktmp.exists():
-        shutil.rmtree(locktmp, ignore_errors=True)
+    # Clean up lock container left over from killed stagers/retirers.
     leftover = mounts[0] / lock_name
     if leftover.exists():
         shutil.rmtree(leftover, ignore_errors=True)
@@ -1194,9 +1188,9 @@ def run_invariant_checks(
             )
             try:
                 tok = str(ev["token"])
-                (drv_lock / ".DS_Store").write_bytes(b"junk")
+                (drv_lock / "held" / ".DS_Store").write_bytes(b"junk")
                 rel = _release_driver_hold(proc)
-                owner_file = drv_lock / f"owner-{tok}.json"
+                owner_file = drv_lock / "held" / f"owner-{tok}.json"
                 foreign_retired = not owner_file.exists() and bool(rel.get("released", False))
                 if not foreign_retired and drv_error is None:
                     drv_error = (
@@ -1260,17 +1254,17 @@ def run_invariant_checks(
     if expect_non_local and is_local:
         error = f"Q3 violation: expected non-local filesystem for {mount}, got local=True"
 
-    # Q5: Foreign sibling inside <lock>/ must NOT block owner-<token>.json retirement.
+    # Q5: Foreign sibling inside <lock>/held/ must NOT block owner-<token>.json retirement.
     foreign_retired = False
     handle = xflock.acquire_xflock(probe_lock, timeout=10.0)
-    foreign_file = probe_lock / ".DS_Store"
+    foreign_file = probe_lock / "held" / ".DS_Store"
     foreign_file.write_bytes(b"junk")
     try:
         try:
             handle.release()
         except (xflock.ForeignEntriesLeftoverError, OSError):
             pass
-        owner_file = probe_lock / f"owner-{handle.token}.json"
+        owner_file = probe_lock / "held" / f"owner-{handle.token}.json"
         foreign_retired = not owner_file.exists() and handle.released
         if not foreign_retired and error is None:
             error = "Q5 violation: foreign sibling prevented owner-<token>.json retirement"
@@ -1449,9 +1443,12 @@ def main(argv: list[str] | None = None) -> int:
         sigkill: SigkillResult | None = None
         sigkill_ok = True
         if args.sigkill_seconds > 0 and os.name != "nt":
+            kill_min, kill_max = (0.3, 0.9) if on_smb else (0.06, 0.18)
             sigkill = run_sigkill_stress(
                 mounts,
                 duration_seconds=args.sigkill_seconds,
+                kill_interval_min=kill_min,
+                kill_interval_max=kill_max,
                 stall_seconds=_SMB_LEAKED_HANDLE_STALL_S if on_smb else 0.0,
                 server_dir=args.server_dir if on_smb else None,
                 impl=args.impl,

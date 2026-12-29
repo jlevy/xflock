@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  heldDir,
   isValidLockName,
-  locktmpDir,
+  markerFile,
   normalizeWindowsMachineId,
   parseLinuxProcStat,
 } from "../src/protocol.js";
@@ -12,7 +13,7 @@ function utf8(text: string): Uint8Array {
 }
 
 describe("lock names (XF-NAM-02)", () => {
-  it("accepts leading-dot names and rejects trailing dots, .locktmp suffixes, and DOS devices", () => {
+  it("accepts leading-dot and .locktmp names and rejects trailing dots and DOS devices", () => {
     for (const accepted of [
       ".xflock",
       ".app.lock",
@@ -22,30 +23,20 @@ describe("lock names (XF-NAM-02)", () => {
       "..a",
       ".a-b_c",
       "locktmp",
+      ".locktmp",
+      ".LOCKTMP",
+      ".foo.locktmp",
+      "foo.locktmp",
       ".app.locktmp.bak",
     ]) {
       expect(isValidLockName(accepted), accepted).toBe(true);
     }
-    for (const rejected of [
-      ".",
-      "..",
-      "...",
-      ".foo.",
-      ".locktmp",
-      ".LOCKTMP",
-      ".foo.locktmp",
-      ".foo.LOCKTMP",
-      "foo.locktmp",
-      "foo.LockTmp",
-      "-app.lock",
-      "NUL.lock",
-      "COM1.lock",
-    ]) {
+    for (const rejected of [".", "..", "...", ".foo.", "-app.lock", "NUL.lock", "COM1.lock"]) {
       expect(isValidLockName(rejected), rejected).toBe(false);
     }
-    expect(locktmpDir("/tmp/.app.lock", false)).toBe("/tmp/.app.lock.locktmp");
-    expect(locktmpDir("/tmp/..a", false)).toBe("/tmp/..a.locktmp");
-    expect(locktmpDir("C:\\dir\\.app.lock", true)).toBe("C:\\dir\\.app.lock.locktmp");
+    expect(heldDir("/tmp/.app.lock", false)).toBe("/tmp/.app.lock/held");
+    expect(markerFile("/tmp/..a", false)).toBe("/tmp/..a/.xflock-f02");
+    expect(heldDir("C:\\dir\\.app.lock", true)).toBe("C:\\dir\\.app.lock\\held");
   });
 });
 

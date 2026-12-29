@@ -322,7 +322,13 @@ def _gen_file_name_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                 ]
             )
         stem, suffix = rng.choice(
-            [("owner-", ".json"), ("stage-", ""), ("retire-", ".json"), ("clean-", "")]
+            [
+                ("owner-", ".json"),
+                ("stage-", ""),
+                ("retire-", ".json"),
+                ("clean-", ""),
+                (".init-", ""),
+            ]
         )
         if rng.random() < 0.3:
             stem = rng.choice(["", "-", stem.upper(), stem[:-1], f" {stem}", stem * 2, "stage-"])
@@ -340,6 +346,7 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     format_values: list[Any] = [
         "f01",
         "f02",
+        "f03",
         "f09",
         "f10",
         "f100",
@@ -348,11 +355,11 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
         "f1",
         "f001",
         "f010",
-        "F01",
+        "F02",
         "f10000",
         "f-1",
-        "v1",
-        "xflock/f01",
+        "v2",
+        "xflock/f02",
         "",
         None,
         1,
@@ -412,7 +419,7 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
     while len(out) < n:
         token = _rand_valid_token(rng)
         rec: dict[str, Any] = {
-            "xflock": "f01",
+            "xflock": "f02",
             "token": token,
             "host": rng.choice([None, "worker-01.example"]),
             "pid": rng.randint(1, 0xFFFF_FFFF),
@@ -442,6 +449,7 @@ def _gen_owner_json_inputs(rng: random.Random, n: int) -> list[dict[str, Any]]:
                     *texts,
                     '"f01"',
                     '"f02"',
+                    '"f03"',
                     '"f100"',
                     '"f00"',
                     '"f001"',
@@ -1186,10 +1194,7 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
     if family == "name":
         raw = str(inp["raw"])
         valid = _proto._is_valid_lock_name(raw)
-        return {
-            "valid_lock_name": valid,
-            "sidecar": _proto._locktmp_dir(Path("d") / raw).name if valid else None,
-        }
+        return {"valid_lock_name": valid}
 
     if family == "file_name":
         recognizers = {
@@ -1197,6 +1202,7 @@ def evaluate_python_case(case: dict[str, Any]) -> dict[str, Any]:
             "stage": _proto._STAGE_ENTRY_RE,
             "retire": _proto._RETIRE_ENTRY_RE,
             "clean": _proto._CLEAN_ENTRY_RE,
+            "init": _proto._INIT_ENTRY_RE,
         }
         found = {kind: regex.fullmatch(inp["raw"]) for kind, regex in recognizers.items()}
         return {kind: match and match.group(1) for kind, match in found.items()}

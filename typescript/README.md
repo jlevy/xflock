@@ -96,35 +96,39 @@ The same holds for the error or the abort reason of an acquisition that could no
 its own record from the lock.
 
 The last component of a lock path is its name: up to 128 ASCII letters, digits, `_`, `-`,
-and `.`, not starting with `-`, not ending with `.` or `.locktmp`, and not a Windows device
-name such as `NUL`.
+and `.`, not starting with `-`, not ending with `.`, and not a Windows device name such as
+`NUL`.
 
 ## Public API
 
 Top-level `xflock` exports:
 
 - **Async scoped lock:** `withXflock(lockPath, fn)` and
-  `withXflock(lockPath, options, fn)`
+  `withXflock(lockPath, options, fn)` (accepts `onForeignEntries`)
 - **Sync scoped lock:** `withXflockSync(lockPath, fn)` and
-  `withXflockSync(lockPath, options, fn)`
+  `withXflockSync(lockPath, options, fn)` (accepts `onForeignEntries`)
 - **Split acquire:** `acquireXflock(lockPath, options?)` and
   `acquireXflockSync(lockPath, options?)`
 - **Operator release:** `releaseXflock(lockPath, { token })` and
   `releaseXflockSync(lockPath, { token })`
+- **Offline cleanup:** `cleanXflock(lockPath)` and `cleanXflockSync(lockPath)` (removes an
+  idle `f02` container only when `.xflock-f02` is its sole entry)
 - **Read-only inspection:** `inspectXflock(lockPath)` and `inspectXflockSync(lockPath)`
-  (never creates sidecars, modifies timestamps, or reclaims)
+  (never creates containers, modifies timestamps, or reclaims)
 - **Lock-name validation:** `isValidLockName(name)`
-- **Handle:** `XfLock` (`lockPath`, `token`, `released`, `release()`, `releaseSync()`,
-  `Symbol.dispose`, `Symbol.asyncDispose`)
+- **Handle:** `XfLock` (`lockPath`, `token`, `released`, `release(options?)`,
+  `releaseSync(options?)`, `Symbol.dispose`, `Symbol.asyncDispose`)
 - **Errors:** `XfLockError` (`lockPath`) base class, plus
   `LockTimeoutError` (`lockPath`, `holderToken`, `holderState`),
   `LockLostError` (`lockPath`, `token`),
-  `ForeignEntriesLeftoverError` (`lockPath`, `token`, `entries`), and
-  `LockWrongProcessError` (`lockPath`, `token`, `ownerPid`, `currentPid`).
+  `ForeignEntriesLeftoverError` (`lockPath`, `token`, `entries`),
+  `LockWrongProcessError` (`lockPath`, `token`, `ownerPid`, `currentPid`), and
+  `InvalidLockContainerError` (`lockPath`, `reason`, `recordToken`, `entries`).
   `ForeignEntriesLeftoverError` means that the lock is released, but that nobody can
   acquire it until you remove the listed entries, which `xflock` did not create.
-- **Types and constants:** `LockOptions`, `ReleaseOptions`, `LockInfo`, `LockOwner`,
-  `LockStatus`, `LockOwnerLiveness`, `LockInvalidReason`, `LockHolderState`,
+- **Types and constants:** `LockOptions`, `WithLockOptions`, `HandleReleaseOptions`,
+  `ReleaseOptions`, `LockInfo`, `LockOwner`, `LockStatus`, `LockOwnerLiveness`,
+  `LockInvalidReason`, `ContainerInvalidReason`, `LockHolderState`,
   `DEFAULT_LOCK_TIMEOUT_MS`, `DEFAULT_LOCK_POLL_INTERVAL_MS`, `LOCK_OWNER_FILE_PREFIX`
 
 ### Options
@@ -137,6 +141,7 @@ Top-level `xflock` exports:
 | `makeParents` | `boolean` | `false` | Create missing parent directories before staging. |
 | `fsync` | `boolean` | `true` | Flush staged owner file and directory before atomic commit rename. |
 | `signal` | `AbortSignal` | `undefined` | Cancel waiting cleanly, removing staged files without touching any active holder. |
+| `onForeignEntries` | `(err: ForeignEntriesLeftoverError) => void` | `undefined` | Optional handler on `withXflock`, `withXflockSync`, `XfLock.release`, and `XfLock.releaseSync` invoked instead of throwing when foreign entries remain after owner retirement. |
 
 ## Platform and Implementation Notes
 
@@ -174,11 +179,11 @@ Top-level `xflock` exports:
   See
   [conformance/fs-policy-matrix.md](https://github.com/jlevy/xflock/blob/main/conformance/fs-policy-matrix.md)
   for the exact syscall differences per system.
-- **One hidden directory stays:** `.<name>.locktmp/` (or `<name>.locktmp/` when `<name>`
-  already starts with `.`, such as `.settings.lock`) stays, empty, next to an unlocked
-  lock. Use a fixed set of distinct lock names (avoid confusingly similar names in the
-  same directory, such as `foo.lock` and `.foo.lock` at once, which share
-  `.foo.lock.locktmp/`), not a new one for each job.
+- **Idle container stays on disk:** `<lock>/` (containing the immutable 0-byte
+  `.xflock-f02` marker) stays on disk when unlocked so the parent directory stays quiet
+  after first use. Use a fixed set of distinct lock names rather than a new name per job,
+  and remove an idle container offline with `cleanXflock()` / `cleanXflockSync()` when no
+  process uses the lock.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
   (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
@@ -196,10 +201,9 @@ Top-level `xflock` exports:
 - **Paths that are not UTF-8:** Node.js has only text for paths, so you cannot lock a path
   below a directory whose name is not valid UTF-8. A relative lock path is refused if the
   working directory has such a name, and so is a path with an unpaired surrogate.
-- **Clocks on network file systems:** On a network file system, keep the clock of the client
-  within 45 minutes of the clock of the server.
-  Otherwise clients remove each other’s staged directories too early.
-  Waiting then takes longer, but the lock stays exclusive.
+- **Stage pruning uses filesystem time:** Expired protocol entry pruning inside `<lock>/`
+  anchors on the filesystem’s server clock (`mtime` of the published owner record or
+  container), avoiding local clock-skew sensitivity on NFS.
 - **Terminated workers:** If you terminate a worker thread that holds a lock, the lock stays
   held until the process exits, unless `releaseXflock` releases it by its token.
 

@@ -9,8 +9,13 @@ import { describe, expect, it } from "vitest";
 
 import { LockTimeoutError } from "../src/index.js";
 import { acquireXflockSyncWithOps, releaseXflockSyncWithOps } from "../src/locking.js";
-import { locktmpDir, newLockToken, ownerFilename } from "../src/protocol.js";
-import { type FaultRuntime, createFaultRuntime, entriesOf } from "./fault_helpers.js";
+import { MARKER_FILE_NAME, heldDir, newLockToken, ownerFilename } from "../src/protocol.js";
+import {
+  type FaultRuntime,
+  createFaultRuntime,
+  entriesOf,
+  makeContainer,
+} from "./fault_helpers.js";
 
 const NOW = { timeoutMs: 0, fsync: false };
 
@@ -26,10 +31,11 @@ function withRuntime(body: (rt: FaultRuntime) => void): void {
 describe("owner records that no reader understands", () => {
   it("non_generated_token_is_unexpected_and_fails_closed", () => {
     const record = (token: string): string =>
-      JSON.stringify({ xflock: "f01", token, host: null, pid: 99999, start: null });
+      JSON.stringify({ xflock: "f02", token, host: null, pid: 99999, start: null });
     const acquireFails = (rt: FaultRuntime, lockPath: string, fileName: string): string => {
-      fs.mkdirSync(lockPath);
-      fs.writeFileSync(path.join(lockPath, fileName), record("abc_DEF-123"));
+      const held = makeContainer(lockPath);
+      fs.mkdirSync(held);
+      fs.writeFileSync(path.join(held, fileName), record("abc_DEF-123"));
       try {
         acquireXflockSyncWithOps(lockPath, NOW, rt.ops);
       } catch (err) {
@@ -63,13 +69,6 @@ describe("names of new locks", () => {
       "..",
       "...",
       ".foo.",
-      ".locktmp",
-      ".LOCKTMP",
-      ".a.lock.locktmp",
-      ".foo.locktmp",
-      ".foo.LOCKTMP",
-      "foo.locktmp",
-      "foo.LockTmp",
       "-x.lock",
       "-app.lock",
       "trailing.",
@@ -98,6 +97,9 @@ describe("names of new locks", () => {
         "_My-app_2..lock",
         "COM0.lock",
         "locktmp",
+        ".locktmp",
+        "foo.locktmp",
+        ".foo.LOCKTMP",
         ".xflock",
         ".app.lock",
         ".cache.lock",
@@ -111,12 +113,10 @@ describe("names of new locks", () => {
       }
 
       const dotLock = path.join(rt.rootDir, ".app.lock");
-      const dotSidecar = path.join(rt.rootDir, ".app.lock.locktmp");
-      expect(locktmpDir(dotLock)).toBe(dotSidecar);
       const held = acquireXflockSyncWithOps(dotLock, NOW, rt.ops);
       try {
-        expect(fs.readdirSync(dotLock)).toEqual([ownerFilename(held.token)]);
-        expect(fs.statSync(dotSidecar).isDirectory()).toBe(true);
+        expect(fs.readdirSync(dotLock).sort()).toEqual([MARKER_FILE_NAME, "held"]);
+        expect(fs.readdirSync(heldDir(dotLock))).toEqual([ownerFilename(held.token)]);
         let caught: unknown;
         try {
           acquireXflockSyncWithOps(dotLock, NOW, rt.ops);
@@ -129,9 +129,7 @@ describe("names of new locks", () => {
       } finally {
         expect(held.releaseSync()).toBe(true);
       }
-      expect(fs.existsSync(dotLock)).toBe(false);
-      expect(fs.statSync(dotSidecar).isDirectory()).toBe(true);
-      expect(fs.readdirSync(dotSidecar)).toEqual([]);
+      expect(fs.readdirSync(dotLock)).toEqual([MARKER_FILE_NAME]);
       expect(entriesOf(rt.rootDir)).toEqual([]);
     });
   });

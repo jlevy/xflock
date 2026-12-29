@@ -15,21 +15,61 @@ import {
   withEintrRetry,
 } from "../src/fs.js";
 import {
+  HELD_DIR_NAME,
   INITIAL_PIDNS,
+  MARKER_FILE_NAME,
   type OwnerIdentity,
   type PlatformOs,
+  heldDir,
+  markerFile,
   newLockToken,
   ownerFilename,
   serializeOwnerRecord,
 } from "../src/protocol.js";
 
-/** What is in `dir`, but for the `.<name>.locktmp` of a lock, which stays and must be empty. */
+/** Create an initialized empty `f02` container (`<lock>/` + `<lock>/.xflock-f02`). */
+export function makeContainer(lockPath: string): string {
+  fs.mkdirSync(lockPath, { recursive: true });
+  fs.writeFileSync(markerFile(lockPath), "");
+  return heldDir(lockPath);
+}
+
+/**
+ * Plant a held `f02` lock (`<lock>/.xflock-f02` + `<lock>/held/owner-<token>.json`) and return
+ * its token.
+ */
+export function plantLock(
+  lockPath: string,
+  options?: {
+    readonly token?: string;
+    readonly owner?: Partial<OwnerIdentity>;
+    readonly mtimeS?: number;
+  },
+): string {
+  const held = makeContainer(lockPath);
+  return writeOwnerFile(held, options);
+}
+
+/**
+ * What is in `dir`, omitting idle `f02` lock containers (real directories whose sole entry is
+ * `.xflock-f02`). Any leftover `held/`, `stage-*`, `retire-*`, `clean-*`, or foreign entry keeps
+ * the directory in the returned list so leaks are caught immediately.
+ */
 export function entriesOf(dir: string): string[] {
   const names = fs.readdirSync(dir).sort();
-  for (const name of names.filter((entry) => entry.endsWith(".locktmp"))) {
-    expect(fs.readdirSync(path.join(dir, name)), name).toEqual([]);
-  }
-  return names.filter((entry) => !entry.endsWith(".locktmp"));
+  return names.filter((name) => {
+    const full = path.join(dir, name);
+    try {
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return true;
+      }
+      const children = fs.readdirSync(full);
+      return !(children.length === 1 && children[0] === MARKER_FILE_NAME);
+    } catch {
+      return true;
+    }
+  });
 }
 
 export interface VirtualClock extends ClockOps {
@@ -475,18 +515,27 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
   const members = { ...baseFs, ...overrides };
   const looks: string[] = [];
   if (linuxSmb) {
-    // On Linux SMB, no call may list `<lock>`, or open it or a file in it (XF-INS-05). A `catch`
-    // can hide the error, so `cleanup()` fails the test for each look too.
-    const refuseLookInto = (p: string): void => {
+    // On Linux SMB (Option 3B / XF-INS-05), no call may list `<lock>` or `<lock>/held`, nor open
+    // `<lock>` or anything inside `<lock>/held`. Private staging/marker/receipt opens under
+    // `<lock>/` are allowed. A `catch` can hide the error, so `cleanup()` fails for each look too.
+    const refuseListLock = (p: string): void => {
       if (p.split(/[\\/]/).some((part) => part.endsWith(".lock"))) {
         looks.push(p);
-        throw new Error(`a call looks into the lock: ${p}`);
+        throw new Error(`a call lists the lock on Linux SMB: ${p}`);
+      }
+    };
+    const refuseOpenHeld = (p: string): void => {
+      const parts = p.split(/[\\/]/);
+      const lockIdx = parts.findIndex((part) => part.endsWith(".lock"));
+      if (lockIdx >= 0 && (lockIdx === parts.length - 1 || parts[lockIdx + 1] === HELD_DIR_NAME)) {
+        looks.push(p);
+        throw new Error(`a call opens the lock or held/ on Linux SMB: ${p}`);
       }
     };
     const { readdir, scanDir, open } = members;
-    members.readdir = (p) => (refuseLookInto(p), readdir(p));
-    members.scanDir = (p) => (refuseLookInto(p), scanDir(p));
-    members.open = (p, flags, mode) => (refuseLookInto(p), open(p, flags, mode));
+    members.readdir = (p) => (refuseListLock(p), readdir(p));
+    members.scanDir = (p) => (refuseListLock(p), scanDir(p));
+    members.open = (p, flags, mode) => (refuseOpenHeld(p), open(p, flags, mode));
   }
 
   return {
@@ -546,8 +595,8 @@ export function okReadResult(data: Uint8Array): ReadRegularFileResult {
 }
 
 /**
- * A machine on which the first `count` renames onto `x.lock` fail with `code`, before or after they
- * take effect. `state` counts listings of `x.lock`.
+ * A machine on which the first `count` renames onto `x.lock/held` fail with `code`, before or
+ * after they take effect. `state` counts listings of `x.lock/held`.
  */
 export function createFailingPublishRuntime(
   code: string,
@@ -565,10 +614,12 @@ export function createFailingPublishRuntime(
     fsOverrides: (inner) => {
       const more =
         typeof config.fsOverrides === "function" ? config.fsOverrides(inner) : config.fsOverrides;
+      const isHeld = (p: string): boolean =>
+        path.basename(p) === HELD_DIR_NAME && path.basename(path.dirname(p)) === "x.lock";
       return {
         ...more,
         rename(src, dst) {
-          const fails = path.basename(dst) === "x.lock" && state.left > 0;
+          const fails = isHeld(dst) && state.left > 0;
           if (!fails || applied) {
             inner.rename(src, dst);
           }
@@ -578,7 +629,7 @@ export function createFailingPublishRuntime(
           }
         },
         readdir(p) {
-          state.lists += path.basename(p) === "x.lock" ? 1 : 0;
+          state.lists += isHeld(p) ? 1 : 0;
           return (more?.readdir ?? inner.readdir)(p);
         },
       };

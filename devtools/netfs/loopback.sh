@@ -292,9 +292,9 @@ smb_test() {
     prepare_drivers
     mkdir -p "$base/smba/$run" "$base/smb_noserverino/$run-ino"
     harness --self-test-broken-lock "$base/smba/$run" "$base/smbb/$run"
-    harness --expect-non-local --processes "$procs" --holds "$holds" --sigkill-seconds 6 \
+    harness --expect-non-local --processes "$procs" --holds "$holds" --sigkill-seconds 15 \
         --server-dir "$smb/share/$run" "$base/smba/$run" "$base/smbb/$run"
-    harness --expect-non-local --processes "$procs" --holds "$noserverino_holds" --sigkill-seconds 4 \
+    harness --expect-non-local --processes "$procs" --holds "$noserverino_holds" --sigkill-seconds 10 \
         --server-dir "$smb/share/$run-ino" "$base/smb_noserverino/$run-ino"
     if [ "$impl" = python ]; then
         uv run --project python --locked python devtools/netfs/smb_client_bugs.py --seconds "${SMB_BUG_SECONDS:-90}" \

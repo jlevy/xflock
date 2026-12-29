@@ -49,7 +49,7 @@ def test_vector_files_metadata_and_global_id_uniqueness() -> None:
         doc = _load_vector_file(filename)
         assert doc["schema_version"] == 1
         assert doc["generator"] == "devtools/generate_vectors.py"
-        assert doc["source_commit"] == "xflock f01"
+        assert doc["source_commit"] == "xflock f02"
         file_cases = 0
         for value in doc.values():
             if isinstance(value, list):
@@ -118,6 +118,7 @@ def test_vectors_tokens() -> None:
         ("stage", proto._STAGE_ENTRY_RE),
         ("retire", proto._RETIRE_ENTRY_RE),
         ("clean", proto._CLEAN_ENTRY_RE),
+        ("init", proto._INIT_ENTRY_RE),
     )
     for case in doc["filename_cases"]:
         cid = case["id"]
@@ -139,7 +140,6 @@ def test_vectors_names_and_paths() -> None:
     # A new family must be wired here, and in the same test of each port.
     assert {key for key, value in doc.items() if isinstance(value, list)} == {
         "lock_name_cases",
-        "sidecar_dir_cases",
         "lock_path_cases",
         "win_lock_path_cases",
     }
@@ -147,11 +147,6 @@ def test_vectors_names_and_paths() -> None:
     for case in doc["lock_name_cases"]:
         cid = case["id"]
         assert proto._is_valid_lock_name(case["input"]) is case["expected"]["valid"], cid
-
-    for case in doc["sidecar_dir_cases"]:
-        cid = case["id"]
-        actual = proto._locktmp_dir(Path("d") / case["input"]).name
-        assert actual == case["expected"]["sidecar_name"], cid
 
     for case in doc["lock_path_cases"]:
         cid = case["id"]

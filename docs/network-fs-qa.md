@@ -295,7 +295,10 @@ root = Path(sys.argv[1])
 locks = sorted(root.glob("durability-*.lock"))
 bad = []
 for lock_dir in locks:
-    owners = list(lock_dir.glob("owner-*.json"))
+    held_dir = lock_dir / "held"
+    if not held_dir.is_dir():
+        continue
+    owners = list(held_dir.glob("owner-*.json"))
     if len(owners) != 1:
         bad.append((lock_dir.name, f"owner count={len(owners)}"))
         continue
@@ -304,7 +307,7 @@ for lock_dir in locks:
         bad.append((lock_dir.name, "0-byte owner file"))
         continue
     rec = json.loads(raw.decode("utf-8"))
-    if rec.get("xflock") != "f01":
+    if rec.get("xflock") != "f02":
         bad.append((lock_dir.name, f"unexpected format={rec.get('xflock')!r}"))
 print(f"checked={len(locks)} bad={len(bad)}")
 assert not bad, f"Corrupt post-power-cut locks: {bad}"

@@ -90,9 +90,9 @@ def test_property_windows_device_names_always_rejected(base: str, ext: str, lowe
 @settings(max_examples=150, derandomize=True)
 @given(
     token=_VALID_TOKENS,
-    version=st.integers(min_value=2, max_value=9999),
+    version=st.one_of(st.just(1), st.integers(min_value=3, max_value=9999)),
 )
-def test_property_newer_record_versions_fail_closed(token: str, version: int) -> None:
+def test_property_unsupported_record_versions_fail_closed(token: str, version: int) -> None:
     fmt = f"f{version:02d}"
     raw = json.dumps({"xflock": fmt, "token": token, "pid": 42}).encode("utf-8")
     info, detail = proto._parse_owner_record_with_detail(raw, filename_token=token)

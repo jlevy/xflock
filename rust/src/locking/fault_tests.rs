@@ -217,6 +217,7 @@ struct FaultFs {
     /// A FUSE mount: this directory and everything below it.
     linux_fuse: Mutex<Option<PathBuf>>,
     may_write_dir: AtomicBool,
+    euid_override: Mutex<Option<u32>>,
     events: Mutex<Vec<String>>,
     /// Selects the event of one call, which then fails with `EINTR` and has no effect.
     interrupt_once: Mutex<Option<fn(&str) -> bool>>,
@@ -233,6 +234,7 @@ impl FaultFs {
             fs_checks: AtomicUsize::new(0),
             linux_fuse: Mutex::new(None),
             may_write_dir: AtomicBool::new(true),
+            euid_override: Mutex::new(None),
             events: Mutex::new(Vec::new()),
             interrupt_once: Mutex::new(None),
             hooks: Mutex::new(FaultHooks::default()),
@@ -270,13 +272,23 @@ impl FaultFs {
         Ok(())
     }
 
-    /// On Linux SMB, no call may list `<lock>`, or open it or a file in it (XF-INS-05).
+    /// On Linux SMB (Option 3B / XF-INS-05), no call may list `<lock>` or `<lock>/held`,
+    /// `fsync_dir` anything other than a `stage-*` directory, or read `<lock>/held/*`.
     fn record_open(&self, call: &str, path: &Path) -> io::Result<()> {
         let in_lock = path
             .iter()
             .any(|part| Path::new(part).extension().is_some_and(|ext| ext == "lock"));
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let allowed_on_smb = match call {
+            "fsync_dir" => name.starts_with("stage-"),
+            "read_regular" => protocol::match_retire_entry(name).is_some(),
+            _ => false,
+        };
         assert!(
-            !in_lock || !self.linux_smb.load(Ordering::Acquire) || std::thread::panicking(),
+            !in_lock
+                || allowed_on_smb
+                || !self.linux_smb.load(Ordering::Acquire)
+                || std::thread::panicking(),
             "{call} of {} looks into the lock",
             path.display()
         );
@@ -520,6 +532,13 @@ impl FsOps for FaultFs {
         self.may_write_dir.load(Ordering::Acquire)
     }
 
+    fn current_euid(&self) -> Option<u32> {
+        if let Some(uid) = *self.euid_override.lock().unwrap() {
+            return Some(uid);
+        }
+        RealFs.current_euid()
+    }
+
     fn realpath(&self, path: &Path) -> PathBuf {
         RealFs.realpath(path)
     }
@@ -670,19 +689,34 @@ fn err_etimedout() -> io::Error {
     }
 }
 
+fn err_eremoteio() -> io::Error {
+    io::Error::other(crate::fs::SyntheticEremoteio)
+}
+
 fn count_events(fs: &FaultFs, prefix: &str) -> usize {
     fs.events().iter().filter(|e| e.starts_with(prefix)).count()
 }
 
-/// Nothing is left in `dir`, but for the `.<name>.locktmp` of a lock, which must be empty.
+/// Nothing is left in `dir`, except idle `f02` lock containers whose sole entry is `.xflock-f02`.
 fn assert_dir_empty(dir: &Path) {
     for entry in std::fs::read_dir(dir).unwrap() {
-        let (path, mut left) = (entry.unwrap().path(), Vec::new());
-        if path.extension().is_some_and(|ext| ext == "locktmp") {
-            left.extend(std::fs::read_dir(&path).unwrap());
+        let path = entry.unwrap().path();
+        let mut left = Vec::new();
+        if path.is_dir() {
+            for child in std::fs::read_dir(&path).unwrap() {
+                left.push(child.unwrap().file_name().to_string_lossy().into_owned());
+            }
         }
-        let empty_locktmp = path.extension().is_some_and(|ext| ext == "locktmp") && left.is_empty();
-        assert!(empty_locktmp, "left behind: {} {left:?}", path.display());
+        let idle_container = path.is_dir() && left == [MARKER_FILE_NAME];
+        assert!(idle_container, "left behind: {} {left:?}", path.display());
+    }
+}
+
+fn make_container(lock_path: &Path) {
+    std::fs::create_dir_all(lock_path).unwrap();
+    let marker = protocol::marker_file(lock_path);
+    if !marker.exists() {
+        std::fs::write(&marker, b"").unwrap();
     }
 }
 
@@ -695,9 +729,11 @@ fn plant_lock(lock_path: &Path, owner: &OwnerIdentity) -> String {
             b
         })
     );
-    std::fs::create_dir_all(lock_path).unwrap();
+    make_container(lock_path);
+    let held = protocol::held_dir(lock_path);
+    std::fs::create_dir_all(&held).unwrap();
     let raw = protocol::serialize_owner_record(&tok, owner);
-    std::fs::write(lock_path.join(protocol::owner_filename(&tok)), raw).unwrap();
+    std::fs::write(held.join(protocol::owner_filename(&tok)), raw).unwrap();
     tok
 }
 
@@ -805,16 +841,17 @@ fn before_each_call(
     }
 }
 
-/// The first rename onto `lock` runs and then reports `err`. After it, `failures` listings of
-/// `lock` fail. Returns how many of them are left.
+/// The first rename onto `<lock>/held` runs and then reports `err`. After it, `failures` listings
+/// of `<lock>/held` fail. Returns how many of them are left.
 fn publish_applies_then_reports(
     fs: &FaultFs,
     lock: &Path,
     err: fn() -> io::Error,
     failures: usize,
 ) -> Arc<AtomicUsize> {
+    let held = protocol::held_dir(lock);
     let left = Arc::new(AtomicUsize::new(0));
-    let (path, armed, mut published) = (lock.to_path_buf(), Arc::clone(&left), false);
+    let (path, armed, mut published) = (held.clone(), Arc::clone(&left), false);
     let mut hooks = fs.hooks.lock().unwrap();
     hooks.rename = Some(Box::new(move |src, dst, real| {
         if published || dst != path {
@@ -825,7 +862,7 @@ fn publish_applies_then_reports(
         armed.store(failures, Ordering::Release);
         Some(Err(err()))
     }));
-    let (path, armed) = (lock.to_path_buf(), Arc::clone(&left));
+    let (path, armed) = (held, Arc::clone(&left));
     hooks.listdir = Some(Box::new(move |listed, _| {
         if listed != path || armed.load(Ordering::Acquire) == 0 {
             return None;
@@ -837,7 +874,7 @@ fn publish_applies_then_reports(
 }
 
 /// After an applied publish, the client still shows the stage from its cache. NFS serves it by its
-/// file handle until `.locktmp` changes. SMB serves its attributes, but sends a change by path.
+/// file handle until `<lock>` changes. SMB serves its attributes, but sends a change by path.
 fn show_stage_from_client_cache(fs: &FaultFs, lock: &Path, smb: bool) {
     fn is_stage(path: &Path) -> bool {
         path.file_name()
@@ -860,27 +897,28 @@ fn show_stage_from_client_cache(fs: &FaultFs, lock: &Path, smb: bool) {
     if smb {
         return;
     }
-    let locktmp = protocol::locktmp_dir(lock);
+    let container = lock.to_path_buf();
     hooks.utime = Some(Box::new(move |path, _, _| {
         let mut stage = cached.lock().unwrap();
-        if path == locktmp {
+        if path == container {
             *stage = None;
         }
         (is_stage(path) && stage.is_some()).then_some(Ok(()))
     }));
 }
 
-/// Windows denies `call` on a lock while its deletion is pending.
+/// Windows denies `call` on `<lock>/held` while its deletion is pending.
 fn windows_delete_pending_is_retried_boundedly(lock: &Path, call: Call) {
     let live = FakeLiveness::new();
     let token = plant_lock(lock, &live.build_owner_identity());
+    let held = protocol::held_dir(lock);
     let inspect = |fs: &FaultFs, clock: &FakeClock, raise| {
         inspect_lock_path(lock, raise, &[], f64::INFINITY, fs, clock)
     };
 
     // A short denial hides neither the holder nor, after the deletion, that the lock is gone.
     let (fs, clock) = (FaultFs::windows(), FakeClock::new());
-    fail_calls(&fs, call, lock, |nth| nth < 2, err_eacces);
+    fail_calls(&fs, call, &held, |nth| nth < 2, err_eacces);
     assert_eq!(
         inspect(&fs, &clock, true).unwrap().token(),
         Some(token.as_str())
@@ -888,7 +926,7 @@ fn windows_delete_pending_is_retried_boundedly(lock: &Path, call: Call) {
     assert_eq!(clock.sleeps().len(), 2, "{call:?}");
 
     // A lasting one ends after 50 ms, and does not say that the lock is free.
-    let calls = fail_calls(&fs, call, lock, |_| true, err_eacces);
+    let calls = fail_calls(&fs, call, &held, |_| true, err_eacces);
     let clock = FakeClock::new();
     let seen = inspect(&fs, &clock, false).unwrap();
     assert_eq!(seen.kind, InspectionKind::IoError, "{call:?}");
@@ -900,7 +938,7 @@ fn windows_delete_pending_is_retried_boundedly(lock: &Path, call: Call) {
 
     // Elsewhere a denial does not end by itself.
     let (fs, clock) = (FaultFs::new(PlatformOs::Linux), FakeClock::new());
-    let calls = fail_calls(&fs, call, lock, |_| true, err_eacces);
+    let calls = fail_calls(&fs, call, &held, |_| true, err_eacces);
     let seen = inspect(&fs, &clock, false).unwrap();
     assert_eq!(seen.kind, InspectionKind::IoError, "{call:?}");
     assert_eq!(calls.load(Ordering::Acquire), 1);
@@ -908,29 +946,30 @@ fn windows_delete_pending_is_retried_boundedly(lock: &Path, call: Call) {
 
     // The deletion ends between two of the calls.
     let (fs, clock) = (FaultFs::windows(), FakeClock::new());
-    let gone = lock.to_path_buf();
+    let gone = held.clone();
     let deletes = move |nth| {
         if nth == 1 {
             std::fs::remove_dir_all(&gone).unwrap();
         }
         nth < 2
     };
-    fail_calls(&fs, call, lock, deletes, err_eacces);
+    fail_calls(&fs, call, &held, deletes, err_eacces);
     let seen = inspect(&fs, &clock, true).unwrap();
     assert_eq!(seen.kind, InspectionKind::Absent, "{call:?}");
 }
 
-/// Windows refuses to publish over a lock whose deletion is pending, although it shows no lock.
+/// Windows refuses to publish over `<lock>/held` whose deletion is pending, although it shows no lock.
 fn windows_publish_waits_until_a_pending_delete_ends(lock: &Path) {
     let live = FakeLiveness::new();
+    let held_path = protocol::held_dir(lock);
     let (fs, clock) = (FaultFs::windows(), FakeClock::new());
-    fail_calls(&fs, Call::Rename, lock, |nth| nth < 3, err_eacces);
+    fail_calls(&fs, Call::Rename, &held_path, |nth| nth < 3, err_eacces);
     let held = acquire_xflock_with_ops(lock, &opts_fast(5_000), &fs, &live, &clock).unwrap();
     assert!(clock.total_slept() < 1.0, "{:?}", clock.sleeps());
     assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
 
     let clock = FakeClock::new();
-    let calls = fail_calls(&fs, Call::Rename, lock, |_| true, err_eacces);
+    let calls = fail_calls(&fs, Call::Rename, &held_path, |_| true, err_eacces);
     let failure = acquire_xflock_with_ops(lock, &opts_fast(200), &fs, &live, &clock).unwrap_err();
     assert!(matches!(failure, LockError::Timeout { .. }), "{failure:?}");
     assert!(clock.total_slept() < 0.3, "{:?}", clock.sleeps());
@@ -938,26 +977,27 @@ fn windows_publish_waits_until_a_pending_delete_ends(lock: &Path) {
     assert_dir_empty(lock.parent().unwrap());
 }
 
-/// The record of the holder looks absent for a moment, so release inspects the lock, and a successor
-/// replaces the lock directory during a call that `inject` makes answer wrongly. The release does
-/// not touch the lock of the successor. It fails or says that the lock is lost, and so does the
-/// next one, which gets no wrong answer.
+/// The record of the holder looks absent for a moment, so release inspects `<lock>/held`, and a
+/// successor replaces `<lock>/held` during a call that `inject` makes answer wrongly. The release
+/// does not touch the lock of the successor. It fails or says that the lock is lost, and so does
+/// the next one, which gets no wrong answer.
 fn release_leaves_a_successor_that_came_meanwhile(
     lock: &Path,
     inject: impl FnOnce(&FaultFs, &Path, Box<dyn Fn() + Send>),
 ) {
     let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+    let held = protocol::held_dir(lock);
     let ready = lock.with_file_name("ready");
     let successor = plant_lock(lock, &live.build_owner_identity());
-    std::fs::rename(lock, &ready).unwrap();
+    std::fs::rename(&held, &ready).unwrap();
     let old = plant_lock(lock, &live.build_owner_identity());
     let fs = FaultFs::new(PlatformOs::Linux);
-    let path = lock.to_path_buf();
+    let path = held.clone();
     let successor_comes = move || {
         std::fs::remove_dir_all(&path).unwrap();
         std::fs::rename(&ready, &path).unwrap();
     };
-    let record = lock.join(protocol::owner_filename(&old));
+    let record = held.join(protocol::owner_filename(&old));
     inject(&fs, &record, Box::new(successor_comes));
     let mut prev_lstat = fs.hooks.lock().unwrap().lstat.take();
     let mut looks = 0;
@@ -970,18 +1010,18 @@ fn release_leaves_a_successor_that_came_meanwhile(
         }
         prev_lstat.as_mut().and_then(|hook| hook(at, inner))
     }));
-    if let Ok(released) = retire_lock(lock, &old, None, &fs, &clock) {
+    if let Ok(released) = retire_lock(lock, &old, None, None, &fs, &clock) {
         assert!(!released);
     }
-    assert!(!retire_lock(lock, &old, None, &fs, &clock).unwrap());
+    assert!(!retire_lock(lock, &old, None, None, &fs, &clock).unwrap());
     let seen = inspect_lock_path(lock, true, &[], f64::INFINITY, &fs, &clock).unwrap();
     assert_eq!(seen.token(), Some(successor.as_str()));
-    std::fs::remove_dir_all(lock).unwrap();
+    std::fs::remove_dir_all(&held).unwrap();
     assert_dir_empty(lock.parent().unwrap());
 }
 
-/// A client goes on listing a record that is gone, and opening it fails with `err`. An empty lock
-/// is removed. One that has another record by now stays, and is not reported as free.
+/// A client goes on listing a record that is gone, and opening it fails with `err`. An empty held
+/// dir is removed. One that has another record by now stays, and is not reported as free.
 fn lasting_stale_listing_removes_only_an_empty_lock(
     lock: &Path,
     err: fn() -> io::Error,
@@ -989,19 +1029,20 @@ fn lasting_stale_listing_removes_only_an_empty_lock(
 ) {
     let (live, clock) = (FakeLiveness::new(), FakeClock::new());
     let fs = FaultFs::nfs();
+    let held = protocol::held_dir(lock);
     let old = plant_lock(lock, &live.build_owner_identity());
-    std::fs::remove_dir_all(lock).unwrap();
-    let path = lock.to_path_buf();
+    std::fs::remove_dir_all(&held).unwrap();
+    let path = held.clone();
     let listed = vec![protocol::owner_filename(&old)];
     fs.hooks.lock().unwrap().listdir = Some(Box::new(move |at, _| {
         (at == path).then(|| Ok(listed.clone()))
     }));
-    let reads = fail_calls(&fs, Call::Read, lock, |_| true, err);
+    let reads = fail_calls(&fs, Call::Read, &held, |_| true, err);
 
-    std::fs::create_dir(lock).unwrap();
+    std::fs::create_dir(&held).unwrap();
     let seen = inspect_lock_path(lock, raise, &[], f64::INFINITY, &fs, &clock).unwrap();
     assert_eq!(seen.kind, InspectionKind::Absent);
-    assert!(!lock.exists());
+    assert!(!held.exists());
 
     let successor = plant_lock(lock, &live.build_owner_identity());
     reads.store(0, Ordering::Release);
@@ -1010,21 +1051,21 @@ fn lasting_stale_listing_removes_only_an_empty_lock(
         Err(error) => assert!(raise && is_missing_error(&error), "{error}"),
     }
     assert!(reads.load(Ordering::Acquire) <= INSPECT_TRANSITION_RETRIES);
-    assert!(retire_lock(lock, &old, None, &fs, &clock).is_err());
+    assert!(retire_lock(lock, &old, None, None, &fs, &clock).is_err());
     assert_eq!(
-        RealFs.listdir(lock).unwrap(),
+        RealFs.listdir(&held).unwrap(),
         [protocol::owner_filename(&successor)]
     );
-    std::fs::remove_dir_all(lock).unwrap();
+    std::fs::remove_dir_all(&held).unwrap();
 }
 
-/// How a release gets rid of the record: into `.locktmp`, or in place because the disk is full.
+/// How a release gets rid of the record: into `<lock>/retire-*`, or in place because disk is full.
 const RELEASE_ROUTES: [fn(&FaultFs, &Path); 2] = [
     |_, _| {},
     |fs, lock| {
-        let locktmp = protocol::locktmp_dir(lock);
-        fs.hooks.lock().unwrap().mkdir = Some(Box::new(move |at, _, _| {
-            (at == locktmp).then(|| Err(err_enospc()))
+        let container = lock.to_path_buf();
+        fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, dst, _| {
+            (dst.parent() == Some(container.as_path())).then(|| Err(err_enospc()))
         }));
     },
 ];
@@ -1043,15 +1084,15 @@ fn release_meets_one_failure_at_each_call(
             assert!(nth < 100, "the release never ends");
             let (fs, live, clock) = (make_fs(), FakeLiveness::new(), FakeClock::new());
             let token = plant_lock(lock, &live.build_owner_identity());
-            let record = lock.join(protocol::owner_filename(&token));
+            let record = protocol::held_dir(lock).join(protocol::owner_filename(&token));
             route(&fs, lock);
             let calls = fail_nth(&fs, nth);
-            match retire_lock(lock, &token, None, &fs, &clock) {
+            match retire_lock(lock, &token, None, None, &fs, &clock) {
                 Ok(released) => assert!(released, "call {nth}: said to be lost"),
                 Err(error) => {
                     failed += 1;
                     assert!(record.is_file(), "call {nth}: {error}");
-                    assert!(retire_lock(lock, &token, None, &fs, &clock).unwrap());
+                    assert!(retire_lock(lock, &token, None, None, &fs, &clock).unwrap());
                 }
             }
             assert!(!record.exists(), "call {nth}: still held");
@@ -1077,8 +1118,8 @@ fn release_meets_one_failure_at_each_call(
     failed
 }
 
-/// Just before the `nth` call of a release, another process moves the lock away and puts its own
-/// one, or a file, in its place. The release leaves that alone, and tells truly whether it has
+/// Just before the `nth` call of a release, another process moves `<lock>/held` away and puts its
+/// own one, or a file, in its place. The release leaves that alone, and tells truly whether it has
 /// released its own record. Returns whether the release made that many calls.
 fn release_leaves_what_replaces_its_lock(
     lock: &Path,
@@ -1087,10 +1128,11 @@ fn release_leaves_what_replaces_its_lock(
     nth: usize,
 ) -> bool {
     let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+    let held = protocol::held_dir(lock);
     let (theirs, moved) = (lock.with_file_name("theirs"), lock.with_file_name("moved"));
     let their_token = plant_lock(lock, &live.build_owner_identity());
     let their_record = protocol::owner_filename(&their_token);
-    std::fs::rename(lock, &theirs).unwrap();
+    std::fs::rename(&held, &theirs).unwrap();
     if by_file {
         std::fs::rename(theirs.join(&their_record), lock.with_file_name("file")).unwrap();
         std::fs::remove_dir(&theirs).unwrap();
@@ -1111,25 +1153,34 @@ fn release_leaves_what_replaces_its_lock(
     let calls = Arc::new(AtomicUsize::new(0));
     let replaced_before = Arc::new(Mutex::new(""));
     let replace = {
-        let (calls, lock) = (Arc::clone(&calls), lock.to_path_buf());
+        let (calls, held_c) = (Arc::clone(&calls), held.clone());
         let (theirs, moved) = (theirs.clone(), moved.clone());
         let replaced_before = Arc::clone(&replaced_before);
-        let locktmp = protocol::locktmp_dir(&lock);
-        move |call, at: &Path| {
+        move |call, _at: &Path| {
             if calls.fetch_add(1, Ordering::AcqRel) == nth {
-                let _ = std::fs::rename(&lock, &moved);
-                std::fs::rename(&theirs, &lock).unwrap();
-                *replaced_before.lock().unwrap() = if at == locktmp { "locktmp" } else { call };
+                let _ = std::fs::rename(&held_c, &moved);
+                std::fs::rename(&theirs, &held_c).unwrap();
+                *replaced_before.lock().unwrap() = call;
             }
             None
         }
     };
+    let prev_rename = fs.hooks.lock().unwrap().rename.take();
     before_each_call(&fs, replace);
+    if let Some(mut route_rename) = prev_rename {
+        let mut hooked_rename = fs.hooks.lock().unwrap().rename.take();
+        fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
+            if let Some(res) = hooked_rename.as_mut().and_then(|h| h(src, dst, real)) {
+                return Some(res);
+            }
+            route_rename(src, dst, real)
+        }));
+    }
 
-    let result = retire_lock(lock, &token, None, &fs, &clock);
+    let result = retire_lock(lock, &token, None, None, &fs, &clock);
     let replaced = calls.load(Ordering::Acquire) > nth;
     if replaced {
-        assert_eq!(content(lock).unwrap(), expected, "call {nth}: {result:?}");
+        assert_eq!(content(&held).unwrap(), expected, "call {nth}: {result:?}");
         let still_there = moved.join(protocol::owner_filename(&token)).exists();
         match result {
             Ok(released) => assert_eq!(released, !still_there, "call {nth}"),
@@ -1139,13 +1190,13 @@ fn release_leaves_what_replaces_its_lock(
                 let call = *replaced_before.lock().unwrap();
                 assert!(
                     matches!(error, LockError::NotADirectory { .. })
-                        || ["locktmp", "rename", "unlink"].contains(&call),
+                        || ["rename", "unlink"].contains(&call),
                     "{call}: {error:?}"
                 );
             }
         }
     }
-    for path in [lock, &theirs, &moved] {
+    for path in [&held, &theirs, &moved] {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(path);
     }
@@ -1170,11 +1221,16 @@ fn acquire_with_a_fault_at_each_staging_call(
             FakeLiveness::new(),
             FakeClock::new(),
         );
+        make_container(lock);
         let calls = Arc::new(AtomicUsize::new(0));
-        let (seen, locktmp) = (Arc::clone(&calls), protocol::locktmp_dir(lock));
+        let (seen, container) = (Arc::clone(&calls), lock.to_path_buf());
         before_each_call(&fs, move |_, at| {
-            let entry = at.strip_prefix(&locktmp).ok()?.components().next()?;
-            let stage = locktmp.join(entry);
+            let entry = at.strip_prefix(&container).ok()?.components().next()?;
+            let entry_str = entry.as_os_str().to_str()?;
+            if !entry_str.starts_with("stage-") {
+                return None;
+            }
+            let stage = container.join(entry);
             (seen.fetch_add(1, Ordering::AcqRel) == nth)
                 .then(|| on_nth(&stage))
                 .flatten()
@@ -1187,7 +1243,7 @@ fn acquire_with_a_fault_at_each_staging_call(
                 panic!("call {nth}: {result:?}");
             };
             assert_eq!(*holder_token, Some(holder.clone()), "call {nth}");
-            assert!(retire_lock(lock, &holder, None, &fs, &clock).unwrap());
+            assert!(retire_lock(lock, &holder, None, None, &fs, &clock).unwrap());
         } else {
             check(nth, &fs, &clock, result);
         }
@@ -1208,6 +1264,7 @@ fn applied_publish_is_never_stranded_silently(
     reported: fn() -> io::Error,
     wrong: impl Fn(usize) -> Option<io::Error> + Copy + Send + Sync + 'static,
 ) {
+    let held_path = protocol::held_dir(lock);
     for nth in 0.. {
         assert!(nth < 500, "the acquisition never ends");
         let (fs, live, clock) = (make_fs(), FakeLiveness::new(), FakeClock::new());
@@ -1222,7 +1279,7 @@ fn applied_publish_is_never_stranded_silently(
         });
         let of_rename = Arc::clone(&fails);
         before_each_call(&fs, move |call, at| fails(call, at));
-        let path = lock.to_path_buf();
+        let path = held_path.clone();
         fs.hooks.lock().unwrap().rename = Some(Box::new(move |from, to, real| {
             if to == path && !published.load(Ordering::Acquire) {
                 real.rename(from, to).unwrap();
@@ -1247,7 +1304,6 @@ fn applied_publish_is_never_stranded_silently(
             ),
         }
         let _ = std::fs::remove_dir_all(lock);
-        let _ = std::fs::remove_dir_all(protocol::locktmp_dir(lock));
         if calls.load(Ordering::Acquire) <= nth {
             break;
         }
@@ -1306,8 +1362,9 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            // Contended transitioning (rename EEXIST, lock absent at timeout)
-            fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eexist()))));
+            let held = protocol::held_dir(&lock);
+            // Contended transitioning (rename EEXIST on held, held absent at timeout)
+            fail_calls(&fs, Call::Rename, &held, |_| true, err_eexist);
             let err =
                 acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
             assert!(matches!(
@@ -1325,19 +1382,20 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             ] {
                 plant_lock(&lock, &live.build_owner_identity());
                 let fs = FaultFs::nfs();
-                fail_calls(&fs, call, &lock, |_| true, err_estale);
+                fail_calls(&fs, call, &held, |_| true, err_estale);
                 let failure =
                     acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
                 let LockError::Timeout { holder_state, .. } = &failure else {
                     panic!("{call:?}: {failure:?}");
                 };
                 assert_eq!(*holder_state, expected, "{call:?}: {failure}");
-                std::fs::remove_dir_all(&lock).unwrap();
+                std::fs::remove_dir_all(&held).unwrap();
             }
-            // Unexpected foreign dir -> invalid
+            // Unexpected foreign entry inside <lock>/held -> invalid
             fs.hooks.lock().unwrap().rename = None;
-            std::fs::create_dir(&lock).unwrap();
-            std::fs::write(lock.join("stranger.txt"), "hi").unwrap();
+            make_container(&lock);
+            std::fs::create_dir(&held).unwrap();
+            std::fs::write(held.join("stranger.txt"), "hi").unwrap();
             let err2 =
                 acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
             assert!(matches!(
@@ -1353,12 +1411,13 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let tok = plant_lock(&lock, &live.build_owner_identity());
-            let lock_c = lock.clone();
+            let held_c = held.clone();
             let removed = AtomicBool::new(false);
             fs.hooks.lock().unwrap().read_regular = Some(Box::new(move |p, _, _| {
-                if !removed.swap(true, Ordering::AcqRel) && p.starts_with(&lock_c) {
-                    let _ = std::fs::remove_dir_all(&lock_c);
+                if !removed.swap(true, Ordering::AcqRel) && p.starts_with(&held_c) {
+                    let _ = std::fs::remove_dir_all(&held_c);
                     return Some(Err(err_enoent()));
                 }
                 None
@@ -1378,7 +1437,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         }
                         nth == 0
                     };
-                    fail_calls(fs, call, &lock, comes, err);
+                    fail_calls(fs, call, &held, comes, err);
                 });
             }
             for err in [err_eio as fn() -> io::Error, err_estale, err_enoent] {
@@ -1422,10 +1481,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let tok = plant_lock(&lock, &live.build_owner_identity());
             // Owner vanishes between listdir and read -> re-lists as empty, never unexpected.
-            let lock_c = lock.clone();
-            let tok_file = lock.join(protocol::owner_filename(&tok));
+            let held_c = held.clone();
+            let tok_file = held.join(protocol::owner_filename(&tok));
             let vanished = AtomicBool::new(false);
             fs.hooks.lock().unwrap().read_regular = Some(Box::new(move |p, _, _| {
                 if p == tok_file && !vanished.swap(true, Ordering::AcqRel) {
@@ -1439,12 +1499,12 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             // Token mismatch -> unexpected.
             let other_tok = "20261219T143012Z-000001-mismatch0001";
             let raw = protocol::serialize_owner_record(other_tok, &live.build_owner_identity());
-            std::fs::write(lock_c.join(protocol::owner_filename(&tok)), raw).unwrap();
+            std::fs::write(held_c.join(protocol::owner_filename(&tok)), raw).unwrap();
             fs.hooks.lock().unwrap().read_regular = None;
             let insp2 = inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
             assert_eq!(insp2.kind, InspectionKind::Unexpected);
             // Two entries -> unexpected, and nothing is removed.
-            let second = lock.join("owner-20261219T143012Z-000001-second000001.json");
+            let second = held.join("owner-20261219T143012Z-000001-second000001.json");
             std::fs::write(&second, "{}").unwrap();
             let failure =
                 acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
@@ -1452,22 +1512,22 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 panic!("{failure:?}");
             };
             assert_eq!(*holder_state, LockHolderState::Invalid, "{failure}");
-            assert_eq!(RealFs.listdir(&lock).unwrap().len(), 2);
-            std::fs::remove_dir_all(&lock).unwrap();
+            assert_eq!(RealFs.listdir(&held).unwrap().len(), 2);
+            std::fs::remove_dir_all(&held).unwrap();
 
             // A holder releases its own record beside another entry, and only its own.
             for (theirs, released) in [(true, Some(false)), (false, None)] {
                 let token = plant_lock(&lock, &live.build_owner_identity());
-                let record = lock.join(protocol::owner_filename(&token));
+                let record = held.join(protocol::owner_filename(&token));
                 if !theirs {
-                    std::fs::rename(&record, lock.join("foreign")).unwrap();
+                    std::fs::rename(&record, held.join("foreign")).unwrap();
                 }
-                std::fs::write(lock.join("stranger.txt"), "hi").unwrap();
+                std::fs::write(held.join("stranger.txt"), "hi").unwrap();
                 let old = new_lock_token(&fs, &clock).unwrap();
-                let result = retire_lock(&lock, &old, None, &fs, &clock);
+                let result = retire_lock(&lock, &old, None, None, &fs, &clock);
                 assert_eq!(result.as_ref().ok().copied(), released, "{result:?}");
-                assert_eq!(RealFs.listdir(&lock).unwrap().len(), 2);
-                std::fs::remove_dir_all(&lock).unwrap();
+                assert_eq!(RealFs.listdir(&held).unwrap().len(), 2);
+                std::fs::remove_dir_all(&held).unwrap();
             }
 
             for err in [err_enoent, err_estale] {
@@ -1480,6 +1540,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let _tok = plant_lock(&lock, &live.build_owner_identity());
             fs.hooks.lock().unwrap().read_regular =
                 Some(Box::new(|_, _, _| Some(Err(err_emfile()))));
@@ -1507,7 +1568,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 (Call::Lstat, err_eacces),
             ] {
                 let fs = FaultFs::new(PlatformOs::Linux);
-                fail_calls(&fs, call, &lock, |_| true, err);
+                fail_calls(&fs, call, &held, |_| true, err);
                 let failure =
                     acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
                 let LockError::Timeout { holder_state, .. } = &failure else {
@@ -1536,7 +1597,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     "{err:?}"
                 );
                 assert!(err.to_string().contains("FUSE mount"), "{err}");
-                assert!(!other.exists() && !protocol::locktmp_dir(other).exists());
+                assert!(!other.exists());
             };
             // Nothing is made on a refused mount, also with make_parents.
             refused(&root.join("other.lock"), root);
@@ -1544,7 +1605,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             assert!(!root.join("a").exists());
             // A parent directory that turns out to be on a FUSE mount once it is made is refused.
             refused(&root.join("c/other.lock"), &root.join("c"));
-            assert!(retire_lock(&lock, held.token(), None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, held.token(), None, None, &fs, &clock).unwrap());
             std::mem::forget(held);
         }),
         // ==================== LINUX SMB ====================
@@ -1553,6 +1614,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs_smb = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let tok = plant_lock(&lock, &live.build_owner_identity());
             let count = AtomicUsize::new(0);
             fs_smb.hooks.lock().unwrap().rename = Some(Box::new(move |_, _, _| {
@@ -1561,20 +1623,19 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }
                 None
             }));
-            assert!(retire_lock(&lock, &tok, None, &fs_smb, &clock).unwrap());
+            assert!(retire_lock(&lock, &tok, None, None, &fs_smb, &clock).unwrap());
 
             // On local FS: EIO propagates immediately without retry.
             let fs_local = FaultFs::new(PlatformOs::Linux);
             let tok2 = plant_lock(&lock, &live.build_owner_identity());
             fs_local.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eio()))));
-            assert!(retire_lock(&lock, &tok2, None, &fs_local, &clock).is_err());
+            assert!(retire_lock(&lock, &tok2, None, None, &fs_local, &clock).is_err());
             std::fs::remove_dir_all(&lock).unwrap();
-            std::fs::remove_dir_all(protocol::locktmp_dir(&lock)).unwrap_or_default();
 
             for call in [Call::Lstat, Call::Listdir, Call::Read, Call::Unlink] {
                 let failed =
                     release_meets_one_failure_at_each_call(&lock, FaultFs::linux_smb, |fs, nth| {
-                        fail_calls(fs, call, &lock, move |n| n == nth, err_eio)
+                        fail_calls(fs, call, &held, move |n| n == nth, err_eio)
                     });
                 assert_eq!(failed, 0, "{call:?}");
             }
@@ -1607,15 +1668,14 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             }));
             let lease =
                 acquire_xflock_with_ops(&lock, &opts_fast(200), &fs, &live, &clock).unwrap();
-            assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
             std::mem::forget(lease);
 
             // The same for a release.
             let (fs, clock) = (FaultFs::linux_smb(), FakeClock::new());
             let token = plant_lock(&lock, &live.build_owner_identity());
-            let locktmp = protocol::locktmp_dir(&lock);
-            fail_calls(&fs, Call::Rename, &locktmp, |nth| nth == 0, err_enotdir);
-            assert!(retire_lock(&lock, &token, None, &fs, &clock).unwrap());
+            fail_calls(&fs, Call::Rename, &lock, |nth| nth == 0, err_enotdir);
+            assert!(retire_lock(&lock, &token, None, None, &fs, &clock).unwrap());
             assert_dir_empty(lock.parent().unwrap());
         }),
         ("smb-transient-non-dir-lstat-rechecked", |lock| {
@@ -1643,10 +1703,10 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
             let _tok = plant_lock(&lock, &live.build_owner_identity());
-            let lock_c = lock.clone();
+            let held_c = protocol::held_dir(&lock);
             // Persistent false non-dir on SMB with short timeout -> Timeout(Unknown), NOT NotADirectory.
             fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, real| {
-                if p == lock_c {
+                if p == held_c {
                     let mut st = real.lstat(p).ok()?;
                     st.is_dir = false;
                     st.is_file = true;
@@ -1667,16 +1727,9 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
         ("smb-cached-non-dir-locktmp", |lock| {
             let fs = FaultFs::linux_smb();
             let (live, clock) = (FakeLiveness::new(), FakeClock::new());
-            let locktmp = protocol::locktmp_dir(&lock);
-            std::fs::create_dir(&locktmp).unwrap();
+            make_container(&lock);
             let no_dir_for = |times: usize| {
-                fail_calls(
-                    &fs,
-                    Call::Lstat,
-                    &locktmp,
-                    move |nth| nth < times,
-                    err_enotdir,
-                );
+                fail_calls(&fs, Call::Lstat, &lock, move |nth| nth < times, err_enotdir);
             };
             let acquire = |timeout_ms| {
                 acquire_xflock_with_ops(&lock, &opts_fast(timeout_ms), &fs, &live, &clock)
@@ -1700,13 +1753,14 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
         ("smb-acquire-waits-out-refused-publish", |lock| {
             let fs = FaultFs::linux_smb();
             let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+            let held_path = protocol::held_dir(&lock);
             let opts = opts_fast(200_000).poll_interval(Duration::from_secs(1));
-            fail_calls(&fs, Call::Rename, &lock, |nth| nth < 60, err_eacces);
+            fail_calls(&fs, Call::Rename, &held_path, |nth| nth < 60, err_eacces);
             let held = acquire_xflock_with_ops(&lock, &opts, &fs, &live, &clock).unwrap();
             assert!(clock.total_slept() > 30.0);
             assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
 
-            fail_calls(&fs, Call::Rename, &lock, |_| true, err_eacces);
+            fail_calls(&fs, Call::Rename, &held_path, |_| true, err_eacces);
             let failure = acquire_xflock_with_ops(&lock, &opts, &fs, &live, &clock).unwrap_err();
             assert!(matches!(failure, LockError::Timeout { .. }), "{failure:?}");
             assert!(failure.to_string().contains("was refused with"));
@@ -1716,13 +1770,15 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let tok = plant_lock(&lock, &live.build_owner_identity());
             let unlink_owner_called = Arc::new(AtomicBool::new(false));
             let unlink_owner_flag = Arc::clone(&unlink_owner_called);
             let owner_name = protocol::owner_filename(&tok);
-            let owner_path = lock.join(&owner_name);
+            let owner_path = held.join(&owner_name);
+            let owner_path_c = owner_path.clone();
             fs.hooks.lock().unwrap().unlink = Some(Box::new(move |p, _| {
-                if p == owner_path {
+                if p == owner_path_c {
                     unlink_owner_flag.store(true, Ordering::Release);
                 }
                 None
@@ -1735,13 +1791,13 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }
                 None
             }));
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
             assert!(clock.total_slept() > 1.0);
             assert!(!unlink_owner_called.load(Ordering::Acquire));
             assert!(
                 !fs.events()
                     .iter()
-                    .any(|e| e == &format!("unlink:{}", lock.join(&owner_name).display()))
+                    .any(|e| e == &format!("unlink:{}", owner_path.display()))
             );
         }),
         ("smb-held-lock-is-never-listed-or-opened", |lock| {
@@ -1769,13 +1825,14 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     );
                 }
                 let other = "20261219T143012Z-000001-0000000000000000000";
-                assert!(!retire_lock(&lock, other, None, &fs, &clock).unwrap());
-                assert!(retire_lock(&lock, &token, None, &fs, &clock).unwrap());
+                assert!(!retire_lock(&lock, other, None, None, &fs, &clock).unwrap());
+                assert!(retire_lock(&lock, &token, None, None, &fs, &clock).unwrap());
                 assert_dir_empty(lock.parent().unwrap());
             }
         }),
         ("smb-mount-that-fails-statfs-is-not-looked-into", |lock| {
             let live = FakeLiveness::new();
+            let held = protocol::held_dir(&lock);
             let token = plant_lock(&lock, &live.make_dead_owner());
             // `FaultFs` fails the test when anything looks into the lock.
             let (fs, clock) = (FaultFs::linux_smb(), FakeClock::new());
@@ -1798,16 +1855,16 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             }
             fs.statfs_fails_at.store(0, Ordering::Release);
             assert!(release_xflock_with_ops(&lock, &token, &fs, &clock).unwrap());
-            // A release does not list a lock that a foreign entry keeps.
+            // A release does not list `<lock>/held` when a foreign entry keeps it.
             for fails_at in 1.. {
                 let token = plant_lock(&lock, &live.make_dead_owner());
-                std::fs::create_dir(lock.join("junk")).unwrap();
+                std::fs::create_dir(held.join("junk")).unwrap();
                 fs.fs_checks.store(0, Ordering::Release);
                 fs.statfs_fails_at.store(fails_at, Ordering::Release);
                 assert!(release_xflock_with_ops(&lock, &token, &fs, &clock).unwrap());
                 fs.statfs_fails_at.store(0, Ordering::Release);
-                std::fs::remove_dir(lock.join("junk")).unwrap();
-                std::fs::remove_dir(&lock).unwrap();
+                std::fs::remove_dir(held.join("junk")).unwrap();
+                std::fs::remove_dir(&held).unwrap();
                 if fails_at > fs.fs_checks.load(Ordering::Acquire) {
                     break;
                 }
@@ -1819,7 +1876,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             // `FaultFs` fails the test when anything looks into the lock.
             let fs = FaultFs::linux_smb();
             let token = plant_lock(&lock, &live.build_owner_identity());
-            let record = lock.join(protocol::owner_filename(&token));
+            let record = protocol::held_dir(&lock).join(protocol::owner_filename(&token));
             fs.hooks.lock().unwrap().lstat = Some(Box::new(move |asked, _| {
                 (asked == record).then(|| Err(err_eio()))
             }));
@@ -1836,38 +1893,40 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             // `FaultFs` fails the test when anything looks into the lock.
             let (fs, clock) = (FaultFs::linux_smb(), FakeClock::new());
             let token = new_lock_token(&fs, &clock).unwrap();
-            let planted = lock.join(protocol::owner_filename(&token));
+            make_container(&lock);
+            let planted = protocol::held_dir(&lock).join(protocol::owner_filename(&token));
             std::fs::create_dir_all(&planted).unwrap();
             assert!(!release_xflock_with_ops(&lock, &token, &fs, &clock).unwrap());
             assert!(planted.is_dir());
-            std::fs::remove_dir_all(&lock).unwrap();
+            std::fs::remove_dir_all(protocol::held_dir(&lock)).unwrap();
             assert_dir_empty(lock.parent().unwrap());
         }),
         ("smb-lost-release-settled-by-names", |lock| {
+            let held = protocol::held_dir(&lock);
             for there in ["nothing", "successor", "cached record"] {
                 let (live, clock) = (FakeLiveness::new(), FakeClock::new());
                 let fs = FaultFs::linux_smb();
                 let token = plant_lock(&lock, &live.build_owner_identity());
-                let record = lock.join(protocol::owner_filename(&token));
-                let shown = RealFs.lstat(&lock).unwrap();
+                let record = held.join(protocol::owner_filename(&token));
+                let shown = RealFs.lstat(&held).unwrap();
                 let shown_record = RealFs.lstat(&record).unwrap();
-                std::fs::remove_dir_all(&lock).unwrap();
+                std::fs::remove_dir_all(&held).unwrap();
                 if there == "successor" {
                     plant_lock(&lock, &live.build_owner_identity());
                 }
                 if there == "cached record" {
                     // For a second, another mount still shows it. Each change to it fails.
-                    let path = lock.clone();
+                    let path = held.clone();
                     fs.hooks.lock().unwrap().lstat = Some(Box::new(move |asked, _| {
                         let cached = [(&path, shown), (&record, shown_record)];
                         let hit = cached.iter().find(|(at, _)| asked == at.as_path());
                         hit.map(|(_, st)| Ok(*st))
                     }));
                 }
-                assert!(!retire_lock(&lock, &token, None, &fs, &clock).unwrap());
+                assert!(!retire_lock(&lock, &token, None, None, &fs, &clock).unwrap());
                 assert!(clock.total_slept() < 0.5, "{}", clock.total_slept());
                 if there == "successor" {
-                    std::fs::remove_dir_all(&lock).unwrap();
+                    std::fs::remove_dir_all(&held).unwrap();
                 }
                 assert_dir_empty(lock.parent().unwrap());
             }
@@ -1887,24 +1946,33 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         _ => None,
                     }
                 }));
-                assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+                assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
             },
         ),
         ("smb-failed-acquire-cleanup-shares-single-limit", |lock| {
             let fs = FaultFs::linux_smb();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            let lock_c = lock.clone();
-            // Interrupt right after commit (during post-commit prune); rollback retire rename
-            // persistently fails with EIO. All 3 rollback attempts must share ONE 60s budget!
+            let held = protocol::held_dir(&lock);
+            let held_c = held.clone();
+            // Interrupt right after commit (during post-commit touch_dir_nofollow on `held`);
+            // rollback retire rename persistently fails with EIO. All 3 rollback attempts must
+            // share ONE 60s budget!
             fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, _, _| {
-                if src.parent() == Some(lock_c.as_path()) {
+                if src.parent() == Some(held_c.as_path()) {
                     return Some(Err(err_eio()));
                 }
                 None
             }));
-            fs.hooks.lock().unwrap().scan_dir =
-                Some(Box::new(|_, _, _| panic!("interrupt after commit")));
+            let held_u = held;
+            let panicked = AtomicBool::new(false);
+            fs.hooks.lock().unwrap().utime = Some(Box::new(move |p, _, _| {
+                assert!(
+                    p != held_u || panicked.swap(true, Ordering::AcqRel),
+                    "interrupt after commit"
+                );
+                None
+            }));
             let res = catch_unwind(AssertUnwindSafe(|| {
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock)
             }));
@@ -1922,9 +1990,9 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let clock = FakeClock::new();
             let tok = plant_lock(&lock, &live.build_owner_identity());
             let once = AtomicBool::new(false);
-            let lock_c = lock.clone();
+            let held_c = protocol::held_dir(&lock);
             fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, real| {
-                if p == lock_c && !once.swap(true, Ordering::AcqRel) {
+                if p == held_c && !once.swap(true, Ordering::AcqRel) {
                     let mut st = real.lstat(p).ok()?;
                     st.is_dir = false;
                     st.is_file = true;
@@ -1932,9 +2000,10 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }
                 None
             }));
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
         }),
         ("smb-applied-publish-settled-by-names", |lock| {
+            let held_path = protocol::held_dir(&lock);
             for err in [err_eio, err_enotdir] {
                 let fs = FaultFs::linux_smb();
                 assert_applied_publish_is_rolled_back_at_timeout(&fs, &lock, err);
@@ -1942,7 +2011,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 assert_applied_publish_is_rolled_back_on_interrupt(&fs, &lock, err);
             }
             let hide_lock = |fs: &FaultFs| {
-                let path = lock.clone();
+                let path = held_path.clone();
                 let mut hidden = 0;
                 fs.hooks.lock().unwrap().lstat = Some(Box::new(move |asked, _| {
                     (asked == path && path.exists() && hidden < 2).then(|| {
@@ -1959,6 +2028,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             ];
             for (err, timeout_ms, stages) in cases {
                 let (fs, clock) = (FaultFs::linux_smb(), FakeClock::new());
+                make_container(&lock);
                 if err().kind() == ErrorKind::NotFound {
                     hide_lock(&fs);
                 }
@@ -1966,7 +2036,12 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 publish_applies_then_reports(&fs, &lock, err, 0);
                 let opts = opts_fast(timeout_ms);
                 let held = acquire_xflock_with_ops(&lock, &opts, &fs, &live, &clock);
-                assert_eq!(count_events(&fs, "write:"), stages);
+                let owner_writes = fs
+                    .events()
+                    .iter()
+                    .filter(|e| e.starts_with("write:") && e.contains("owner-"))
+                    .count();
+                assert_eq!(owner_writes, stages);
                 assert!(held.unwrap().release_with_ops(&fs, &live, &clock).unwrap());
                 assert_dir_empty(lock.parent().unwrap());
             }
@@ -1976,7 +2051,13 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eexist()))));
+            fail_calls(
+                &fs,
+                Call::Rename,
+                &protocol::held_dir(&lock),
+                |_| true,
+                err_eexist,
+            );
             let _ =
                 acquire_xflock_with_ops(&lock, &opts_fast(100), &fs, &live, &clock).unwrap_err();
             assert_ne!(clock.sleeps().len(), 0);
@@ -1984,6 +2065,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
         (
             "lost-nfs3-commit-empty-same-inode-and-retire-errnos",
             |lock| {
+                let held = protocol::held_dir(&lock);
                 // Test ENOENT, ESTALE, and EINVAL lost retire rename receipts.
                 for mk_err in [err_enoent, err_estale, err_einval] {
                     let fs = FaultFs::nfs();
@@ -1998,12 +2080,12 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         }
                         None
                     }));
-                    assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
-                    assert!(!lock.exists());
+                    assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
+                    assert!(!held.exists());
 
                     // The same error after another process released the lock returns `false`.
                     let tok = plant_lock(&lock, &live.build_owner_identity());
-                    let raced = lock.clone();
+                    let raced = held.clone();
                     fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, _, _| {
                         if src.parent() == Some(raced.as_path()) && raced.exists() {
                             std::fs::remove_file(src).unwrap();
@@ -2012,7 +2094,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         }
                         None
                     }));
-                    assert!(!retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+                    assert!(!retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
                 }
             },
         ),
@@ -2022,11 +2104,13 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let fs = FaultFs::nfs();
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
-                // Empty dir whose stale READDIR returns a vanished owner that raises ESTALE -> recovers as Absent!
-                std::fs::create_dir(&lock).unwrap();
-                let lock_c = lock.clone();
+                let held = protocol::held_dir(&lock);
+                // Empty held dir whose stale READDIR returns a vanished owner that raises ESTALE -> recovers as Absent!
+                make_container(&lock);
+                std::fs::create_dir(&held).unwrap();
+                let held_c = held.clone();
                 fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
-                    if p == lock_c {
+                    if p == held_c {
                         return Some(Ok(vec![String::from(
                             "owner-20261219T143012Z-000001-stale0001.json",
                         )]));
@@ -2037,7 +2121,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     Some(Box::new(|_, _, _| Some(Err(err_estale()))));
                 let insp = inspect_lock_path(&lock, true, &[], f64::INFINITY, &fs, &clock).unwrap();
                 assert_eq!(insp.kind, InspectionKind::Absent);
-                // Live non-empty dir with ESTALE on owner -> raises ESTALE when raise_on_error=true!
+                // Live non-empty held dir with ESTALE on owner -> raises ESTALE when raise_on_error=true!
                 let _tok = plant_lock(&lock, &live.build_owner_identity());
                 fs.hooks.lock().unwrap().listdir = None;
                 let err =
@@ -2052,9 +2136,9 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let tok = plant_lock(&lock, &live.build_owner_identity());
             let refreshed = Arc::new(AtomicBool::new(false));
             let ref2 = Arc::clone(&refreshed);
-            let lt = protocol::locktmp_dir(&lock);
+            let container = lock.clone();
             fs.hooks.lock().unwrap().utime = Some(Box::new(move |p, _, _| {
-                if p == lt {
+                if p == container {
                     refreshed.store(true, Ordering::Release);
                 }
                 Some(Ok(()))
@@ -2065,46 +2149,51 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }
                 None
             }));
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
         }),
         ("acquire-recovers-from-stale-cached-lock-path", |lock| {
             // What the client shows until a timestamp changes: no lock, an error, or an empty one.
             type Shown = fn(&mut FaultHooks, Arc<AtomicBool>, PathBuf);
-            fn stale(fresh: &AtomicBool, at: &Path, lock: &Path) -> bool {
-                at == lock && !fresh.load(Ordering::Acquire)
+            fn stale(fresh: &AtomicBool, at: &Path, target: &Path) -> bool {
+                at == target && !fresh.load(Ordering::Acquire)
             }
             let shown: [Shown; 4] = [
-                |hooks, fresh, lock| {
+                |hooks, fresh, held| {
                     hooks.lstat = Some(Box::new(move |at, _| {
-                        stale(&fresh, at, &lock).then(|| Err(err_enoent()))
+                        stale(&fresh, at, &held).then(|| Err(err_enoent()))
                     }));
                 },
-                |hooks, fresh, lock| {
+                |hooks, fresh, held| {
                     hooks.lstat = Some(Box::new(move |at, _| {
-                        stale(&fresh, at, &lock).then(|| Err(err_estale()))
+                        stale(&fresh, at, &held).then(|| Err(err_estale()))
                     }));
                 },
-                |hooks, fresh, lock| {
+                |hooks, fresh, held| {
                     hooks.listdir = Some(Box::new(move |at, _| {
-                        stale(&fresh, at, &lock).then(|| Err(err_estale()))
+                        stale(&fresh, at, &held).then(|| Err(err_estale()))
                     }));
                 },
-                |hooks, fresh, lock| {
+                |hooks, fresh, held| {
                     hooks.listdir = Some(Box::new(move |at, _| {
-                        stale(&fresh, at, &lock).then(|| Ok(Vec::new()))
+                        stale(&fresh, at, &held).then(|| Ok(Vec::new()))
                     }));
                 },
             ];
+            let held_path = protocol::held_dir(&lock);
             for show in shown {
                 let fs = FaultFs::nfs();
                 let (live, clock) = (FakeLiveness::new(), FakeClock::new());
                 plant_lock(&lock, &live.make_dead_owner());
                 let fresh = Arc::new(AtomicBool::new(false));
-                let (parent, path) = (lock.parent().unwrap().to_path_buf(), lock.clone());
+                let (parent, container, held_u) = (
+                    lock.parent().unwrap().to_path_buf(),
+                    lock.clone(),
+                    held_path.clone(),
+                );
                 let mut hooks = fs.hooks.lock().unwrap();
-                show(&mut hooks, Arc::clone(&fresh), lock.clone());
+                show(&mut hooks, Arc::clone(&fresh), held_path.clone());
                 hooks.utime = Some(Box::new(move |at, _, _| {
-                    if at == path || at == parent {
+                    if at == held_u || at == container || at == parent {
                         fresh.store(true, Ordering::Release);
                     }
                     Some(Ok(()))
@@ -2121,11 +2210,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             |lock| {
                 let fs = FaultFs::nfs();
                 let (live, clock) = (FakeLiveness::new(), FakeClock::new());
-                let locktmp = protocol::locktmp_dir(&lock);
-                std::fs::create_dir(&locktmp).unwrap();
+                make_container(&lock);
                 let parent = lock.parent().unwrap().to_path_buf();
                 let stale = Arc::new(AtomicBool::new(true));
                 let (shown, refreshed) = (Arc::clone(&stale), Arc::clone(&stale));
+                let container_c = lock.clone();
                 let mut hooks = fs.hooks.lock().unwrap();
                 hooks.utime = Some(Box::new(move |p, _, _| {
                     if p == parent {
@@ -2133,15 +2222,22 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     }
                     Some(Ok(()))
                 }));
-                hooks.lstat = Some(Box::new(move |p, _| {
-                    (p == locktmp && shown.load(Ordering::Acquire)).then(|| Err(err_enoent()))
+                hooks.mkdir = Some(Box::new(move |p, _, _| {
+                    (p.parent() == Some(container_c.as_path()) && shown.load(Ordering::Acquire))
+                        .then(|| Err(err_enoent()))
                 }));
                 drop(hooks);
                 let held =
                     acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
                 assert!(!stale.swap(true, Ordering::AcqRel));
-                assert!(retire_lock(&lock, held.token(), None, &fs, &clock).unwrap());
-                assert!(!stale.load(Ordering::Acquire) && !lock.exists());
+                let container_r = lock.clone();
+                let shown_r = Arc::clone(&stale);
+                fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, dst, _| {
+                    (dst.parent() == Some(container_r.as_path()) && shown_r.load(Ordering::Acquire))
+                        .then(|| Err(err_enoent()))
+                }));
+                assert!(retire_lock(&lock, held.token(), None, None, &fs, &clock).unwrap());
+                assert!(!stale.load(Ordering::Acquire) && !protocol::held_dir(&lock).exists());
                 std::mem::forget(held);
             },
         ),
@@ -2149,11 +2245,12 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
         ("posix-eacces-eperm-cross-user-hint", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+            let held_path = protocol::held_dir(&lock);
             let acquire =
                 || acquire_xflock_with_ops(&lock, &opts_fast(200), &fs, &live, &clock).unwrap_err();
-            let locktmp = protocol::locktmp_dir(&lock);
+            let container = lock.clone();
             fs.hooks.lock().unwrap().mkdir = Some(Box::new(move |at, _, _| {
-                (at.parent() == Some(locktmp.as_path())).then(|| Err(err_eacces()))
+                (at.parent() == Some(container.as_path())).then(|| Err(err_eacces()))
             }));
             let err = acquire();
             assert!(matches!(err, LockError::Io { .. }), "{err:?}");
@@ -2161,7 +2258,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             fs.hooks.lock().unwrap().mkdir = None;
             assert_eq!(clock.total_slept(), 0.0);
 
-            fail_calls(&fs, Call::Rename, &lock, |_| true, err_eperm);
+            fail_calls(&fs, Call::Rename, &held_path, |_| true, err_eperm);
             let err = acquire();
             assert!(matches!(err, LockError::Timeout { .. }), "{err:?}");
             let message = err.to_string();
@@ -2179,10 +2276,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             assert_dir_empty(lock.parent().unwrap());
         }),
         ("publish-on-a-full-disk-fails-at-once", |lock| {
+            let held_path = protocol::held_dir(&lock);
             for err in [err_enospc, err_edquot] {
                 let fs = FaultFs::new(PlatformOs::Linux);
                 let (live, clock) = (FakeLiveness::new(), FakeClock::new());
-                fail_calls(&fs, Call::Rename, &lock, |_| true, err);
+                fail_calls(&fs, Call::Rename, &held_path, |_| true, err);
                 let failure =
                     acquire_xflock_with_ops(&lock, &opts_fast(30_000), &fs, &live, &clock)
                         .unwrap_err();
@@ -2195,17 +2293,18 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             }
         }),
         ("refused-publish-waits-whatever-its-errno", |lock| {
+            let held_path = protocol::held_dir(&lock);
             for err in [
                 err_enoent, err_eio, err_eacces, err_eperm, err_ebusy, err_einval,
             ] {
                 let fs = FaultFs::new(PlatformOs::Linux);
                 let (live, clock) = (FakeLiveness::new(), FakeClock::new());
-                let calls = fail_calls(&fs, Call::Rename, &lock, |nth| nth < 6, err);
+                let calls = fail_calls(&fs, Call::Rename, &held_path, |nth| nth < 6, err);
                 let held = acquire_xflock_with_ops(&lock, &opts_fast(30_000), &fs, &live, &clock);
                 assert!(held.unwrap().release_with_ops(&fs, &live, &clock).unwrap());
                 assert_eq!(calls.load(Ordering::Acquire), 7);
 
-                fail_calls(&fs, Call::Rename, &lock, |_| true, err);
+                fail_calls(&fs, Call::Rename, &held_path, |_| true, err);
                 let failure =
                     acquire_xflock_with_ops(&lock, &opts_fast(50), &fs, &live, &clock).unwrap_err();
                 let LockError::Timeout { holder_state, .. } = &failure else {
@@ -2220,8 +2319,9 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
         ("contender-waits-for-another-users-lock", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+            let held_path = protocol::held_dir(&lock);
             plant_lock(&lock, &live.build_owner_identity());
-            let path = lock.clone();
+            let path = held_path;
             let denials = Arc::new(AtomicUsize::new(0));
             let seen = Arc::clone(&denials);
             fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, to, _| {
@@ -2309,15 +2409,16 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             clock.advance(SIDECAR_INTERVAL_S + 1.0);
             assert!(!ensure_fresh_stage(&mut state, &fs, &live, &clock).unwrap());
             assert!(ensure_fresh_stage(&mut state, &fs, &live, &clock).unwrap());
-            let _ = std::fs::remove_dir_all(protocol::locktmp_dir(&lock_c));
+            let _ = std::fs::remove_dir_all(&lock_c);
         }),
         ("interrupted-stage-prune-detaches-first", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            let lt = protocol::locktmp_dir(&lock);
+            make_container(&lock);
+            let held = protocol::held_dir(&lock);
             let tok = "20200101T000000Z-000000-expired0001";
-            let stage = lt.join(format!("stage-{tok}"));
+            let stage = lock.join(format!("stage-{tok}"));
             std::fs::create_dir_all(&stage).unwrap();
             std::fs::write(
                 stage.join(protocol::owner_filename(tok)),
@@ -2348,16 +2449,16 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             }));
             assert!(res.is_err());
             // Paused acquirer trying to publish original stage-<tok> fails ENOENT, never publishes empty dir!
-            assert!(RealFs.rename(&stage, &lock).is_err());
-            assert!(!lock.exists());
+            assert!(RealFs.rename(&stage, &held).is_err());
+            assert!(!held.exists());
         }),
         ("detach-first-clean-dir-stage-pruning", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            let lt = protocol::locktmp_dir(&lock);
+            make_container(&lock);
             let tok = "20200101T000000Z-000000-detach0001";
-            let stage = lt.join(format!("stage-{tok}"));
+            let stage = lock.join(format!("stage-{tok}"));
             std::fs::create_dir_all(&stage).unwrap();
             std::fs::write(
                 stage.join(protocol::owner_filename(tok)),
@@ -2395,7 +2496,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let lease =
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
             assert!(fs.events().iter().any(|e| e.contains(":664:")));
-            assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
             std::mem::forget(lease);
 
             // Backdated mtime but fresh ctime on POSIX is NOT prematurely pruned!
@@ -2407,6 +2508,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 mtime_s: 100.0,
                 ctime_s: 990.0,
                 mode: 0o664,
+                uid: 0,
             };
             assert!(retire_receipt_age_s(&st_fresh_ctime, 1000.0, PlatformOs::Linux) < 60.0);
             assert!(retire_receipt_age_s(&st_fresh_ctime, 1000.0, PlatformOs::Win32) > 60.0);
@@ -2419,8 +2521,10 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            fs.hooks.lock().unwrap().write_exclusive =
-                Some(Box::new(|_, _, _, _, _| Some(Err(err_enospc()))));
+            fs.hooks.lock().unwrap().write_exclusive = Some(Box::new(|p, _, _, _, _| {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                name.starts_with("owner-").then(|| Err(err_enospc()))
+            }));
             let err =
                 acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
             assert!(
@@ -2458,30 +2562,32 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            let lock_c = lock.clone();
+            let held = protocol::held_dir(&lock);
+            let held_c = held.clone();
             let once = AtomicBool::new(false);
             fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
-                if dst == lock_c && !once.swap(true, Ordering::AcqRel) {
+                if dst == held_c && !once.swap(true, Ordering::AcqRel) {
                     real.rename(src, dst).unwrap();
                     return Some(Err(err_enoent()));
                 }
                 None
             }));
             let lease = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
-            assert!(lock.join(protocol::owner_filename(lease.token())).is_file());
-            assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+            assert!(held.join(protocol::owner_filename(lease.token())).is_file());
+            assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
             std::mem::forget(lease);
         }),
         ("publish-ok-but-lock-empty", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let lost = Arc::new(AtomicUsize::new(0));
             for timeout_ms in [0, 500] {
-                let (lock_c, lost_c) = (lock.clone(), Arc::clone(&lost));
+                let (held_c, lost_c) = (held.clone(), Arc::clone(&lost));
                 let once = AtomicBool::new(false);
                 fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
-                    if dst != lock_c || once.swap(true, Ordering::AcqRel) {
+                    if dst != held_c || once.swap(true, Ordering::AcqRel) {
                         return None;
                     }
                     real.rename(src, dst).unwrap();
@@ -2495,12 +2601,12 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     acquire_xflock_with_ops(&lock, &opts_fast(timeout_ms), &fs, &live, &clock);
                 if timeout_ms == 0 {
                     assert!(matches!(got, Err(LockError::Timeout { .. })), "{got:?}");
-                    assert!(!lock.exists());
+                    assert!(!held.exists());
                     continue;
                 }
                 let lease = got.unwrap();
-                assert!(lock.join(protocol::owner_filename(lease.token())).is_file());
-                assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+                assert!(held.join(protocol::owner_filename(lease.token())).is_file());
+                assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
                 std::mem::forget(lease);
             }
             assert_eq!(lost.load(Ordering::Acquire), 2);
@@ -2509,9 +2615,10 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
             let fs = FaultFs::nfs();
-            let lock_c = lock.clone();
+            let held = protocol::held_dir(&lock);
+            let held_c = held.clone();
             fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
-                if dst != lock_c {
+                if dst != held_c {
                     return None;
                 }
                 let renamed = real.rename(src, dst);
@@ -2524,9 +2631,9 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let got = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock);
             let err = got.expect_err("the record cannot be reached");
             assert!(matches!(err, LockError::Timeout { .. }), "{err:?}");
-            assert!(err.to_string().contains("lock path is not a directory"));
-            assert_eq!(std::fs::read_to_string(&lock).unwrap(), "not a lock");
-            std::fs::remove_file(&lock).unwrap();
+            assert!(err.to_string().contains("is not a directory"), "{err}");
+            assert_eq!(std::fs::read_to_string(&held).unwrap(), "not a lock");
+            std::fs::remove_file(&held).unwrap();
 
             #[cfg(unix)]
             let eloop = || io::Error::from_raw_os_error(libc::ELOOP);
@@ -2535,12 +2642,12 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let errors: [fn() -> io::Error; 3] = [err_enotdir, eloop, err_estale];
             for (err, timeout_ms) in errors.iter().flat_map(|&err| [(err, 0), (err, 500)]) {
                 let fs = FaultFs::nfs();
-                let lock_c = lock.clone();
+                let held_c = held.clone();
                 let first = Arc::new(Mutex::new(None));
                 let first_c = Arc::clone(&first);
                 fs.hooks.lock().unwrap().utime = Some(Box::new(move |p, _, _| {
                     let mut first = first_c.lock().unwrap();
-                    if p.parent() != Some(&lock_c) || first.is_some() {
+                    if p.parent() != Some(&held_c) || first.is_some() {
                         return None;
                     }
                     *first = Some(p.to_path_buf());
@@ -2549,10 +2656,10 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let lease =
                     acquire_xflock_with_ops(&lock, &opts_fast(timeout_ms), &fs, &live, &clock)
                         .unwrap();
-                let record = lock.join(protocol::owner_filename(lease.token()));
+                let record = held.join(protocol::owner_filename(lease.token()));
                 assert!(record.is_file());
                 assert_eq!(first.lock().unwrap().as_ref(), Some(&record));
-                assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+                assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
                 std::mem::forget(lease);
             }
         }),
@@ -2561,23 +2668,24 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let lease = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
             assert!(!fs.events().iter().any(|e| e.contains("retire-")));
             assert!(
                 fs.events()
                     .iter()
-                    .any(|e| e.starts_with(&format!("utime:{}", lock.display())))
+                    .any(|e| e.starts_with(&format!("utime:{}", held.display())))
             );
-            assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
             std::mem::forget(lease);
 
             // Panic immediately after commit rolls back the committed lock!
             let fs2 = FaultFs::new(PlatformOs::Linux);
-            let lock_c = lock.clone();
+            let held_c = held.clone();
             let once = AtomicBool::new(false);
             fs2.hooks.lock().unwrap().utime = Some(Box::new(move |p, _, _| {
                 assert!(
-                    p != lock_c || once.swap(true, Ordering::AcqRel),
+                    p != held_c || once.swap(true, Ordering::AcqRel),
                     "post-commit panic"
                 );
                 None
@@ -2586,18 +2694,19 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs2, &live, &clock)
             }));
             assert!(res.is_err());
-            assert!(!lock.exists());
+            assert!(!held.exists());
         }),
         ("post-commit-interrupt", |lock| {
             // Post-commit interrupt releases our token; pre-commit interrupt preserves existing holder.
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            let lock_c = lock.clone();
+            let held = protocol::held_dir(&lock);
+            let held_c = held.clone();
             let panic_once = AtomicBool::new(false);
             fs.hooks.lock().unwrap().utime = Some(Box::new(move |p, _, _| {
                 assert!(
-                    p != lock_c || panic_once.swap(true, Ordering::AcqRel),
+                    p != held_c || panic_once.swap(true, Ordering::AcqRel),
                     "KeyboardInterrupt after rename"
                 );
                 None
@@ -2608,23 +2717,27 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }))
                 .is_err()
             );
-            assert!(!lock.exists());
+            assert!(!held.exists());
 
             // Pre-commit interrupt preserves existing holder!
             let holder_tok = plant_lock(&lock, &live.build_owner_identity());
             let fs2 = FaultFs::new(PlatformOs::Linux);
-            fs2.hooks.lock().unwrap().rename =
-                Some(Box::new(|_, _, _| panic!("pre-commit interrupt")));
+            let held_c2 = held.clone();
+            fs2.hooks.lock().unwrap().rename = Some(Box::new(move |_, dst, _| {
+                assert!(dst != held_c2, "pre-commit interrupt");
+                None
+            }));
             assert!(
                 catch_unwind(AssertUnwindSafe(|| {
                     acquire_xflock_with_ops(&lock, &opts_fast(500), &fs2, &live, &clock)
                 }))
                 .is_err()
             );
-            assert!(lock.join(protocol::owner_filename(&holder_tok)).is_file());
+            assert!(held.join(protocol::owner_filename(&holder_tok)).is_file());
         }),
         ("publish-that-ran-and-reported-eio-is-adopted", |lock| {
             let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+            let held_path = protocol::held_dir(&lock);
             for err in [err_eio, err_etimedout] {
                 for stage_stays_visible in [false, true] {
                     let fs = FaultFs::nfs();
@@ -2637,11 +2750,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     let held = acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock)
                         .unwrap();
                     *fs.hooks.lock().unwrap() = FaultHooks::default();
-                    let record = lock.join(protocol::owner_filename(held.token()));
+                    let record = held_path.join(protocol::owner_filename(held.token()));
                     assert!(record.is_file());
 
                     // It did not run, because another process holds the lock.
-                    fail_calls(&fs, Call::Rename, &lock, |_| true, err);
+                    fail_calls(&fs, Call::Rename, &held_path, |_| true, err);
                     let failure =
                         acquire_xflock_with_ops(&lock, &opts_fast(50), &fs, &live, &clock)
                             .unwrap_err();
@@ -2658,47 +2771,39 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
         }),
         ("locktmp-deleted-by-hand", |lock| {
             let (live, clock) = (FakeLiveness::new(), FakeClock::new());
-            let locktmp = protocol::locktmp_dir(&lock);
-            // Someone deletes `.locktmp` just before the first `times` uses of it.
-            let deleted = |times: usize| {
+            // Someone deletes the idle `<lock>/` container just before `mkdir(stage-*)` during acquire.
+            {
                 let fs = FaultFs::new(PlatformOs::Linux);
-                let left = Arc::new(AtomicUsize::new(times));
-                let (dir, still) = (locktmp.clone(), Arc::clone(&left));
-                let delete = Arc::new(move |used: &Path| {
-                    if used.parent() == Some(dir.as_path()) && still.load(Ordering::Acquire) > 0 {
+                let left = Arc::new(AtomicUsize::new(1));
+                let (dir, still) = (lock.clone(), Arc::clone(&left));
+                fs.hooks.lock().unwrap().mkdir = Some(Box::new(move |at, _, _| {
+                    if at.parent() == Some(dir.as_path()) && still.load(Ordering::Acquire) > 0 {
                         still.fetch_sub(1, Ordering::AcqRel);
-                        std::fs::remove_dir(&dir).unwrap();
+                        std::fs::remove_dir_all(&dir).unwrap();
                     }
-                });
-                let at_rename = Arc::clone(&delete);
-                let mut hooks = fs.hooks.lock().unwrap();
-                hooks.mkdir = Some(Box::new(move |at, _, _| {
-                    delete(at);
                     None
                 }));
-                hooks.rename = Some(Box::new(move |_, to, _| {
-                    at_rename(to);
-                    None
-                }));
-                drop(hooks);
-                (fs, left)
-            };
-            let (fs, left) = deleted(1);
-            let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
-            assert_eq!(left.load(Ordering::Acquire), 0);
-            let (fs, left) = deleted(1);
-            assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
-            assert_eq!(left.load(Ordering::Acquire), 0);
-            assert_dir_empty(lock.parent().unwrap());
+                let held =
+                    acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+                assert_eq!(left.load(Ordering::Acquire), 0);
+                assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+                assert_dir_empty(lock.parent().unwrap());
+            }
 
-            // Every time: release fails, and the lock stays held.
+            // Release fails cleanly and preserves the lock if the target container reports ENOENT on every rename.
             let token = plant_lock(&lock, &live.build_owner_identity());
-            let (fs, _) = deleted(usize::MAX);
-            let err = retire_lock(&lock, &token, None, &fs, &clock).unwrap_err();
+            let fs = FaultFs::new(PlatformOs::Linux);
+            fail_calls(&fs, Call::Rename, &lock, |_| true, err_enoent);
+            let err = retire_lock(&lock, &token, None, None, &fs, &clock).unwrap_err();
             assert!(matches!(err, LockError::Io { ref source, .. } if is_missing_error(source)));
-            assert!(lock.join(protocol::owner_filename(&token)).is_file());
+            assert!(
+                protocol::held_dir(&lock)
+                    .join(protocol::owner_filename(&token))
+                    .is_file()
+            );
         }),
         ("ambiguous-commit-recovery-matrix", |lock| {
+            let held = protocol::held_dir(&lock);
             for (commit_on_disk, mk_err) in [
                 (true, err_enoent as fn() -> io::Error),
                 (true, err_eexist),
@@ -2710,10 +2815,10 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let fs = FaultFs::nfs();
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
-                let lock_c = lock.clone();
+                let held_c = held.clone();
                 let once = AtomicBool::new(false);
                 fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
-                    if dst == lock_c && !once.swap(true, Ordering::AcqRel) {
+                    if dst == held_c && !once.swap(true, Ordering::AcqRel) {
                         if commit_on_disk {
                             real.rename(src, dst).unwrap();
                         }
@@ -2726,7 +2831,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 if let Ok(lease) = result {
                     assert!(lease.release_with_ops(&fs, &live, &clock).unwrap());
                 }
-                assert!(!lock.exists(), "orphan lock left behind");
+                assert!(!held.exists(), "orphan lock left behind");
             }
 
             let local: fn() -> FaultFs = || FaultFs::new(PlatformOs::Linux);
@@ -2755,18 +2860,17 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            let lt = protocol::locktmp_dir(&lock);
-            let lt_c = lt.clone();
+            let container = lock.clone();
             let once = AtomicBool::new(false);
             fs.hooks.lock().unwrap().mkdir = Some(Box::new(move |p, _, _| {
-                if p.parent() == Some(lt_c.as_path()) && !once.swap(true, Ordering::AcqRel) {
+                if p.parent() == Some(container.as_path()) && !once.swap(true, Ordering::AcqRel) {
                     return Some(Err(err_eexist()));
                 }
                 None
             }));
             let lease =
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
-            assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
             std::mem::forget(lease);
 
             // A pruner takes the stage away before any one of the calls that build and publish it,
@@ -2800,8 +2904,10 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let clock = FakeClock::new();
             // Even if write_exclusive returns NotFound (e.g., Win32 53/67 flush error) while
             // stage_dir still exists on disk under fsync=true, fail immediately without spinning!
-            fs.hooks.lock().unwrap().write_exclusive =
-                Some(Box::new(|_, _, _, _, _| Some(Err(err_enoent()))));
+            fs.hooks.lock().unwrap().write_exclusive = Some(Box::new(|p, _, _, _, _| {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                name.starts_with("owner-").then(|| Err(err_enoent()))
+            }));
             let opts = LockOptions::new()
                 .timeout(Duration::from_secs(5))
                 .poll_interval(Duration::from_millis(10))
@@ -2825,6 +2931,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let opts_dur = LockOptions::new()
                 .timeout(Duration::from_secs(1))
                 .fsync(true);
@@ -2835,32 +2942,40 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 .position(|e| e.contains("write:") && e.contains("fsync=true"))
                 .unwrap();
             let idx_fsync_dir = ev.iter().position(|e| e.starts_with("fsync_dir:")).unwrap();
-            let idx_rename = ev.iter().position(|e| e.starts_with("rename:")).unwrap();
+            let idx_rename = ev
+                .iter()
+                .position(|e| e.starts_with("rename:") && e.ends_with(&held.display().to_string()))
+                .unwrap();
             assert!(idx_write < idx_fsync_dir && idx_fsync_dir < idx_rename);
-            assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
             std::mem::forget(lease);
 
             let fs2 = FaultFs::new(PlatformOs::Linux);
             let lease2 =
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs2, &live, &clock).unwrap();
             assert!(!fs2.events().iter().any(|e| e.starts_with("fsync_dir:")));
-            assert!(retire_lock(&lock, lease2.token(), None, &fs2, &clock).unwrap());
+            assert!(retire_lock(&lock, lease2.token(), None, None, &fs2, &clock).unwrap());
             std::mem::forget(lease2);
         }),
         ("failed-acquire-unreconciled-names-token", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            let lock_c = lock.clone();
+            let held = protocol::held_dir(&lock);
+            let held_c = held.clone();
             let once = AtomicBool::new(false);
             fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
-                if dst == lock_c && !once.swap(true, Ordering::AcqRel) {
+                if dst == held_c && !once.swap(true, Ordering::AcqRel) {
                     real.rename(src, dst).unwrap();
+                    return Some(Err(err_eio()));
                 }
-                Some(Err(err_eio()))
+                if src.parent() == Some(held_c.as_path()) || dst == held_c {
+                    return Some(Err(err_eio()));
+                }
+                None
             }));
             // The acquirer cannot see that it has the lock, and cannot release it.
-            fail_calls(&fs, Call::Listdir, &lock, |_| true, err_eio);
+            fail_calls(&fs, Call::Listdir, &held, |_| true, err_eio);
             let err =
                 acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
             let msg = err.to_string();
@@ -2885,6 +3000,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let fs = FaultFs::new(PlatformOs::Linux);
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
+                let held = protocol::held_dir(&lock);
                 // Case 1: fsync_dir EIO propagates immediately.
                 fs.hooks.lock().unwrap().fsync_dir = Some(Box::new(|_, _| Some(Err(err_eio()))));
                 let opts = LockOptions::new()
@@ -2896,8 +3012,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 ));
                 // Case 2: Panic during post-commit prune rolls back committed lock cleanly.
                 let fs2 = FaultFs::new(PlatformOs::Linux);
-                let lt = protocol::locktmp_dir(&lock);
-                std::fs::create_dir_all(&lt).unwrap();
+                make_container(&lock);
                 fs2.hooks.lock().unwrap().scan_dir =
                     Some(Box::new(|_, _, _| panic!("interrupt in prune")));
                 assert!(
@@ -2906,7 +3021,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     }))
                     .is_err()
                 );
-                assert!(!lock.exists());
+                assert!(!held.exists());
             },
         ),
         (
@@ -2915,32 +3030,34 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let fs = FaultFs::windows();
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
-                std::fs::create_dir(&lock).unwrap();
-                let lock_c = lock.clone();
-                // Windows rename onto existing empty dir fails EEXIST -> rmdir clears it even at timeout=0!
+                let held = protocol::held_dir(&lock);
+                make_container(&lock);
+                std::fs::create_dir(&held).unwrap();
+                let held_c = held.clone();
+                // Windows rename onto existing empty held dir fails EEXIST -> rmdir clears it even at timeout=0!
                 fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, dst, _| {
-                    if dst == lock_c && dst.exists() {
+                    if dst == held_c && dst.exists() {
                         return Some(Err(err_eexist()));
                     }
                     None
                 }));
                 let lease =
                     acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
-                assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+                assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
                 std::mem::forget(lease);
 
-                // An empty <lock> that cannot be removed is a lock that is changing hands.
-                std::fs::create_dir(&lock).unwrap();
+                // An empty <lock>/held that cannot be removed is a lock that is changing hands.
+                std::fs::create_dir(&held).unwrap();
                 let fs = FaultFs::windows();
-                fail_calls(&fs, Call::Rename, &lock, |_| true, err_eexist);
-                fail_calls(&fs, Call::Rmdir, &lock, |_| true, err_ebusy);
+                fail_calls(&fs, Call::Rename, &held, |_| true, err_eexist);
+                fail_calls(&fs, Call::Rmdir, &held, |_| true, err_ebusy);
                 let failure =
                     acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
                 let LockError::Timeout { holder_state, .. } = &failure else {
                     panic!("{failure:?}");
                 };
                 assert_eq!(*holder_state, LockHolderState::Contended, "{failure}");
-                std::fs::remove_dir(&lock).unwrap();
+                std::fs::remove_dir(&held).unwrap();
                 assert_dir_empty(lock.parent().unwrap());
 
                 for call in [Call::Lstat, Call::Listdir] {
@@ -2953,7 +3070,13 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_ebusy()))));
+            fail_calls(
+                &fs,
+                Call::Rename,
+                &protocol::held_dir(&lock),
+                |_| true,
+                err_ebusy,
+            );
             let err =
                 acquire_xflock_with_ops(&lock, &opts_fast(100), &fs, &live, &clock).unwrap_err();
             assert!(matches!(err, LockError::Timeout { .. }));
@@ -2963,15 +3086,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            std::fs::create_dir(&lock).unwrap();
-            let lock_c = lock.clone();
-            fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eexist()))));
-            fs.hooks.lock().unwrap().rmdir = Some(Box::new(move |p, _| {
-                if p == lock_c {
-                    return Some(Err(err_ebusy()));
-                }
-                None
-            }));
+            let held = protocol::held_dir(&lock);
+            make_container(&lock);
+            std::fs::create_dir(&held).unwrap();
+            fail_calls(&fs, Call::Rename, &held, |_| true, err_eexist);
+            fail_calls(&fs, Call::Rmdir, &held, |_| true, err_ebusy);
             let err =
                 acquire_xflock_with_ops(&lock, &opts_fast(100), &fs, &live, &clock).unwrap_err();
             assert!(matches!(
@@ -2984,14 +3103,15 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             assert_ne!(clock.sleeps().len(), 0);
         }),
         ("lost-reply-eexist-enotempty-completes-handoff", |lock| {
+            let held = protocol::held_dir(&lock);
             for mk_err in [err_eexist, err_enotempty] {
                 let fs = FaultFs::nfs();
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
-                let lock_c = lock.clone();
+                let held_c = held.clone();
                 let once = AtomicBool::new(false);
                 fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
-                    if dst == lock_c && !once.swap(true, Ordering::AcqRel) {
+                    if dst == held_c && !once.swap(true, Ordering::AcqRel) {
                         real.rename(src, dst).unwrap();
                         return Some(Err(mk_err()));
                     }
@@ -2999,7 +3119,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }));
                 let lease =
                     acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
-                assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+                assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
                 std::mem::forget(lease);
             }
         }),
@@ -3009,16 +3129,16 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let fs = FaultFs::nfs();
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
-                let n = AtomicUsize::new(0);
-                fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, _, _| {
-                    if n.fetch_add(1, Ordering::AcqRel) < 2 {
-                        return Some(Err(err_enoent()));
-                    }
-                    None
-                }));
+                fail_calls(
+                    &fs,
+                    Call::Rename,
+                    &protocol::held_dir(&lock),
+                    |n| n < 2,
+                    err_enoent,
+                );
                 let lease =
                     acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
-                assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+                assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
                 std::mem::forget(lease);
             },
         ),
@@ -3026,40 +3146,40 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            let lock_c = lock.clone();
-            let lock_c2 = lock.clone();
+            let held = protocol::held_dir(&lock);
+            let held_c = held.clone();
+            let held_c2 = held.clone();
             let once_rename = AtomicBool::new(false);
             let hide_lstat = AtomicUsize::new(0);
             fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
-                if dst == lock_c && !once_rename.swap(true, Ordering::AcqRel) {
+                if dst == held_c && !once_rename.swap(true, Ordering::AcqRel) {
                     real.rename(src, dst).unwrap();
                     return Some(Err(err_enoent()));
                 }
                 None
             }));
             fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
-                // First few looks at <lock> wrongly report ENOENT; unsettled token rollback clears it!
-                if p == lock_c2 && hide_lstat.fetch_add(1, Ordering::AcqRel) < 1 {
+                // First look at <lock>/held wrongly reports ENOENT; unsettled token rollback clears it!
+                if p == held_c2 && hide_lstat.fetch_add(1, Ordering::AcqRel) < 1 {
                     return Some(Err(err_enoent()));
                 }
                 None
             }));
             match acquire_xflock_with_ops(&lock, &opts_fast(200), &fs, &live, &clock) {
                 Ok(lease) => {
-                    assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+                    assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
                     std::mem::forget(lease);
                 }
-                Err(_) => assert!(!lock.exists()),
+                Err(_) => assert!(!held.exists()),
             }
         }),
         ("staging-failure-honors-timeout-and-names-cause", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            let lt = protocol::locktmp_dir(&lock);
-            let lt_c = lt.clone();
+            let container = lock.clone();
             fs.hooks.lock().unwrap().mkdir = Some(Box::new(move |p, _, _| {
-                if p.parent() == Some(lt_c.as_path()) {
+                if p.parent() == Some(container.as_path()) {
                     return Some(Err(err_enoent()));
                 }
                 None
@@ -3082,10 +3202,10 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let fs = FaultFs::new(PlatformOs::Linux);
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
-                let lock_c = lock.clone();
+                let held_c = protocol::held_dir(&lock);
                 let once = AtomicBool::new(false);
                 fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
-                    if dst == lock_c && !once.swap(true, Ordering::AcqRel) {
+                    if dst == held_c && !once.swap(true, Ordering::AcqRel) {
                         real.rename(src, dst).unwrap();
                         return Some(Err(err_enotdir()));
                     }
@@ -3113,15 +3233,14 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             }
         }),
         ("applied-publish-unproven-stage-rolls-back", |lock| {
-            let locktmp = protocol::locktmp_dir(&lock);
-            for refused_is_locktmp in [false, true] {
+            for refused_is_container in [false, true] {
                 for refusal in [err_estale, err_eio, err_eperm] {
                     let make_fs = || {
                         let fs = FaultFs::nfs();
                         show_stage_from_client_cache(&fs, &lock, true);
-                        let locktmp = locktmp.clone();
+                        let container = lock.clone();
                         fs.hooks.lock().unwrap().utime = Some(Box::new(move |path, _, _| {
-                            if (path == locktmp) == refused_is_locktmp {
+                            if (path == container) == refused_is_container {
                                 Some(Err(refusal()))
                             } else {
                                 Some(Ok(()))
@@ -3162,22 +3281,23 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             }
         }),
         ("plain-timeout-runs-no-rollback", |lock| {
+            let held = protocol::held_dir(&lock);
             for holder in ["valid", "unreadable", "invalid"] {
                 let fs = FaultFs::new(PlatformOs::Linux);
                 let (live, clock) = (FakeLiveness::new(), FakeClock::new());
                 let token = plant_lock(&lock, &live.build_owner_identity());
-                let record = lock.join(protocol::owner_filename(&token));
+                let record = held.join(protocol::owner_filename(&token));
                 if holder == "invalid" {
                     std::fs::write(&record, "{").unwrap();
                 }
                 if holder == "unreadable" {
-                    let path = lock.clone();
+                    let path = held.clone();
                     fs.hooks.lock().unwrap().listdir = Some(Box::new(move |listed, _| {
                         (listed == path).then(|| Err(err_eacces()))
                     }));
                 }
                 let state = || {
-                    let modified = std::fs::metadata(&lock).unwrap().modified().unwrap();
+                    let modified = std::fs::metadata(&held).unwrap().modified().unwrap();
                     (std::fs::read(&record).unwrap(), modified)
                 };
                 let before = state();
@@ -3189,11 +3309,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 assert_eq!(clock.sleeps(), [0.0; 0], "{holder}");
                 assert_eq!(count_events(&fs, "retire_rename:"), 0, "{holder}");
                 assert_eq!(count_events(&fs, "rename:"), 1, "{holder}");
-                let listing = format!("listdir:{}", lock.display());
+                let listing = format!("listdir:{}", held.display());
                 let listings = fs.events().iter().filter(|e| **e == listing).count();
                 assert_eq!(listings, 1, "{holder}");
                 assert_eq!(state(), before, "{holder}");
-                std::fs::remove_dir_all(&lock).unwrap();
+                std::fs::remove_dir_all(&held).unwrap();
                 assert_dir_empty(lock.parent().unwrap());
             }
         }),
@@ -3251,7 +3371,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             }
             fs.hooks.lock().unwrap().rename = None;
             let lease = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
-            assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
             std::mem::forget(lease);
         }),
         ("aba-two-waiters-reclaim", |lock| {
@@ -3261,8 +3381,9 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let dead_tok = plant_lock(&lock, &live.make_dead_owner());
-            let dead_owner_path = lock.join(protocol::owner_filename(&dead_tok));
+            let dead_owner_path = held.join(protocol::owner_filename(&dead_tok));
             let lock_c = lock.clone();
             let succ_slot = Arc::new(Mutex::new(String::new()));
             let succ_slot2 = Arc::clone(&succ_slot);
@@ -3282,13 +3403,13 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }
                 None
             }));
-            assert!(!retire_lock(&lock, &dead_tok, None, &fs, &clock).unwrap());
+            assert!(!retire_lock(&lock, &dead_tok, None, None, &fs, &clock).unwrap());
             assert!(intercepted.load(Ordering::Acquire));
             let succ_tok = succ_slot.lock().unwrap().clone();
             assert_ne!(succ_tok, "");
-            assert!(lock.join(protocol::owner_filename(&succ_tok)).is_file());
+            assert!(held.join(protocol::owner_filename(&succ_tok)).is_file());
             fs.hooks.lock().unwrap().rename = None;
-            assert!(retire_lock(&lock, &succ_tok, None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, &succ_tok, None, None, &fs, &clock).unwrap());
         }),
         ("linux-hidepid2-is-alive", |_| {
             // With hidepid=2 only `kill` answers for the PID: alive, its start time unknown.
@@ -3405,10 +3526,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             |lock| {
                 let fs = FaultFs::new(PlatformOs::Linux);
                 let (live, clock) = (FakeLiveness::new(), FakeClock::new());
+                let held = protocol::held_dir(&lock);
                 let token = plant_lock(&lock, &live.build_owner_identity());
-                std::fs::write(lock.join(protocol::owner_filename(&token)), "{corrupt").unwrap();
-                let lists = fail_calls(&fs, Call::Listdir, &lock, |_| true, err_eacces);
-                let reads = fail_calls(&fs, Call::Read, &lock, |_| true, err_eacces);
+                std::fs::write(held.join(protocol::owner_filename(&token)), "{corrupt").unwrap();
+                let lists = fail_calls(&fs, Call::Listdir, &held, |_| true, err_eacces);
+                let reads = fail_calls(&fs, Call::Read, &held, |_| true, err_eacces);
                 let failure =
                     acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap_err();
                 let LockError::Timeout { holder_state, .. } = &failure else {
@@ -3416,19 +3538,20 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 };
                 assert_eq!(*holder_state, LockHolderState::Unknown);
                 lists.store(0, Ordering::Release);
-                assert!(retire_lock(&lock, &token, None, &fs, &clock).unwrap());
+                assert!(retire_lock(&lock, &token, None, None, &fs, &clock).unwrap());
                 assert_eq!(lists.load(Ordering::Acquire), 0);
                 assert_eq!(reads.load(Ordering::Acquire), 0);
                 assert_dir_empty(lock.parent().unwrap());
             },
         ),
         ("release-lists-a-nonempty-lock-only-off-smb", |lock| {
+            let held = protocol::held_dir(&lock);
             for fs in [FaultFs::linux_smb(), FaultFs::new(PlatformOs::Linux)] {
                 let (live, clock) = (FakeLiveness::new(), FakeClock::new());
                 let token = plant_lock(&lock, &live.build_owner_identity());
-                std::fs::write(lock.join("notes.txt"), "keep").unwrap();
-                let released = retire_lock(&lock, &token, None, &fs, &clock);
-                let lists = count_events(&fs, &format!("listdir:{}", lock.display()));
+                std::fs::write(held.join("notes.txt"), "keep").unwrap();
+                let released = retire_lock(&lock, &token, None, None, &fs, &clock);
+                let lists = count_events(&fs, &format!("listdir:{}", held.display()));
                 if fs.is_linux_smb_filesystem(&lock) {
                     assert!(released.unwrap());
                     assert_eq!(lists, 0);
@@ -3437,8 +3560,8 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     assert!(left, "{released:?}");
                     assert_eq!(lists, 1);
                 }
-                assert_eq!(RealFs.listdir(&lock).unwrap(), ["notes.txt"]);
-                std::fs::remove_dir_all(&lock).unwrap();
+                assert_eq!(RealFs.listdir(&held).unwrap(), ["notes.txt"]);
+                std::fs::remove_dir_all(&held).unwrap();
             }
         }),
         (
@@ -3447,10 +3570,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let fs = FaultFs::new(PlatformOs::Linux);
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
+                let held = protocol::held_dir(&lock);
                 let succ_tok = plant_lock(&lock, &live.build_owner_identity());
                 let old_tok = "20261219T143012Z-000001-displaced001";
-                assert!(!retire_lock(&lock, old_tok, None, &fs, &clock).unwrap());
-                assert!(lock.join(protocol::owner_filename(&succ_tok)).is_file());
+                assert!(!retire_lock(&lock, old_tok, None, None, &fs, &clock).unwrap());
+                assert!(held.join(protocol::owner_filename(&succ_tok)).is_file());
                 // touch_dir_nofollow refuses symlinks.
                 let fake_link = lock.with_file_name("link_dir");
                 fs.hooks.lock().unwrap().lstat = Some(Box::new(|_, _| {
@@ -3462,6 +3586,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         mtime_s: 0.0,
                         ctime_s: 0.0,
                         mode: 0,
+                        uid: 0,
                     }))
                 }));
                 assert!(!touch_dir_nofollow(&fs, &fake_link));
@@ -3471,10 +3596,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let tok = plant_lock(&lock, &live.build_owner_identity());
-            fs.hooks.lock().unwrap().mkdir = Some(Box::new(|_, _, _| Some(Err(err_erofs()))));
+            fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_erofs()))));
             assert!(release_xflock_with_ops(&lock, &tok, &fs, &clock).is_err());
-            assert!(lock.join(protocol::owner_filename(&tok)).is_file());
+            assert!(held.join(protocol::owner_filename(&tok)).is_file());
         }),
         (
             "delayed-self-release-subprocess-preserves-successor",
@@ -3482,8 +3608,10 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let fs = FaultFs::new(PlatformOs::Linux);
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
+                let held = protocol::held_dir(&lock);
                 let tok1 = plant_lock(&lock, &live.build_owner_identity());
                 let lock_c = lock.clone();
+                let held_c = held.clone();
                 let live_owner = live.build_owner_identity();
                 let succ_tok_slot = Arc::new(Mutex::new(String::new()));
                 let succ_slot2 = Arc::clone(&succ_tok_slot);
@@ -3491,17 +3619,17 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
                     if !once.swap(true, Ordering::AcqRel) {
                         // Another process reclaims tok1 and publishes successor S right before our rename!
-                        std::fs::remove_dir_all(&lock_c).unwrap();
+                        std::fs::remove_dir_all(&held_c).unwrap();
                         let s = plant_lock(&lock_c, &live_owner);
                         *succ_slot2.lock().unwrap() = s;
                         return Some(real.rename(src, dst));
                     }
                     None
                 }));
-                assert!(!retire_lock(&lock, &tok1, None, &fs, &clock).unwrap());
+                assert!(!retire_lock(&lock, &tok1, None, None, &fs, &clock).unwrap());
                 let s = succ_tok_slot.lock().unwrap().clone();
-                assert!(lock.join(protocol::owner_filename(&s)).is_file());
-                std::fs::remove_dir_all(&lock).unwrap();
+                assert!(held.join(protocol::owner_filename(&s)).is_file());
+                std::fs::remove_dir_all(&held).unwrap();
 
                 for route in RELEASE_ROUTES {
                     for by_file in [false, true] {
@@ -3521,7 +3649,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let fs = FaultFs::new(PlatformOs::Linux);
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
-                let lock_c = lock.clone();
+                let held = protocol::held_dir(&lock);
                 // Normal exit propagates release OSError.
                 let res: Result<(), WithLockError<&str>> =
                     with_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock, |_| {
@@ -3534,7 +3662,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     Err(WithLockError::Release(LockError::Io { .. }))
                 ));
                 fs.hooks.lock().unwrap().rename = None;
-                std::fs::remove_dir_all(&lock_c).unwrap();
+                std::fs::remove_dir_all(&held).unwrap();
 
                 // Body error takes precedence when release also fails!
                 let res2: Result<(), WithLockError<&str>> =
@@ -3565,7 +3693,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }
                 None
             }));
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
             assert_dir_empty(lock.parent().unwrap());
         }),
         ("release-retries-transient-denials", |lock| {
@@ -3581,27 +3709,29 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     }
                     None
                 }));
-                assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+                assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
             }
         }),
         ("persistent-release-denial-raises-with-hint", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let tok = plant_lock(&lock, &live.build_owner_identity());
             fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eacces()))));
-            let err = release_checked_with_ops(&lock, &tok, None, &fs, &clock).unwrap_err();
+            let err = release_checked_with_ops(&lock, &tok, None, None, &fs, &clock).unwrap_err();
             assert!(err.to_string().contains("same user"), "got: {err}");
-            assert!(lock.join(protocol::owner_filename(&tok)).is_file());
+            assert!(held.join(protocol::owner_filename(&tok)).is_file());
         }),
         ("delayed-operator-stale-name-preserves-successor", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let succ_tok = plant_lock(&lock, &live.build_owner_identity());
             let stale_tok = "20261219T143012Z-000001-staledead01";
             assert!(!release_xflock_with_ops(&lock, stale_tok, &fs, &clock).unwrap());
-            assert!(lock.join(protocol::owner_filename(&succ_tok)).is_file());
+            assert!(held.join(protocol::owner_filename(&succ_tok)).is_file());
         }),
         (
             "release-ordering-zero-open-dir-fds-and-nfs-silly-rename",
@@ -3609,23 +3739,22 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let fs = FaultFs::nfs();
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
+                let held = protocol::held_dir(&lock);
                 let tok = plant_lock(&lock, &live.build_owner_identity());
-                let lt = protocol::locktmp_dir(&lock);
-                std::fs::create_dir_all(&lt).unwrap();
-                let silly = lt.join(".nfs0000000001");
+                let silly = lock.join(".nfs0000000001");
                 std::fs::write(&silly, b"silly").unwrap();
-                assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+                assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
                 let ev = fs.events();
-                let idx_rmdir_lock = ev
+                let idx_rmdir_held = ev
                     .iter()
-                    .position(|e| e == &format!("rmdir:{}", lock.display()))
+                    .position(|e| e == &format!("rmdir:{}", held.display()))
                     .unwrap();
                 let idx_unlink_retire = ev
                     .iter()
                     .position(|e| e.starts_with("unlink:") && e.contains("retire-"))
                     .unwrap();
-                assert!(idx_rmdir_lock < idx_unlink_retire);
-                assert!(!ev.contains(&format!("rmdir:{}", lt.display())));
+                assert!(idx_rmdir_held < idx_unlink_retire);
+                assert!(!ev.contains(&format!("rmdir:{}", lock.display())));
                 assert!(silly.is_file(), ".nfs* silly-rename must never be touched");
             },
         ),
@@ -3636,39 +3765,35 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let tok = plant_lock(&lock, &live.make_dead_owner());
             fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_eacces()))));
             let long_deadline = clock.monotonic_s() + 30.0;
-            assert!(retire_lock(&lock, &tok, Some(long_deadline), &fs, &clock).is_err());
+            assert!(retire_lock(&lock, &tok, Some(long_deadline), None, &fs, &clock).is_err());
             assert!(clock.total_slept() <= 1.2, "slept {}", clock.total_slept());
         }),
         ("release-successor-before-rmdir-returns-true", |lock| {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let tok = plant_lock(&lock, &live.build_owner_identity());
             let lock_c = lock.clone();
+            let held_c = held;
             let live_owner = live.build_owner_identity();
             fs.hooks.lock().unwrap().rmdir = Some(Box::new(move |p, _| {
-                if p == lock_c {
+                if p == held_c {
                     // Successor acquires right before rmdir!
                     let _ = plant_lock(&lock_c, &live_owner);
                     return Some(Err(err_enotempty()));
                 }
                 None
             }));
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
         }),
         ("release-full-disk-direct-unlink-fallback", |lock| {
             for full in [err_enospc, err_edquot] {
                 let fs = FaultFs::new(PlatformOs::Linux);
                 let (live, clock) = (FakeLiveness::new(), FakeClock::new());
                 let token = plant_lock(&lock, &live.build_owner_identity());
-                fail_calls(
-                    &fs,
-                    Call::Rename,
-                    &protocol::locktmp_dir(&lock),
-                    |_| true,
-                    full,
-                );
-                assert!(retire_lock(&lock, &token, None, &fs, &clock).unwrap());
+                fail_calls(&fs, Call::Rename, &lock, |_| true, full);
+                assert!(retire_lock(&lock, &token, None, None, &fs, &clock).unwrap());
                 assert_dir_empty(lock.parent().unwrap());
             }
         }),
@@ -3676,11 +3801,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let tok = plant_lock(&lock, &live.build_owner_identity());
-            std::fs::create_dir_all(protocol::locktmp_dir(&lock)).unwrap();
             fs.hooks.lock().unwrap().rename = Some(Box::new(|_, _, _| Some(Err(err_enospc()))));
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
-            assert!(!lock.exists());
+            assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
+            assert!(!held.exists());
 
             // Also verify `WithLockError::Body` surfaces the release-error recovery note when
             // both the critical section and release fail.
@@ -3714,7 +3839,6 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             );
             fail_release.store(false, Ordering::Release);
             let _ = std::fs::remove_dir_all(&lock);
-            let _ = std::fs::remove_dir_all(protocol::locktmp_dir(&lock));
 
             // The disk is full only after the rename was refused once, or ran without saying so
             // while the client still shows the record.
@@ -3722,39 +3846,40 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let fs = FaultFs::nfs();
                 let clock = FakeClock::new();
                 let token = plant_lock(&lock, &live.build_owner_identity());
-                let locktmp = protocol::locktmp_dir(&lock);
-                let (renamed, path) = (Arc::new(AtomicBool::new(false)), lock.clone());
-                let (full, stale) = (Arc::clone(&renamed), Arc::clone(&renamed));
-                let record = std::fs::read(lock.join(protocol::owner_filename(&token))).unwrap();
+                let (renamed, held_c) = (Arc::new(AtomicBool::new(false)), held.clone());
+                let stale = Arc::clone(&renamed);
+                let record = std::fs::read(held.join(protocol::owner_filename(&token))).unwrap();
                 let listed = vec![protocol::owner_filename(&token)];
                 let mut hooks = fs.hooks.lock().unwrap();
+                let rename_calls = AtomicUsize::new(0);
                 hooks.rename = Some(Box::new(move |from, to, real| {
-                    if ran {
-                        real.rename(from, to).unwrap();
+                    let n = rename_calls.fetch_add(1, Ordering::AcqRel);
+                    if n == 0 {
+                        if ran {
+                            real.rename(from, to).unwrap();
+                        }
+                        renamed.store(true, Ordering::Release);
+                        return Some(Err(err_ebusy()));
                     }
-                    renamed.store(true, Ordering::Release);
-                    Some(Err(err_ebusy()))
-                }));
-                hooks.mkdir = Some(Box::new(move |at, _, _| {
-                    (at == locktmp && full.load(Ordering::Acquire)).then(|| Err(err_enospc()))
+                    Some(Err(err_enospc()))
                 }));
                 if ran {
-                    let (again, lock) = (Arc::clone(&stale), lock.clone());
+                    let (again, held_l) = (Arc::clone(&stale), held.clone());
                     hooks.listdir = Some(Box::new(move |at, _| {
-                        (at == lock && again.load(Ordering::Acquire)).then(|| Ok(listed.clone()))
+                        (at == held_l && again.load(Ordering::Acquire)).then(|| Ok(listed.clone()))
                     }));
                     let mut receipt_reads = 0;
                     hooks.read_regular = Some(Box::new(move |at, _, _| {
-                        if at.parent() == Some(path.as_path()) && stale.load(Ordering::Acquire) {
+                        if at.parent() == Some(held_c.as_path()) && stale.load(Ordering::Acquire) {
                             return Some(Ok(ReadRegularResult::Ok(record.clone())));
                         }
-                        let of_receipt = at.parent() != Some(path.as_path());
+                        let of_receipt = at.parent() != Some(held_c.as_path());
                         receipt_reads += usize::from(of_receipt);
                         (of_receipt && receipt_reads == 1).then(|| Err(err_estale()))
                     }));
                 }
                 drop(hooks);
-                let released = retire_lock(&lock, &token, None, &fs, &clock);
+                let released = retire_lock(&lock, &token, None, None, &fs, &clock);
                 assert!(matches!(released, Ok(true)), "{ran}: {released:?}");
                 assert_dir_empty(lock.parent().unwrap());
             }
@@ -3763,29 +3888,31 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::new(PlatformOs::Linux);
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let lease =
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
-            // The same record in another directory with another inode number.
+            // The same record in another `held` directory with another inode number.
             let (before, owner_file) = (
                 lock.with_file_name("before"),
                 protocol::owner_filename(lease.token()),
             );
-            std::fs::rename(&lock, &before).unwrap();
-            std::fs::create_dir(&lock).unwrap();
-            std::fs::copy(before.join(&owner_file), lock.join(&owner_file)).unwrap();
+            std::fs::rename(&held, &before).unwrap();
+            std::fs::create_dir(&held).unwrap();
+            std::fs::copy(before.join(&owner_file), held.join(&owner_file)).unwrap();
             std::fs::remove_dir_all(&before).unwrap();
-            assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
             std::mem::forget(lease);
         }),
         ("with-block-wrong-loss-retryable-by-token", |lock| {
             let fs = FaultFs::nfs();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
-            let lock_c = lock.clone();
+            let held = protocol::held_dir(&lock);
+            let held_c = held.clone();
             let wrong_lstat = Arc::new(AtomicBool::new(false));
             let wl2 = Arc::clone(&wrong_lstat);
             fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
-                if p == lock_c && wl2.load(Ordering::Acquire) {
+                if p == held_c && wl2.load(Ordering::Acquire) {
                     return Some(Err(err_enoent()));
                 }
                 None
@@ -3802,7 +3929,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             // After network FS recovers, release_xflock(path, token) succeeds cleanly!
             wrong_lstat.store(false, Ordering::Release);
             assert!(release_xflock_with_ops(&lock, &lost_tok, &fs, &clock).unwrap());
-            assert!(!lock.exists());
+            assert!(!held.exists());
         }),
         ("release-receipt-proves-release-after-error", |lock| {
             type MakeError = fn() -> io::Error;
@@ -3825,19 +3952,19 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
                 let tok = plant_lock(&lock, &live.build_owner_identity());
-                let lt = protocol::locktmp_dir(&lock);
+                let container = lock.clone();
                 let mut first_read = first_read;
                 fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
                     real.rename(src, dst).unwrap();
                     Some(Err(reported()))
                 }));
                 fs.hooks.lock().unwrap().read_regular = Some(Box::new(move |p, _, _| {
-                    if p.starts_with(&lt) {
+                    if p.parent() == Some(container.as_path()) {
                         return first_read.take().map(|make| Err(make()));
                     }
                     None
                 }));
-                let released = retire_lock(&lock, &tok, None, &fs, &clock);
+                let released = retire_lock(&lock, &tok, None, None, &fs, &clock);
                 assert!(
                     matches!(released, Ok(true)),
                     "{:?}: {released:?}",
@@ -3857,19 +3984,20 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }
                 taken
             }
+            let held = protocol::held_dir(&lock);
             for full_disk in [false, true] {
                 let fs = FaultFs::nfs();
                 let live = FakeLiveness::new();
                 let clock = FakeClock::new();
                 let tok = plant_lock(&lock, &live.build_owner_identity());
                 let armed = Arc::new(AtomicBool::new(!full_disk));
-                // From `lstat` of `<lock>`, and from the unlink of the record.
+                // From `lstat` of `<lock>/held`, and from the unlink of the record.
                 let wrong = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
                 let mut hooks = fs.hooks.lock().unwrap();
-                let (at_lock, shown, count) =
-                    (lock.clone(), Arc::clone(&armed), Arc::clone(&wrong));
+                let (at_held, shown, count) =
+                    (held.clone(), Arc::clone(&armed), Arc::clone(&wrong));
                 hooks.lstat = Some(Box::new(move |p, _| {
-                    (shown.load(Ordering::Acquire) && p == at_lock && take(&count[0], 2))
+                    (shown.load(Ordering::Acquire) && p == at_held && take(&count[0], 2))
                         .then(|| Err(err_enoent()))
                 }));
                 if full_disk {
@@ -3878,15 +4006,15 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         full.store(true, Ordering::Release);
                         Some(Err(err_enospc()))
                     }));
-                    let (at_lock, count) = (lock.clone(), Arc::clone(&wrong));
+                    let (at_held, count) = (held.clone(), Arc::clone(&wrong));
                     hooks.unlink = Some(Box::new(move |p, _| {
-                        (p.parent() == Some(at_lock.as_path()) && take(&count[1], 1))
+                        (p.parent() == Some(at_held.as_path()) && take(&count[1], 1))
                             .then(|| Err(err_enoent()))
                     }));
                 }
                 drop(hooks);
-                assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
-                assert!(!lock.exists());
+                assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
+                assert!(!held.exists());
                 let counts = wrong.each_ref().map(|n| n.load(Ordering::Acquire));
                 assert_eq!(
                     counts,
@@ -3908,14 +4036,15 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 }
                 None
             }));
-            assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
-            assert!(!lock.exists());
+            assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
+            assert!(!protocol::held_dir(&lock).exists());
         }),
         ("release-survives-one-wrong-lstat", |lock| {
+            let held = protocol::held_dir(&lock);
             for err in [err_enoent, err_enotdir] {
                 let failed =
                     release_meets_one_failure_at_each_call(&lock, FaultFs::nfs, |fs, nth| {
-                        fail_calls(fs, Call::Lstat, &lock, move |n| n == nth, err)
+                        fail_calls(fs, Call::Lstat, &held, move |n| n == nth, err)
                     });
                 assert_eq!(failed, 0, "{}", err());
             }
@@ -3960,6 +4089,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::windows();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let tok = plant_lock(&lock, &live.build_owner_identity());
             // 1. Transient Windows delete-pending / sharing-violation error on owner read retries
             // cleanly and returns the valid owner.
@@ -3973,11 +4103,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let insp_ok = inspect_lock_path(&lock, false, &[], f64::INFINITY, &fs, &clock).unwrap();
             assert_eq!(insp_ok.kind, InspectionKind::Valid);
             assert_eq!(insp_ok.token(), Some(tok.as_str()));
-            // 2. Non-permission transient OSError during owner read when lock concurrently
+            // 2. Non-permission transient OSError during owner read when held concurrently
             // vanishes re-lstats cleanly as Absent (not false Invalid/Unexpected).
-            let lock_vanish = lock.clone();
+            let held_vanish = held.clone();
             fs.hooks.lock().unwrap().read_regular = Some(Box::new(move |_, _, _| {
-                let _ = std::fs::remove_dir_all(&lock_vanish);
+                let _ = std::fs::remove_dir_all(&held_vanish);
                 Some(Err(io::Error::other("transient race")))
             }));
             let insp_gone =
@@ -3986,7 +4116,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             fs.hooks.lock().unwrap().read_regular = None;
             // 3. A record of 4096 bytes is read. One byte more fails closed as Unexpected.
             let tok2 = plant_lock(&lock, &live.build_owner_identity());
-            let owner_path = lock.join(protocol::owner_filename(&tok2));
+            let owner_path = held.join(protocol::owner_filename(&tok2));
             let mut raw = std::fs::read(&owner_path).unwrap();
             for (len, kind) in [
                 (4096, InspectionKind::Valid),
@@ -4012,7 +4142,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             }));
             let lease =
                 acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
-            assert!(retire_lock(&lock, lease.token(), None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, lease.token(), None, None, &fs, &clock).unwrap());
             std::mem::forget(lease);
         }),
         ("win-retry-reclaim-monotonicity-and-concurrency", |lock| {
@@ -4021,25 +4151,27 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let fs = FaultFs::windows();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let tok1 = plant_lock(&lock, &live.make_dead_owner());
             let once = AtomicBool::new(false);
             let lock_c = lock.clone();
+            let held_c = held.clone();
             let live_owner = live.build_owner_identity();
             let succ_slot = Arc::new(Mutex::new(String::new()));
             let succ_slot2 = Arc::clone(&succ_slot);
             fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, _, _| {
                 if !once.swap(true, Ordering::AcqRel) {
-                    std::fs::remove_dir_all(&lock_c).unwrap();
+                    std::fs::remove_dir_all(&held_c).unwrap();
                     *succ_slot2.lock().unwrap() = plant_lock(&lock_c, &live_owner);
                     return Some(Err(err_eacces()));
                 }
                 None
             }));
-            assert!(!retire_lock(&lock, &tok1, None, &fs, &clock).unwrap());
+            assert!(!retire_lock(&lock, &tok1, None, None, &fs, &clock).unwrap());
             let succ = succ_slot.lock().unwrap().clone();
-            assert!(lock.join(protocol::owner_filename(&succ)).is_file());
+            assert!(held.join(protocol::owner_filename(&succ)).is_file());
             fs.hooks.lock().unwrap().rename = None;
-            assert!(retire_lock(&lock, &succ, None, &fs, &clock).unwrap());
+            assert!(retire_lock(&lock, &succ, None, None, &fs, &clock).unwrap());
 
             // History 2: Concurrent same-handle `release_with_ops` across threads serializes
             // so strictly one caller returns `Ok(true)` and the handle ends released.
@@ -4059,25 +4191,27 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             });
             assert_eq!(wins.load(Ordering::Acquire), 1);
             assert!(lease.is_released());
-            assert!(!lock.exists());
+            assert!(!held.exists());
             std::mem::forget(lease);
         }),
         ("win-path-alias-retirement-excludes-successor", |lock| {
             let fs = FaultFs::windows();
             let live = FakeLiveness::new();
             let clock = FakeClock::new();
+            let held = protocol::held_dir(&lock);
             let succ = plant_lock(&lock, &live.build_owner_identity());
             assert!(
                 !retire_lock(
                     &lock,
                     "20261219T143012Z-000001-oldtoken001",
                     None,
+                    None,
                     &fs,
                     &clock
                 )
                 .unwrap()
             );
-            assert!(lock.join(protocol::owner_filename(&succ)).is_file());
+            assert!(held.join(protocol::owner_filename(&succ)).is_file());
         }),
         (
             "win-inspect-transient-permission-error-on-owner-record",
@@ -4140,6 +4274,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
         // Windows has no `EINTR`.
         #[cfg(unix)]
         ("eintr-close-issued-once", |lock| {
+            make_container(&lock);
             crate::fs::INTERRUPTED_CLOSES.set(Some(0));
             let held = acquire_xflock(&lock, &opts_fast(0));
             let closes = crate::fs::INTERRUPTED_CLOSES.take();
@@ -4152,25 +4287,26 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             "release-skips-successor-read-and-damaged-own-read",
             |lock| {
                 let live = FakeLiveness::new();
+                let held = protocol::held_dir(&lock);
                 // 1. Sole successor (healthy and corrupt): release(T1) returns false with 0 reads.
                 for corrupt in [false, true] {
                     let (fs, clock) = (FaultFs::new(PlatformOs::Linux), FakeClock::new());
                     let tok_t2 = plant_lock(&lock, &live.build_owner_identity());
                     if corrupt {
-                        std::fs::write(lock.join(protocol::owner_filename(&tok_t2)), b"{corrupt")
+                        std::fs::write(held.join(protocol::owner_filename(&tok_t2)), b"{corrupt")
                             .unwrap();
                     }
                     let tok_t1 = new_lock_token(&fs, &clock).unwrap();
-                    assert!(!retire_lock(&lock, &tok_t1, None, &fs, &clock).unwrap());
+                    assert!(!retire_lock(&lock, &tok_t1, None, None, &fs, &clock).unwrap());
                     assert_eq!(count_events(&fs, "read_regular:"), 0);
-                    assert!(retire_lock(&lock, &tok_t2, None, &fs, &clock).unwrap());
+                    assert!(retire_lock(&lock, &tok_t2, None, None, &fs, &clock).unwrap());
                 }
 
                 // 2. Damaged own record + transient EINVAL / ENOENT on first retire rename.
                 for transient in [err_einval as fn() -> io::Error, err_enoent] {
                     let (fs, clock) = (FaultFs::new(PlatformOs::Linux), FakeClock::new());
                     let tok = plant_lock(&lock, &live.build_owner_identity());
-                    let owner_path = lock.join(protocol::owner_filename(&tok));
+                    let owner_path = held.join(protocol::owner_filename(&tok));
                     std::fs::write(&owner_path, b"{corrupt").unwrap();
                     let failed_once = Arc::new(AtomicBool::new(false));
                     let owner_c = owner_path.clone();
@@ -4182,16 +4318,16 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         None
                     }));
                     let owner_event = format!("read_regular:{}", owner_path.display());
-                    assert!(retire_lock(&lock, &tok, None, &fs, &clock).unwrap());
+                    assert!(retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap());
                     assert!(failed_once.load(Ordering::Acquire));
                     assert_eq!(count_events(&fs, &owner_event), 0);
-                    assert!(!lock.exists());
+                    assert!(!held.exists());
                 }
 
                 // 3. Planted symlink at own owner-<T1>.json fails closed per XF-PUB-03.
                 let (fs, clock) = (FaultFs::new(PlatformOs::Linux), FakeClock::new());
                 let tok = plant_lock(&lock, &live.build_owner_identity());
-                let owner_path = lock.join(protocol::owner_filename(&tok));
+                let owner_path = held.join(protocol::owner_filename(&tok));
                 let owner_c = owner_path.clone();
                 fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, inner| {
                     if p == owner_c {
@@ -4202,28 +4338,29 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     }
                     None
                 }));
-                let err = retire_lock(&lock, &tok, None, &fs, &clock).unwrap_err();
+                let err = retire_lock(&lock, &tok, None, None, &fs, &clock).unwrap_err();
                 assert!(err.to_string().contains("unreadable"), "{err}");
-                std::fs::remove_dir_all(&lock).unwrap();
+                std::fs::remove_dir_all(&held).unwrap();
             },
         ),
         (
             "unsettled-tokens-rollback-checks-lstat-with-foreign-sibling",
             |lock| {
                 let live = FakeLiveness::new();
+                let held = protocol::held_dir(&lock);
                 for mode in ["foreign_sibling", "listdir_eio"] {
                     let (fs, clock) = (FaultFs::new(PlatformOs::Linux), FakeClock::new());
                     let rename_count = Arc::new(AtomicUsize::new(0));
                     let listdir_calls = Arc::new(AtomicUsize::new(0));
-                    let lock_r = lock.clone();
+                    let held_r = held.clone();
                     let rename_c = Arc::clone(&rename_count);
                     fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, inner| {
-                        if dst == lock_r {
+                        if dst == held_r {
                             let n = rename_c.fetch_add(1, Ordering::AcqRel) + 1;
                             if n == 1 {
                                 inner.rename(src, dst).unwrap();
                                 if mode == "foreign_sibling" {
-                                    std::fs::write(lock_r.join("junk.txt"), b"foreign").unwrap();
+                                    std::fs::write(held_r.join("junk.txt"), b"foreign").unwrap();
                                 }
                                 return Some(Err(err_enoent()));
                             }
@@ -4235,18 +4372,18 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         }
                         None
                     }));
-                    let lock_l = lock.clone();
+                    let held_l = held.clone();
                     let rename_l = Arc::clone(&rename_count);
                     fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
-                        if p == lock_l && rename_l.load(Ordering::Acquire) == 1 {
+                        if p == held_l && rename_l.load(Ordering::Acquire) == 1 {
                             return Some(Err(err_enoent()));
                         }
                         None
                     }));
-                    let lock_d = lock.clone();
+                    let held_d = held.clone();
                     let listdir_c = Arc::clone(&listdir_calls);
                     fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
-                        if p == lock_d {
+                        if p == held_d {
                             listdir_c.fetch_add(1, Ordering::AcqRel);
                             if mode == "listdir_eio" {
                                 return Some(Err(err_eio()));
@@ -4274,38 +4411,36 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         "{mode}: {err}"
                     );
                     if mode == "foreign_sibling" {
-                        assert_eq!(RealFs.listdir(&lock).unwrap(), ["junk.txt"]);
-                        std::fs::remove_dir_all(&lock).unwrap();
+                        assert_eq!(RealFs.listdir(&held).unwrap(), ["junk.txt"]);
+                        std::fs::remove_dir_all(&held).unwrap();
                     } else {
                         assert_eq!(listdir_calls.load(Ordering::Acquire), 0);
-                        assert!(!lock.exists());
+                        assert!(!held.exists());
                     }
-                    let locktmp = protocol::locktmp_dir(&lock);
-                    if locktmp.exists() {
-                        std::fs::remove_dir_all(&locktmp).unwrap();
-                    }
+                    let _ = std::fs::remove_dir_all(&lock);
                 }
             },
         ),
         ("release-lock-lstat-eio-propagates-and-retries", |lock| {
             let (fs, clock) = (FaultFs::new(PlatformOs::Linux), FakeClock::new());
             let live = FakeLiveness::new();
+            let held = protocol::held_dir(&lock);
             let lease =
                 acquire_xflock_with_ops(&lock, &opts_fast(100), &fs, &live, &clock).unwrap();
             let fail = Arc::new(AtomicBool::new(true));
-            let lock_c = lock.clone();
+            let held_c = held.clone();
             let fail_c = Arc::clone(&fail);
             fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
-                if p == lock_c && fail_c.load(Ordering::Acquire) {
+                if p == held_c && fail_c.load(Ordering::Acquire) {
                     return Some(Err(err_eio()));
                 }
                 None
             }));
             assert!(lease.release_with_ops(&fs, &live, &clock).is_err());
             fail.store(false, Ordering::Release);
-            assert!(lock.join(protocol::owner_filename(lease.token())).is_file());
+            assert!(held.join(protocol::owner_filename(lease.token())).is_file());
             assert!(lease.release_with_ops(&fs, &live, &clock).unwrap());
-            assert!(!lock.exists());
+            assert!(!held.exists());
         }),
         (
             "restage-adopted-unsettled-token-rolls-back-on-finish-abort",
@@ -4313,16 +4448,17 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let fs = FaultFs::nfs();
                 let clock = Arc::new(FakeClock::new());
                 let live = FakeLiveness::new();
+                let held = protocol::held_dir(&lock);
                 let rename_count = Arc::new(AtomicUsize::new(0));
                 let estale_owner = Arc::new(Mutex::new(None::<String>));
                 let armed = Arc::new(AtomicBool::new(false));
                 let panic_fired = Arc::new(AtomicBool::new(false));
 
-                let lock_r = lock.clone();
+                let held_r = held.clone();
                 let rename_r = Arc::clone(&rename_count);
                 let clock_r = Arc::clone(&clock);
                 fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, _| {
-                    if dst == lock_r {
+                    if dst == held_r {
                         let n = rename_r.fetch_add(1, Ordering::AcqRel) + 1;
                         if n == 2 {
                             std::fs::remove_dir_all(src).unwrap();
@@ -4333,29 +4469,29 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     None
                 }));
 
-                let lock_d = lock.clone();
+                let held_d = held.clone();
                 let rename_d = Arc::clone(&rename_count);
                 let armed_d = Arc::clone(&armed);
                 fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
-                    if p == lock_d && rename_d.load(Ordering::Acquire) == 2 {
+                    if p == held_d && rename_d.load(Ordering::Acquire) == 2 {
                         armed_d.store(true, Ordering::Release);
                     }
                     None
                 }));
 
-                let lock_u = lock.clone();
+                let held_u = held.clone();
                 let estale_u = Arc::clone(&estale_owner);
                 let armed_u = Arc::clone(&armed);
                 let fired_u = Arc::clone(&panic_fired);
                 fs.hooks.lock().unwrap().utime = Some(Box::new(move |p, _, _| {
-                    if p.parent() == Some(lock_u.as_path()) {
+                    if p.parent() == Some(held_u.as_path()) {
                         let mut slot = estale_u.lock().unwrap();
                         if slot.is_none() {
                             *slot = p.file_name().map(|n| n.to_string_lossy().into_owned());
                             return Some(Err(err_estale()));
                         }
                     }
-                    if p == lock_u && armed_u.swap(false, Ordering::AcqRel) {
+                    if p == held_u && armed_u.swap(false, Ordering::AcqRel) {
                         fired_u.store(true, Ordering::Release);
                         panic!("interrupt in finish_acquisition after restage adoption");
                     }
@@ -4375,11 +4511,8 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         .is_some_and(|n| n.starts_with("owner-"))
                 );
                 assert!(panic_fired.load(Ordering::Acquire));
-                assert!(!lock.exists());
-                let locktmp = protocol::locktmp_dir(&lock);
-                if locktmp.exists() {
-                    assert_eq!(RealFs.listdir(&locktmp).unwrap(), Vec::<String>::new());
-                }
+                assert!(!held.exists());
+                assert_dir_empty(lock.parent().unwrap());
             },
         ),
         (
@@ -4388,32 +4521,33 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                 let live = FakeLiveness::new();
                 let root = lock.parent().unwrap();
 
-                // (a) Non-SMB foreign/corrupt <lock> (junk.txt) with unsettled T1:
-                // zero listdir, no false 'may still hold' note.
+                // (a) Non-SMB foreign/corrupt <lock>/held (junk.txt) with unsettled T1:
+                // zero listdir on held, no false 'may still hold' note.
                 {
                     let lock_a = root.join("foreign_unsettled.lock");
+                    let held_a = protocol::held_dir(&lock_a);
                     let (fs, clock) = (FaultFs::nfs(), FakeClock::new());
                     let rename_count = Arc::new(AtomicUsize::new(0));
                     let listdir_calls = Arc::new(AtomicUsize::new(0));
-                    let lock_r = lock_a.clone();
+                    let held_r = held_a.clone();
                     let rename_c = Arc::clone(&rename_count);
                     fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, _| {
-                        if dst == lock_r {
+                        if dst == held_r {
                             let n = rename_c.fetch_add(1, Ordering::AcqRel) + 1;
                             if n == 1 {
                                 std::fs::remove_dir_all(src).unwrap();
-                                std::fs::create_dir(&lock_r).unwrap();
-                                std::fs::write(lock_r.join("junk.txt"), b"foreign").unwrap();
+                                std::fs::create_dir(&held_r).unwrap();
+                                std::fs::write(held_r.join("junk.txt"), b"foreign").unwrap();
                                 return Some(Err(err_enoent()));
                             }
                             return Some(Err(err_enospc()));
                         }
                         None
                     }));
-                    let lock_d = lock_a.clone();
+                    let held_d = held_a.clone();
                     let listdir_c = Arc::clone(&listdir_calls);
                     fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
-                        if p == lock_d {
+                        if p == held_d {
                             listdir_c.fetch_add(1, Ordering::AcqRel);
                         }
                         None
@@ -4429,22 +4563,23 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     assert_eq!(rename_count.load(Ordering::Acquire), 2);
                     assert_eq!(listdir_calls.load(Ordering::Acquire), 0);
                     assert!(!err.to_string().contains(MAY_HOLD_NOTE), "{err}");
-                    assert_eq!(RealFs.listdir(&lock_a).unwrap(), ["junk.txt"]);
+                    assert_eq!(RealFs.listdir(&held_a).unwrap(), ["junk.txt"]);
                     std::fs::remove_dir_all(&lock_a).unwrap();
                 }
 
-                // (b1) Linux SMB regular file at <lock> after expired deadline:
+                // (b1) Linux SMB regular file at <lock>/held after expired deadline:
                 // settles once (~2 s, not 6 s), zero listdir, no false note.
                 {
                     let lock_b1 = root.join("smb_file_unsettled.lock");
+                    let held_b1 = protocol::held_dir(&lock_b1);
                     let fs = FaultFs::linux_smb();
                     let clock = Arc::new(FakeClock::new());
-                    let lock_r = lock_b1.clone();
+                    let held_r = held_b1.clone();
                     let clock_r = Arc::clone(&clock);
                     fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, _| {
-                        if dst == lock_r {
+                        if dst == held_r {
                             std::fs::remove_dir_all(src).unwrap();
-                            std::fs::write(&lock_r, b"not a dir").unwrap();
+                            std::fs::write(&held_r, b"not a dir").unwrap();
                             clock_r.advance(2.0);
                             return Some(Err(err_enoent()));
                         }
@@ -4465,25 +4600,26 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         (1.5..3.0).contains(&slept),
                         "expected single SMB recheck (~2 s), got {slept:.3}s"
                     );
-                    assert!(lock_b1.is_file());
-                    std::fs::remove_file(&lock_b1).unwrap();
+                    assert!(held_b1.is_file());
+                    std::fs::remove_dir_all(&lock_b1).unwrap();
                 }
 
                 // (b2) Linux SMB transient cached non-dir hiding committed T1 after expired
                 // deadline: fallback resolves once cache clears and retires T1 cleanly.
                 {
                     let lock_b2 = root.join("smb_cached_nondir.lock");
+                    let held_b2 = protocol::held_dir(&lock_b2);
                     let dummy_file = root.join("smb_dummy_regular.txt");
                     std::fs::write(&dummy_file, b"dummy").unwrap();
                     let dummy_st = RealFs.lstat(&dummy_file).unwrap();
                     let fs = FaultFs::linux_smb();
                     let clock = Arc::new(FakeClock::new());
                     let spoof_until = Arc::new(Mutex::new(None::<f64>));
-                    let lock_r = lock_b2.clone();
+                    let held_r = held_b2.clone();
                     let clock_r = Arc::clone(&clock);
                     let spoof_r = Arc::clone(&spoof_until);
                     fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, inner| {
-                        if dst == lock_r {
+                        if dst == held_r {
                             inner.rename(src, dst).unwrap();
                             clock_r.advance(2.0);
                             *spoof_r.lock().unwrap() = Some(clock_r.monotonic_s() + 0.5);
@@ -4491,11 +4627,11 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         }
                         None
                     }));
-                    let lock_l = lock_b2.clone();
+                    let held_l = held_b2.clone();
                     let clock_l = Arc::clone(&clock);
                     let spoof_l = Arc::clone(&spoof_until);
                     fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
-                        if p == lock_l {
+                        if p == held_l {
                             if let Some(until) = *spoof_l.lock().unwrap() {
                                 if clock_l.monotonic_s() < until {
                                     return Some(Ok(dummy_st));
@@ -4514,14 +4650,15 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     .unwrap_err();
                     assert!(matches!(err, LockError::Timeout { .. }), "{err:?}");
                     assert!(!err.to_string().contains(MAY_HOLD_NOTE), "{err}");
-                    assert!(!lock_b2.exists());
+                    assert!(!held_b2.exists());
                     std::fs::remove_file(&dummy_file).unwrap();
                 }
 
                 // (c) Non-SMB healthy successor T2 with unsettled T1:
-                // zero listdir and zero read_regular_file on owner-T2.json.
+                // zero listdir on held and zero read_regular_file on owner-T2.json.
                 {
                     let lock_c = root.join("successor_unsettled.lock");
+                    let held_c = protocol::held_dir(&lock_c);
                     let (fs, clock) = (FaultFs::nfs(), FakeClock::new());
                     let lease2 = acquire_xflock_with_ops(
                         &lock_c,
@@ -4531,15 +4668,15 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         &clock,
                     )
                     .unwrap();
-                    let owner_t2 = lock_c.join(protocol::owner_filename(lease2.token()));
+                    let owner_t2 = held_c.join(protocol::owner_filename(lease2.token()));
                     let rename_count = Arc::new(AtomicUsize::new(0));
                     let listdir_calls = Arc::new(AtomicUsize::new(0));
                     let read_calls = Arc::new(AtomicUsize::new(0));
 
-                    let lock_r = lock_c.clone();
+                    let held_r = held_c.clone();
                     let rename_c = Arc::clone(&rename_count);
                     fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, _| {
-                        if dst == lock_r {
+                        if dst == held_r {
                             let n = rename_c.fetch_add(1, Ordering::AcqRel) + 1;
                             if n == 1 {
                                 std::fs::remove_dir_all(src).unwrap();
@@ -4549,10 +4686,10 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                         }
                         None
                     }));
-                    let lock_d = lock_c.clone();
+                    let held_d = held_c.clone();
                     let listdir_c = Arc::clone(&listdir_calls);
                     fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
-                        if p == lock_d {
+                        if p == held_d {
                             listdir_c.fetch_add(1, Ordering::AcqRel);
                         }
                         None
@@ -4579,7 +4716,7 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     assert!(!err.to_string().contains(MAY_HOLD_NOTE), "{err}");
                     *fs.hooks.lock().unwrap() = FaultHooks::default();
                     assert!(lease2.release_with_ops(&fs, &live, &clock).unwrap());
-                    assert!(!lock_c.exists());
+                    assert!(!held_c.exists());
                 }
             },
         ),
@@ -4751,12 +4888,16 @@ fn native_fork_pid_collision_never_releases_parents_lock() {
             .release_for_context_exit_with_ops(&fs, &live, &clock)
             .unwrap()
     );
-    assert!(lock.join(protocol::owner_filename(lease.token())).is_file());
+    assert!(
+        protocol::held_dir(&lock)
+            .join(protocol::owner_filename(lease.token()))
+            .is_file()
+    );
 
     // Restore parent's fork_generation -> parent releases cleanly.
     live.fork_gen.fetch_sub(1, Ordering::AcqRel);
     assert!(lease.release_with_ops(&fs, &live, &clock).unwrap());
-    assert!(!lock.exists());
+    assert!(!protocol::held_dir(&lock).exists());
     std::mem::forget(lease);
 }
 
@@ -4779,10 +4920,9 @@ fn native_prune_expired_sidecars_caps_work_and_drains() {
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("cap.lock");
-    let lt = protocol::locktmp_dir(&lock);
-    std::fs::create_dir_all(&lt).unwrap();
+    make_container(&lock);
     for i in 0..80 {
-        let f = lt.join(format!("retire-20200101T000000Z-000000-cap{i:04}.json"));
+        let f = lock.join(format!("retire-20200101T000000Z-000000-cap{i:04}.json"));
         std::fs::write(&f, b"").unwrap();
     }
     let future = clock.wall_time_s() + 10_000.0;
@@ -4795,8 +4935,11 @@ fn native_prune_expired_sidecars_caps_work_and_drains() {
         &fs,
         &clock
     ));
-    let remaining1 = std::fs::read_dir(&lt).unwrap().count();
-    assert_eq!(remaining1, 16, "first pass must cap at 64 pruned entries");
+    let remaining1 = std::fs::read_dir(&lock).unwrap().count();
+    assert_eq!(
+        remaining1, 17,
+        "first pass must cap at 64 pruned entries (+1 marker)"
+    );
     assert!(prune_expired_sidecars(
         &lock,
         Some(future),
@@ -4805,11 +4948,14 @@ fn native_prune_expired_sidecars_caps_work_and_drains() {
         &fs,
         &clock
     ));
-    let remaining2 = std::fs::read_dir(&lt).unwrap().count();
-    assert_eq!(remaining2, 0, "second pass drains the remaining 16");
+    let remaining2 = std::fs::read_dir(&lock).unwrap().count();
+    assert_eq!(
+        remaining2, 1,
+        "second pass drains the remaining 16 leaving only .xflock-f02"
+    );
 }
 
-/// A huge `.locktmp/` of names that xflock ignores does not slow down every acquire.
+/// A huge `<lock>/` of names that xflock ignores does not slow down every acquire.
 #[test]
 fn native_prune_reads_a_bounded_number_of_names() {
     let limit = MAX_PRUNE_CANDIDATES_PER_ACQUIRE * MAX_PRUNE_SCAN_MULTIPLIER;
@@ -4818,13 +4964,12 @@ fn native_prune_reads_a_bounded_number_of_names() {
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("x.lock");
-    let lt = protocol::locktmp_dir(&lock);
-    std::fs::create_dir(&lt).unwrap();
+    make_container(&lock);
     for i in 0..2 * limit {
-        std::fs::write(lt.join(format!(".nfs{i:08x}")), b"").unwrap();
+        std::fs::write(lock.join(format!(".nfs{i:08x}")), b"").unwrap();
     }
     let reads = Arc::new(AtomicUsize::new(0));
-    let (counter, scanned) = (Arc::clone(&reads), lt.clone());
+    let (counter, scanned) = (Arc::clone(&reads), lock.clone());
     fs.hooks.lock().unwrap().scan_dir = Some(Box::new(move |path, max_scan, real| {
         assert_eq!(path, scanned);
         let entries = std::fs::read_dir(path).unwrap().inspect(|_| {
@@ -4838,7 +4983,7 @@ fn native_prune_reads_a_bounded_number_of_names() {
     let held = acquire_xflock_with_ops(&lock, &opts_fast(1000), &fs, &live, &clock).unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), limit);
     assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
-    assert_eq!(std::fs::read_dir(&lt).unwrap().count(), 2 * limit);
+    assert_eq!(std::fs::read_dir(&lock).unwrap().count(), 2 * limit + 1);
 }
 
 #[test]
@@ -4848,19 +4993,21 @@ fn native_prune_keeps_sidecars_until_their_retention_ends() {
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("x.lock");
-    let locktmp = protocol::locktmp_dir(&lock);
+    make_container(&lock);
     let owner = live.build_owner_identity();
-    // The stage of a slow acquirer, a stage that is being cleaned up, and a retire receipt.
-    let tokens = [1, 2, 3].map(|n| format!("20261219T143012Z-000001-sidecar{n:05}"));
-    let stage = locktmp.join(format!("stage-{}", tokens[0]));
-    let clean = locktmp.join(format!("clean-{}", tokens[1]));
-    let retire = locktmp.join(format!("retire-{}.json", tokens[2]));
+    // The stage of a slow acquirer, a stage that is being cleaned up, a retire receipt, and an init file.
+    let tokens = [1, 2, 3, 4].map(|n| format!("20261219T143012Z-000001-sidecar{n:05}"));
+    let stage = lock.join(format!("stage-{}", tokens[0]));
+    let clean = lock.join(format!("clean-{}", tokens[1]));
+    let retire = lock.join(format!("retire-{}.json", tokens[2]));
+    let init_f = lock.join(format!(".init-{}", tokens[3]));
     for (sidecar, token) in [(&stage, &tokens[0]), (&clean, &tokens[1])] {
         std::fs::create_dir_all(sidecar).unwrap();
         let record = protocol::serialize_owner_record(token, &owner);
         std::fs::write(sidecar.join(protocol::owner_filename(token)), record).unwrap();
     }
     std::fs::write(&retire, b"").unwrap();
+    std::fs::write(&init_f, b"").unwrap();
     let written = RealFs.lstat(&retire).unwrap().mtime_s;
 
     let prune = |now: f64| {
@@ -4868,7 +5015,7 @@ fn native_prune_keeps_sidecars_until_their_retention_ends() {
         prune_expired_sidecars(&lock, Some(now), &excluded, None, &fs, &clock)
     };
     assert!(!prune(written + 3599.0));
-    assert!(stage.is_dir() && clean.is_dir() && retire.is_file());
+    assert!(stage.is_dir() && clean.is_dir() && retire.is_file() && init_f.is_file());
     assert!(prune(written + 3601.0));
     assert_dir_empty(dir.path());
 }
@@ -4888,7 +5035,11 @@ fn native_dead_owner_stays_without_reclaim_dead() {
             if holder_token.as_ref() == Some(&token)),
         "{err:?}"
     );
-    assert!(lock.join(protocol::owner_filename(&token)).is_file());
+    assert!(
+        protocol::held_dir(&lock)
+            .join(protocol::owner_filename(&token))
+            .is_file()
+    );
 
     let options = options.reclaim_dead(true);
     let held = acquire_xflock_with_ops(&lock, &options, &fs, &live, &clock).unwrap();
@@ -4903,15 +5054,14 @@ fn native_prune_throttled_skipped_on_zero_avoids_hol_starvation() {
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("q15.lock");
-    let lt = protocol::locktmp_dir(&lock);
-    std::fs::create_dir_all(&lt).unwrap();
-    let expired_retire = lt.join("retire-20200101T000000Z-000000-q15exp01.json");
+    make_container(&lock);
+    let expired_retire = lock.join("retire-20200101T000000Z-000000-q15exp01.json");
     std::fs::write(&expired_retire, b"").unwrap();
 
     // 1. timeout=0 skips sidecar pruning completely.
     let lease0 = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
     assert!(expired_retire.is_file());
-    assert!(retire_lock(&lock, lease0.token(), None, &fs, &clock).unwrap());
+    assert!(retire_lock(&lock, lease0.token(), None, None, &fs, &clock).unwrap());
     std::mem::forget(lease0);
 
     // 2. timeout > 0 prunes at most once per interval.
@@ -4941,7 +5091,7 @@ fn native_prune_throttled_skipped_on_zero_avoids_hol_starvation() {
 
     // 3. Streaming scan advances past >64 unprunable foreign entries without starving expired sidecar!
     for i in 0..80 {
-        std::fs::write(lt.join(format!("foreign-{i:04}.tmp")), b"keep").unwrap();
+        std::fs::write(lock.join(format!("foreign-{i:04}.tmp")), b"keep").unwrap();
     }
     let future = clock.wall_time_s() + 10_000.0;
     let empty = HashSet::new();
@@ -4961,8 +5111,7 @@ fn native_prune_throttled_skipped_on_zero_avoids_hol_starvation() {
     // 4. Separate `RealClock::new()` instances share one process-wide monotonic origin, so
     // successive fast acquisitions remain monotonically ordered.
     let lock_real = dir.path().join("q15_real_clock.lock");
-    let lt_real = protocol::locktmp_dir(&lock_real);
-    std::fs::create_dir_all(&lt_real).unwrap();
+    make_container(&lock_real);
     let real_clock_1 = RealClock::new();
     let real_state = AcquireState::new(lock_real.clone(), &opts_fast(500), &real_clock_1);
     let scans_0 = fs
@@ -5015,15 +5164,16 @@ fn native_live_host_and_machine_id_reflect_snapshot_rotation() {
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("snap.lock");
+    let held = protocol::held_dir(&lock);
 
     let lease1 = acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
     let rec1 = protocol::parse_owner_record(
-        &std::fs::read(lock.join(protocol::owner_filename(lease1.token()))).unwrap(),
+        &std::fs::read(held.join(protocol::owner_filename(lease1.token()))).unwrap(),
         Some(lease1.token()),
     )
     .unwrap();
     assert_eq!(rec1.owner.host.as_deref(), Some("worker-01.test"));
-    assert!(retire_lock(&lock, lease1.token(), None, &fs, &clock).unwrap());
+    assert!(retire_lock(&lock, lease1.token(), None, None, &fs, &clock).unwrap());
     std::mem::forget(lease1);
 
     // Simulate VM snapshot restore rotating hostname and machine_id without clearing cache!
@@ -5032,7 +5182,7 @@ fn native_live_host_and_machine_id_reflect_snapshot_rotation() {
 
     let lease2 = acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
     let rec2 = protocol::parse_owner_record(
-        &std::fs::read(lock.join(protocol::owner_filename(lease2.token()))).unwrap(),
+        &std::fs::read(held.join(protocol::owner_filename(lease2.token()))).unwrap(),
         Some(lease2.token()),
     )
     .unwrap();
@@ -5041,7 +5191,7 @@ fn native_live_host_and_machine_id_reflect_snapshot_rotation() {
         rec2.owner.machine_id.as_deref(),
         Some("06358b6c00942a1718357409d607daa1")
     );
-    assert!(retire_lock(&lock, lease2.token(), None, &fs, &clock).unwrap());
+    assert!(retire_lock(&lock, lease2.token(), None, None, &fs, &clock).unwrap());
     std::mem::forget(lease2);
 }
 
@@ -5055,20 +5205,21 @@ fn native_rollback_unsettled_token_preserves_notes() {
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("unsettled.lock");
+    let held = protocol::held_dir(&lock);
 
     let tok_t1 = plant_lock(&lock, &live.build_owner_identity());
     let mut state = AcquireState::new(lock.clone(), &opts_fast(500), &clock);
     state.token = String::from("20261219T143012Z-999999-zzzzzzzzzzzzzzzzzzzz");
     state.rename_attempted = true;
-    state.stage_dir = Some(protocol::locktmp_dir(&lock).join("stage-gone"));
+    state.stage_dir = Some(lock.join("stage-gone"));
     state.unsettled_tokens.push(tok_t1.clone());
 
     // Exhaust `ROLLBACK_ATTEMPTS` (3) on `state.token` with EIO so `rollback_token(state.token)`
     // returns `(false, Some(note))`, then let `find_unsettled_token` + `rollback_token(T1)` run.
     let eio_calls = AtomicUsize::new(0);
-    let lock_c = lock.clone();
+    let held_c = held.clone();
     fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
-        if p == lock_c && eio_calls.fetch_add(1, Ordering::AcqRel) < ROLLBACK_ATTEMPTS {
+        if p == held_c && eio_calls.fetch_add(1, Ordering::AcqRel) < ROLLBACK_ATTEMPTS {
             return Some(Err(err_eio()));
         }
         None
@@ -5076,7 +5227,7 @@ fn native_rollback_unsettled_token_preserves_notes() {
     let mut err = LockError::io(err_eio());
     rollback_failed_acquire(&state, Some(&mut err), &fs, &clock);
     // Unsettled token `T1` must have been rolled back off disk despite `state.token`'s EIO note!
-    assert!(!lock.exists(), "unsettled token T1 must not be stranded");
+    assert!(!held.exists(), "unsettled token T1 must not be stranded");
     assert!(
         err.to_string().contains(&state.token),
         "expected primary rollback note preserved in error: {err}"
@@ -5125,8 +5276,10 @@ const RECORD_TOKEN: &str = "20261219T143012Z-000001-record000001";
 
 /// Put `raw` where the owner record of [`RECORD_TOKEN`] belongs, and return its path.
 fn plant_record(lock_path: &Path, raw: &str) -> PathBuf {
-    std::fs::create_dir(lock_path).unwrap();
-    let record = lock_path.join(protocol::owner_filename(RECORD_TOKEN));
+    make_container(lock_path);
+    let held = protocol::held_dir(lock_path);
+    std::fs::create_dir(&held).unwrap();
+    let record = held.join(protocol::owner_filename(RECORD_TOKEN));
     std::fs::write(&record, raw).unwrap();
     record
 }
@@ -5134,7 +5287,7 @@ fn plant_record(lock_path: &Path, raw: &str) -> PathBuf {
 /// The record of a dead owner on this machine, with one member replaced.
 fn dead_record(member: &str, value: &str) -> String {
     let fields = [
-        ("xflock", "\"f01\""),
+        ("xflock", "\"f02\""),
         ("token", &format!("\"{RECORD_TOKEN}\"") as &str),
         ("host", "\"fault-host.local\""),
         ("pid", "99999"),
@@ -5162,9 +5315,9 @@ fn malformed_owner_records_are_kept_and_reported() {
         ("xflock", "\"f1\""),
         ("xflock", "\"f001\""),
         ("xflock", "\"f010\""),
-        ("xflock", "\"F01\""),
-        ("xflock", "\"v1\""),
-        ("xflock", "\"xflock/f01\""),
+        ("xflock", "\"F02\""),
+        ("xflock", "\"v2\""),
+        ("xflock", "\"xflock/f02\""),
         ("xflock", "\"f10000\""),
         ("xflock", "\"f-1\""),
         ("xflock", "\"\""),
@@ -5181,8 +5334,12 @@ fn malformed_owner_records_are_kept_and_reported() {
     ];
     let mut cases = vec![
         (
-            dead_record("xflock", "\"f02\""),
-            "unsupported lock format: f02",
+            dead_record("xflock", "\"f01\""),
+            "unsupported lock format: f01",
+        ),
+        (
+            dead_record("xflock", "\"f03\""),
+            "unsupported lock format: f03",
         ),
         (
             dead_record("xflock", "\"f100\""),
@@ -5226,9 +5383,7 @@ fn malformed_owner_records_are_kept_and_reported() {
         assert_eq!(insp.kind, InspectionKind::Unexpected, "{shown}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "{shown}");
 
-        let locktmp = protocol::locktmp_dir(&lock);
-        std::fs::create_dir_all(&locktmp).unwrap();
-        let receipt = locktmp.join(format!("retire-{RECORD_TOKEN}.json"));
+        let receipt = lock.join(format!("retire-{RECORD_TOKEN}.json"));
         std::fs::write(&receipt, &raw).unwrap();
         let later = Some(RealFs.lstat(&receipt).unwrap().mtime_s + 10_000.0);
         let none = HashSet::new();
@@ -5237,7 +5392,7 @@ fn malformed_owner_records_are_kept_and_reported() {
 
         // Who knows the token can release the lock all the same.
         assert!(release_xflock_with_ops(&lock, RECORD_TOKEN, &fs, &clock).unwrap());
-        assert!(!lock.exists(), "{shown}");
+        assert!(!protocol::held_dir(&lock).exists(), "{shown}");
     }
 }
 
@@ -5246,7 +5401,8 @@ fn written_record_has_exactly_the_schema_members() {
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("schema.lock");
     let held = acquire_xflock(&lock, &opts_fast(0)).unwrap();
-    let raw = std::fs::read(lock.join(protocol::owner_filename(held.token()))).unwrap();
+    let raw = std::fs::read(protocol::held_dir(&lock).join(protocol::owner_filename(held.token())))
+        .unwrap();
     let record: serde_json::Value = serde_json::from_slice(&raw).unwrap();
     let members: Vec<&String> = record.as_object().unwrap().keys().collect();
     assert_eq!(
@@ -5267,7 +5423,7 @@ fn written_record_has_exactly_the_schema_members() {
             .iter()
         )
     );
-    assert_eq!(record["xflock"], "f01");
+    assert_eq!(record["xflock"], "f02");
     assert_eq!(record["token"], held.token());
     assert_eq!(record["pid"], std::process::id());
     assert!(held.release().unwrap());
@@ -5277,8 +5433,10 @@ fn written_record_has_exactly_the_schema_members() {
 fn owner_file_without_a_generated_token_is_unexpected() {
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("x.lock");
-    std::fs::create_dir(&lock).unwrap();
-    let entry = lock.join("owner-abc_DEF-123.json");
+    make_container(&lock);
+    let held = protocol::held_dir(&lock);
+    std::fs::create_dir(&held).unwrap();
+    let entry = held.join("owner-abc_DEF-123.json");
     let owner = FakeLiveness::new().make_dead_owner();
     let raw = protocol::serialize_owner_record("abc_DEF-123", &owner);
     std::fs::write(&entry, raw).unwrap();
@@ -5295,7 +5453,6 @@ fn owner_file_without_a_generated_token_is_unexpected() {
     );
     assert!(err.to_string().contains("unexpected entry"), "{err}");
     assert!(entry.is_file());
-    assert_dir_empty(&protocol::locktmp_dir(&lock));
 }
 
 #[test]
@@ -5305,7 +5462,7 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let too_long = "x".repeat(129);
-    let names: [std::ffi::OsString; 23] = [
+    let names: [std::ffi::OsString; 16] = [
         &too_long,
         "my index.lock",
         "host:port.lock",
@@ -5315,13 +5472,6 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
         "..",
         "...",
         ".foo.",
-        ".locktmp",
-        ".LOCKTMP",
-        ".a.lock.locktmp",
-        ".foo.locktmp",
-        ".foo.LOCKTMP",
-        "foo.locktmp",
-        "foo.LockTmp",
         "-x.lock",
         "-app.lock",
         "trailing.",
@@ -5357,6 +5507,8 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
         "_My-app_2..lock",
         "COM0.lock",
         "locktmp",
+        ".locktmp",
+        "foo.locktmp",
         ".xflock",
         ".app.lock",
         ".cache.lock",
@@ -5370,15 +5522,13 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
     }
 
     let dot_lock = dir.path().join(".app.lock");
-    let dot_sidecar = dir.path().join(".app.lock.locktmp");
-    assert_eq!(protocol::locktmp_dir(&dot_lock), dot_sidecar);
     let held = acquire_xflock(&dot_lock, &opts_fast(0)).unwrap();
+    assert!(dot_lock.join(".xflock-f02").is_file());
     assert!(
-        dot_lock
+        protocol::held_dir(&dot_lock)
             .join(protocol::owner_filename(held.token()))
             .is_file()
     );
-    assert!(dot_sidecar.is_dir());
     let err = acquire_xflock(&dot_lock, &opts_fast(0)).unwrap_err();
     assert!(
         matches!(
@@ -5392,9 +5542,7 @@ fn unusable_lock_names_are_rejected_before_any_file_system_call() {
         "{err:?}"
     );
     assert!(held.release().unwrap());
-    assert!(!dot_lock.exists());
-    assert!(dot_sidecar.is_dir());
-    assert!(std::fs::read_dir(&dot_sidecar).unwrap().next().is_none());
+    assert!(!protocol::held_dir(&dot_lock).exists());
     assert_dir_empty(dir.path());
 }
 
@@ -5470,14 +5618,17 @@ fn acquire_reports_why_the_parent_cannot_be_examined() {
 /// The later looks at the parent, which decide between a retry and a missing parent.
 #[test]
 fn parent_error_after_staging_began_is_reported_and_leaves_nothing() {
-    let arm: [fn(&mut FaultHooks); 2] = [
-        |hooks| {
-            hooks.rename = Some(Box::new(|stage, _, _| {
-                std::fs::remove_dir_all(stage).unwrap();
-                Some(Err(err_enoent()))
+    let arm: [fn(&mut FaultHooks, PathBuf); 2] = [
+        |hooks, held_c| {
+            hooks.rename = Some(Box::new(move |stage, dst, _| {
+                if dst == held_c {
+                    std::fs::remove_dir_all(stage).unwrap();
+                    return Some(Err(err_enoent()));
+                }
+                None
             }));
         },
-        |hooks| {
+        |hooks, _| {
             hooks.mkdir = Some(Box::new(|path, _, _| {
                 let name = path.file_name().unwrap().to_string_lossy();
                 name.starts_with("stage-").then(|| Err(err_enoent()))
@@ -5487,15 +5638,12 @@ fn parent_error_after_staging_began_is_reported_and_leaves_nothing() {
     for arm in arm {
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("x.lock");
+        make_container(&lock);
         let fs = FaultFs::new(PlatformOs::Linux);
         {
             let mut hooks = fs.hooks.lock().unwrap();
-            arm(&mut hooks);
-            let mut looks = 0;
-            hooks.stat = Some(Box::new(move |_| {
-                looks += 1;
-                (looks > 1).then(|| Err(err_eio()))
-            }));
+            arm(&mut hooks, protocol::held_dir(&lock));
+            hooks.stat = Some(Box::new(move |_| Some(Err(err_eio()))));
         }
         let live = FakeLiveness::new();
         let err = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &FakeClock::new())
@@ -5588,7 +5736,11 @@ fn release_error_leaves_handle_retryable() {
     );
     assert_eq!(count_events(&fs, "retire_rename:"), 1);
     assert!(!held.is_released());
-    assert!(lock.join(protocol::owner_filename(held.token())).is_file());
+    assert!(
+        protocol::held_dir(&lock)
+            .join(protocol::owner_filename(held.token()))
+            .is_file()
+    );
     heal_renames(&fs);
     assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
     assert!(held.is_released());
@@ -5601,7 +5753,13 @@ fn acquire_error_names_lock_path() {
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("x.lock");
-    fail_calls(&fs, Call::Rename, &lock, |_| true, err_enospc);
+    fail_calls(
+        &fs,
+        Call::Rename,
+        &protocol::held_dir(&lock),
+        |_| true,
+        err_enospc,
+    );
     let err = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &FakeLiveness::new(), &clock)
         .unwrap_err();
     assert!(matches!(err, LockError::Io { .. }), "{err:?}");
@@ -5618,11 +5776,12 @@ fn with_xflock_release_error_names_lock_and_token() {
         (|fs, _| fail_renames(fs), "Io", true),
         (
             |_, lock| {
-                std::fs::remove_dir(protocol::locktmp_dir(lock)).unwrap();
-                std::fs::write(protocol::locktmp_dir(lock), b"").unwrap();
+                let held = protocol::held_dir(lock);
+                std::fs::remove_dir_all(&held).unwrap();
+                std::fs::write(&held, b"").unwrap();
             },
             "NotADirectory",
-            true,
+            false,
         ),
         (
             |_, lock| {
@@ -5633,7 +5792,7 @@ fn with_xflock_release_error_names_lock_and_token() {
             false,
         ),
         (
-            |_, lock| std::fs::write(lock.join("foreign"), b"").unwrap(),
+            |_, lock| std::fs::write(protocol::held_dir(lock).join("foreign"), b"").unwrap(),
             "ForeignEntriesLeftover",
             false,
         ),
@@ -5671,7 +5830,6 @@ fn with_xflock_release_error_names_lock_and_token() {
             assert!(err.to_string().contains(&token), "{way}: {err}");
             if still_held {
                 heal_renames(&fs);
-                let _ = std::fs::remove_file(protocol::locktmp_dir(&lock));
                 let (path, token) = (err.lock_path().unwrap(), err.token().unwrap());
                 assert!(release_xflock_with_ops(path, token, &fs, &clock).unwrap());
                 assert_dir_empty(dir.path());
@@ -5699,7 +5857,7 @@ fn with_xflock_makes_one_release_attempt() {
     let mut owner_file = PathBuf::new();
     let result: Result<(), WithLockError<()>> =
         with_xflock_with_ops(&lock, &opts_fast(0), &fs, &RealLiveness, &clock, |held| {
-            owner_file = lock.join(protocol::owner_filename(held.token()));
+            owner_file = protocol::held_dir(&lock).join(protocol::owner_filename(held.token()));
             fail_renames(&fs);
             Ok(())
         });
@@ -5786,8 +5944,15 @@ fn cleaning_up_a_failed_stage_follows_and_removes_no_symlink() {
         std::fs::create_dir(&outside).unwrap();
         let (theirs, planted) = (outside.clone(), Arc::new(Mutex::new(PathBuf::new())));
         let link = Arc::clone(&planted);
-        // The write of the record finds that another process has put a symlink in its way.
+        // The write of the owner record finds that another process has put a symlink in its way.
         fs.hooks.lock().unwrap().write_exclusive = Some(Box::new(move |record, _, _, _, _| {
+            if !record
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("owner-"))
+            {
+                return None;
+            }
             let their_file = theirs.join(record.file_name()?);
             std::fs::write(&their_file, "theirs").unwrap();
             let (target, at) = if replace_stage {
@@ -5805,7 +5970,7 @@ fn cleaning_up_a_failed_stage_follows_and_removes_no_symlink() {
         assert!(matches!(failure, Err(LockError::Io { .. })), "{failure:?}");
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
         assert!(planted.lock().unwrap().is_symlink());
-        assert!(!lock.exists());
+        assert!(!protocol::held_dir(&lock).exists());
     }
 }
 
@@ -5815,12 +5980,13 @@ fn foreign_entries_leftover_marks_handle_released() {
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("x.lock");
+    let held_path = protocol::held_dir(&lock);
     let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &RealLiveness, &clock).unwrap();
-    let owner_file = lock.join(protocol::owner_filename(held.token()));
+    let owner_file = held_path.join(protocol::owner_filename(held.token()));
     let record = std::fs::read(&owner_file).unwrap();
     let foreign = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
     for name in foreign.iter().rev() {
-        std::fs::write(lock.join(name), b"").unwrap();
+        std::fs::write(held_path.join(name), b"").unwrap();
     }
     let err = held
         .release_with_ops(&fs, &RealLiveness, &clock)
@@ -5900,13 +6066,13 @@ fn native_eintr_calls_are_reissued() {
     // For each case: whether release makes the interrupted call, and which call that is.
     let cases: [(bool, fn(&str) -> bool); 9] = [
         (false, |e| e.starts_with("mkdir:") && e.contains("stage-")),
-        (false, |e| e.starts_with("write:")),
+        (false, |e| e.starts_with("write:") && e.contains("owner-")),
         (false, |e| e.starts_with("fsync_dir:")),
-        (false, |e| e.starts_with("rename:") && e.ends_with("x.lock")),
-        (true, |e| e.starts_with("lstat:") && e.ends_with("x.lock")),
+        (false, |e| e.starts_with("rename:") && e.ends_with("held")),
+        (true, |e| e.starts_with("lstat:") && e.ends_with("held")),
         (true, |e| e.starts_with("utime:") && e.contains("owner-")),
         (true, |e| e.starts_with("retire_rename:")),
-        (true, |e| e.starts_with("rmdir:") && e.ends_with("x.lock")),
+        (true, |e| e.starts_with("rmdir:") && e.ends_with("held")),
         (true, |e| e.starts_with("unlink:") && e.contains("retire-")),
     ];
     for (index, (in_release, selects)) in cases.into_iter().enumerate() {
@@ -5935,7 +6101,7 @@ fn native_eintr_calls_are_reissued() {
         let phase = &events[if in_release { before_release } else { 0 }..];
         let at = phase.iter().position(|e| selects(e)).unwrap();
         assert_eq!(phase.get(at + 1), Some(&phase[at]), "case {index}");
-        let stage = protocol::locktmp_dir(&lock).join(format!("stage-{}", held.token()));
+        let stage = lock.join(format!("stage-{}", held.token()));
         assert!(
             events
                 .iter()
@@ -5969,6 +6135,7 @@ fn native_eintr_after_applied_publish_rename_reconciles_by_own_token() {
     let clock = FakeClock::new();
     let dir = tempfile::tempdir().unwrap();
     let lock = dir.path().join("x.lock");
+    make_container(&lock);
     let reported = interrupt_applied_renames(&fs);
     let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
     assert_eq!(
@@ -5982,7 +6149,11 @@ fn native_eintr_after_applied_publish_rename_reconciles_by_own_token() {
         .collect();
     assert_eq!(stages.len(), 1, "{stages:?}");
     assert!(stages[0].contains(held.token()), "{stages:?}");
-    assert!(lock.join(protocol::owner_filename(held.token())).is_file());
+    assert!(
+        protocol::held_dir(&lock)
+            .join(protocol::owner_filename(held.token()))
+            .is_file()
+    );
     fs.hooks.lock().unwrap().rename = None;
     assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
     assert_dir_empty(dir.path());
@@ -6036,7 +6207,8 @@ fn native_inspect_xflock_strictly_read_only_smb_fuse_estale_and_d9_recheck() {
 
     // 1. XF-INS-05: Linux SMB returns Unlisted without calling listdir.
     let smb_lock = dir.path().join("smb.lock");
-    std::fs::create_dir(&smb_lock).unwrap();
+    make_container(&smb_lock);
+    std::fs::create_dir(protocol::held_dir(&smb_lock)).unwrap();
     let fs_smb = FaultFs::linux_smb();
     fs_smb.hooks.lock().unwrap().listdir = Some(Box::new(|p, _| {
         panic!("XF-INS-05 forbade listdir on {p:?}")
@@ -6068,7 +6240,7 @@ fn native_inspect_xflock_strictly_read_only_smb_fuse_estale_and_d9_recheck() {
     let info_churn = inspect_xflock_with_ops(&churn_lock, &fs_churn, &live, &clock).unwrap();
     assert_eq!(info_churn.status, LockStatus::Contended);
     assert_eq!(info_churn.holder_state, None);
-    assert!(churn_lock.is_dir());
+    assert!(protocol::held_dir(&churn_lock).is_dir());
     assert_no_mutations(&fs_churn, "estale churn");
 
     // 4. Linux SMB non-dir recheck in read-only mode never calls utime(parent).
@@ -6081,8 +6253,9 @@ fn native_inspect_xflock_strictly_read_only_smb_fuse_estale_and_d9_recheck() {
 
     // 5. D9 false-dead recheck: owner disappears between read and lstat recheck -> retries -> Unlocked.
     let d9_lock = dir.path().join("d9.lock");
+    let d9_held = protocol::held_dir(&d9_lock);
     let d9_tok = plant_lock(&d9_lock, &live.make_dead_owner());
-    let d9_owner_file = d9_lock.join(protocol::owner_filename(&d9_tok));
+    let d9_owner_file = d9_held.join(protocol::owner_filename(&d9_tok));
     let fs_d9 = FaultFs::new(PlatformOs::Linux);
     let live_d9 = FakeLiveness::new();
     let probe_count = Arc::new(AtomicUsize::new(0));
@@ -6092,10 +6265,10 @@ fn native_inspect_xflock_strictly_read_only_smb_fuse_estale_and_d9_recheck() {
         Some(false)
     });
     let probe_count_lstat = Arc::clone(&probe_count);
-    let d9_lock_c = d9_lock.clone();
-    let d9_owner_c = d9_owner_file.clone();
+    let d9_held_c = d9_held;
+    let d9_owner_c = d9_owner_file;
     fs_d9.hooks.lock().unwrap().lstat = Some(Box::new(move |at, _| {
-        if probe_count_lstat.load(Ordering::Acquire) > 0 && (at == d9_owner_c || at == d9_lock_c) {
+        if probe_count_lstat.load(Ordering::Acquire) > 0 && (at == d9_owner_c || at == d9_held_c) {
             return Some(Err(err_enoent()));
         }
         None
@@ -6111,4 +6284,212 @@ fn native_inspect_xflock_strictly_read_only_smb_fuse_estale_and_d9_recheck() {
     let err_io = inspect_xflock_with_ops(&smb_lock, &fs_eio, &live, &clock).unwrap_err();
     assert!(matches!(err_io, LockError::Io { .. }), "{err_io:?}");
     assert_no_mutations(&fs_eio, "eio");
+}
+
+// ---- v0.3 `f02` Container, Option 3B Linux SMB, Sticky Parent, `xf-72ji`, and `xf-t0vl` Tests ----
+
+#[test]
+fn f02_sticky_parent_ownership_refusal_xf_pub_08() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("sticky.lock");
+    make_container(&lock);
+
+    let fs = FaultFs::new(PlatformOs::Linux);
+    *fs.euid_override.lock().unwrap() = Some(1000);
+    let parent = dir.path().to_path_buf();
+    let lock_c = lock.clone();
+    fs.hooks.lock().unwrap().stat = Some(Box::new(move |p| {
+        if p == parent {
+            return Some(Ok(StatInfo {
+                is_dir: true,
+                is_file: false,
+                is_symlink_or_reparse: false,
+                size: 0,
+                mtime_s: 0.0,
+                ctime_s: 0.0,
+                mode: 0o041_777,
+                uid: 0,
+            }));
+        }
+        None
+    }));
+    fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, real| {
+        if p == lock_c {
+            let mut st = real.lstat(p).ok()?;
+            st.uid = 2000;
+            return Some(Ok(st));
+        }
+        None
+    }));
+
+    let err = acquire_xflock_with_ops(
+        &lock,
+        &opts_fast(0),
+        &fs,
+        &FakeLiveness::new(),
+        &FakeClock::new(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, LockError::Io { source, .. } if source.kind() == ErrorKind::PermissionDenied),
+        "{err:?}"
+    );
+    let msg = err.to_string();
+    assert!(msg.contains("sticky world-writable"), "{msg}");
+    assert!(
+        !msg.contains("same user"),
+        "sticky ownership error must not append CROSS_USER_HINT: {msg}"
+    );
+}
+
+#[test]
+fn f02_linux_smb_option_3b_zero_listdir_across_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("smb_3b.lock");
+    let fs = FaultFs::linux_smb();
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+
+    // Fresh container init, acquire, post-commit prune (skipped on SMB), inspect (unlisted), release.
+    let held = acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
+    assert!(lock.join(MARKER_FILE_NAME).is_file());
+    let info = inspect_xflock_with_ops(&lock, &fs, &live, &clock).unwrap();
+    assert_eq!(info.status, LockStatus::Unlisted);
+    assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+    assert!(!protocol::held_dir(&lock).exists());
+    // Zero listdir or scan events on the container or held dir!
+    assert!(!fs.events().iter().any(|e| {
+        (e.starts_with("listdir:") || e.starts_with("scan:"))
+            && e.contains(&lock.display().to_string())
+    }));
+}
+
+#[test]
+fn f02_persisted_retire_attempt_id_recovers_after_lost_reply_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("xf72ji.lock");
+    let fs = FaultFs::nfs();
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+    let held = acquire_xflock_with_ops(&lock, &opts_fast(0), &fs, &live, &clock).unwrap();
+
+    // First release: rename actually runs on disk, but reports EIO AND receipt reads fail with EIO
+    // so the first release call returns Err(Io), leaving the persisted attempt_id on `XfLock`.
+    let container = lock.clone();
+    let first_rename = AtomicBool::new(false);
+    fs.hooks.lock().unwrap().rename = Some(Box::new(move |src, dst, real| {
+        if !first_rename.swap(true, Ordering::AcqRel) {
+            real.rename(src, dst).unwrap();
+            return Some(Err(err_eio()));
+        }
+        None
+    }));
+    fs.hooks.lock().unwrap().read_regular = Some(Box::new(move |p, _, _| {
+        if p.parent() == Some(container.as_path()) {
+            return Some(Err(err_eio()));
+        }
+        None
+    }));
+    assert!(held.release_with_ops(&fs, &live, &clock).is_err());
+    assert!(!held.is_released());
+
+    // Second release (network healed): reuses the persisted attempt_id, finds the receipt on disk,
+    // finalizes `<lock>/held`, unlinks the receipt, and returns Ok(true) instead of Ok(false)!
+    *fs.hooks.lock().unwrap() = FaultHooks::default();
+    assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
+    assert!(held.is_released());
+    assert_dir_empty(dir.path());
+}
+
+#[test]
+fn f02_linux_nfsv4_eremoteio_retries_retire_rename_past_local_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("xft0vl.lock");
+    let fs = FaultFs::nfs();
+    let live = FakeLiveness::new();
+    let clock = Arc::new(FakeClock::new());
+    let tok = plant_lock(&lock, &live.build_owner_identity());
+
+    // Slow RPC advances clock by 5.0 s (> 1.0 s local cap) and returns EREMOTEIO twice before succeeding.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_r = Arc::clone(&calls);
+    let clock_r = Arc::clone(&clock);
+    fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, _, _| {
+        let n = calls_r.fetch_add(1, Ordering::AcqRel);
+        if n < 2 {
+            clock_r.advance(5.0);
+            return Some(Err(err_eremoteio()));
+        }
+        None
+    }));
+    assert!(retire_lock(&lock, &tok, None, None, &fs, clock.as_ref()).unwrap());
+    assert_eq!(calls.load(Ordering::Acquire), 3);
+    assert_dir_empty(dir.path());
+
+    // With an explicit expired retry_deadline, EREMOTEIO stops immediately instead of retrying.
+    let tok2 = plant_lock(&lock, &live.build_owner_identity());
+    let deadline_calls = Arc::new(AtomicUsize::new(0));
+    let deadline_calls_hook = Arc::clone(&deadline_calls);
+    let deadline_clock = Arc::new(FakeClock::new());
+    let deadline_clock_hook = Arc::clone(&deadline_clock);
+    fs.hooks.lock().unwrap().rename = Some(Box::new(move |_, _, _| {
+        deadline_calls_hook.fetch_add(1, Ordering::AcqRel);
+        deadline_clock_hook.advance(5.0);
+        Some(Err(err_eremoteio()))
+    }));
+    let dl = deadline_clock.monotonic_s() + 1.0;
+    assert!(retire_lock(&lock, &tok2, Some(dl), None, &fs, deadline_clock.as_ref()).is_err());
+    assert_eq!(deadline_calls.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn f02_release_succeeds_even_if_marker_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("nomarker.lock");
+    let held = acquire_xflock(&lock, &opts_fast(0)).unwrap();
+    std::fs::remove_file(protocol::marker_file(&lock)).unwrap();
+    assert!(held.release().unwrap());
+    assert!(!protocol::held_dir(&lock).exists());
+}
+
+#[test]
+fn f02_clean_xflock_refuses_non_empty_and_legacy_f01_and_cleans_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("clean_me.lock");
+
+    // Absent -> Ok(false).
+    assert!(!clean_xflock(&lock).unwrap());
+
+    // Held -> InvalidContainer(NotEmpty) and marker stays untouched.
+    let held = acquire_xflock(&lock, &opts_fast(0)).unwrap();
+    let err = clean_xflock(&lock).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            LockError::InvalidContainer {
+                reason: ContainerInvalidReason::NotEmpty,
+                entries,
+                ..
+            } if entries == &["held"]
+        ),
+        "{err:?}"
+    );
+    assert!(protocol::marker_file(&lock).is_file());
+    assert!(held.release().unwrap());
+
+    // Foreign file alongside marker -> InvalidContainer(NotEmpty) and marker stays untouched.
+    std::fs::write(lock.join(".DS_Store"), b"junk").unwrap();
+    assert!(matches!(
+        clean_xflock(&lock),
+        Err(LockError::InvalidContainer {
+            reason: ContainerInvalidReason::NotEmpty,
+            ..
+        })
+    ));
+    assert!(protocol::marker_file(&lock).is_file());
+    std::fs::remove_file(lock.join(".DS_Store")).unwrap();
+
+    // Idle -> Ok(true) and directory gone.
+    assert!(clean_xflock(&lock).unwrap());
+    assert!(!lock.exists());
 }

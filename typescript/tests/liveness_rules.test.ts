@@ -16,6 +16,7 @@ import {
   INITIAL_PIDNS,
   type OwnerIdentity,
   hashMachineId,
+  heldDir,
   nstgidNamesOnly,
   ownerFilename,
   parseLinuxBtime,
@@ -30,8 +31,8 @@ import {
   TEST_MAC_UUID,
   TEST_OTHER_BOOT_UUID,
   createFaultRuntime,
+  plantLock,
   testOwner,
-  writeOwnerFile,
 } from "./fault_helpers.js";
 
 const NOW = { timeoutMs: 0, fsync: false };
@@ -129,7 +130,7 @@ describe("which owners are in scope (XF-LIV-01)", () => {
 
       const lockPath = path.join(rt.rootDir, "strict.lock");
       for (const owner of [{ boot_id: null }, { pidns: null }]) {
-        const token = writeOwnerFile(lockPath, { owner });
+        const token = plantLock(lockPath, { owner });
         expect(holderStateOf(rt, lockPath)).toBe("unknown");
         expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
       }
@@ -162,7 +163,7 @@ describe("which owners are in scope (XF-LIV-01)", () => {
       expect(verdict(rt, {})).toBe(false);
       expect(probes.seen).toContain("7777");
       const lockPath = path.join(rt.rootDir, "x.lock");
-      writeOwnerFile(lockPath, { owner: { ...buildOwnerIdentity(rt.ops), pid: 7777 } });
+      plantLock(lockPath, { owner: { ...buildOwnerIdentity(rt.ops), pid: 7777 } });
       expect(holderStateOf(rt, lockPath)).toBe("acquired");
     });
   });
@@ -178,7 +179,10 @@ describe("which owners are in scope (XF-LIV-01)", () => {
       onMachine(platform === "linux" ? config : { ...config, pidns: null, timens: null }, (rt) => {
         const lockPath = path.join(rt.rootDir, "x.lock");
         const lock = acquireXflockSyncWithOps(lockPath, NOW, rt.ops);
-        const text = fs.readFileSync(path.join(lockPath, ownerFilename(lock.token)), "utf8");
+        const text = fs.readFileSync(
+          path.join(heldDir(lockPath), ownerFilename(lock.token)),
+          "utf8",
+        );
         expect(text).toContain(`"machine_id":"${hashMachineId(Buffer.from(raw, "ascii"))}"`);
         expect(text.toLowerCase()).not.toContain(raw.toLowerCase());
         expect(lock.releaseSync()).toBe(true);
@@ -234,7 +238,7 @@ describe("owners of an earlier boot (XF-LIV-02)", () => {
           const lockPath = path.join(rt.rootDir, "clone.lock");
           const token = tokenAt(tokenS, "clone");
           const owner = { ...buildOwnerIdentity(rt.ops), boot_id: TEST_OTHER_BOOT_UUID };
-          writeOwnerFile(lockPath, { token, owner });
+          plantLock(lockPath, { token, owner });
           expect(holderStateOf(rt, lockPath), label).toBe(state);
         });
       }

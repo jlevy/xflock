@@ -6,32 +6,54 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   ForeignEntriesLeftoverError,
+  InvalidLockContainerError,
   LockLostError,
   LockTimeoutError,
   LockWrongProcessError,
   XfLockError,
   acquireXflock,
   acquireXflockSync,
+  cleanXflock,
+  cleanXflockSync,
   inspectXflock,
   inspectXflockSync,
   isValidLockName,
   releaseXflock,
   withXflock,
+  withXflockSync,
 } from "../src/index.js";
 import { makeErrnoError } from "../src/fs.js";
-import { inspectXflockSyncWithOps, inspectXflockWithOps } from "../src/locking.js";
-import { INITIAL_PIDNS, locktmpDir, newLockToken } from "../src/protocol.js";
+import {
+  acquireXflockSyncWithOps,
+  cleanXflockSyncWithOps,
+  cleanXflockWithOps,
+  inspectXflockSyncWithOps,
+  inspectXflockWithOps,
+  pruneExpiredSidecarsSync,
+  releaseXflockSyncWithOps,
+} from "../src/locking.js";
+import {
+  INITIAL_PIDNS,
+  MARKER_FILE_NAME,
+  heldDir,
+  markerFile,
+  newLockToken,
+  ownerFilename,
+} from "../src/protocol.js";
 import {
   TEST_BOOT_UUID,
   TEST_MACHINE_ID_HASH,
   TEST_TIMENS,
   createFaultRuntime,
+  makeContainer,
+  patchStat,
+  writeOwnerFile,
 } from "./fault_helpers.js";
 
 function sampleRecord(token: string, overrides: Record<string, unknown> = {}): string {
   return (
     JSON.stringify({
-      xflock: "f01",
+      xflock: "f02",
       token,
       host: "remote-worker.example",
       pid: 4242,
@@ -45,7 +67,7 @@ function sampleRecord(token: string, overrides: Record<string, unknown> = {}): s
   );
 }
 
-describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflock", () => {
+describe("v0.2/v0.3 ergonomics: XfLockError, f02 containers, cleanXflock, inspectXflock, onForeignEntries", () => {
   const dirs: string[] = [];
 
   function mkTmp(): string {
@@ -61,7 +83,7 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
     }
   });
 
-  it("validates XF-NAM-02 lock names including runtime non-string guard", () => {
+  it("validates XF-NAM-02 lock names including .locktmp names and runtime non-string guard", () => {
     for (const good of [
       "index.lock",
       ".xflock",
@@ -69,45 +91,44 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
       "_job.lock",
       "..job.lock",
       "COM0.lock",
+      "foo.locktmp",
+      "foo.LOCKTMP",
+      ".locktmp",
       "x".repeat(128),
     ]) {
-      expect(isValidLockName(good)).toBe(true);
+      expect(isValidLockName(good), good).toBe(true);
     }
     for (const bad of [
       "",
       "x".repeat(129),
       "-bad.lock",
       "trailing.",
-      "foo.locktmp",
-      "foo.LOCKTMP",
-      ".locktmp",
       "CON",
       "nul.lock",
       "dir/app.lock",
       "dir\\app.lock",
       "caf\u00e9.lock",
     ]) {
-      expect(isValidLockName(bad)).toBe(false);
+      expect(isValidLockName(bad), bad).toBe(false);
     }
     expect(isValidLockName(null as unknown as string)).toBe(false);
     expect(isValidLockName(123 as unknown as string)).toBe(false);
   });
 
-  it("does not prepend a second dot to dotfile sidecars and handles shared sidecars safely", async () => {
+  it("keeps f02 locks self-contained inside <lock>/ with .xflock-f02 and no external sidecar", async () => {
     const dir = mkTmp();
-    for (const [name, expectedSidecar] of [
-      ["settings.lock", ".settings.lock.locktmp"],
-      [".settings.lock", ".settings.lock.locktmp"],
-      [".xflock", ".xflock.locktmp"],
-      ["_job.lock", "._job.lock.locktmp"],
-      ["..job.lock", "..job.lock.locktmp"],
-    ] as const) {
+    for (const name of ["settings.lock", ".settings.lock", ".xflock", "_job.lock", "..job.lock"]) {
       const lp = path.join(dir, name);
-      expect(path.basename(locktmpDir(lp))).toBe(expectedSidecar);
       await withXflock(lp, { fsync: false }, () => {
-        expect(fs.existsSync(path.join(dir, expectedSidecar))).toBe(true);
+        expect(fs.existsSync(markerFile(lp))).toBe(true);
+        expect(fs.existsSync(heldDir(lp))).toBe(true);
       });
+      expect(fs.readdirSync(lp)).toEqual([MARKER_FILE_NAME]);
+      expect(await cleanXflock(lp)).toBe(true);
+      expect(fs.existsSync(lp)).toBe(false);
     }
+    expect(fs.readdirSync(dir)).toEqual([]);
+
     const plain = await acquireXflock(path.join(dir, "settings.lock"), { fsync: false });
     const dot = await acquireXflock(path.join(dir, ".settings.lock"), { fsync: false });
     expect(plain.token).not.toBe(dot.token);
@@ -124,7 +145,7 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
       (err: unknown) => err instanceof XfLockError && err instanceof LockTimeoutError,
     );
 
-    fs.writeFileSync(path.join(lp, "junk"), "x");
+    fs.writeFileSync(path.join(heldDir(lp), "junk"), "x");
     let caught: unknown;
     try {
       await lease.release();
@@ -149,6 +170,72 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
     expect(wrongErr).toBeInstanceOf(XfLockError);
   });
 
+  it("supports onForeignEntries callback on release, releaseSync, withXflock, and withXflockSync", async () => {
+    const dir = mkTmp();
+
+    // 1. XfLock.release({ onForeignEntries })
+    const lp1 = path.join(dir, "cb1.lock");
+    const l1 = await acquireXflock(lp1, { fsync: false });
+    fs.writeFileSync(path.join(heldDir(lp1), ".DS_Store"), "x");
+    const seen1: ForeignEntriesLeftoverError[] = [];
+    expect(await l1.release({ onForeignEntries: (e) => seen1.push(e) })).toBe(true);
+    expect(l1.released).toBe(true);
+    expect(seen1).toHaveLength(1);
+    expect(seen1[0]!.entries).toEqual([".DS_Store"]);
+    expect(seen1[0]!.token).toBe(l1.token);
+
+    // 2. XfLock.releaseSync({ onForeignEntries })
+    const lp2 = path.join(dir, "cb2.lock");
+    const l2 = acquireXflockSync(lp2, { fsync: false });
+    fs.writeFileSync(path.join(heldDir(lp2), "stray"), "y");
+    const seen2: ForeignEntriesLeftoverError[] = [];
+    expect(l2.releaseSync({ onForeignEntries: (e) => seen2.push(e) })).toBe(true);
+    expect(l2.released).toBe(true);
+    expect(seen2).toHaveLength(1);
+    expect(seen2[0]!.entries).toEqual(["stray"]);
+
+    // 3. withXflock({ onForeignEntries }) on normal exit
+    const lp3 = path.join(dir, "cb3.lock");
+    const seen3: ForeignEntriesLeftoverError[] = [];
+    const val3 = await withXflock(
+      lp3,
+      { fsync: false, onForeignEntries: (e) => seen3.push(e) },
+      () => {
+        fs.writeFileSync(path.join(heldDir(lp3), "junk.tmp"), "z");
+        return 42;
+      },
+    );
+    expect(val3).toBe(42);
+    expect(seen3).toHaveLength(1);
+    expect(seen3[0]!.entries).toEqual(["junk.tmp"]);
+
+    // 4. withXflockSync({ onForeignEntries }) on normal exit vs body error (body error still wins)
+    const lp4 = path.join(dir, "cb4.lock");
+    const seen4: ForeignEntriesLeftoverError[] = [];
+    const val4 = withXflockSync(
+      lp4,
+      { fsync: false, onForeignEntries: (e) => seen4.push(e) },
+      () => {
+        fs.writeFileSync(path.join(heldDir(lp4), "note.txt"), "w");
+        return "ok";
+      },
+    );
+    expect(val4).toBe("ok");
+    expect(seen4).toHaveLength(1);
+
+    const lp5 = path.join(dir, "cb5.lock");
+    const seen5: ForeignEntriesLeftoverError[] = [];
+    const boom = new Error("body boom");
+    expect(() =>
+      withXflockSync(lp5, { fsync: false, onForeignEntries: (e) => seen5.push(e) }, () => {
+        fs.writeFileSync(path.join(heldDir(lp5), "after.txt"), "w");
+        throw boom;
+      }),
+    ).toThrow(boom);
+    expect(seen5).toEqual([]);
+    expect(boom.message).toContain("after.txt");
+  });
+
   it("inspects all LockStatus and LockInvalidReason states identically in async and sync modes", async () => {
     const dir = mkTmp();
 
@@ -165,10 +252,12 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
     const missingParent = path.join(dir, "nope", "missing.lock");
     expect((await inspectXflock(missingParent)).detail).toBe("parent directory does not exist");
 
-    // 2. Empty dir
-    const empty = path.join(dir, "empty.lock");
-    fs.mkdirSync(empty);
-    expect(inspectXflockSync(empty).status).toBe("empty");
+    // 2. Idle marked container (unlocked) vs empty held dir (empty)
+    const idle = path.join(dir, "idle.lock");
+    const idleHeld = makeContainer(idle);
+    expect(inspectXflockSync(idle).status).toBe("unlocked");
+    fs.mkdirSync(idleHeld);
+    expect(inspectXflockSync(idle).status).toBe("empty");
 
     // 3. Clean held lock
     const heldPath = path.join(dir, "held.lock");
@@ -178,54 +267,74 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
     expect(infoH.holderState).toBe(process.platform === "win32" ? "unknown" : "running");
     expect(infoH.token).toBe(lease.token);
     expect(infoH.recordToken).toBe(lease.token);
-    expect(infoH.owner?.format).toBe("f01");
+    expect(infoH.owner?.format).toBe("f02");
     expect(infoH.owner?.pid).toBe(process.pid);
 
     // 4. invalid: foreign_entries alongside valid owner
-    fs.writeFileSync(path.join(heldPath, ".DS_Store"), "junk");
+    fs.writeFileSync(path.join(heldDir(heldPath), ".DS_Store"), "junk");
     const infoD = inspectXflockSync(heldPath);
     expect(infoD.status).toBe("invalid");
     expect(infoD.invalidReason).toBe("foreign_entries");
     expect(infoD.token).toBe(lease.token);
     expect(infoD.foreignEntries).toEqual([".DS_Store"]);
-    fs.unlinkSync(path.join(heldPath, ".DS_Store"));
+    fs.unlinkSync(path.join(heldDir(heldPath), ".DS_Store"));
     expect(lease.releaseSync()).toBe(true);
 
     // 5. invalid: unreadable_record (0-byte regular file exposes recordToken and recovers)
     const zero = path.join(dir, "zero.lock");
     const tokZ = newLockToken();
-    fs.mkdirSync(zero);
-    fs.writeFileSync(path.join(zero, `owner-${tokZ}.json`), "");
+    const zeroHeld = makeContainer(zero);
+    fs.mkdirSync(zeroHeld);
+    fs.writeFileSync(path.join(zeroHeld, `owner-${tokZ}.json`), "");
     const infoZ = await inspectXflock(zero);
     expect(infoZ.status).toBe("invalid");
     expect(infoZ.invalidReason).toBe("unreadable_record");
     expect(infoZ.token).toBeNull();
     expect(infoZ.recordToken).toBe(tokZ);
     expect(await releaseXflock(zero, { token: infoZ.recordToken! })).toBe(true);
-    expect(fs.existsSync(zero)).toBe(false);
+    expect(fs.existsSync(zeroHeld)).toBe(false);
 
-    // 6. invalid: unsupported_format (f02)
-    const f02 = path.join(dir, "f02.lock");
-    const tokF02 = newLockToken();
-    fs.mkdirSync(f02);
+    // 6. invalid: unsupported_format (f03 and f01 inside held/)
+    const f03 = path.join(dir, "f03.lock");
+    const tokF03 = newLockToken();
+    const f03Held = makeContainer(f03);
+    fs.mkdirSync(f03Held);
     fs.writeFileSync(
-      path.join(f02, `owner-${tokF02}.json`),
-      JSON.stringify({ xflock: "f02", token: tokF02 }) + "\n",
+      path.join(f03Held, `owner-${tokF03}.json`),
+      JSON.stringify({ xflock: "f03", token: tokF03 }) + "\n",
     );
-    const infoF02 = inspectXflockSync(f02);
-    expect(infoF02.status).toBe("invalid");
-    expect(infoF02.invalidReason).toBe("unsupported_format");
-    expect(infoF02.recordToken).toBe(tokF02);
-    expect(infoF02.detail?.startsWith("unsupported lock format: f02")).toBe(true);
+    const infoF03 = inspectXflockSync(f03);
+    expect(infoF03.status).toBe("invalid");
+    expect(infoF03.invalidReason).toBe("unsupported_format");
+    expect(infoF03.recordToken).toBe(tokF03);
+    expect(infoF03.detail?.startsWith("unsupported lock format: f03")).toBe(true);
+
+    // 6b. invalid: legacy_f01_lock (owner-*.json directly in unmarked <lock>/)
+    const legacy = path.join(dir, "legacy.lock");
+    const tokLegacy = newLockToken();
+    fs.mkdirSync(legacy);
+    fs.writeFileSync(
+      path.join(legacy, `owner-${tokLegacy}.json`),
+      sampleRecord(tokLegacy, { xflock: "f01" }),
+    );
+    const infoLeg = inspectXflockSync(legacy);
+    expect(infoLeg.status).toBe("invalid");
+    expect(infoLeg.invalidReason).toBe("legacy_f01_lock");
+    expect(infoLeg.recordToken).toBe(tokLegacy);
+    expect(infoLeg.foreignEntries).toEqual([]);
+    expect(() => acquireXflockSync(legacy, { timeoutMs: 0, fsync: false })).toThrow(
+      InvalidLockContainerError,
+    );
 
     // 7. invalid: multiple_owners
     const multi = path.join(dir, "multi.lock");
     const t1 = newLockToken();
     const t2 = newLockToken();
-    fs.mkdirSync(multi);
-    fs.writeFileSync(path.join(multi, `owner-${t1}.json`), sampleRecord(t1));
-    fs.writeFileSync(path.join(multi, `owner-${t2}.json`), sampleRecord(t2));
-    fs.writeFileSync(path.join(multi, "stray.txt"), "x");
+    const multiHeld = makeContainer(multi);
+    fs.mkdirSync(multiHeld);
+    fs.writeFileSync(path.join(multiHeld, `owner-${t1}.json`), sampleRecord(t1));
+    fs.writeFileSync(path.join(multiHeld, `owner-${t2}.json`), sampleRecord(t2));
+    fs.writeFileSync(path.join(multiHeld, "stray.txt"), "x");
     const infoM = await inspectXflock(multi);
     expect(infoM.status).toBe("invalid");
     expect(infoM.invalidReason).toBe("multiple_owners");
@@ -234,9 +343,10 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
 
     // 8. invalid: not_a_lock + 64-entry cap + Unicode scalar sort order (U+E000 < U+10000)
     const notlock = path.join(dir, "notlock.lock");
-    fs.mkdirSync(notlock);
+    const notlockHeld = makeContainer(notlock);
+    fs.mkdirSync(notlockHeld);
     for (let i = 0; i < 70; i += 1) {
-      fs.writeFileSync(path.join(notlock, `item-${String(i).padStart(3, "0")}`), "");
+      fs.writeFileSync(path.join(notlockHeld, `item-${String(i).padStart(3, "0")}`), "");
     }
     const infoNl = inspectXflockSync(notlock);
     expect(infoNl.status).toBe("invalid");
@@ -244,19 +354,19 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
     expect(infoNl.foreignEntries).toHaveLength(64);
     expect(infoNl.detail).toContain("showing 64 of 70");
 
-    // Use injected readdir entries so Node 20 on Windows (whose libuv rejects bare
-    // supplementary-plane filenames in fs.writeFileSync with EISDIR) still exercises the
-    // real U+E000 < U+10000 Unicode-scalar sort path in inspectXflock.
+    // Use injected readdir entries so Node 20 on Windows still exercises the real
+    // U+E000 < U+10000 Unicode-scalar sort path in inspectXflock.
     const rtSort = createFaultRuntime();
     try {
       const sortDir = path.join(rtSort.rootDir, "sort.lock");
-      fs.mkdirSync(sortDir);
+      const sortHeld = makeContainer(sortDir);
+      fs.mkdirSync(sortHeld);
       const sortOps = {
         ...rtSort.ops,
         fs: {
           ...rtSort.ops.fs,
           readdir: (p: string) =>
-            p === sortDir ? ["\u{10000}", "\uE000"] : rtSort.baseFs.readdir(p),
+            p === sortHeld ? ["\u{10000}", "\uE000"] : rtSort.baseFs.readdir(p),
         },
       };
       expect(inspectXflockSyncWithOps(sortDir, sortOps).foreignEntries).toEqual([
@@ -274,11 +384,302 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
     expect(() => inspectXflockSync(path.join(dir, "-bad.lock"))).toThrow(RangeError);
   });
 
+  it("cleanXflock removes empty f02 containers and refuses legacy, unmarked, or non-empty dirs", async () => {
+    const rt = createFaultRuntime();
+    try {
+      const absent = path.join(rt.rootDir, "absent.lock");
+      expect(await cleanXflockWithOps(absent, rt.ops)).toBe(false);
+      expect(cleanXflockSyncWithOps(absent, rt.ops)).toBe(false);
+
+      const empty = path.join(rt.rootDir, "idle.lock");
+      makeContainer(empty);
+      expect(cleanXflockSync(empty)).toBe(true);
+      expect(fs.existsSync(empty)).toBe(false);
+
+      // Non-empty marked container refuses with reason="not_empty" and preserves .xflock-f02
+      const busy = path.join(rt.rootDir, "busy.lock");
+      const busyHeld = makeContainer(busy);
+      fs.mkdirSync(busyHeld);
+      let caughtBusy: unknown;
+      try {
+        await cleanXflockWithOps(busy, rt.ops);
+      } catch (err) {
+        caughtBusy = err;
+      }
+      expect(caughtBusy).toBeInstanceOf(InvalidLockContainerError);
+      expect((caughtBusy as InvalidLockContainerError).reason).toBe("not_empty");
+      expect((caughtBusy as InvalidLockContainerError).entries).toEqual(["held"]);
+      expect(fs.existsSync(markerFile(busy))).toBe(true);
+
+      // Legacy f01 container refuses with reason="legacy_f01_lock"
+      const leg = path.join(rt.rootDir, "leg.lock");
+      const legTok = newLockToken();
+      fs.mkdirSync(leg);
+      fs.writeFileSync(
+        path.join(leg, ownerFilename(legTok)),
+        sampleRecord(legTok, { xflock: "f01" }),
+      );
+      let caughtLeg: unknown;
+      try {
+        cleanXflockSyncWithOps(leg, rt.ops);
+      } catch (err) {
+        caughtLeg = err;
+      }
+      expect(caughtLeg).toBeInstanceOf(InvalidLockContainerError);
+      expect((caughtLeg as InvalidLockContainerError).reason).toBe("legacy_f01_lock");
+      expect((caughtLeg as InvalidLockContainerError).recordToken).toBe(legTok);
+
+      // Unmarked directory refuses with reason="not_a_lock"
+      const unmarked = path.join(rt.rootDir, "unmarked.lock");
+      fs.mkdirSync(unmarked);
+      let caughtUnm: unknown;
+      try {
+        cleanXflockSync(unmarked);
+      } catch (err) {
+        caughtUnm = err;
+      }
+      expect(caughtUnm).toBeInstanceOf(InvalidLockContainerError);
+      expect((caughtUnm as InvalidLockContainerError).reason).toBe("not_a_lock");
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("enforces XF-PUB-08 sticky-parent ownership, xf-72ji attempt_id, xf-tsl3 mtime anchor, and xf-t0vl EREMOTEIO", async () => {
+    // 1. XF-PUB-08: uses stat(<parent>) (resolving symlinked /tmp -> /private/tmp), requires
+    //    S_ISVTX | S_IWOTH (0o1002), allows lockSt.uid === euid OR lockSt.uid === parent.uid,
+    //    and refuses foreign uid without cross-user hint.
+    const rtSticky = createFaultRuntime({
+      platform: "linux",
+      fsOverrides: (base) => ({
+        getEuid: () => 1000,
+        stat(p) {
+          const st = base.stat(p);
+          if (p === rtSticky.rootDir) {
+            // Sticky world-writable parent owned by root (uid 0).
+            return patchStat(st, { mode: (st.mode & ~0o7777) | 0o1777, uid: 0 });
+          }
+          return st;
+        },
+        lstat(p) {
+          const st = base.lstat(p);
+          if (p === rtSticky.rootDir) {
+            // Simulate macOS /tmp symlink: lstat has NO sticky bit, only stat() does!
+            return patchStat(st, { mode: (st.mode & ~0o7777) | 0o755, isSymbolicLink: true });
+          }
+          if (path.basename(p) === "sticky.lock") {
+            return patchStat(st, { uid: 2000 });
+          }
+          if (path.basename(p) === "root_owned.lock") {
+            return patchStat(st, { uid: 0 });
+          }
+          return st;
+        },
+      }),
+    });
+    try {
+      const lp = path.join(rtSticky.rootDir, "sticky.lock");
+      makeContainer(lp);
+      let caught: unknown;
+      try {
+        acquireXflockSyncWithOps(lp, { timeoutMs: 0, fsync: false }, rtSticky.ops);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toMatchObject({ code: "EACCES" });
+      expect((caught as Error).message).toContain("sticky world-writable");
+      expect((caught as Error).message).not.toContain("umask 002");
+
+      // Root-owned container (uid === parent.uid) inside sticky /tmp is allowed!
+      const rootOwned = path.join(rtSticky.rootDir, "root_owned.lock");
+      makeContainer(rootOwned);
+      const rLease = acquireXflockSyncWithOps(
+        rootOwned,
+        { timeoutMs: 0, fsync: false },
+        rtSticky.ops,
+      );
+      expect(rLease.releaseSync()).toBe(true);
+    } finally {
+      rtSticky.cleanup();
+    }
+
+    // Non-world-writable sticky directory (0o1770 shared group dir) allows foreign uid!
+    const rtGroupSticky = createFaultRuntime({
+      platform: "linux",
+      fsOverrides: (base) => ({
+        getEuid: () => 1000,
+        stat(p) {
+          const st = base.stat(p);
+          if (p === rtGroupSticky.rootDir) {
+            return patchStat(st, { mode: (st.mode & ~0o7777) | 0o1770, uid: 0 });
+          }
+          return st;
+        },
+        lstat(p) {
+          const st = base.lstat(p);
+          if (path.basename(p) === "group.lock") {
+            return patchStat(st, { uid: 2000 });
+          }
+          return st;
+        },
+      }),
+    });
+    try {
+      const lp = path.join(rtGroupSticky.rootDir, "group.lock");
+      makeContainer(lp);
+      const gLease = acquireXflockSyncWithOps(
+        lp,
+        { timeoutMs: 0, fsync: false },
+        rtGroupSticky.ops,
+      );
+      expect(gLease.releaseSync()).toBe(true);
+    } finally {
+      rtGroupSticky.cleanup();
+    }
+
+    // 1b. XF-PUB-03 symlink at <lock> pointing to a valid held f02 container is refused by
+    //     acquire, inspect, release, AND clean (never retiring the target lock through the link!).
+    if (process.platform !== "win32") {
+      const symTmp = mkTmp();
+      const realLock = path.join(symTmp, "real.lock");
+      const symLock = path.join(symTmp, "evil.lock");
+      const realHeld = acquireXflockSync(realLock, { timeoutMs: 0, fsync: false });
+      try {
+        fs.symlinkSync(realLock, symLock);
+        await expect(acquireXflock(symLock, { timeoutMs: 0, fsync: false })).rejects.toThrow(
+          /symlink|not a directory/i,
+        );
+        await expect(inspectXflock(symLock)).rejects.toThrow(/symlink|not a directory/i);
+        await expect(releaseXflock(symLock, { token: realHeld.token })).rejects.toThrow(
+          /symlink|not a directory/i,
+        );
+        await expect(cleanXflock(symLock)).rejects.toThrow(/symlink|not a directory/i);
+        // Real target lock MUST remain intact and held!
+        expect(fs.existsSync(path.join(heldDir(realLock), ownerFilename(realHeld.token)))).toBe(
+          true,
+        );
+      } finally {
+        expect(realHeld.releaseSync()).toBe(true);
+      }
+    }
+
+    // 2. xf-72ji: XfLock.releaseSync reuses the same retire-<attempt_id>.json across retries
+    const retireNames: string[] = [];
+    const rt72NoEffect = createFaultRuntime({
+      platform: "linux",
+      fsOverrides: (base) => ({
+        rename(src, dst) {
+          if (path.basename(dst).startsWith("retire-")) {
+            retireNames.push(path.basename(dst));
+            if (retireNames.length === 1) {
+              throw makeErrnoError("EIO", "transient retire failure", dst);
+            }
+          }
+          base.rename(src, dst);
+        },
+      }),
+    });
+    try {
+      const lp2 = path.join(rt72NoEffect.rootDir, "retry2.lock");
+      const lease = acquireXflockSyncWithOps(lp2, { timeoutMs: 0, fsync: false }, rt72NoEffect.ops);
+      expect(() => lease.releaseSync()).toThrow(/transient retire failure/);
+      expect(lease.released).toBe(false);
+      expect(lease.releaseSync()).toBe(true);
+      expect(lease.released).toBe(true);
+      expect(retireNames).toHaveLength(2);
+      expect(retireNames[0]).toBe(retireNames[1]);
+    } finally {
+      rt72NoEffect.cleanup();
+    }
+
+    // 3. xf-t0vl: Linux NFSv4 EREMOTEIO retried up to 3 times even after a slow RPC exceeds 1s
+    let eremoteAttempts = 0;
+    const rtT0vl = createFaultRuntime({
+      platform: "linux",
+      verifiedLocal: false,
+      fsOverrides: (base) => ({
+        rename(src, dst) {
+          if (path.basename(dst).startsWith("retire-") && eremoteAttempts < 2) {
+            eremoteAttempts += 1;
+            rtT0vl.clock.advance(2000); // Outlasts 1s local retry cap!
+            throw makeErrnoError("EREMOTEIO", "NFSv4 XDR mismatch", dst);
+          }
+          base.rename(src, dst);
+        },
+      }),
+    });
+    try {
+      const lp = path.join(rtT0vl.rootDir, "nfs.lock");
+      const lease = acquireXflockSyncWithOps(lp, { timeoutMs: 0, fsync: false }, rtT0vl.ops);
+      expect(lease.releaseSync()).toBe(true);
+      expect(eremoteAttempts).toBe(2);
+    } finally {
+      rtT0vl.cleanup();
+    }
+
+    // 4. xf-tsl3: pruning anchors on filesystem server clock (probeFsNowGen), NOT skewed local
+    //    client clock (even though pure-Node lutimes writes the skewed client clock on commit!).
+    const rtSkew = createFaultRuntime({ platform: "linux", verifiedLocal: false });
+    try {
+      const lp = path.join(rtSkew.rootDir, "skew.lock");
+      makeContainer(lp);
+      const serverNowS = Math.floor(Date.now() / 1000);
+      const freshTok = newLockToken();
+      const freshStage = path.join(lp, `stage-${freshTok}`);
+      writeOwnerFile(freshStage, { token: freshTok, mtimeS: serverNowS });
+      const expiredTok = newLockToken();
+      const expiredStage = path.join(lp, `stage-${expiredTok}`);
+      writeOwnerFile(expiredStage, { token: expiredTok, mtimeS: serverNowS - 7200 });
+      // Skew local client clock +10 hours ahead of filesystem server clock!
+      rtSkew.clock.nowEpochMs = (serverNowS + 36_000) * 1000;
+      const lease = acquireXflockSyncWithOps(lp, { timeoutMs: 1000, fsync: false }, rtSkew.ops);
+      try {
+        // Fresh stage (matching token!) MUST survive while expired stage IS pruned!
+        expect(fs.existsSync(freshStage)).toBe(true);
+        expect(fs.existsSync(expiredStage)).toBe(false);
+      } finally {
+        expect(lease.releaseSync()).toBe(true);
+      }
+    } finally {
+      rtSkew.cleanup();
+    }
+
+    // 4b. f01 record inside `<lock>/held/` reports legacy f01 guidance rather than "newer version"
+    const rtF01 = createFaultRuntime({ platform: "linux" });
+    try {
+      const lp = path.join(rtF01.rootDir, "f01_in_held.lock");
+      const held = makeContainer(lp);
+      fs.mkdirSync(held);
+      const tok = newLockToken();
+      fs.writeFileSync(path.join(held, ownerFilename(tok)), sampleRecord(tok, { xflock: "f01" }));
+      expect(() => acquireXflockSyncWithOps(lp, { timeoutMs: 0, fsync: false }, rtF01.ops)).toThrow(
+        /older xflock f01 record/,
+      );
+    } finally {
+      rtF01.cleanup();
+    }
+
+    // 5. Option 3B / XF-PRN-04: Linux SMB never lists or scans <lock>/ even during pruning,
+    //    and inspectXflock reports "unlocked" for an idle initialized container on Linux SMB!
+    const rtSmb = createFaultRuntime({ platform: "linux", linuxSmb: true });
+    try {
+      const lp = path.join(rtSmb.rootDir, "smb_noprune.lock");
+      const lease = acquireXflockSyncWithOps(lp, { timeoutMs: 1000, fsync: false }, rtSmb.ops);
+      expect(pruneExpiredSidecarsSync(lp, { ops: rtSmb.ops })).toBe(false);
+      expect(inspectXflockSyncWithOps(lp, rtSmb.ops).status).toBe("unlisted");
+      expect(lease.releaseSync()).toBe(true);
+      expect(inspectXflockSyncWithOps(lp, rtSmb.ops).status).toBe("unlocked");
+    } finally {
+      rtSmb.cleanup();
+    }
+  });
+
   it("enforces read-only non-mutation, XF-INS-05 Linux SMB unlisted, and ESTALE churn", async () => {
     const rt = createFaultRuntime({ platform: "linux" });
     try {
       const lp = path.join(rt.rootDir, "smb.lock");
-      fs.mkdirSync(lp);
+      const lpHeld = makeContainer(lp);
+      fs.mkdirSync(lpHeld);
       const writes: string[] = [];
 
       const ops = {
@@ -348,7 +749,7 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
           ...ops.fs,
           statfsMagic: () => 0xef53,
           readdir: () => {
-            throw makeErrnoError("EIO", "disk error", lp);
+            throw makeErrnoError("EIO", "disk error", lpHeld);
           },
         },
       };
@@ -357,11 +758,12 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
       // Nullable host=null, oversized, token-mismatched, and symlink owner records.
       const nullHost = path.join(rt.rootDir, "null_host.lock");
       const nhTok = newLockToken();
-      fs.mkdirSync(nullHost);
+      const nhHeld = makeContainer(nullHost);
+      fs.mkdirSync(nhHeld);
       fs.writeFileSync(
-        path.join(nullHost, `owner-${nhTok}.json`),
+        path.join(nhHeld, `owner-${nhTok}.json`),
         JSON.stringify({
-          xflock: "f01",
+          xflock: "f02",
           token: nhTok,
           host: null,
           pid: 4242,
@@ -379,8 +781,9 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
 
       const overDir = path.join(rt.rootDir, "oversized.lock");
       const overTok = newLockToken();
-      fs.mkdirSync(overDir);
-      fs.writeFileSync(path.join(overDir, `owner-${overTok}.json`), " ".repeat(4097));
+      const overHeld = makeContainer(overDir);
+      fs.mkdirSync(overHeld);
+      fs.writeFileSync(path.join(overHeld, `owner-${overTok}.json`), " ".repeat(4097));
       const overInfo = inspectXflockSyncWithOps(overDir, ext4Ops);
       expect(overInfo.status).toBe("invalid");
       expect(overInfo.invalidReason).toBe("unreadable_record");
@@ -389,8 +792,9 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
       const misDir = path.join(rt.rootDir, "mismatch.lock");
       const misTok1 = newLockToken();
       const misTok2 = newLockToken();
-      fs.mkdirSync(misDir);
-      fs.writeFileSync(path.join(misDir, `owner-${misTok1}.json`), sampleRecord(misTok2));
+      const misHeld = makeContainer(misDir);
+      fs.mkdirSync(misHeld);
+      fs.writeFileSync(path.join(misHeld, `owner-${misTok1}.json`), sampleRecord(misTok2));
       const misInfo = inspectXflockSyncWithOps(misDir, ext4Ops);
       expect(misInfo.status).toBe("invalid");
       expect(misInfo.invalidReason).toBe("unreadable_record");
@@ -400,9 +804,10 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
         const symOwnerDir = path.join(rt.rootDir, "sym_owner.lock");
         const symTok = newLockToken();
         const decoy = path.join(rt.rootDir, "decoy.json");
-        fs.mkdirSync(symOwnerDir);
+        const symHeld = makeContainer(symOwnerDir);
+        fs.mkdirSync(symHeld);
         fs.writeFileSync(decoy, sampleRecord(symTok));
-        fs.symlinkSync(decoy, path.join(symOwnerDir, `owner-${symTok}.json`));
+        fs.symlinkSync(decoy, path.join(symHeld, `owner-${symTok}.json`));
         const symInfo = inspectXflockSyncWithOps(symOwnerDir, ext4Ops);
         expect(symInfo.status).toBe("invalid");
         expect(symInfo.invalidReason).toBe("unreadable_record");
@@ -418,15 +823,16 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
       // ESTALE churn returns contended without calling rmdir!
       const churn = path.join(rt.rootDir, "churn.lock");
       const tok = newLockToken();
-      fs.mkdirSync(churn);
-      fs.writeFileSync(path.join(churn, `owner-${tok}.json`), sampleRecord(tok));
+      const churnHeld = makeContainer(churn);
+      fs.mkdirSync(churnHeld);
+      fs.writeFileSync(path.join(churnHeld, `owner-${tok}.json`), sampleRecord(tok));
       const estaleOps = {
         ...ops,
         fs: {
           ...ops.fs,
           statfsMagic: () => 0xef53, // EXT4
           open: () => {
-            throw makeErrnoError("ESTALE", "stale", churn);
+            throw makeErrnoError("ESTALE", "stale", churnHeld);
           },
         },
       };
@@ -437,12 +843,13 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
       // D9 false-dead recheck: owner disappears right after dead probe -> retries -> unlocked.
       const d9 = path.join(rt.rootDir, "d9.lock");
       const d9Tok = newLockToken();
-      fs.mkdirSync(d9);
-      const d9Owner = path.join(d9, `owner-${d9Tok}.json`);
+      const d9Held = makeContainer(d9);
+      fs.mkdirSync(d9Held);
+      const d9Owner = path.join(d9Held, `owner-${d9Tok}.json`);
       fs.writeFileSync(
         d9Owner,
         JSON.stringify({
-          xflock: "f01",
+          xflock: "f02",
           token: d9Tok,
           host: rt.ops.fs.hostname(),
           pid: 999999,
@@ -464,7 +871,7 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
             throw makeErrnoError("ESRCH", "no such process");
           },
           lstat: (target: string) => {
-            if (killProbed > 0 && (target === d9Owner || target === d9)) {
+            if (killProbed > 0 && (target === d9Owner || target === d9Held)) {
               throw makeErrnoError("ENOENT", "gone", target);
             }
             return rt.ops.fs.lstat(target);
@@ -475,6 +882,498 @@ describe("v0.2.0 ergonomics: XfLockError, isValidLockName, sidecars, inspectXflo
       expect(killProbed).toBe(1);
       expect(d9Info.status).toBe("unlocked");
       expect(writes).toEqual([]);
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("covers f02 container init races, marker/held anomalies, SMB marker rechecks, init pruning, and cleanXflock edges", async () => {
+    const rt = createFaultRuntime({ platform: "linux" });
+    try {
+      // 1. inspectXflock on unmarked container states: empty, 0-byte .init-*, non-0-byte .init-*,
+      //    >64 foreign entries, symlink/dir marker, file/symlink held, symlink container, and ESTALE churn.
+      const unmEmpty = path.join(rt.rootDir, "unm_empty.lock");
+      fs.mkdirSync(unmEmpty);
+      expect(inspectXflockSyncWithOps(unmEmpty, rt.ops).status).toBe("unlocked");
+
+      const unmInit = path.join(rt.rootDir, "unm_init.lock");
+      fs.mkdirSync(unmInit);
+      const initName = `.init-${newLockToken()}`;
+      fs.writeFileSync(path.join(unmInit, initName), "");
+      expect(inspectXflockSyncWithOps(unmInit, rt.ops).status).toBe("unlocked");
+
+      // Non-empty .init-* is treated as foreign (not_a_lock) by both inspect and acquire.
+      fs.writeFileSync(path.join(unmInit, initName), "x");
+      expect(inspectXflockSyncWithOps(unmInit, rt.ops)).toMatchObject({
+        status: "invalid",
+        invalidReason: "not_a_lock",
+        foreignEntries: [initName],
+      });
+      expect(() =>
+        acquireXflockSyncWithOps(unmInit, { timeoutMs: 0, fsync: false }, rt.ops),
+      ).toThrow(InvalidLockContainerError);
+
+      // Unmarked directory with >64 foreign entries exercises truncation in both inspect and acquire.
+      const unmMany = path.join(rt.rootDir, "unm_many.lock");
+      fs.mkdirSync(unmMany);
+      for (let i = 0; i < 66; i += 1) {
+        fs.writeFileSync(path.join(unmMany, `f-${String(i).padStart(2, "0")}`), "");
+      }
+      const unmManyInfo = inspectXflockSyncWithOps(unmMany, rt.ops);
+      expect(unmManyInfo.invalidReason).toBe("not_a_lock");
+      expect(unmManyInfo.foreignEntries).toHaveLength(64);
+      expect(unmManyInfo.detail).toContain("showing 64 of 66");
+      let manyErr: unknown;
+      try {
+        acquireXflockSyncWithOps(unmMany, { timeoutMs: 0, fsync: false }, rt.ops);
+      } catch (err) {
+        manyErr = err;
+      }
+      expect(manyErr).toBeInstanceOf(InvalidLockContainerError);
+      expect((manyErr as Error).message).toContain("more)");
+
+      // Unmarked .init-* vanishing during inspect lstat retries cleanly.
+      const unmRace = path.join(rt.rootDir, "unm_race.lock");
+      fs.mkdirSync(unmRace);
+      const raceInit = `.init-${newLockToken()}`;
+      let racePass = 0;
+      const raceOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          readdir: (p: string) => {
+            if (p === unmRace) {
+              racePass += 1;
+              return racePass === 1 ? [raceInit] : [];
+            }
+            return rt.baseFs.readdir(p);
+          },
+        },
+      };
+      expect(inspectXflockSyncWithOps(unmRace, raceOps).status).toBe("unlocked");
+      expect(racePass).toBe(2);
+
+      // Non-regular .xflock-f02 (directory & symlink) refused by inspect and acquire.
+      const dirMarker = path.join(rt.rootDir, "dir_marker.lock");
+      fs.mkdirSync(markerFile(dirMarker), { recursive: true });
+      expect(inspectXflockSyncWithOps(dirMarker, rt.ops)).toMatchObject({
+        status: "invalid",
+        invalidReason: "not_a_lock",
+        foreignEntries: [MARKER_FILE_NAME],
+      });
+      expect(() =>
+        acquireXflockSyncWithOps(dirMarker, { timeoutMs: 0, fsync: false }, rt.ops),
+      ).toThrow(InvalidLockContainerError);
+
+      if (process.platform !== "win32") {
+        const symMarker = path.join(rt.rootDir, "sym_marker.lock");
+        fs.mkdirSync(symMarker);
+        const decoy = path.join(rt.rootDir, "decoy_marker");
+        fs.writeFileSync(decoy, "");
+        fs.symlinkSync(decoy, markerFile(symMarker));
+        expect(inspectXflockSyncWithOps(symMarker, rt.ops)).toMatchObject({
+          status: "invalid",
+          invalidReason: "not_a_lock",
+        });
+        expect(() =>
+          acquireXflockSyncWithOps(symMarker, { timeoutMs: 0, fsync: false }, rt.ops),
+        ).toThrow(InvalidLockContainerError);
+
+        // Symlink at `<lock>/held` and at `<lock>` itself.
+        const symHeld = path.join(rt.rootDir, "sym_held.lock");
+        makeContainer(symHeld);
+        fs.symlinkSync(decoy, heldDir(symHeld));
+        expect(inspectXflockSyncWithOps(symHeld, rt.ops)).toMatchObject({
+          status: "invalid",
+          invalidReason: "not_a_lock",
+          foreignEntries: ["held"],
+        });
+
+        const symLock = path.join(rt.rootDir, "sym_lock.lock");
+        fs.symlinkSync(dirMarker, symLock);
+        expect(() => inspectXflockSyncWithOps(symLock, rt.ops)).toThrow(/symlink/i);
+        expect(() => cleanXflockSyncWithOps(symLock, rt.ops)).toThrow(/symlink/i);
+      }
+
+      // Regular file at `<lock>/held` is invalid not_a_lock.
+      const fileHeld = path.join(rt.rootDir, "file_held.lock");
+      makeContainer(fileHeld);
+      fs.writeFileSync(heldDir(fileHeld), "not-a-dir");
+      expect(inspectXflockSyncWithOps(fileHeld, rt.ops)).toMatchObject({
+        status: "invalid",
+        invalidReason: "not_a_lock",
+        foreignEntries: ["held"],
+      });
+
+      // ESTALE churn on `<lock>`, `<lock>/.xflock-f02`, `<lock>/held`, and `readdir` -> contended.
+      const churnPath = path.join(rt.rootDir, "churn_paths.lock");
+      const churnHeld = makeContainer(churnPath);
+      fs.mkdirSync(churnHeld);
+      for (const target of [churnPath, markerFile(churnPath), churnHeld]) {
+        const staleOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            lstat: (p: string) => {
+              if (p === target) {
+                throw makeErrnoError("ESTALE", "stale handle", p);
+              }
+              return rt.baseFs.lstat(p);
+            },
+          },
+        };
+        expect(inspectXflockSyncWithOps(churnPath, staleOps).status).toBe("contended");
+      }
+      const readdirGoneOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          readdir: (p: string) => {
+            if (p === churnHeld) {
+              throw makeErrnoError("ENOENT", "gone", p);
+            }
+            return rt.baseFs.readdir(p);
+          },
+        },
+      };
+      expect(inspectXflockSyncWithOps(churnPath, readdirGoneOps).status).toBe("unlocked");
+      const readdirStaleOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          readdir: (p: string) => {
+            if (p === churnHeld) {
+              throw makeErrnoError("ESTALE", "stale dir", p);
+            }
+            return rt.baseFs.readdir(p);
+          },
+        },
+      };
+      expect(inspectXflockSyncWithOps(churnPath, readdirStaleOps).status).toBe("contended");
+
+      // 2. Concurrent init races: marker appears during init, readdir ENOENT retry, Win32 EEXIST rename.
+      const initRace = path.join(rt.rootDir, "init_race.lock");
+      fs.mkdirSync(initRace);
+      let initStage = 0;
+      const initRaceOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          readdir: (p: string) => {
+            if (p === initRace) {
+              initStage += 1;
+              if (initStage === 1) {
+                throw makeErrnoError("ENOENT", "stale container", p);
+              }
+              if (initStage === 3) {
+                fs.writeFileSync(markerFile(initRace), "");
+              }
+            }
+            return rt.baseFs.readdir(p);
+          },
+        },
+      };
+      const initHeld = acquireXflockSyncWithOps(
+        initRace,
+        { timeoutMs: 1000, fsync: false },
+        initRaceOps,
+      );
+      expect(initHeld.releaseSync()).toBe(true);
+
+      // Win32 renameInitToMarker sees marker created concurrently -> EEXIST -> reconciles cleanly.
+      const rtWin = createFaultRuntime({ platform: "win32", pidns: null, timens: null });
+      try {
+        const winLock = path.join(rtWin.rootDir, "win_init.lock");
+        fs.mkdirSync(winLock);
+        let injectedMarker = false;
+        const winOps = {
+          ...rtWin.ops,
+          fs: {
+            ...rtWin.ops.fs,
+            rename: (src: string, dst: string) => {
+              if (!injectedMarker && dst === markerFile(winLock)) {
+                injectedMarker = true;
+                fs.writeFileSync(dst, "");
+                throw makeErrnoError("EEXIST", "marker exists", dst);
+              }
+              rtWin.baseFs.rename(src, dst);
+            },
+          },
+        };
+        const wh = acquireXflockSyncWithOps(winLock, { timeoutMs: 500, fsync: false }, winOps);
+        expect(wh.releaseSync()).toBe(true);
+      } finally {
+        rtWin.cleanup();
+      }
+
+      // 3. Linux SMB: lstatRegularOrRecheckSmbGen retries ENOTDIR and fast-init handles EEXIST/vanish.
+      const rtSmb = createFaultRuntime({ platform: "linux", linuxSmb: true });
+      try {
+        const smbLock = path.join(rtSmb.rootDir, "smb_marker.lock");
+        makeContainer(smbLock);
+        let markerLstats = 0;
+        const smbRecheckOps = {
+          ...rtSmb.ops,
+          fs: {
+            ...rtSmb.ops.fs,
+            lstat: (p: string) => {
+              if (p === markerFile(smbLock)) {
+                markerLstats += 1;
+                if (markerLstats === 1) {
+                  throw makeErrnoError("ENOTDIR", "stale SMB marker ENOTDIR", p);
+                }
+              }
+              return rtSmb.baseFs.lstat(p);
+            },
+          },
+        };
+        const sh = acquireXflockSyncWithOps(
+          smbLock,
+          { timeoutMs: 500, fsync: false },
+          smbRecheckOps,
+        );
+        expect(markerLstats).toBeGreaterThanOrEqual(2);
+        expect(sh.releaseSync()).toBe(true);
+
+        // SMB marker ENOTDIR persisting past timeout turns into LockTimeoutError via EIO.
+        const smbTimeoutOps = {
+          ...rtSmb.ops,
+          fs: {
+            ...rtSmb.ops.fs,
+            lstat: (p: string) => {
+              if (p === markerFile(smbLock)) {
+                throw makeErrnoError("ENOTDIR", "persistent SMB marker ENOTDIR", p);
+              }
+              return rtSmb.baseFs.lstat(p);
+            },
+          },
+        };
+        expect(() =>
+          acquireXflockSyncWithOps(smbLock, { timeoutMs: 0, fsync: false }, smbTimeoutOps),
+        ).toThrow(LockTimeoutError);
+
+        // SMB fast-init: EEXIST on createEmptyExclusiveFile reconciles cleanly; vanishing marker retries.
+        const smbFast = path.join(rtSmb.rootDir, "smb_fast.lock");
+        fs.mkdirSync(smbFast);
+        let fastOpen = 0;
+        const smbFastOps = {
+          ...rtSmb.ops,
+          fs: {
+            ...rtSmb.ops.fs,
+            open: (p: string, flags: number, mode?: number) => {
+              if (p === markerFile(smbFast)) {
+                fastOpen += 1;
+                if (fastOpen === 1) {
+                  // Simulate marker created and immediately removed (vanish -> StageVanishedError -> retry)
+                  throw makeErrnoError("EEXIST", "concurrent SMB marker", p);
+                }
+              }
+              return rtSmb.baseFs.open(p, flags, mode);
+            },
+          },
+        };
+        const sfh = acquireXflockSyncWithOps(smbFast, { timeoutMs: 500, fsync: false }, smbFastOps);
+        expect(fastOpen).toBeGreaterThanOrEqual(2);
+        expect(sfh.releaseSync()).toBe(true);
+      } finally {
+        rtSmb.cleanup();
+      }
+
+      // 4. Pruning expired 0-byte `.init-*` files while preserving fresh and non-empty `.init-*`.
+      const pruneInit = path.join(rt.rootDir, "prune_init.lock");
+      makeContainer(pruneInit);
+      const oldZero = path.join(pruneInit, `.init-${newLockToken()}`);
+      const freshZero = path.join(pruneInit, `.init-${newLockToken()}`);
+      const oldNonZero = path.join(pruneInit, `.init-${newLockToken()}`);
+      fs.writeFileSync(oldZero, "");
+      fs.writeFileSync(freshZero, "");
+      fs.writeFileSync(oldNonZero, "payload");
+      const nowS = Math.floor(Date.now() / 1000);
+      const oldTime = new Date((nowS - 7200) * 1000);
+      fs.utimesSync(oldZero, oldTime, oldTime);
+      fs.utimesSync(oldNonZero, oldTime, oldTime);
+      expect(pruneExpiredSidecarsSync(pruneInit, { nowS, ops: rt.ops })).toBe(true);
+      expect(fs.existsSync(oldZero)).toBe(false);
+      expect(fs.existsSync(freshZero)).toBe(true);
+      expect(fs.existsSync(oldNonZero)).toBe(true);
+
+      // 5. cleanXflock edges: >10 leftover entries truncation, EACCES hint, ENOENT races, missing marker race.
+      const cleanMany = path.join(rt.rootDir, "clean_many.lock");
+      makeContainer(cleanMany);
+      for (let i = 0; i < 12; i += 1) {
+        fs.writeFileSync(path.join(cleanMany, `extra-${String(i).padStart(2, "0")}`), "");
+      }
+      let cleanManyErr: unknown;
+      try {
+        await cleanXflockWithOps(cleanMany, rt.ops);
+      } catch (err) {
+        cleanManyErr = err;
+      }
+      expect(cleanManyErr).toBeInstanceOf(InvalidLockContainerError);
+      expect((cleanManyErr as InvalidLockContainerError).reason).toBe("not_empty");
+      expect((cleanManyErr as Error).message).toContain("(+2 more)");
+
+      const cleanPerm = path.join(rt.rootDir, "clean_perm.lock");
+      makeContainer(cleanPerm);
+      const permOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          unlink: (p: string) => {
+            if (p === markerFile(cleanPerm)) {
+              throw makeErrnoError("EACCES", "permission denied", p);
+            }
+            rt.baseFs.unlink(p);
+          },
+        },
+      };
+      expect(() => cleanXflockSyncWithOps(cleanPerm, permOps)).toThrow(/cannot clean lock/i);
+
+      const vanishedMarkerOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          readdir: (p: string) => (p === cleanPerm ? ["stray"] : rt.baseFs.readdir(p)),
+        },
+      };
+      expect(() => cleanXflockSyncWithOps(cleanPerm, vanishedMarkerOps)).toThrow(
+        InvalidLockContainerError,
+      );
+
+      const raceCleanOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          unlink: () => {
+            throw makeErrnoError("ENOENT", "already unlinked", markerFile(cleanPerm));
+          },
+          rmdir: () => {
+            throw makeErrnoError("ENOENT", "already removed", cleanPerm);
+          },
+        },
+      };
+      expect(cleanXflockSyncWithOps(cleanPerm, raceCleanOps)).toBe(true);
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("enforces sticky-parent ownership, symlink refusal in releaseXflock, and SMB unmarked inspect", () => {
+    const rt = createFaultRuntime();
+    try {
+      // B2: Sticky world-writable parent (0o1777) refuses a container owned by a foreign uid,
+      // while allowing a container owned by either euid or the sticky parent's uid.
+      const stickyLock = path.join(rt.rootDir, "sticky_foreign.lock");
+      makeContainer(stickyLock);
+      const foreignUidOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          getEuid: () => 1000,
+          stat: (p: string) => {
+            const st = rt.baseFs.stat(p);
+            if (p === rt.rootDir) {
+              return patchStat(st, { mode: 0o041777, uid: 0 });
+            }
+            return st;
+          },
+          lstat: (p: string) => {
+            const st = rt.baseFs.lstat(p);
+            if (p === stickyLock) {
+              return patchStat(st, { uid: 2000 });
+            }
+            return st;
+          },
+        },
+      };
+      expect(() =>
+        acquireXflockSyncWithOps(stickyLock, { timeoutMs: 0, fsync: false }, foreignUidOps),
+      ).toThrow(/sticky world-writable/i);
+
+      const parentUidOps = {
+        ...foreignUidOps,
+        fs: {
+          ...foreignUidOps.fs,
+          lstat: (p: string) => {
+            const st = rt.baseFs.lstat(p);
+            if (p === stickyLock) {
+              return patchStat(st, { uid: 0 });
+            }
+            return st;
+          },
+        },
+      };
+      const parentHeld = acquireXflockSyncWithOps(
+        stickyLock,
+        { timeoutMs: 0, fsync: false },
+        parentUidOps,
+      );
+      expect(parentHeld.releaseSync()).toBe(true);
+
+      // B1: releaseXflock refuses a symlink at `<lock>` instead of following it.
+      if (process.platform !== "win32") {
+        const realLock = path.join(rt.rootDir, "real_target.lock");
+        const realHeld = acquireXflockSyncWithOps(realLock, { timeoutMs: 0, fsync: false }, rt.ops);
+        const symLock = path.join(rt.rootDir, "sym_release.lock");
+        fs.symlinkSync(realLock, symLock);
+        expect(() => releaseXflockSyncWithOps(symLock, { token: realHeld.token }, rt.ops)).toThrow(
+          /ENOTDIR|not a directory|symlink/i,
+        );
+        // Real lock remains untouched and releasable.
+        expect(realHeld.releaseSync()).toBe(true);
+      }
+
+      // Linux SMB: unmarked container inspects as `unlisted` without calling `readdir` (XF-INS-05).
+      const rtSmb = createFaultRuntime({ platform: "linux", linuxSmb: true });
+      try {
+        const unmarkedSmb = path.join(rtSmb.rootDir, "unmarked_smb.lock");
+        fs.mkdirSync(unmarkedSmb);
+        const noReaddirOps = {
+          ...rtSmb.ops,
+          fs: {
+            ...rtSmb.ops.fs,
+            readdir: () => {
+              throw new Error("readdir must not be called on Linux SMB");
+            },
+          },
+        };
+        expect(inspectXflockSyncWithOps(unmarkedSmb, noReaddirOps)).toMatchObject({
+          status: "unlisted",
+        });
+      } finally {
+        rtSmb.cleanup();
+      }
+
+      // Unmarked container `readdir` returning ENOENT or ESTALE degrades cleanly.
+      const unmarkedChurn = path.join(rt.rootDir, "unmarked_churn.lock");
+      fs.mkdirSync(unmarkedChurn);
+      const unmarkedEnoentOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          readdir: (p: string) => {
+            if (p === unmarkedChurn) {
+              throw makeErrnoError("ENOENT", "gone", p);
+            }
+            return rt.baseFs.readdir(p);
+          },
+        },
+      };
+      expect(inspectXflockSyncWithOps(unmarkedChurn, unmarkedEnoentOps).status).toBe("unlocked");
+
+      const unmarkedEstaleOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          readdir: (p: string) => {
+            if (p === unmarkedChurn) {
+              throw makeErrnoError("ESTALE", "stale", p);
+            }
+            return rt.baseFs.readdir(p);
+          },
+        },
+      };
+      expect(inspectXflockSyncWithOps(unmarkedChurn, unmarkedEstaleOps).status).toBe("unlocked");
     } finally {
       rt.cleanup();
     }

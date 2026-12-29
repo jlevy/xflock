@@ -15,12 +15,13 @@ import {
   pruneExpiredSidecarsSync,
   releaseXflockSyncWithOps,
 } from "../src/locking.js";
-import { locktmpDir, ownerFilename } from "../src/protocol.js";
+import { heldDir, ownerFilename } from "../src/protocol.js";
 import {
   type FaultRuntime,
   createFaultRuntime,
-  writeOwnerFile,
   entriesOf,
+  makeContainer,
+  writeOwnerFile,
 } from "./fault_helpers.js";
 
 const NOW = { timeoutMs: 0, fsync: false };
@@ -72,19 +73,21 @@ function checkRefusals(dir: string, ops: RuntimeOps): void {
   expect(entriesOf(dir)).toEqual(before);
 }
 
-/** Check that an empty directory in the place of a lock is taken, but not a held lock. */
+/** Check that an empty directory in the place of a lock is initialized and taken, not a held lock. */
 function checkDirectories(dir: string, ops: RuntimeOps): void {
   const lockPath = path.join(dir, "x.lock");
   fs.mkdirSync(lockPath);
   const { token } = acquireXflockSyncWithOps(lockPath, { timeoutMs: 5000, fsync: false }, ops);
   expect(() => acquireXflockSyncWithOps(lockPath, NOW, ops)).toThrow(LockTimeoutError);
   // Mutual exclusion rests on this: the system replaces no directory that has entries.
-  const stage = path.join(dir, "stage");
+  const held = heldDir(lockPath);
+  const stage = path.join(lockPath, "stage-test");
   fs.mkdirSync(stage);
   expect(() => {
-    ops.fs.rename(stage, lockPath);
+    ops.fs.rename(stage, held);
   }).toThrow();
-  expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(token)]);
+  fs.rmdirSync(stage);
+  expect(fs.readdirSync(held)).toEqual([ownerFilename(token)]);
   expect(releaseXflockSyncWithOps(lockPath, { token }, ops)).toBe(true);
 }
 
@@ -135,7 +138,7 @@ describe("the destination of a rename (XF-PUB-03, XF-RET-01)", () => {
       expect(() => releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toThrow();
       expect(fs.readFileSync(planted(), "utf8")).toBe("precious");
       // The lock is still held, and a second release takes a new name.
-      expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(token)]);
+      expect(fs.readdirSync(heldDir(lockPath))).toEqual([ownerFilename(token)]);
       expect(releaseXflockSyncWithOps(lockPath, { token }, rt.ops)).toBe(true);
     });
   });
@@ -143,9 +146,10 @@ describe("the destination of a rename (XF-PUB-03, XF-RET-01)", () => {
   it("is not replaced if a detached stage directory has the name of a file", () => {
     withFileAtDestination("clean-", (rt, planted) => {
       const lockPath = path.join(rt.rootDir, "x.lock");
+      makeContainer(lockPath);
       const nowS = rt.clock.nowMs() / 1000;
       const token = "20200101T000000Z-000000-1111111111111111";
-      const stage = path.join(locktmpDir(lockPath), `stage-${token}`);
+      const stage = path.join(lockPath, `stage-${token}`);
       writeOwnerFile(stage, { token, mtimeS: nowS - 7200 });
       pruneExpiredSidecarsSync(lockPath, { nowS, ops: rt.ops });
       expect(fs.readFileSync(planted(), "utf8")).toBe("precious");

@@ -7,8 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LockTimeoutError, acquireXflock, releaseXflock } from "../src/index.js";
 import {
   baseNamePath,
+  heldDir,
   joinChildPath,
-  locktmpDir,
+  markerFile,
   ownerFilename,
   parentDirPath,
   validateLockPath,
@@ -22,10 +23,10 @@ describe("path syntax belongs to the host (XF-LAY-01)", () => {
     expect(joinChildPath("/tmp/a\\b", "x", false)).toBe("/tmp/a\\b/x");
     expect(joinChildPath("/tmp/a\\", "x", false)).toBe("/tmp/a\\/x");
     expect(joinChildPath("C:dir", "x", false)).toBe("C:dir/x");
-    expect(locktmpDir("/tmp/a\\b/app.lock", false)).toBe("/tmp/a\\b/.app.lock.locktmp");
-    expect(locktmpDir("/tmp/C:dir/app.lock", false)).toBe("/tmp/C:dir/.app.lock.locktmp");
-    expect(locktmpDir("C:/app.lock", false)).toBe("C:/.app.lock.locktmp");
-    expect(locktmpDir("/tmp/.app.lock", false)).toBe("/tmp/.app.lock.locktmp");
+    expect(heldDir("/tmp/a\\b/app.lock", false)).toBe("/tmp/a\\b/app.lock/held");
+    expect(markerFile("/tmp/C:dir/app.lock", false)).toBe("/tmp/C:dir/app.lock/.xflock-f02");
+    expect(heldDir("C:/app.lock", false)).toBe("C:/app.lock/held");
+    expect(markerFile("/tmp/.app.lock", false)).toBe("/tmp/.app.lock/.xflock-f02");
   });
 
   it("splits at both separators and joins with a backslash on Windows", () => {
@@ -39,8 +40,8 @@ describe("path syntax belongs to the host (XF-LAY-01)", () => {
     expect(joinChildPath("C:/dir", "x", true)).toBe("C:/dir\\x");
     expect(joinChildPath("dir", "x", true)).toBe("dir\\x");
     expect(joinChildPath("C:\\", "x", true)).toBe("C:\\x");
-    expect(locktmpDir("C:\\app.lock", true)).toBe("C:\\.app.lock.locktmp");
-    expect(locktmpDir("C:\\.app.lock", true)).toBe("C:\\.app.lock.locktmp");
+    expect(heldDir("C:\\app.lock", true)).toBe("C:\\app.lock\\held");
+    expect(markerFile("C:\\.app.lock", true)).toBe("C:\\.app.lock\\.xflock-f02");
   });
 
   it("excludes a second acquirer below a parent whose name looks like a Windows path", async () => {
@@ -56,7 +57,7 @@ describe("path syntax belongs to the host (XF-LAY-01)", () => {
         process.chdir(tmpDir);
         for (const lockPath of [`${parent}/app.lock`, `${name}/app.lock`]) {
           const held = await acquireXflock(lockPath, { timeoutMs: 0 });
-          expect(fs.readdirSync(`${parent}/app.lock`), lockPath).toEqual([
+          expect(fs.readdirSync(`${parent}/app.lock/held`), lockPath).toEqual([
             ownerFilename(held.token),
           ]);
           const second = await acquireXflock(lockPath, { timeoutMs: 0 }).then(
@@ -130,8 +131,6 @@ const WINDOWS_CASES: readonly (readonly [string, string, string | null])[] = [
     "C:..",
     String.raw`C:\dir\CON.lock`,
     "C:nul.lock",
-    String.raw`C:\dir\.foo.LOCKTMP`,
-    String.raw`C:\dir\foo.LockTmp`,
     "1:",
     "é:",
     // A `:` follows only the letter of a drive, and `\\.\` starts the name of a device.
@@ -255,7 +254,7 @@ if (process.platform === "win32") {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
-    it("refuses a junction as the lock and as its .locktmp directory", async () => {
+    it("refuses a junction as the lock and as its held directory", async () => {
       const target = path.join(tmpDir, "target");
       const sentinel = path.join(target, "keep.txt");
       fs.mkdirSync(target);
@@ -267,15 +266,12 @@ if (process.platform === "win32") {
       await expect(releaseXflock(lockPath, { token })).rejects.toMatchObject(notADirectory);
 
       const other = path.join(tmpDir, "other.lock");
-      fs.symlinkSync(target, path.join(tmpDir, ".other.lock.locktmp"), "junction");
+      fs.mkdirSync(other);
+      fs.writeFileSync(path.join(other, ".xflock-f02"), "");
+      fs.symlinkSync(target, path.join(other, "held"), "junction");
       await expect(acquireXflock(other, options)).rejects.toMatchObject(notADirectory);
 
-      expect(fs.readdirSync(tmpDir).sort()).toEqual([
-        ".junction.lock.locktmp",
-        ".other.lock.locktmp",
-        "junction.lock",
-        "target",
-      ]);
+      expect(fs.readdirSync(tmpDir).sort()).toEqual(["junction.lock", "other.lock", "target"]);
       expect(fs.readFileSync(sentinel, "utf8")).toBe("untouched");
     });
 
@@ -288,7 +284,7 @@ if (process.platform === "win32") {
       const plain = path.join(parent, "long.lock");
       for (const lockPath of [plain, `\\\\?\\${plain}`]) {
         const held = await acquireXflock(lockPath, options);
-        expect(fs.readdirSync(plain), lockPath).toEqual([ownerFilename(held.token)]);
+        expect(fs.readdirSync(heldDir(plain)), lockPath).toEqual([ownerFilename(held.token)]);
         await expect(acquireXflock(plain, options), lockPath).rejects.toThrow(LockTimeoutError);
         expect(await held.release(), lockPath).toBe(true);
         expect(entriesOf(parent), lockPath).toEqual([]);

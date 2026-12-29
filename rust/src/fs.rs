@@ -42,6 +42,7 @@ pub(crate) struct StatInfo {
     pub mtime_s: f64,
     pub ctime_s: f64,
     pub mode: u32,
+    pub uid: u32,
 }
 
 /// Outcome of a bounded non-blocking regular-file read.
@@ -154,6 +155,11 @@ pub(crate) trait FsOps: Send + Sync {
     fn is_linux_fuse_mount(&self, dir: &Path) -> bool;
     /// Whether this user may create and rename entries in the directory `path` (POSIX `access`).
     fn may_write_dir(&self, path: &Path) -> bool;
+    /// Effective POSIX UID of the current process (used for sticky-parent check `XF-PUB-08`), or
+    /// `None` on platforms without POSIX UIDs.
+    fn current_euid(&self) -> Option<u32> {
+        None
+    }
     fn realpath(&self, path: &Path) -> PathBuf;
     fn fill_random_bytes(&self, buf: &mut [u8]) -> io::Result<()>;
 }
@@ -281,6 +287,10 @@ impl FsOps for EintrRetry<'_> {
         self.0.may_write_dir(path)
     }
 
+    fn current_euid(&self) -> Option<u32> {
+        self.0.current_euid()
+    }
+
     fn realpath(&self, path: &Path) -> PathBuf {
         self.0.realpath(path)
     }
@@ -378,6 +388,41 @@ impl std::error::Error for SyntheticPosixEinval {}
 fn has_synthetic_error<E: std::error::Error + 'static>(err: &io::Error) -> bool {
     err.get_ref()
         .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<E>)
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct SyntheticEremoteio;
+
+#[cfg(test)]
+impl std::fmt::Display for SyntheticEremoteio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EREMOTEIO")
+    }
+}
+
+#[cfg(test)]
+impl std::error::Error for SyntheticEremoteio {}
+
+pub(crate) fn is_eremoteio_error(err: &io::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    let os_match = err.raw_os_error() == Some(libc::EREMOTEIO);
+    #[cfg(not(target_os = "linux"))]
+    let os_match = {
+        let _ = err;
+        false
+    };
+    #[cfg(test)]
+    {
+        os_match
+            || err.get_ref().is_some_and(
+                <dyn std::error::Error + Send + Sync + 'static>::is::<SyntheticEremoteio>,
+            )
+    }
+    #[cfg(not(test))]
+    {
+        os_match
+    }
 }
 
 pub(crate) fn is_estale_error(err: &io::Error) -> bool {
@@ -765,6 +810,10 @@ pub(crate) fn revalidate_parent_dir_with_utime(fs: &dyn FsOps, parent: &Path, al
     if allow_utime && fs.platform_os() == PlatformOs::Linux {
         let _ = fs.utime_now(parent, true);
     }
+    // Never list a directory on Linux SMB or when `statfs` cannot verify the mount (XF-INS-05).
+    if !fs.may_look_into(parent) {
+        return;
+    }
     let _ = fs.listdir(parent);
 }
 
@@ -829,6 +878,41 @@ pub(crate) fn lstat_dir_or_recheck_smb_mode(
             path.parent().unwrap_or_else(|| Path::new("")),
             !read_only,
         );
+    }
+}
+
+/// `lstat` of a regular file (or symlink/non-regular returned to caller for refusal), rechecking
+/// transient Linux SMB `ENOTDIR` on the parent path up to [`SMB_NOT_A_DIR_RECHECK_S`].
+pub(crate) fn lstat_regular_or_recheck_smb_mode(
+    fs: &dyn FsOps,
+    clock: &dyn ClockOps,
+    path: &Path,
+    deadline: f64,
+    read_only: bool,
+) -> io::Result<StatInfo> {
+    let give_up = clock.monotonic_s() + SMB_NOT_A_DIR_RECHECK_S;
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    loop {
+        match fs.lstat(path) {
+            Ok(st) => return Ok(st),
+            Err(err) if !is_enotdir_error(&err) => return Err(err),
+            Err(err) => {
+                let remaining = give_up.min(deadline) - clock.monotonic_s();
+                if !fs.is_linux_smb_filesystem(parent) || (remaining <= 0.0 && give_up <= deadline)
+                {
+                    return Err(err);
+                }
+                if remaining <= 0.0 {
+                    return Err(io::Error::other(ExplainedEio(format!(
+                        "not a directory while checking {}, but an SMB mount can say so wrongly \
+                         for up to {SMB_NOT_A_DIR_RECHECK_S} s, and the timeout ended first",
+                        path.display()
+                    ))));
+                }
+                sleep_positive_secs(clock, (5.0 * WIN_RETRY_POLL_S).min(remaining));
+                revalidate_parent_dir_with_utime(fs, parent, !read_only);
+            }
+        }
     }
 }
 
@@ -936,6 +1020,7 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         mtime_s,
         ctime_s,
         mode: meta.mode(),
+        uid: meta.uid(),
     }
 }
 
@@ -965,6 +1050,7 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         mtime_s,
         ctime_s,
         mode: 0,
+        uid: 0,
     }
 }
 
@@ -1679,6 +1765,13 @@ impl FsOps for RealFs {
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool {
         #[cfg(target_os = "linux")]
         {
+            if let Ok(st) = self.lstat(path) {
+                if !st.is_symlink_or_reparse && st.is_dir {
+                    if let Some(magic) = linux_statfs_magic(path) {
+                        return LINUX_SMB_FS_MAGICS.contains(&magic);
+                    }
+                }
+            }
             let magic = path
                 .parent()
                 .and_then(linux_statfs_magic)
@@ -1695,10 +1788,8 @@ impl FsOps for RealFs {
     fn may_look_into(&self, path: &Path) -> bool {
         #[cfg(target_os = "linux")]
         {
-            let magic = path
-                .parent()
-                .and_then(linux_statfs_magic)
-                .or_else(|| linux_statfs_magic(path));
+            let magic =
+                linux_statfs_magic(path).or_else(|| path.parent().and_then(linux_statfs_magic));
             magic.is_some_and(|m| !LINUX_SMB_FS_MAGICS.contains(&m))
         }
         #[cfg(not(target_os = "linux"))]
@@ -1743,6 +1834,22 @@ impl FsOps for RealFs {
         {
             let _ = path;
             true
+        }
+    }
+
+    fn current_euid(&self) -> Option<u32> {
+        #[cfg(unix)]
+        {
+            #[expect(
+                unsafe_code,
+                reason = "Reading effective UID for POSIX sticky-parent ownership check (XF-PUB-08)"
+            )]
+            // SAFETY: `libc::geteuid` has no preconditions.
+            Some(unsafe { libc::geteuid() })
+        }
+        #[cfg(not(unix))]
+        {
+            None
         }
     }
 

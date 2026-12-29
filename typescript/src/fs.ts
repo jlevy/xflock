@@ -73,6 +73,7 @@ export interface StatInfo {
   readonly isSymbolicLink: boolean;
   readonly isReparsePoint: boolean;
   readonly mode: number;
+  readonly uid: number;
   readonly size: number;
   readonly dev: number;
   readonly mtimeMs: number;
@@ -129,6 +130,7 @@ export interface FsOps {
   /** `<dev>:<ino>`, exact. Two paths with the same value name the same directory. */
   statIdentity(targetPath: string): string;
   getPid(): number;
+  getEuid(): number | null;
   hostname(): string;
   /** `kill(pid, 0)`. Throws its error. */
   kill0(pid: number): void;
@@ -227,6 +229,10 @@ export function isPermissionError(err: unknown): boolean {
   return code === "EACCES" || code === "EPERM";
 }
 
+export function isEremoteioError(err: unknown): boolean {
+  return getErrnoCode(err) === "EREMOTEIO";
+}
+
 export function isWindowsSharingError(err: unknown): boolean {
   const code = getErrnoCode(err);
   // libuv maps Win32 ERROR_SHARING_VIOLATION (32) to EBUSY and ERROR_ACCESS_DENIED (5) to EACCES/EPERM.
@@ -305,7 +311,7 @@ function detectPlatformOs(rawPlatform: NodeJS.Platform = process.platform): Plat
 }
 
 /** The same value as `mtimeMs` of `fs.Stats`; that of `fs.BigIntStats` has whole milliseconds. */
-function nsToMs(ns: bigint): number {
+export function nsToMs(ns: bigint): number {
   return Number(ns / 1_000_000_000n) * 1000 + Number(ns % 1_000_000_000n) / 1e6;
 }
 
@@ -319,6 +325,7 @@ function statsToStatInfo(st: fs.BigIntStats): StatInfo {
     isSymbolicLink: st.isSymbolicLink(),
     isReparsePoint: false,
     mode: Number(st.mode),
+    uid: Number(st.uid),
     size: Number(st.size),
     dev: Number(st.dev),
     mtimeMs: nsToMs(st.mtimeNs),
@@ -455,6 +462,9 @@ export function createDefaultFsOps(): FsOps {
     },
     getPid(): number {
       return process.pid;
+    },
+    getEuid(): number | null {
+      return typeof process.geteuid === "function" ? process.geteuid() : null;
     },
     hostname(): string {
       return os.hostname();
@@ -671,23 +681,36 @@ export function isLinuxSmbFilesystem(ops: RuntimeOps, targetPath: string): boole
   if (ops.fs.platform !== "linux") {
     return false;
   }
-  // Check parent first so a local symlink at `targetPath` pointing to SMB is never followed.
+  try {
+    const st = ops.fs.lstat(targetPath);
+    if (!isSymlinkOrReparsePoint(st) && st.isDirectory) {
+      const magic = linuxStatfsMagic(ops, targetPath);
+      if (magic !== null) {
+        return LINUX_SMB_FS_MAGICS.has(magic);
+      }
+    }
+  } catch (err) {
+    if (!isErrnoError(err)) {
+      throw err;
+    }
+  }
+  // Fallback checks parent first so a local symlink at `targetPath` pointing to SMB is never followed.
   let magic = linuxStatfsMagic(ops, parentDirPath(targetPath));
   magic ??= linuxStatfsMagic(ops, targetPath);
   return magic !== null && LINUX_SMB_FS_MAGICS.has(magic);
 }
 
 /**
- * Whether the lock directory `lockPath` may be listed, and a record in it opened. Not on a Linux SMB
- * mount (XF-INS-05), and not on Linux if `statfs` fails, as it can on a soft SMB mount while it
- * reconnects.
+ * Whether the verified non-symlink lock container `lockPath` (and `<lock>/held`) may be listed,
+ * and a record in it opened. Not on a Linux SMB mount (XF-INS-05), and not on Linux if `statfs`
+ * fails, as it can on a soft SMB mount while it reconnects.
  */
 export function mayLookInto(ops: RuntimeOps, lockPath: string): boolean {
   if (ops.fs.platform !== "linux") {
     return true;
   }
-  let magic = linuxStatfsMagic(ops, parentDirPath(lockPath));
-  magic ??= linuxStatfsMagic(ops, lockPath);
+  let magic = linuxStatfsMagic(ops, lockPath);
+  magic ??= linuxStatfsMagic(ops, parentDirPath(lockPath));
   return magic !== null && !LINUX_SMB_FS_MAGICS.has(magic);
 }
 
@@ -872,6 +895,10 @@ export function revalidateParentDir(ops: RuntimeOps, parent: string, allowUtime 
       }
       // Best-effort NFSv4 directory delegation invalidation.
     }
+  }
+  // Never list a directory on Linux SMB or when `statfs` cannot verify the mount (XF-INS-05).
+  if (!mayLookInto(ops, parent)) {
+    return;
   }
   try {
     ops.fs.readdir(parent);

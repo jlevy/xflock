@@ -34,7 +34,7 @@ import xflock._protocol as proto  # noqa: E402
 
 SCHEMA_VERSION = 1
 GENERATOR_PATH = "devtools/generate_vectors.py"
-SOURCE_COMMIT_TAG = "xflock f01"
+SOURCE_COMMIT_TAG = "xflock f02"
 
 _SAMPLE_TOKEN = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n"
 _SAMPLE_TOKEN_MIN = "20261219T143012Z-000000-0"
@@ -74,6 +74,7 @@ def _match_protocol_filename(filename: str) -> tuple[str | None, str | None]:
         ("stage", proto._STAGE_ENTRY_RE),
         ("retire", proto._RETIRE_ENTRY_RE),
         ("clean", proto._CLEAN_ENTRY_RE),
+        ("init", proto._INIT_ENTRY_RE),
     ):
         m = pattern.fullmatch(filename)
         if m is not None:
@@ -156,6 +157,12 @@ def _build_tokens_vectors() -> dict[str, Any]:
         ("fn-retire-max-60-bytes", ["XF-TOK-01", "XF-LAY-02"], f"retire-{_SAMPLE_TOKEN_MAX}.json"),
         ("fn-clean-typical", ["XF-TOK-01", "XF-LAY-02"], f"clean-{_SAMPLE_TOKEN}"),
         ("fn-clean-max-54-bytes", ["XF-TOK-01", "XF-LAY-02"], f"clean-{_SAMPLE_TOKEN_MAX}"),
+        ("fn-init-typical", ["XF-TOK-01", "XF-LAY-02", "XF-LAY-05"], f".init-{_SAMPLE_TOKEN}"),
+        (
+            "fn-init-max-54-bytes",
+            ["XF-TOK-01", "XF-LAY-02", "XF-LAY-05"],
+            f".init-{_SAMPLE_TOKEN_MAX}",
+        ),
         # Rejections & foreign entries.
         ("fn-owner-uppercase-ext", ["XF-TOK-01", "XF-PRN-04"], f"owner-{_SAMPLE_TOKEN}.JSON"),
         ("fn-owner-uppercase-prefix", ["XF-TOK-01", "XF-PRN-04"], f"OWNER-{_SAMPLE_TOKEN}.json"),
@@ -166,6 +173,9 @@ def _build_tokens_vectors() -> dict[str, Any]:
         ("fn-stage-with-json-ext", ["XF-TOK-01", "XF-PRN-04"], f"stage-{_SAMPLE_TOKEN}.json"),
         ("fn-retire-missing-json-ext", ["XF-TOK-01", "XF-PRN-04"], f"retire-{_SAMPLE_TOKEN}"),
         ("fn-clean-with-json-ext", ["XF-TOK-01", "XF-PRN-04"], f"clean-{_SAMPLE_TOKEN}.json"),
+        ("fn-init-with-json-ext", ["XF-TOK-01", "XF-PRN-04"], f".init-{_SAMPLE_TOKEN}.json"),
+        ("fn-marker-not-token-entry", ["XF-LAY-05", "XF-PRN-04"], ".xflock-f02"),
+        ("fn-held-not-token-entry", ["XF-LAY-01", "XF-PRN-04"], "held"),
         ("fn-foreign-nfs-silly-rename", ["XF-LAY-03", "XF-PRN-04"], ".nfs000000000000000100000001"),
         ("fn-foreign-smb-silly-rename", ["XF-LAY-03", "XF-PRN-04"], ".__smb20001"),
         ("fn-foreign-ds-store", ["XF-LAY-03", "XF-PRN-04"], ".DS_Store"),
@@ -190,7 +200,7 @@ def _build_tokens_vectors() -> dict[str, Any]:
 
     return _envelope(
         "tokens",
-        "Strict xflock f01 token grammar, UTC timestamp extraction, and protocol filename matching.",
+        "Strict xflock f02 token grammar, UTC timestamp extraction, and protocol filename matching.",
         {
             "token_cases": token_cases,
             "filename_cases": filename_cases,
@@ -265,8 +275,8 @@ _WIN_LOCK_PATH_SPECS: tuple[tuple[str, str, str, str | None], ...] = (
     ("invalid-relative-drive-like-name", r"dir\c:app.lock", r"C:\work", None),
     ("invalid-dos-tail", r"C:\dir\CON.lock", r"C:\work", None),
     ("invalid-drive-relative-dos-tail", "C:nul.lock", r"C:\work", None),
-    ("invalid-locktmp-tail", r"C:\dir\.app.lock.locktmp", r"C:\work", None),
-    ("invalid-locktmp-mixed-tail", r"C:\dir\foo.LockTmp", r"C:\work", None),
+    ("absolute-locktmp-tail", r"C:\dir\.app.lock.locktmp", r"C:\work", r"C:\dir\.app.lock.locktmp"),
+    ("absolute-locktmp-mixed-tail", r"C:\dir\foo.LockTmp", r"C:\work", r"C:\dir\foo.LockTmp"),
 )
 
 # `(id, input, working directory)` of paths that have a lock name, but whose form is not supported.
@@ -357,6 +367,12 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("name-valid-leading-dot-classes", ".a-b_c"),
         ("name-valid-locktmp-no-dot", "locktmp"),
         ("name-valid-locktmp-not-suffix", ".app.locktmp.bak"),
+        ("name-valid-locktmp-bare", ".locktmp"),
+        ("name-valid-locktmp-bare-upper", ".LOCKTMP"),
+        ("name-valid-locktmp-leading-dot", ".foo.locktmp"),
+        ("name-valid-locktmp-leading-dot-upper", ".foo.LOCKTMP"),
+        ("name-valid-locktmp-suffix", "foo.locktmp"),
+        ("name-valid-locktmp-mixed-case", "foo.LockTmp"),
         ("name-valid-128", "x" * 128),
         ("name-valid-com0-not-reserved", "COM0.lock"),
         ("name-valid-console-not-reserved", "console.lock"),
@@ -372,12 +388,6 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("name-invalid-dotdot", ".."),
         ("name-invalid-triple-dot", "..."),
         ("name-invalid-leading-and-trailing-dot", ".foo."),
-        ("name-invalid-locktmp-bare", ".locktmp"),
-        ("name-invalid-locktmp-bare-upper", ".LOCKTMP"),
-        ("name-invalid-locktmp-leading-dot", ".foo.locktmp"),
-        ("name-invalid-locktmp-leading-dot-upper", ".foo.LOCKTMP"),
-        ("name-invalid-locktmp-suffix", "foo.locktmp"),
-        ("name-invalid-locktmp-mixed-case", "foo.LockTmp"),
         ("name-invalid-leading-hyphen", "-x.lock"),
         ("name-invalid-trailing-dot", "index."),
         ("name-invalid-device", "CON"),
@@ -414,8 +424,8 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("path-invalid-trailing-dot-slash", ["XF-NAM-04"], "/tmp/./"),
         ("path-invalid-trailing-dotdot-slash", ["XF-NAM-04"], "dir/../"),
         ("path-invalid-triple-dot-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/..."),
-        ("path-invalid-locktmp-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/.app.lock.locktmp"),
-        ("path-invalid-locktmp-upper-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/foo.LOCKTMP"),
+        ("path-valid-locktmp-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/.app.lock.locktmp"),
+        ("path-valid-locktmp-upper-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/foo.LOCKTMP"),
         ("path-invalid-dos-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/CON.lock"),
         ("path-valid-odd-parents", ["XF-NAM-04"], "srv/host, port/.\u00e9 /app.lock"),
     ]
@@ -436,43 +446,21 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
             }
         )
 
-    raw_sidecar_specs: list[tuple[str, str]] = [
-        ("sidecar-ordinary", "index.lock"),
-        ("sidecar-leading-underscore", "_job.lock"),
-        ("sidecar-dotfile", ".settings.lock"),
-        ("sidecar-dotfile-short", ".xflock"),
-        ("sidecar-dotfile-device", ".NUL"),
-        ("sidecar-double-dot", "..job.lock"),
-        ("sidecar-max-128-ordinary", "x" * 128),
-        ("sidecar-max-128-dotfile", "." + "x" * 127),
-    ]
-    sidecar_dir_cases: list[dict[str, Any]] = [
-        {
-            "id": case_id,
-            "spec_ids": ["XF-LAY-02"],
-            "input": name,
-            "expected": {"sidecar_name": proto._locktmp_dir(Path("d") / name).name},
-        }
-        for case_id, name in raw_sidecar_specs
-    ]
-
     return _envelope(
         "names_and_paths",
-        "Lock name rules that are the same on every system, sidecar names, and raw path validation.",
+        "Lock name rules that are the same on every system and raw path validation.",
         {
             "lock_name_cases": lock_name_cases,
-            "sidecar_dir_cases": sidecar_dir_cases,
             "lock_path_cases": lock_path_cases,
             "win_lock_path_cases": _win_lock_path_cases(),
         },
     )
 
 
-# The example record of each format. A later version must still read every one of them, so an
-# entry of this table is never changed or removed (`XF-JSN-01`).
+# The example record of each supported format in the f02+ lineage (`XF-JSN-01`).
 _EXAMPLE_RECORDS: dict[str, str] = {
-    "f01": (
-        f'{{"xflock":"f01","token":"{_SAMPLE_TOKEN}","host":"worker-01.example","pid":12345,'
+    "f02": (
+        f'{{"xflock":"f02","token":"{_SAMPLE_TOKEN}","host":"worker-01.example","pid":12345,'
         f'"machine_id":"{_MACHINE_A}","boot_id":"{_UUID_A}","pidns":"{_INIT_PIDNS}",'
         f'"timens":"{_TIMENS_A}","start":987654}}\n'
     ),
@@ -480,19 +468,19 @@ _EXAMPLE_RECORDS: dict[str, str] = {
 
 
 def _record(**changes: object) -> str:
-    """The format f01 example with some members replaced, or removed if the value is `...`."""
-    rec = json.loads(_EXAMPLE_RECORDS["f01"]) | changes
+    """The format f02 example with some members replaced, or removed if the value is `...`."""
+    rec = json.loads(_EXAMPLE_RECORDS["f02"]) | changes
     return json.dumps({k: v for k, v in rec.items() if v is not ...}, separators=(",", ":"))
 
 
 def _example_with(old: str, new: str) -> str:
-    """The text of the format f01 example with `old` replaced by `new`."""
-    assert old in _EXAMPLE_RECORDS["f01"]
-    return _EXAMPLE_RECORDS["f01"].replace(old, new)
+    """The text of the format f02 example with `old` replaced by `new`."""
+    assert old in _EXAMPLE_RECORDS["f02"]
+    return _EXAMPLE_RECORDS["f02"].replace(old, new)
 
 
 def _member_added(text: str) -> str:
-    """The text of the format f01 example with one more member, written as `text`."""
+    """The text of the format f02 example with one more member, written as `text`."""
     return _example_with("}\n", f",{text}}}\n")
 
 
@@ -507,17 +495,18 @@ def _build_owner_records_vectors() -> dict[str, Any]:
         (
             "rec-spaced-other-order",
             ["XF-JSN-01"],
-            json.dumps(dict(reversed(json.loads(_EXAMPLE_RECORDS["f01"]).items())), indent=1),
+            json.dumps(dict(reversed(json.loads(_EXAMPLE_RECORDS["f02"]).items())), indent=1),
         ),
         ("rec-max-values", ["XF-JSN-03"], _record(pid=2**32 - 1, start=2**53 - 1, host="a" * 255)),
-        ("rec-newer-version", ["XF-JSN-01"], '{"xflock":"f02","token":"a newer form"}'),
+        ("rec-older-format-f01", ["XF-JSN-01"], _record(xflock="f01")),
+        ("rec-newer-version", ["XF-JSN-01"], '{"xflock":"f03","token":"a newer form"}'),
         ("rec-newer-format-f09", ["XF-JSN-01"], '{"xflock":"f09"}'),
         ("rec-newer-format-f10", ["XF-JSN-01"], '{"xflock":"f10"}'),
         ("rec-newer-format-f100", ["XF-JSN-01"], '{"xflock":"f100","token":"a newer form"}'),
         ("rec-newer-format-f9999", ["XF-JSN-01"], '{"xflock":"f9999"}'),
         ("rec-empty-file", ["XF-JSN-01"], ""),
-        ("rec-truncated", ["XF-JSN-01"], _EXAMPLE_RECORDS["f01"][:120]),
-        ("rec-not-an-object", ["XF-JSN-01"], f"[{_EXAMPLE_RECORDS['f01'].strip()}]"),
+        ("rec-truncated", ["XF-JSN-01"], _EXAMPLE_RECORDS["f02"][:120]),
+        ("rec-not-an-object", ["XF-JSN-01"], f"[{_EXAMPLE_RECORDS['f02'].strip()}]"),
         ("rec-no-version", ["XF-JSN-01"], _record(xflock=...)),
         ("rec-format-int-1", ["XF-JSN-01"], _record(xflock=1)),
         ("rec-format-int-2", ["XF-JSN-01"], '{"xflock":2,"token":"a newer form"}'),
@@ -525,9 +514,9 @@ def _build_owner_records_vectors() -> dict[str, Any]:
         ("rec-format-f1", ["XF-JSN-01"], _record(xflock="f1")),
         ("rec-format-f001", ["XF-JSN-01"], _record(xflock="f001")),
         ("rec-format-f010", ["XF-JSN-01"], _record(xflock="f010")),
-        ("rec-format-uppercase", ["XF-JSN-01"], _record(xflock="F01")),
-        ("rec-format-v1", ["XF-JSN-01"], _record(xflock="v1")),
-        ("rec-format-prefixed", ["XF-JSN-01"], _record(xflock="xflock/f01")),
+        ("rec-format-uppercase", ["XF-JSN-01"], _record(xflock="F02")),
+        ("rec-format-v1", ["XF-JSN-01"], _record(xflock="v2")),
+        ("rec-format-prefixed", ["XF-JSN-01"], _record(xflock="xflock/f02")),
         ("rec-format-f10000", ["XF-JSN-01"], '{"xflock":"f10000"}'),
         ("rec-format-negative", ["XF-JSN-01"], _record(xflock="f-1")),
         ("rec-format-empty", ["XF-JSN-01"], _record(xflock="")),
@@ -557,10 +546,10 @@ def _build_owner_records_vectors() -> dict[str, Any]:
         ("rec-start-text", ["XF-JSN-03"], _record(start="987654")),
         # The grammar that every version keeps. A JSON parser alone reads each of these
         # differently in some language.
-        ("rec-size-4096", ["XF-JSN-01"], _EXAMPLE_RECORDS["f01"].ljust(4096)),
-        ("rec-size-4097", ["XF-JSN-01"], _EXAMPLE_RECORDS["f01"].ljust(4097)),
-        ("rec-byte-order-mark", ["XF-JSN-01"], "\u00ef\u00bb\u00bf" + _EXAMPLE_RECORDS["f01"]),
-        ("rec-utf-16", ["XF-JSN-01"], _EXAMPLE_RECORDS["f01"].encode("utf-16").decode("latin-1")),
+        ("rec-size-4096", ["XF-JSN-01"], _EXAMPLE_RECORDS["f02"].ljust(4096)),
+        ("rec-size-4097", ["XF-JSN-01"], _EXAMPLE_RECORDS["f02"].ljust(4097)),
+        ("rec-byte-order-mark", ["XF-JSN-01"], "\u00ef\u00bb\u00bf" + _EXAMPLE_RECORDS["f02"]),
+        ("rec-utf-16", ["XF-JSN-01"], _EXAMPLE_RECORDS["f02"].encode("utf-16").decode("latin-1")),
         ("rec-text-utf-8", ["XF-JSN-01"], _member_added('"note":"\u00c3\u00a9"')),
         ("rec-text-invalid-utf-8", ["XF-JSN-01"], _member_added('"note":"\u00ff"')),
         ("rec-text-control", ["XF-JSN-01"], _member_added('"note":"\t"')),
@@ -583,19 +572,19 @@ def _build_owner_records_vectors() -> dict[str, Any]:
         ),
         ("rec-array-deep", ["XF-JSN-01"], "[" * 2048 + "]" * 2048),
         ("rec-trailing-comma", ["XF-JSN-01"], _example_with("}\n", ",}\n")),
-        ("rec-trailing-text", ["XF-JSN-01"], _EXAMPLE_RECORDS["f01"] + "x"),
-        ("rec-newer-version-not-flat", ["XF-JSN-01"], '{"xflock":"f02","fenced":true}'),
+        ("rec-trailing-text", ["XF-JSN-01"], _EXAMPLE_RECORDS["f02"] + "x"),
+        ("rec-newer-version-not-flat", ["XF-JSN-01"], '{"xflock":"f03","fenced":true}'),
         (
             "rec-newer-version-number-2-pow-53",
             ["XF-JSN-01"],
-            '{"xflock":"f02","n":9007199254740992}',
+            '{"xflock":"f03","n":9007199254740992}',
         ),
-        ("rec-repeated-member", ["XF-JSN-01"], '{"xflock":"f02",' + _EXAMPLE_RECORDS["f01"][1:]),
-        ("rec-repeated-member-newer", ["XF-JSN-01"], _member_added('"xflock":"f02"')),
+        ("rec-repeated-member", ["XF-JSN-01"], '{"xflock":"f03",' + _EXAMPLE_RECORDS["f02"][1:]),
+        ("rec-repeated-member-newer", ["XF-JSN-01"], _member_added('"xflock":"f03"')),
         (
             "rec-repeated-member-2-pow-53",
             ["XF-JSN-01"],
-            '{"xflock":9007199254740992,' + _EXAMPLE_RECORDS["f01"][1:],
+            '{"xflock":9007199254740992,' + _EXAMPLE_RECORDS["f02"][1:],
         ),
     ]
     cases: list[dict[str, Any]] = []
