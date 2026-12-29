@@ -1107,30 +1107,6 @@ fn macos_statfs(path: &Path) -> Option<(u32, [u8; 16])> {
     Some((st.f_flags, fstype_bytes))
 }
 
-#[cfg(target_os = "macos")]
-fn is_macos_smb_fstype(raw: &[u8; 16]) -> bool {
-    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-    raw[..end].eq_ignore_ascii_case(b"smbfs")
-}
-
-#[cfg(target_os = "macos")]
-fn is_macos_smb_path(path: &Path) -> bool {
-    let mut is_symlink = false;
-    if let Ok(st) = RealFs.lstat(path) {
-        is_symlink = st.is_symlink_or_reparse;
-        if !is_symlink && st.is_dir {
-            if let Some((_, fstype)) = macos_statfs(path) {
-                return is_macos_smb_fstype(&fstype);
-            }
-        }
-    }
-    let info = path
-        .parent()
-        .and_then(macos_statfs)
-        .or_else(|| if is_symlink { None } else { macos_statfs(path) });
-    info.is_some_and(|(_, fstype)| is_macos_smb_fstype(&fstype))
-}
-
 #[cfg(target_os = "linux")]
 fn linux_statfs_magic(path: &Path) -> Option<u64> {
     let c_path = path_to_cstring(path).ok()?;
@@ -1419,15 +1395,6 @@ impl FsOps for RealFs {
             let fd =
                 raw_call(|| unsafe { libc::open(c_path.as_ptr(), flags, mode as libc::c_uint) })?;
             let guard = FdGuard::new(fd);
-            #[cfg(target_os = "macos")]
-            if is_macos_smb_path(path) {
-                #[expect(
-                    unsafe_code,
-                    reason = "Set F_NOCACHE on macOS smbfs opens so smbfs_close closes synchronously without deferred-close lease-break deadlock"
-                )]
-                // SAFETY: `guard.fd` is a valid open file descriptor.
-                let _ = raw_call(|| unsafe { libc::fcntl(guard.fd, libc::F_NOCACHE, 1) });
-            }
 
             let mut written = 0usize;
             while written < data.len() {
@@ -1832,12 +1799,7 @@ impl FsOps for RealFs {
                 linux_statfs_magic(path).or_else(|| path.parent().and_then(linux_statfs_magic));
             magic.is_some_and(|m| !LINUX_SMB_FS_MAGICS.contains(&m))
         }
-        #[cfg(target_os = "macos")]
-        {
-            let info = macos_statfs(path).or_else(|| path.parent().and_then(macos_statfs));
-            info.is_some_and(|(_, fstype)| !is_macos_smb_fstype(&fstype))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(target_os = "linux"))]
         {
             let _ = path;
             true

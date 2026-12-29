@@ -392,10 +392,7 @@ def _check_sticky_parent_ownership(lock_path: Path, lock_st: os.stat_result) -> 
 def _create_empty_exclusive_file(path: Path) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _fs._O_NOFOLLOW | _fs._O_CLOEXEC | _fs._O_BINARY
     fd = _fs._retry_eintr(os.open, path, flags, 0o664)
-    try:
-        _fs._disable_macos_smb_cache(fd, path)
-    finally:
-        _fs._close(fd)
+    _fs._close(fd)
 
 
 def _check_marker_regular(
@@ -628,7 +625,7 @@ def _ensure_container_dir(
             last_stale or FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(lock_path))
         )
 
-    # POSIX SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux or macOS SMB.
+    # Linux SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux SMB.
     if not _fs._may_look_into(lock_path):
         try:
             _fs._retry_win_permission(
@@ -1282,7 +1279,6 @@ def _prepare_stage_dir(
             fd = _fs._retry_eintr(os.open, stage_dir / owner_name, flags, 0o664)
         except (FileNotFoundError, FileExistsError) as exc:
             raise _StageVanishedError(exc) from exc
-        _fs._disable_macos_smb_cache(fd, stage_dir / owner_name)
         written = 0
         while written < len(encoded):
             n = _fs._retry_eintr(os.write, fd, encoded[written:])
@@ -2914,7 +2910,7 @@ def clean_xflock(lock_path: str | os.PathLike[str]) -> bool:
     Offline cleanup of an unused `f02` lock container at `lock_path`.
 
     Call only when no process is acquiring, holding, or releasing `lock_path`. Because cleanup
-    intentionally lists `lock_path`, on Linux SMB (`cifs`/`smb3`) and macOS SMB (`smbfs`) mounts
+    intentionally lists `lock_path`, on Linux SMB (`cifs`/`smb3`) mounts (XF-INS-05) run it
     run it strictly offline after every contender has stopped (`XF-INS-05`). Verifies that
     `lock_path` is a real non-symlink directory whose sole entry is the regular non-symlink
     `<lock>/.xflock-f02` marker before unlinking the marker and calling non-recursive

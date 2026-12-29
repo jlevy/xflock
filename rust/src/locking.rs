@@ -828,7 +828,7 @@ fn ensure_container_dir(
         })));
     }
 
-    // POSIX SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux or macOS SMB.
+    // Linux SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux SMB.
     if !fs.may_look_into(lock_path) {
         match retry_win_permission(fs, clock, Some(deadline), || {
             fs.write_exclusive_file(&marker, b"", OWNER_FILE_MODE, false)
@@ -3750,7 +3750,7 @@ pub(crate) fn inspect_xflock_with_ops(
 /// Offline cleanup of an unused `f02` lock container at `lock_path`.
 ///
 /// Call only when no process is acquiring, holding, or releasing `lock_path`. Because cleanup
-/// intentionally lists `lock_path`, on Linux SMB (`cifs`/`smb3`) and macOS SMB (`smbfs`) mounts
+/// intentionally lists `lock_path`, on Linux SMB (`cifs`/`smb3`) mounts (`XF-INS-05`) run it
 /// run it strictly offline after every contender has stopped (`XF-INS-05`). Verifies that
 /// `lock_path` is a real non-symlink directory whose sole entry is the regular non-symlink
 /// `<lock>/.xflock-f02` marker before unlinking the marker and calling non-recursive `rmdir`.

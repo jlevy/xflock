@@ -1456,9 +1456,8 @@ def main(argv: list[str] | None = None) -> int:
         on_smb = not _fs._may_look_into(mounts[0] / "x")
         if on_smb and args.sigkill_seconds > 0 and args.server_dir is None:
             parser.error(
-                "on a Linux or macOS SMB mount, pass --server-dir or --sigkill-seconds 0: the "
-                "SIGKILL stress looks into a lock that others wait for, which is safe only on "
-                "the server"
+                "on a Linux SMB mount, pass --server-dir or --sigkill-seconds 0: the SIGKILL "
+                "stress looks into a lock that others wait for, which is safe only on the server"
             )
 
         mount_info = {str(mount): describe_mount(mount) for mount in mounts}

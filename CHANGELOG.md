@@ -24,7 +24,7 @@ across Python, Rust, and TypeScript.
   - Idle `<lock>/` containers (containing only `.xflock-f02`) remain on disk after release
     so `<parent>` stays untouched after first use.
   - `f02` does **not** share locks with `f01` (`v0.1`/`v0.2`) callers and rejects `"f01"`
-    owner records with `"unsupported lock format: f01"`. Off Linux and macOS SMB, pointing
+    owner records with `"unsupported lock format: f01"`. Off Linux SMB, pointing
     `f02` at an existing `f01` `<lock>/owner-<token>.json` directory or any non-empty
     unrelated directory fails fast with `InvalidLockContainerError`
     (`LockError::InvalidContainer` in Rust) carrying `reason="legacy_f01_lock"` (with
@@ -38,16 +38,15 @@ Follow this cutover checklist for any deployment or repository upgrading from `v
 1. **Stop `v0.1`/`v0.2` callers on shared lock paths (non-rolling cutover):** `f01` and
    `f02` cannot contend on the same lock path concurrently. Drain active jobs, ensure
    existing locks are released (check with `xflock inspect`), upgrade all peers sharing a
-   lock path to `v0.3.0`, and restart. Off Linux and macOS SMB, if a stray `f01` lock
+   lock path to `v0.3.0`, and restart. Off Linux SMB, if a stray `f01` lock
    remains on disk, `f02` fails fast with `InvalidLockContainerError(reason="legacy_f01_lock")`
    naming its token.
-   - **Warning for Linux SMB (`cifs`/`smb3`) and macOS SMB (`smbfs`) mounts:** Under
-     `XF-INS-05`, `f02` never lists `<lock>/` on Linux or macOS SMB and initializes
-     `.xflock-f02` directly—so it **cannot detect** a pre-existing `f01`
-     `<lock>/owner-<token>.json` file and would admit a concurrent `f02` holder alongside
-     an active `f01` holder. On Linux and macOS SMB shares, you **must** verify on the
-     server (or after stopping all `f01` processes) that no legacy `f01` lock directories
-     remain before starting any `v0.3.0` caller.
+   - **Warning for Linux SMB (`cifs`/`smb3`) mounts:** Under `XF-INS-05`, `f02` never
+     lists `<lock>/` on Linux SMB and initializes `.xflock-f02` directly—so it **cannot
+     detect** a pre-existing `f01` `<lock>/owner-<token>.json` file and would admit a
+     concurrent `f02` holder alongside an active `f01` holder. On Linux SMB shares, you
+     **must** verify on the server (or after stopping all `f01` processes) that no legacy
+     `f01` lock directories remain before starting any `v0.3.0` caller.
 2. **Clean up legacy sibling `.<name>.locktmp/` directories:** `v0.3.0` never reads or
    deletes old `.<name>.locktmp/` (or `v0.1` `..<name>.locktmp/`) directories. Once all
    `v0.1`/`v0.2` callers have stopped, remove leftover idle `*.locktmp` directories safely.
@@ -100,13 +99,11 @@ Follow this cutover checklist for any deployment or repository upgrading from `v
   (Rust) with structured reasons (`legacy_f01_lock`, `not_a_lock`, `not_empty`). On POSIX
   sticky world-writable parents (such as `/tmp`), `acquire` verifies
   `lstat(<lock>).st_uid in {geteuid(), stat(<parent>).st_uid}` before writing inside `<lock>/`.
-- **Linux and macOS SMB zero-listing compliance (`XF-INS-05`, `XF-PRN-04`):** On Linux SMB
-  (`cifs`/`smb3`) and macOS SMB (`smbfs`) mounts, one-time container initialization creates
-  `.xflock-f02` directly via `O_CREAT | O_EXCL | O_NOFOLLOW` (with `F_NOCACHE` on macOS
-  `smbfs` in Python and Rust to avoid deferred-close lease-break deadlocks in
-  `smbfs_vnop_reclaim`), inspection skips listing `<lock>/` and `<lock>/held/`, and
-  post-commit pruning skips `<lock>/`—performing zero `listdir` calls across the entire
-  acquire/inspect/release lifecycle.
+- **Linux SMB zero-listing compliance (`XF-INS-05`, `XF-PRN-04`):** On Linux SMB
+  (`cifs`/`smb3`) mounts, one-time container initialization creates `.xflock-f02` directly
+  via `O_CREAT | O_EXCL | O_NOFOLLOW`, inspection skips listing `<lock>/` and
+  `<lock>/held/`, and post-commit pruning skips `<lock>/`—performing zero `listdir` calls
+  across the entire acquire/inspect/release lifecycle.
 - **Release, cancellation, and recovery-hint ergonomics:**
   - `on_foreign_entries: Literal["raise", "warn"] = "raise"` on Python `xflock()` and
     `XfLock.release()`; `onForeignEntries` callback on TypeScript `XfLock.release()`,

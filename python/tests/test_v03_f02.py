@@ -752,7 +752,7 @@ def test_format_release_command_and_handle_and_info_helpers(
 
 
 #
-# ---- Adversarial review fixes: H1 ESTALE/ENOENT, M1 Windows prune anchor, macOS SMB, L1, L7 ----
+# ---- Adversarial review fixes: H1 ESTALE/ENOENT, M1 Windows prune anchor, L1, L7 ----
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX ESTALE fault injection")
@@ -891,57 +891,23 @@ def test_m1_windows_maybe_prune_passes_now_s_none(
     assert observed_now_s == [None]
 
 
-def test_macos_smb_xf_ins_05_and_l1_symlink_statfs_guard(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # macOS smbfs disables directory listing and sets F_NOCACHE on opens.
-    lock_path = tmp_path / "mac_smb.lock"
-
-    def _fake_macos_statfs(_p: Path) -> tuple[int, bytes]:
-        return (0, b"smbfs\x00" + b"\x00" * 10)
-
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(_fs, "_macos_statfs", _fake_macos_statfs)
-    assert _fs._is_macos_smb_filesystem(lock_path) is True
-    assert _fs._may_look_into(lock_path) is False
-
-    nocache_calls: list[Path] = []
-    real_disable = _fs._disable_macos_smb_cache
-
-    def spy_disable(fd: int, p: Path) -> None:
-        nocache_calls.append(p)
-        real_disable(fd, p)
-
-    def _forbid_listdir(p: Any) -> list[str]:
-        raise AssertionError(f"unexpected listdir({p}) on macOS SMB")
-
-    monkeypatch.setattr(_fs, "_disable_macos_smb_cache", spy_disable)
-    monkeypatch.setattr(os, "listdir", _forbid_listdir)
-    with xflock(lock_path, fsync=False) as lease:
-        info = inspect_xflock(lock_path)
-        assert info.status == "unlisted"
-        assert lease.token
-    assert inspect_xflock(lock_path).status == "unlocked"
-    assert any(p.name == ".xflock-f02" for p in nocache_calls)
-    assert any(p.name.startswith("owner-") for p in nocache_calls)
-    monkeypatch.undo()
-
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
+def test_l1_linux_smb_symlink_statfs_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # L1: symlink at path must not fall back to statfs(path) when statfs(parent) returns None.
-    if sys.platform != "win32":
-        target_dir = tmp_path / "real_target"
-        target_dir.mkdir()
-        link = tmp_path / "sym.lock"
-        link.symlink_to(target_dir)
-        queried: list[Path] = []
+    target_dir = tmp_path / "real_target"
+    target_dir.mkdir()
+    link = tmp_path / "sym.lock"
+    link.symlink_to(target_dir)
+    queried: list[Path] = []
 
-        def _spy_linux_magic(p: Path) -> int | None:
-            queried.append(Path(p))
-            return None
+    def _spy_linux_magic(p: Path) -> int | None:
+        queried.append(Path(p))
+        return None
 
-        monkeypatch.setattr(sys, "platform", "linux")
-        monkeypatch.setattr(_fs, "_linux_statfs_magic", _spy_linux_magic)
-        assert _fs._is_linux_smb_filesystem(link) is False
-        assert link not in queried
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(_fs, "_linux_statfs_magic", _spy_linux_magic)
+    assert _fs._is_linux_smb_filesystem(link) is False
+    assert link not in queried
 
 
 def test_l7_windows_batch_hint_uses_windows_double_quoting(monkeypatch: pytest.MonkeyPatch) -> None:

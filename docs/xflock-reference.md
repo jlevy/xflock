@@ -798,12 +798,12 @@ until an operator releases them by token.
 
 Two platform caveats apply to read-only inspection:
 
-- **Linux and macOS SMB mounts (`XF-INS-05`):** When `<lock_path>/` is held or unmarked,
+- **Linux SMB mounts (`XF-INS-05`):** When `<lock_path>/` is held or unmarked,
   `xflock inspect` / `inspect_xflock` returns `status == "unlisted"` without listing
   `<lock_path>/` or `<lock_path>/held/` (an initialized idle container with no `held/`
   directory reports `status == "unlocked"`), and `LockTimeoutError` names no holder.
   Do not list `<lock_path>/` or `<lock_path>/held/` or read the record inside on a Linux
-  or macOS SMB client while processes wait for the lock.
+  SMB client while processes wait for the lock.
   Inspect on the server or on another machine where no process uses the lock, or stop the
   waiting processes first.
   The token is the part of the filename between `owner-` and `.json`.

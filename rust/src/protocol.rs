@@ -375,7 +375,7 @@ impl LockOptions {
     }
 
     /// Whether to reclaim locks whose holder is strictly proven dead under Rule 6. On a Linux SMB
-    /// or macOS SMB mount, no lock is reclaimed.
+    /// mount, no lock is reclaimed.
     #[must_use]
     pub fn reclaim_dead(mut self, reclaim_dead: bool) -> Self {
         self.reclaim_dead = reclaim_dead;
@@ -420,7 +420,7 @@ pub enum LockError {
         /// Absolute lock path that timed out.
         lock_path: PathBuf,
         /// Token of the valid holder observed at timeout, if any. Always `None` on a Linux SMB
-        /// or macOS SMB mount.
+        /// mount.
         holder_token: Option<String>,
         /// Diagnostic classification of the lock path at timeout.
         holder_state: LockHolderState,

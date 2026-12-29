@@ -15,7 +15,6 @@ import {
   getErrnoCode,
   isLinuxSmbFilesystem,
   makeErrnoError,
-  mayLookInto,
   nsToMs,
   readRegularFile,
   revalidateParentDir,
@@ -44,7 +43,6 @@ import {
   acquireXflockSyncWithOps,
   acquireXflockWithOps,
   clearRuntimeState,
-  inspectXflockSyncWithOps,
   pruneExpiredSidecarsSync,
   releaseForContextExitAsync,
   releaseForContextExitSync,
@@ -2768,60 +2766,31 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     }
   });
 
-  it("enforces XF-INS-05 zero-listing on macOS smbfs and avoids symlink statfs fallback (L1)", () => {
-    const rtMac = createFaultRuntime({ platform: "darwin", macosSmb: true });
-    try {
-      const lockPath = path.join(rtMac.rootDir, "mac_smb.lock");
-      const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 500, fsync: false }, rtMac.ops);
-      expect(inspectXflockSyncWithOps(lockPath, rtMac.ops).status).toBe("unlisted");
-      expect(held.releaseSync()).toBe(true);
-      expect(inspectXflockSyncWithOps(lockPath, rtMac.ops).status).toBe("unlocked");
-      // Missing parent and unavailable /sbin/mount fail closed on macOS.
-      expect(mayLookInto(rtMac.ops, path.join(rtMac.rootDir, "no_such", "x.lock"))).toBe(false);
-      const failMountOps: RuntimeOps = {
-        ...rtMac.ops,
-        fs: {
-          ...rtMac.ops.fs,
-          execText: () => null,
-        },
-      };
-      expect(mayLookInto(failMountOps, lockPath)).toBe(false);
-      // Unstatable smbfs mount line is ignored cleanly.
-      const brokenMountOps: RuntimeOps = {
-        ...rtMac.ops,
-        fs: {
-          ...rtMac.ops.fs,
-          execText: () => "//u@h/s on /nonexistent/smb/mount (smbfs, nodev)\n",
-        },
-      };
-      expect(mayLookInto(brokenMountOps, lockPath)).toBe(true);
-    } finally {
-      rtMac.cleanup();
+  it("avoids symlink statfs fallback in isLinuxSmbFilesystem (L1)", () => {
+    if (process.platform === "win32") {
+      return;
     }
-
-    if (process.platform !== "win32") {
-      const rtLinux = createFaultRuntime({ platform: "linux" });
-      try {
-        const realDir = path.join(rtLinux.rootDir, "real_target");
-        fs.mkdirSync(realDir);
-        const link = path.join(rtLinux.rootDir, "sym.lock");
-        fs.symlinkSync(realDir, link);
-        const queried: string[] = [];
-        const symOps: RuntimeOps = {
-          ...rtLinux.ops,
-          fs: {
-            ...rtLinux.ops.fs,
-            statfsMagic(p: string) {
-              queried.push(p);
-              return null;
-            },
+    const rtLinux = createFaultRuntime({ platform: "linux" });
+    try {
+      const realDir = path.join(rtLinux.rootDir, "real_target");
+      fs.mkdirSync(realDir);
+      const link = path.join(rtLinux.rootDir, "sym.lock");
+      fs.symlinkSync(realDir, link);
+      const queried: string[] = [];
+      const symOps: RuntimeOps = {
+        ...rtLinux.ops,
+        fs: {
+          ...rtLinux.ops.fs,
+          statfsMagic(p: string) {
+            queried.push(p);
+            return null;
           },
-        };
-        expect(isLinuxSmbFilesystem(symOps, link)).toBe(false);
-        expect(queried).not.toContain(link);
-      } finally {
-        rtLinux.cleanup();
-      }
+        },
+      };
+      expect(isLinuxSmbFilesystem(symOps, link)).toBe(false);
+      expect(queried).not.toContain(link);
+    } finally {
+      rtLinux.cleanup();
     }
   });
 });

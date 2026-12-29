@@ -34,7 +34,7 @@ For a lock at `<parent>/<name>` (`<lock>`):
   NOT remove `<lock>/`** during acquire, release, rollback, timeout, or pruning: this one
   container directory remains at the lock path until an operator removes it offline when
   no process uses the lock (via `clean_xflock` / `xflock clean`; because cleanup lists
-  `<lock>/`, run it strictly offline on Linux SMB and macOS SMB mounts per [`XF-INS-05`]).
+  `<lock>/`, run it strictly offline on Linux SMB mounts per [`XF-INS-05`]).
   `<lock>/` contains six protocol-owned entry types:
   - **`.xflock-f02`:** Immutable 0-byte regular file marking an initialized `f02`
     container ([`XF-LAY-05`]).
@@ -48,7 +48,7 @@ For a lock at `<parent>/<name>` (`<lock>`):
   - **`clean-<id>/`:** Used only when pruning an expired `stage-<token>/` directory
     (same-directory detach-first rename before unlinking `owner-<token>.json` so a paused
     acquirer cannot publish an emptied staging directory).
-  - **`.init-<token>`:** Transient 0-byte regular sentinel created during non-POSIX-SMB
+  - **`.init-<token>`:** Transient 0-byte regular sentinel created during non-Linux-SMB
     first-time initialization before atomic rename to `.xflock-f02`; crash leftovers age
     out under [Section 3.4](#34-bounded-container-pruning).
 - **Recommended permissions [`XF-LAY-04`]:** Writers SHOULD create regular protocol files
@@ -76,12 +76,11 @@ For a lock at `<parent>/<name>` (`<lock>`):
        create `<lock>/`. Skip `mkdir(<lock>)` if `<lock>` already existed so pre-created
        containers under read-only `<parent>` succeed. Then verify `lstat(<lock>)`,
        [`XF-NAM-05`] on `<lock>`, and [`XF-PUB-08`].
-    2. **POSIX SMB fast-init ([`XF-INS-05`]):** On a Linux SMB (`cifs`/`smb3`) or macOS
-       SMB (`smbfs`) mount (or on Linux/macOS when mount detection cannot identify the
-       filesystem), implementations MUST NOT call `listdir(<lock>/)`; instead create
-       `<lock>/.xflock-f02` directly via `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW`
-       (0 bytes, mode `0o664`; setting `F_NOCACHE` on macOS `smbfs` where available) and
-       `close`, reconciling `EEXIST` with `lstat` verifying a regular non-symlink file.
+    2. **Linux SMB fast-init ([`XF-INS-05`]):** On a Linux SMB (`cifs`/`smb3`) mount (or
+       on Linux when `statfs` cannot identify the filesystem), implementations MUST NOT
+       call `listdir(<lock>/)`; instead create `<lock>/.xflock-f02` directly via
+       `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW` (0 bytes, mode `0o664`) and `close`,
+       reconciling `EEXIST` with `lstat` verifying a regular non-symlink file.
     3. **All other filesystems (race-free 5-step initialization):**
        a. List `<lock>/`: if `.xflock-f02` is present, verify regular non-symlink file
           via `lstat` and enter the fast path; if any `owner-<token>.json` is present,
@@ -105,9 +104,8 @@ For a lock at `<parent>/<name>` (`<lock>`):
           non-symlink file.
   - **Implementations MUST NOT remove `.xflock-f02`** during acquire, release, rollback,
     timeout, or pruning.
-- **Fail-fast invalid container and legacy `f01` refusal [`XF-LAY-06`]:** Off Linux and
-  macOS SMB, finding an `owner-<token>.json` entry directly inside `<lock>/` without
-  `.xflock-f02`
+- **Fail-fast invalid container and legacy `f01` refusal [`XF-LAY-06`]:** Off Linux SMB,
+  finding an `owner-<token>.json` entry directly inside `<lock>/` without `.xflock-f02`
   (the legacy `f01` layout, which cannot share locks with `f02`) MUST fail acquire
   immediately with structured reason `legacy_f01_lock` (and `record_token` extracted from
   the filename) without reading or removing the file; finding any other non-empty
@@ -391,8 +389,8 @@ not misreported as `dead`:
   - `<lock>/.xflock-f02` exists and is not a regular non-symlink file: invalid
     (`not_a_lock`).
   - `<lock>/.xflock-f02` absent (`ENOENT`):
-    - On **Linux SMB and macOS SMB** ([`XF-INS-05`]): MUST return `unlisted` without
-      calling `listdir(<lock>/)`.
+    - On **Linux SMB** ([`XF-INS-05`]): MUST return `unlisted` without calling
+      `listdir(<lock>/)`.
     - On all other filesystems: list `<lock>/` once. If `owner-<token>.json` is present,
       return `invalid` with `invalid_reason="legacy_f01_lock"` and `record_token`
       extracted from the filename (when a sole regular `owner-<token>.json` exists). If
@@ -423,17 +421,15 @@ not misreported as `dead`:
     error (such as `EMFILE` or `EIO`) MUST NOT be classified as invalid on-disk content;
     it MUST fail closed as `unknown`. A standalone read-only inspection call
     (`inspect_xflock`) propagates operational OS errors directly to its caller.
-  - **Linux and macOS SMB mounts [`XF-INS-05`]:** On a Linux SMB (`cifs`/`smb3`) or macOS
-    SMB (`smbfs`) mount, implementations MUST NOT list `<lock>/` or `<lock>/held/`, and
-    MUST NOT open a record inside `<lock>/held/`: while others publish or release, that
-    can permanently deadlock the client kernel (Linux `cifs.ko` and Apple `smbfs`
-    `smb_iod_read_thread`/`smbfs_vnop_reclaim` lease-break AB-BA deadlock). On macOS
-    `smbfs`, native implementations SHOULD also set `fcntl(fd, F_NOCACHE, 1)` on opened
-    protocol files so `smbfs_close` closes handles synchronously instead of deferring
-    close into `smbfs_vnop_reclaim`.
-    If mount detection on Linux or macOS cannot identify the filesystem of `<lock>/` or
-    `<parent>`, as on a soft SMB mount while the client reconnects, implementations treat
-    the lock in the same way.
+  - **Linux SMB mounts [`XF-INS-05`]:** On a Linux SMB (`cifs`/`smb3`) mount,
+    implementations MUST NOT list `<lock>/` or `<lock>/held/`, and MUST NOT open a record
+    inside `<lock>/held/`: while others publish or release, that can hang all of them in
+    the Linux `cifs.ko` client kernel until reboot.
+    If `statfs` on Linux cannot identify the filesystem of `<lock>/` or `<parent>`, as on
+    a soft SMB mount while the client reconnects, implementations treat the lock in the
+    same way.
+    (macOS SMB `smbfs` mounts are explicitly unsupported—see
+    [`xflock-reference.md`](xflock-reference.md#unsupported-filesystems).)
     They use only the names that they know: `<lock>/`, `<lock>/.xflock-f02`,
     `<lock>/held/`, and records whose `<token>` the caller has.
     So a waiter there reports contention without a holder, and never takes over the lock
@@ -500,8 +496,8 @@ and dead-owner reclaim:
   `owner-<token>.json` for a successor is present), implementations MUST NOT blindly
   delete those foreign entries and SHOULD report the leftover entries clearly so an
   operator can inspect and remove them.
-  On a Linux or macOS SMB mount, where release does not list `<lock>/held/`
-  ([`XF-INS-05`]), it returns `true` without such a report.
+  On a Linux SMB mount, where release does not list `<lock>/held/` ([`XF-INS-05`]), it
+  returns `true` without such a report.
 
 ### 3.4 Bounded Container Pruning
 
@@ -532,8 +528,8 @@ age, never by liveness inference:
   and MUST ignore all other names (including `.xflock-f02`, `held`, and `.nfs*`). For
   `stage-*`, `clean-*`, and `retire-*`, they MUST keep an entry whose record is
   unreadable, except one whose record file is empty, which is what a crash leaves behind.
-  On Linux and macOS SMB mounts ([`XF-INS-05`]), pruners MUST skip scanning `<lock>/`
-  rather than listing the container directory.
+  On Linux SMB mounts ([`XF-INS-05`]), pruners MUST skip scanning `<lock>/` rather than
+  listing the container directory.
 
 ## 4. Conservative Process Liveness Contract
 

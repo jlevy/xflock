@@ -193,7 +193,7 @@ Top-level `xflock` exports:
   mount types are not refused automatically. Local block-device disks and named volumes
   inside VMs and containers are supported; see
   [Supported, Planned, and Unsupported Filesystems](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
-- **Linux and macOS SMB mounts:** The lock of a crashed holder stays held, and a timeout
+- **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout
   does not name the holder (`XF-INS-05`). An operator finds the token and releases the lock
   with `releaseXflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).

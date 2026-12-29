@@ -966,7 +966,7 @@ function* ensureContainerDirGen(
     );
   }
 
-  // POSIX SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux or macOS SMB.
+  // Linux SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux SMB.
   if (!mayLookInto(ops, lockPath)) {
     try {
       yield* retryWinPermissionGen(
@@ -4109,7 +4109,7 @@ export function cleanXflockSyncWithOps(lockPath: string, ops: RuntimeOps): boole
  * Offline cleanup of an unused `f02` lock container at `lockPath`.
  *
  * Call only when no process is acquiring, holding, or releasing `lockPath`. Because cleanup
- * intentionally lists `lockPath`, on Linux SMB (`cifs`/`smb3`) and macOS SMB (`smbfs`) mounts
+ * intentionally lists `lockPath`, on Linux SMB (`cifs`/`smb3`) mounts (`XF-INS-05`) run it
  * run it strictly offline after every contender has stopped (`XF-INS-05`). Verifies that
  * `lockPath` is a real non-symlink directory whose sole entry is `<lock>/.xflock-f02` before
  * unlinking the marker and calling non-recursive `rmdir`.
