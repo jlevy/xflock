@@ -5,14 +5,14 @@ title: "Linux SMB: acquire fails with NotADirectoryError when held/ briefly look
 kind: bug
 status: open
 priority: 1
-version: 7
+version: 8
 labels:
   - pr-40
   - correctness
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T18:45:15.262Z
-updated_at: 2026-12-29T22:51:46.561Z
+updated_at: 2026-12-29T23:16:28.790Z
 closed_at: null
 close_reason: null
 resolution: null
@@ -67,3 +67,7 @@ Cause not known. Two ways are left to reach this error in lstat_dir_or_recheck_s
 Next step: make the error say how long the recheck ran and what the type check returned (all three languages, or at least in the test drivers), then repeat the mixed SMB SIGKILL stress until it fails. Do not raise the 2 s limit without this evidence: a real file at held would then take longer to report, and it would not help in case 2.
 
 More on case 1, from Linux v7.0 fs/smb/client/inode.c: cifs_dentry_needs_reval returns false for an inode marked CIFS_INO_DELETE_PENDING, before it looks at the age of the attributes, and also for one with a read lease. So actimeo does not bound every stale answer. This makes case 1 possible, but does not show that it happened here.
+
+18ffae5d2 (#43) raises the recheck limit from 2 s to 4 s in all three languages. This can help only in case 1, and only if the stale answer ends within 4 s. The new comment says that stale answers last about 2.0 to 3.2 s, but neither the commit nor this bead has a measurement for that. The error still does not say how long the recheck ran or what the type check returned, so the next failure will not show the cause either. Please add that detail, and the source of the numbers.
+
+The failure rate was about 1 in 33 stress runs, so a few green jobs show little: it takes about 100 clean stress runs (25 SMB jobs) to be reasonably sure. The change is on #43, but the code belongs to #40, so #40 and #41 still have the 2 s limit.
