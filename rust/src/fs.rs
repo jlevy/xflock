@@ -1014,12 +1014,15 @@ pub(crate) fn verify_owner_file_live_no_open(
         }
         Err(err) => return Err(err),
     }
+    let verified_local = fs.is_verified_local_filesystem(lock_path);
     match fs.utime_now(&owner_path, false) {
         Ok(()) => Ok(VerifyOwnerResult::Owned),
         Err(err) if is_owner_lost_errno(&err) => Ok(VerifyOwnerResult::Lost(format!(
             "owner record vanished ({err})"
         ))),
-        Err(err) if is_fsync_unsupported_errno(&err) => Ok(VerifyOwnerResult::Owned),
+        Err(err) if verified_local && is_fsync_unsupported_errno(&err) => {
+            Ok(VerifyOwnerResult::Owned)
+        }
         Err(err) => Err(err),
     }
 }
@@ -1265,7 +1268,11 @@ fn unix_fstatat_nofollow(dir_fd: i32, name: &std::ffi::CStr) -> io::Result<libc:
 }
 
 #[cfg(unix)]
-fn unix_futimens_now(fd: i32, ignore_perm: bool) -> io::Result<Option<String>> {
+fn unix_futimens_now(
+    fd: i32,
+    ignore_perm: bool,
+    allow_unsupported: bool,
+) -> io::Result<Option<String>> {
     #[expect(
         unsafe_code,
         reason = "POSIX futimens(fd, NULL) forces server SETATTR on open fd"
@@ -1275,7 +1282,7 @@ fn unix_futimens_now(fd: i32, ignore_perm: bool) -> io::Result<Option<String>> {
         Ok(_) => Ok(None),
         Err(err) if is_owner_lost_errno(&err) => Ok(Some(format!("vanished on server ({err})"))),
         Err(err)
-            if is_fsync_unsupported_errno(&err)
+            if (allow_unsupported && is_fsync_unsupported_errno(&err))
                 || (ignore_perm
                     && matches!(err.raw_os_error(), Some(libc::EACCES | libc::EPERM))) =>
         {
@@ -2056,7 +2063,9 @@ impl FsOps for RealFs {
 
             // Server-authoritative SETATTR on `<lock>/held`; ignore EACCES/EPERM so
             // `openat(held_fd, owner_name)` still classifies multi-user takeovers as Lost.
-            if let Some(reason) = unix_futimens_now(held_fd.fd, true)? {
+            // Suppress unsupported-utime errors only on verified local filesystems.
+            let verified_local = self.is_verified_local_filesystem(lock_path);
+            if let Some(reason) = unix_futimens_now(held_fd.fd, true, verified_local)? {
                 return Ok(VerifyOwnerResult::Lost(format!(
                     "lock held directory {reason}"
                 )));
@@ -2113,7 +2122,7 @@ impl FsOps for RealFs {
                     "owner record is not a regular file",
                 )));
             }
-            if let Some(reason) = unix_futimens_now(owner_fd.fd, false)? {
+            if let Some(reason) = unix_futimens_now(owner_fd.fd, false, verified_local)? {
                 return Ok(VerifyOwnerResult::Lost(format!("owner record {reason}")));
             }
             let lst = match unix_fstatat_nofollow(held_fd.fd, &c_owner) {
@@ -2218,7 +2227,9 @@ impl FsOps for RealFs {
                     Err(err) if is_owner_lost_errno(&err) => Ok(VerifyOwnerResult::Lost(
                         String::from("owner record vanished"),
                     )),
-                    Err(err) if is_fsync_unsupported_errno(&err) => Ok(VerifyOwnerResult::Owned),
+                    // Windows does not classify local vs SMB paths via
+                    // `is_verified_local_filesystem`, so fail closed on SetFileTime errors
+                    // rather than confirming ownership without server validation.
                     Err(err) => Err(err),
                 }
             })

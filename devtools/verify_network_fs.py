@@ -953,6 +953,76 @@ def check_dead_holder_keeps_lock(mounts: list[Path]) -> None:
     xflock.acquire_xflock(mounts[0] / name, timeout=3.0).release()
 
 
+def check_two_mount_assert_owned(mounts: list[Path]) -> None:
+    """
+    Verify `XfLock.assert_owned()` across two independent client caches (`mounts[0]` vs
+    `mounts[1]`): after warming `mounts[0]`'s dentry/attribute cache, both (a) an external
+    release (and successor takeover) from `mounts[1]` and (b) a cross-mount rename of
+    `owner-<token>.json` to `retire-<id>.json` (keeping the receipt inode and `<lock>/held/`
+    alive on the server) must cause `assert_owned()` on `mounts[0]` to raise `LockLostError`.
+    """
+    if len(mounts) < 2:
+        raise ValueError("check_two_mount_assert_owned requires at least two mounts")
+    name = f"xflock-assert-owned-{uuid.uuid4().hex[:10]}.lock"
+    lock_a = mounts[0] / name
+    lock_b = mounts[1] / name
+    try:
+        # Case A: external release from mounts[1] and successor takeover after warming mounts[0].
+        lease_a = xflock.acquire_xflock(lock_a, timeout=10.0, fsync=False)
+        owner_a = lock_a / "held" / f"owner-{lease_a.token}.json"
+        os.lstat(lock_a / "held")
+        os.listdir(lock_a / "held")
+        os.lstat(owner_a)
+        lease_a.assert_owned()
+
+        if not xflock.release_xflock(lock_b, token=lease_a.token):
+            raise RuntimeError(f"peer mount {mounts[1]} failed to release {lease_a.token}")
+        try:
+            lease_a.assert_owned()
+        except xflock.LockLostError:
+            pass
+        else:
+            raise RuntimeError("two-mount assert_owned() missed external release from peer mount")
+
+        lease_b = xflock.acquire_xflock(lock_b, timeout=10.0, fsync=False)
+        try:
+            try:
+                lease_a.assert_owned()
+            except xflock.LockLostError:
+                pass
+            else:
+                raise RuntimeError(
+                    "two-mount assert_owned() missed successor takeover on peer mount"
+                )
+        finally:
+            lease_b.release()
+
+        # Case B: rename owner-<token>.json -> retire-<id>.json from mounts[1] while keeping both
+        # the retired receipt inode and <lock>/held/ alive on the server (tests held_fd SETATTR
+        # cache invalidation + owner_fd/lstat inode identity verification on live NFSv3/v4).
+        lease_c = xflock.acquire_xflock(lock_a, timeout=10.0, fsync=False)
+        owner_c_a = lock_a / "held" / f"owner-{lease_c.token}.json"
+        owner_c_b = lock_b / "held" / f"owner-{lease_c.token}.json"
+        os.lstat(lock_a / "held")
+        os.listdir(lock_a / "held")
+        os.lstat(owner_c_a)
+        lease_c.assert_owned()
+
+        retired_b = lock_b / f"retire-{uuid.uuid4().hex}.json"
+        os.rename(owner_c_b, retired_b)
+        try:
+            lease_c.assert_owned()
+        except xflock.LockLostError:
+            pass
+        else:
+            raise RuntimeError(
+                "two-mount assert_owned() missed cross-mount rename-to-retire with live inode"
+            )
+    finally:
+        if lock_a.exists():
+            shutil.rmtree(lock_a, ignore_errors=True)
+
+
 def run_sigkill_stress(
     mounts: list[Path],
     *,
@@ -1536,6 +1606,12 @@ def main(argv: list[str] | None = None) -> int:
                 check_dead_holder_keeps_lock(mounts)
             except Exception as exc:  # noqa: BLE001
                 error = f"dead holder on SMB: {type(exc).__name__}: {exc}"
+                invariants = replace(invariants, error=error)
+        elif not on_smb and len(mounts) >= 2 and invariants.error is None:
+            try:
+                check_two_mount_assert_owned(mounts)
+            except Exception as exc:  # noqa: BLE001
+                error = f"two-mount assert_owned: {type(exc).__name__}: {exc}"
                 invariants = replace(invariants, error=error)
         inv_ok = (
             invariants.error is None

@@ -1068,8 +1068,9 @@ def _win_assert_owner_file_live(lock_path: Path, owner_name: str) -> str | None:
                     err = int(get_last_error())
                     if err in {_WIN_ERROR_FILE_NOT_FOUND, _WIN_ERROR_PATH_NOT_FOUND}:
                         return "owner record vanished"
-                    if err in _WIN_FLUSH_UNSUPPORTED_ERRORS:
-                        return None
+                    # Windows does not classify local vs SMB paths via
+                    # `_is_verified_local_filesystem`, so fail closed on SetFileTime errors
+                    # rather than confirming ownership without server validation.
                     raise _win_error_to_oserror(err, owner_path)
                 return None
             finally:
@@ -1131,11 +1132,12 @@ def _assert_owner_file_live(lock_path: Path, owner_name: str) -> str | None:
         except OSError as exc:
             if exc.errno in _OWNER_LOST_ERRNOS:
                 return f"owner record vanished ({exc.strerror or exc})"
-            if exc.errno in _FSYNC_UNSUPPORTED_ERRNOS:
+            if exc.errno in _FSYNC_UNSUPPORTED_ERRNOS and _is_verified_local_filesystem(lock_path):
                 return None
             raise
         return None
 
+    verified_local = _is_verified_local_filesystem(lock_path)
     container_fd = -1
     held_fd = -1
     owner_fd = -1
@@ -1190,10 +1192,9 @@ def _assert_owner_file_live(lock_path: Path, owner_name: str) -> str | None:
         except OSError as exc:
             if exc.errno in _OWNER_LOST_ERRNOS:
                 return f"lock held directory vanished ({exc.strerror or exc})"
-            if exc.errno not in _FSYNC_UNSUPPORTED_ERRNOS and exc.errno not in {
-                errno.EACCES,
-                errno.EPERM,
-            }:
+            if exc.errno not in {errno.EACCES, errno.EPERM} and not (
+                verified_local and exc.errno in _FSYNC_UNSUPPORTED_ERRNOS
+            ):
                 raise
 
         try:
@@ -1239,7 +1240,7 @@ def _assert_owner_file_live(lock_path: Path, owner_name: str) -> str | None:
         except OSError as exc:
             if exc.errno in _OWNER_LOST_ERRNOS:
                 return f"owner record vanished on server ({exc.strerror or exc})"
-            if exc.errno not in _FSYNC_UNSUPPORTED_ERRNOS:
+            if not (verified_local and exc.errno in _FSYNC_UNSUPPORTED_ERRNOS):
                 raise
 
         # Re-verify `<lock>/held/<owner_name>` still links to the exact same inode (catches

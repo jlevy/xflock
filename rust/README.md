@@ -122,6 +122,9 @@ Use `release()` or `with_xflock` when the result matters.
   other platforms and unsupported mount types are not refused automatically. Local
   block-device disks and named volumes inside VMs and containers are supported; see
   [Supported, Planned, and Unsupported Filesystems](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
+- **Indefinite waits (`LockOptions::no_timeout()`):** `no_timeout()` blocks until the lock
+  is acquired and cannot be cancelled externally. For cancellable long waits, loop with a
+  finite `timeout` and check an `AtomicBool` or channel between calls.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
   the holder. An operator finds the token and releases the lock with `release_xflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).

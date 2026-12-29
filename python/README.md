@@ -61,7 +61,7 @@ with xflock("state/index.lock", timeout=15.0, make_parents=True) as held:
     index_path.write_text(json.dumps(data), encoding="utf-8")
 
 # Split acquire/release with context-managed XfLock (map LockTimeoutError only on acquire)
-# and server-validated publish fencing (`assert_owned()`):
+# and a server-validated pre-publish ownership check (`assert_owned()`):
 lock = acquire_xflock("state/index.lock", timeout=15.0, reclaim_dead=False, private=True)
 with lock:
     data = json.loads(index_path.read_text(encoding="utf-8"))

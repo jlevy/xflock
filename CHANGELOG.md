@@ -95,8 +95,17 @@ Follow this cutover checklist for any deployment or repository upgrading from `v
    - **Custom offline cleanup scripts:** Replace `rm -rf <lock> .<name>.locktmp` on retired
      lock paths with `xflock clean <lock>` or `clean_xflock(lock_path)` (`cleanXflock` in
      TypeScript), which refuses active, non-empty, unmarked, or legacy `f01` directories.
-   - **Lock-name filters:** `is_valid_lock_name()` / `isValidLockName()` no longer reject
-     names ending in `.locktmp` (for example, `foo.locktmp` is now valid under `XF-NAM-02`).
+   - **Lock-name filters and error hierarchy:** `is_valid_lock_name()` / `isValidLockName()`
+     no longer reject names ending in `.locktmp` (for example, `foo.locktmp` is now valid
+     under `XF-NAM-02`). In Python, `LockNameError` subclasses both `XfLockError` and
+     `ValueError` so existing `except ValueError:` handlers keep working (TypeScript
+     continues to throw `RangeError` for invalid lock names; Rust returns
+     `LockError::InvalidInput`).
+   - **TypeScript `timeoutMs: null` semantics:** Previously, passing `timeoutMs: null` in
+     TypeScript fell through (`options?.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS`) to the 30 s
+     default; it now waits indefinitely. Synchronous `acquireXflockSync` / `withXflockSync`
+     with `timeoutMs: null` block the thread without polling `AbortSignal` during waits
+     (use async `acquireXflock` / `withXflock` for cancellable indefinite waits).
 
 #### Rolling Back to `v0.2.x`
 
@@ -126,13 +135,15 @@ If you need to roll back a deployment from `v0.3.0` (`f02`) to `v0.2.x` (`f01`):
   via `O_CREAT | O_EXCL | O_NOFOLLOW`, inspection skips listing `<lock>/` and
   `<lock>/held/`, and post-commit pruning skips `<lock>/`—performing zero `listdir` calls
   across the entire acquire/inspect/release lifecycle.
-- **Release, cancellation, ownership fencing, and ergonomics:**
-  - Server-validated publish fencing via `XfLock.assert_owned()` (`assertOwned()` /
-    `assertOwnedSync()` in TypeScript) and public `XfLock.is_acquiring_process()`
-    (`isAcquiringProcess()` in TypeScript) across Python, Rust, and TypeScript—checking
-    process/fork identity, release state, non-blocking `O_NOFOLLOW` regular-file status,
-    and server timestamp revalidation (`futimens`/`SETATTR` on POSIX, `utimensat` without
-    opening on Linux SMB per `XF-INS-05`, Win32 `SetFileTime` on Windows).
+- **Release, cancellation, ownership checks, and ergonomics:**
+  - Point-in-time server-validated pre-publish ownership checks via `XfLock.assert_owned()`
+    (`assertOwned()` / `assertOwnedSync()` in TypeScript; not a storage-enforced fencing
+    token) and public `XfLock.is_acquiring_process()` (`isAcquiringProcess()` in
+    TypeScript) across Python, Rust, and TypeScript—checking process/fork identity, release
+    state, non-blocking `O_NOFOLLOW` regular-file status, and server timestamp revalidation
+    (`futimens`/`SETATTR` on POSIX, `utimensat` without opening on Linux SMB per
+    `XF-INS-05`, Win32 `SetFileTime` on Windows; failing closed on remote/unverified mounts
+    if timestamp revalidation is unsupported or denied).
   - Owner-only POSIX modes via `private=True` (Python), `LockOptions::private(true)`
     (Rust), `private: true` (TypeScript), and `xflock run --private` (CLI), creating
     newly created parent directories (`make_parents`), `<lock>/`, `<lock>/held/`, and

@@ -1224,8 +1224,8 @@ def test_s11_interrupt_after_stage_mkdir_and_init_create_cleans_up_artifacts(
     lock2.mkdir()
     real_create = _locking._create_empty_exclusive_file
 
-    def interrupt_after_init_create(p: Path) -> None:
-        real_create(p)
+    def interrupt_after_init_create(p: Path, *args: Any, **kwargs: Any) -> None:
+        real_create(p, *args, **kwargs)
         if p.name.startswith(".init-"):
             raise KeyboardInterrupt("signal right after init create")
 

@@ -711,15 +711,21 @@ firewall:
   (`make_parents=True`), `<lock>/`, `<lock>/held/`, and protocol files atomically at
   `0o700` / `0o600` on POSIX (no-op on Windows; pre-existing directories are never
   `chmod`ed).
-- **Publish fencing (`XfLock.assert_owned()`):** Read-only `inspect_xflock()` does not
-  issue a server revalidation RPC and can show stale client caches on NFSv3/v4. Call
-  `lease.assert_owned()` (`assertOwned()` / `assertOwnedSync()` in TypeScript) right
+- **Pre-publish ownership check (`XfLock.assert_owned()`):** Read-only `inspect_xflock()`
+  does not issue a server revalidation RPC and can show stale client caches on NFSv3/v4.
+  Call `lease.assert_owned()` (`assertOwned()` / `assertOwnedSync()` in TypeScript) right
   before an atomic publish step (such as `os.replace()`): it checks process and fork
   identity, handle release state, and `<lock>/held/owner-<token>.json` with
-  `O_NOFOLLOW | O_NONBLOCK` + `S_ISREG` and a server timestamp revalidation
+  `O_NOFOLLOW | O_NONBLOCK` and `S_ISREG` plus a server timestamp revalidation
   (`futimens` / `SETATTR` on POSIX, `utimensat` without opening the file on Linux SMB per
   `XF-INS-05`, or Win32 `SetFileTime` on Windows), raising `LockLostError` if ownership
-  was lost or replaced.
+  was lost or replaced. On non-local or unverified mounts, unsupported timestamp updates
+  (and pure-Node explicit-timestamp `EPERM` on UID-squashed mounts such as NFS
+  `all_squash` or Linux SMB `uid=0`) fail closed by propagating an operational error
+  rather than confirming ownership without server validation. This is a point-in-time
+  server-validated check, not a storage-enforced fencing token: ownership can still change
+  between `assert_owned()` returning and the subsequent publish operation if an operator
+  releases the lock or the process pauses.
 - **Explicit non-goals (`LOCK_SH` and `pass_fds`):** `xflock` is strictly an exclusive
   mutex scoped to the acquiring process. Shared reader locks (`LOCK_SH` / read-write
   locks) and child-process file-descriptor lock inheritance (`pass_fds`) are explicit
@@ -801,8 +807,12 @@ firewall:
   `<lock>/` are pruned after retention expires (off Linux SMB); releases are not flushed.
 - **Timeout semantics and long-wait NFS polling:** `timeout` accepts any finite
   non-negative number, or `None` in Python (`LockOptions::no_timeout()` in Rust;
-  `timeoutMs: null` in TypeScript) to wait indefinitely while still honoring
-  `cancel_event` / `AbortSignal`.
+  `timeoutMs: null` in TypeScript) to wait indefinitely. Python honors `cancel_event` and
+  async TypeScript (`acquireXflock` / `withXflock`) honors `AbortSignal` during indefinite
+  waits; synchronous TypeScript (`acquireXflockSync` / `withXflockSync`) blocks the thread
+  without polling `AbortSignal` during waits, and Rust’s `LockOptions::no_timeout()`
+  cannot be cancelled externally (for cancellable long waits in Rust, loop with a finite
+  `timeout` and check an `AtomicBool` or channel between calls).
   It bounds the **contention retry loop**, never a single blocked kernel or unresponsive
   NFS/SMB syscall (such as a hard-mounted NFS server outage in uninterruptible sleep).
   `timeout=0` makes one attempt (plus at most one post-deadline retry after clearing an
@@ -936,9 +946,10 @@ writers on the same host—then clear the idle regular file before calling
 hold an `flock` on it, or the path may contain non-empty data.
 Clear an idle 0-byte legacy lock file safely on POSIX by pinning `<parent>` with
 `O_DIRECTORY` (following parent symlinks such as `/tmp` -> `/private/tmp` on macOS and
-`/var/run` -> `/run` on Linux, while applying `O_NOFOLLOW` to `lock_path.name`), taking a
-non-blocking exclusive `flock`, re-verifying size `0` and matching `(st_dev, st_ino)` while
-holding the `flock`, and unlinking via `dir_fd`:
+`/var/run` -> `/run` on Linux, while applying `O_NOFOLLOW` to `lock_path.name`), opening
+the file with `O_RDWR` (required by Linux NFSv4 for `LOCK_EX`, where `O_RDONLY` fails with
+`EBADF`), taking a non-blocking exclusive `flock`, re-verifying size `0` and matching
+`(st_dev, st_ino)` while holding the `flock`, and unlinking via `dir_fd`:
 
 ```python
 import errno, fcntl, os, stat
@@ -952,9 +963,11 @@ def clear_legacy_empty_flock_file(lock_path: Path) -> bool:
         return False
     try:
         try:
+            # O_RDWR: Linux NFSv4 requires a writable descriptor for flock(LOCK_EX);
+            # O_RDONLY fails with EBADF on NFSv4.
             fd = os.open(
                 lock_path.name,
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
                 dir_fd=parent_fd,
             )
         except OSError as exc:

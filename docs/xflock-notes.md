@@ -661,9 +661,14 @@ Full per-operation parity and boundaries are tracked in
   Because Node’s `fs.futimesSync`/`fs.lutimesSync` pass explicit timestamps rather than
   `NULL` (`UTIME_NOW`), POSIX restricts the timestamp update to `euid == st_uid` (returning
   `EPERM` even when `W_OK` is granted, for example on `vfat`/`exfat`, Linux SMB `uid=0`, or
-  NFS `all_squash`). On POSIX mounts where `st.uid !== euid`, `assertOwned()` /
+  NFS `all_squash`). On **verified local POSIX filesystems** (`isVerifiedLocalFilesystem ==
+  true`, such as local `vfat`/`exfat`) where `st.uid !== euid`, `assertOwned()` /
   `assertOwnedSync()` treats `EPERM` from `futimes`/`lutimes` as this pure-Node limitation
-  and still completes the `open`/`fstat`/`lstat` `(dev, ino)` verification.
+  and completes the `open`/`fstat`/`lstat` `(dev, ino)` verification. On remote or
+  unverified mounts (such as NFS `all_squash` or Linux SMB `uid=0`), `assertOwned()` /
+  `assertOwnedSync()` fails closed by propagating `EPERM` rather than confirming ownership
+  without a server `SETATTR`; use Python or Rust (which pass `NULL` `UTIME_NOW`) when
+  server-validated ownership checks are needed on UID-squashed remote mounts.
 - **Windows (limited):** Each acquire reads `MachineGuid` once with
   `%SystemRoot%\System32\reg.exe` (`/reg:64`).
   Pure Node cannot call the Win32 handle APIs, so:

@@ -138,12 +138,24 @@ def test_assert_owned_fifo_symlink_non_dir_estale_and_eio(
         assert exc_eio.value.errno == errno.EIO
         monkeypatch.undo()
 
-        # 6. Unsupported futimens (EOPNOTSUPP) still verifies lstat inode match and succeeds.
+        # 6. Unsupported futimens (EOPNOTSUPP): allowed ONLY on verified local filesystems (A4);
+        #    on remote/non-local mounts it must propagate as OSError instead of confirming ownership.
         def eopnotsupp_utime(_target: Any, *_args: Any, **_kwargs: Any) -> None:
             raise OSError(errno.EOPNOTSUPP, "Operation not supported")
 
+        def _is_local(_p: Path) -> bool:
+            return True
+
+        def _is_remote(_p: Path) -> bool:
+            return False
+
         monkeypatch.setattr(os, "utime", eopnotsupp_utime)
+        monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _is_local)
         lease_stale.assert_owned()
+        monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _is_remote)
+        with pytest.raises(OSError) as exc_eop:
+            lease_stale.assert_owned()
+        assert exc_eop.value.errno == errno.EOPNOTSUPP
         monkeypatch.undo()
 
 
@@ -169,6 +181,21 @@ def test_assert_owned_linux_smb_respects_xf_ins_05(
 
     monkeypatch.setattr(os, "open", forbid_open_owner)
     lease.assert_owned()
+
+    # A4: unsupported utime on a non-local (Linux SMB) mount fails closed with OSError.
+    def eopnotsupp_utime(_target: Any, *_args: Any, **_kwargs: Any) -> None:
+        raise OSError(errno.EOPNOTSUPP, "Operation not supported")
+
+    def _is_remote(_p: Path) -> bool:
+        return False
+
+    monkeypatch.setattr(os, "utime", eopnotsupp_utime)
+    monkeypatch.setattr(_fs, "_is_verified_local_filesystem", _is_remote)
+    with pytest.raises(OSError) as exc_smb_eop:
+        lease.assert_owned()
+    assert exc_smb_eop.value.errno == errno.EOPNOTSUPP
+    monkeypatch.undo()
+    monkeypatch.setattr(_fs, "_may_look_into", _no_look)
 
     owner_path.unlink()
     with pytest.raises(xflock.LockLostError):
@@ -808,6 +835,36 @@ def test_private_probe_mode_and_parent_edge_cases(
         xflock.acquire_xflock(
             blocker / "nested" / "bad.lock", make_parents=True, private=True, fsync=False
         )
+
+
+def test_s9_slow_on_contention_refreshes_inspection_after_holder_releases(tmp_path: Path) -> None:
+    lock_path = tmp_path / "s9_fresh.lock"
+    holder = xflock.acquire_xflock(lock_path, fsync=False)
+    seen: list[xflock.LockInfo] = []
+
+    def slow_release(info: xflock.LockInfo) -> None:
+        seen.append(info)
+        assert holder.release() is True
+        time.sleep(0.06)
+
+    t0 = time.monotonic()
+    with pytest.raises(xflock.LockTimeoutError) as exc_info:
+        xflock.acquire_xflock(
+            lock_path,
+            timeout=0.04,
+            poll_interval=5.0,
+            fsync=False,
+            on_contention=slow_release,
+        )
+    assert time.monotonic() - t0 < 1.0
+    assert len(seen) == 1
+    assert seen[0].token == holder.token
+    # Fresh inspection after callback sees unlocked state (not stale released holder) and does
+    # NOT speculatively acquire past the deadline.
+    assert exc_info.value.holder_state == "contended"
+    assert exc_info.value.holder_token is None
+    assert exc_info.value.holder_owner is None
+    assert xflock.inspect_xflock(lock_path).status == "unlocked"
 
 
 def test_sleep_or_cancel_caps_delay_at_threading_timeout_max() -> None:

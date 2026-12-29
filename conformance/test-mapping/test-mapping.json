@@ -1002,6 +1002,151 @@
     },
     "test_a7_cancel_event_during_post_commit_pruning_rolls_back_lock": {
       "excluded": "Python cooperative threading.Event cancellation during post-commit pruning; TypeScript AbortSignal interrupts only at async sleeps and Rust has no cancel_event."
+    },
+    "test_assert_owned_live_released_external_and_retire_rename": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::assertOwned / assertOwnedSync and isAcquiringProcess verify live ownership and catch rename/release"
+        ],
+        "rust": [
+          "rust/tests/v03_ergonomics.rs::assert_owned_live_released_external_and_retire_rename"
+        ]
+      }
+    },
+    "test_assert_owned_fifo_symlink_non_dir_estale_and_eio": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::assertOwnedSync rejects FIFO, symlink, wrong pid, ESTALE, and respects Linux SMB XF-INS-05",
+          "typescript/tests/v03_ergonomics.test.ts::assertOwnedSync handles Windows, inode mismatch, EOPNOTSUPP, container replaced, and contentionLockInfo variants"
+        ],
+        "rust": [
+          "rust/tests/v03_ergonomics.rs::assert_owned_fifo_and_symlink_fail_fast_without_blocking",
+          "rust/src/fs.rs::unix_verify_owner_file_live_and_no_open_edges",
+          "rust/src/locking/fault_tests.rs::v03_ergonomics_fault_injection_smb_assert_owned_holder_owner_and_private_probe"
+        ]
+      }
+    },
+    "test_assert_owned_linux_smb_respects_xf_ins_05": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::assertOwnedSync rejects FIFO, symlink, wrong pid, ESTALE, and respects Linux SMB XF-INS-05"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::v03_ergonomics_fault_injection_smb_assert_owned_holder_owner_and_private_probe"
+        ]
+      }
+    },
+    "test_assert_owned_and_is_acquiring_process_in_forked_child_with_pid_collision": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::assertOwnedSync rejects FIFO, symlink, wrong pid, ESTALE, and respects Linux SMB XF-INS-05"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::v03_ergonomics_fault_injection_smb_assert_owned_holder_owner_and_private_probe"
+        ]
+      }
+    },
+    "test_private_true_creates_0700_dirs_and_0600_files_without_chmodding_existing": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::private: true creates 0700 dirs and 0600 files without chmodding pre-existing parents"
+        ],
+        "rust": [
+          "rust/tests/v03_ergonomics.rs::private_option_creates_0700_dirs_and_0600_files_without_chmodding_existing"
+        ]
+      }
+    },
+    "test_xflock_handle_context_manager_normal_early_loss_and_body_exception": {
+      "excluded": "Python-specific XfLock.__enter__/__exit__ context-manager protocol; TypeScript covers using/await using Disposable handles and Rust provides Drop and with_xflock."
+    },
+    "test_timeout_holder_owner_and_pickle_roundtrip": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::LockTimeoutError exposes holderOwner and onContention fires at most once"
+        ],
+        "rust": [
+          "rust/tests/v03_ergonomics.rs::timeout_populates_holder_owner_and_no_timeout_waits_for_release",
+          "rust/src/locking/fault_tests.rs::v03_ergonomics_fault_injection_smb_assert_owned_holder_owner_and_private_probe"
+        ]
+      }
+    },
+    "test_on_contention_once_not_on_try_lock_exception_cleanup_and_cancel": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::LockTimeoutError exposes holderOwner and onContention fires at most once",
+          "typescript/tests/v03_ergonomics.test.ts::S3: rejects async or thenable-returning onContention without unhandledRejection in a real Node subprocess"
+        ],
+        "rust": {
+          "excluded": "Rust LockOptions intentionally omits an on_contention callback; callers use finite timeouts or inspect_xflock directly."
+        }
+      }
+    },
+    "test_lock_name_error_hierarchy_pickle_and_cli_exit_64": {
+      "excluded": "Python-specific LockNameError(XfLockError, ValueError) subclass hierarchy, pickle roundtrip, and CLI exit 64; TypeScript throws RangeError and Rust returns LockError::InvalidInput (covered by XF-NAM-02/XF-NAM-04 vectors)."
+    },
+    "test_timeout_none_waits_indefinitely_and_honors_cancel": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::LockTimeoutError exposes holderOwner and onContention fires at most once"
+        ],
+        "rust": [
+          "rust/tests/v03_ergonomics.rs::timeout_populates_holder_owner_and_no_timeout_waits_for_release"
+        ]
+      }
+    },
+    "test_assert_owned_readonly_held_private_takeover_and_unix_socket": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::handles adversarial review edge cases: 0o555 held, cross-user 0o700 held, non-owner EPERM, AF_UNIX socket, SMB ENOTDIR, dead reclaim onContention, slow callback, and private edge cases"
+        ],
+        "rust": [
+          "rust/tests/v03_ergonomics.rs::assert_owned_readonly_held_unix_socket_and_private_parent_edge_cases"
+        ]
+      }
+    },
+    "test_assert_owned_linux_smb_recovers_from_transient_enotdir": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::handles adversarial review edge cases: 0o555 held, cross-user 0o700 held, non-owner EPERM, AF_UNIX socket, SMB ENOTDIR, dead reclaim onContention, slow callback, and private edge cases"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::v03_ergonomics_fault_injection_smb_assert_owned_holder_owner_and_private_probe"
+        ]
+      }
+    },
+    "test_on_contention_dead_reclaim_and_slow_callback_timeout": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::handles adversarial review edge cases: 0o555 held, cross-user 0o700 held, non-owner EPERM, AF_UNIX socket, SMB ENOTDIR, dead reclaim onContention, slow callback, and private edge cases"
+        ],
+        "rust": {
+          "excluded": "Rust LockOptions intentionally omits an on_contention callback."
+        }
+      }
+    },
+    "test_private_probe_mode_and_parent_edge_cases": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::handles adversarial review edge cases: 0o555 held, cross-user 0o700 held, non-owner EPERM, AF_UNIX socket, SMB ENOTDIR, dead reclaim onContention, slow callback, and private edge cases"
+        ],
+        "rust": [
+          "rust/tests/v03_ergonomics.rs::assert_owned_readonly_held_unix_socket_and_private_parent_edge_cases",
+          "rust/src/locking/fault_tests.rs::v03_ergonomics_fault_injection_smb_assert_owned_holder_owner_and_private_probe"
+        ]
+      }
+    },
+    "test_s9_slow_on_contention_refreshes_inspection_after_holder_releases": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v03_ergonomics.test.ts::S9: refreshes inspection when a slow onContention callback exceeds timeoutMs after holder release"
+        ],
+        "rust": {
+          "excluded": "Rust LockOptions intentionally omits an on_contention callback."
+        }
+      }
+    },
+    "test_sleep_or_cancel_caps_delay_at_threading_timeout_max": {
+      "excluded": "Python-specific threading.Event.wait TIMEOUT_MAX cap; Rust std::thread::sleep and TypeScript setTimeout use their own duration types."
     }
   }
 }

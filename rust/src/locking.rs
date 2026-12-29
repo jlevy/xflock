@@ -20,12 +20,11 @@ use std::time::Duration;
 use crate::fs::{
     self, ClockOps, EintrRetry, ExplainedEio, FsOps, ReadRegularResult, RealClock, RealFs,
     StatInfo, VerifyOwnerResult, drop_stale_dir_cache, is_ebusy_error, is_enotdir_error,
-    is_eremoteio_error,
-    is_estale_error, is_linux_smb_transient_error, is_missing_error, is_nofollow_errno,
-    is_nofollow_or_nonreg_errno, is_not_empty_error, is_path_absent_error, is_permission_error,
-    is_space_exhausted_errno, lstat_dir_or_recheck_smb, lstat_dir_or_recheck_smb_mode,
-    lstat_regular_or_recheck_smb_mode, retry_win_permission, revalidate_parent_dir,
-    touch_dir_nofollow, touch_owner_file_best_effort,
+    is_eremoteio_error, is_estale_error, is_linux_smb_transient_error, is_missing_error,
+    is_nofollow_errno, is_nofollow_or_nonreg_errno, is_not_empty_error, is_path_absent_error,
+    is_permission_error, is_space_exhausted_errno, lstat_dir_or_recheck_smb,
+    lstat_dir_or_recheck_smb_mode, lstat_regular_or_recheck_smb_mode, retry_win_permission,
+    revalidate_parent_dir, touch_dir_nofollow, touch_owner_file_best_effort,
 };
 use crate::liveness::{ForkSafe, LivenessOps, RealLiveness, ReentrantLock, ReentrantLockGuard};
 use crate::protocol::{
@@ -256,20 +255,23 @@ impl XfLock {
         self.released.load(Ordering::Acquire)
     }
 
-    /// Server-authoritatively verify that this process still owns the lock (publish fencing).
+    /// Verify with the server that this process still owns the lock right now (point-in-time
+    /// pre-publish ownership check, not a storage-enforced fencing token).
     ///
     /// Checks process/fork identity, handle release state, and verifies on disk that
     /// `<lock>/held/owner-<token>.json` is still a regular non-symlink file linked in
     /// `<lock>/held/`, issuing a server timestamp revalidation (`futimens`/`SETATTR` on POSIX,
     /// `utimensat` without opening a handle on Linux SMB per `XF-INS-05`, or Win32 `SetFileTime`
     /// on Windows) so stale client directory caches cannot hide an external release or reclaim.
-    /// Never blocks on planted FIFOs.
+    /// Never blocks on planted FIFOs. Ownership can still change after this call returns (for
+    /// example, via operator release or a process pause).
     ///
     /// # Errors
     ///
     /// Returns [`LockError::Lost`] if called from a forked child, after release, or if the
     /// container, `<lock>/held/`, or owner record is missing, replaced, retired, or non-regular.
-    /// Returns [`LockError::Io`] on operational filesystem failures (`EIO`, `EMFILE`, etc.).
+    /// Returns [`LockError::Io`] on operational filesystem failures (`EIO`, `EMFILE`, unsupported
+    /// server timestamp revalidation on non-local mounts, etc.).
     pub fn assert_owned(&self) -> Result<(), LockError> {
         self.assert_owned_with_ops(&RealFs, &RealLiveness, &RealClock::new())
     }

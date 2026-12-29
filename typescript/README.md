@@ -136,7 +136,7 @@ Top-level `xflock` exports:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `timeoutMs` | `number \| null` | `30_000` | Maximum wait time in milliseconds before `LockTimeoutError`, `0` for try-lock, or `null` to wait indefinitely (honoring `signal`). |
+| `timeoutMs` | `number \| null` | `30_000` | Maximum wait time in milliseconds before `LockTimeoutError`, `0` for try-lock, or `null` to wait indefinitely (async API honors `signal`; sync API blocks without polling `signal` during waits). |
 | `pollIntervalMs` | `number` | `50` | Mean polling interval in milliseconds (jittered 0.5x to 1.5x; use `250`–`1000` for long-wait NFS locks). |
 | `reclaimDead` | `boolean` | `true` | Automatically reclaim proven-dead local holders under Rule 6 (not on a Linux SMB mount). |
 | `makeParents` | `boolean` | `false` | Create missing parent directories before staging. |
@@ -151,12 +151,24 @@ Top-level `xflock` exports:
 - **Pure Node.js with zero native addons:** Runs out of the box without binary downloads or
   install scripts. Conforms fully to the `xflock` specification on **Linux and macOS**, and
   passes the same vectors, scenarios, and fault tests as the Python and Rust packages there.
-- **What blocks the thread:** The synchronous API blocks the thread until it returns.
+- **What blocks the thread:** The synchronous API blocks the thread until it returns and
+  does not poll `AbortSignal` during contention waits (so `acquireXflockSync` /
+  `withXflockSync` with `timeoutMs: null` cannot be cancelled via `signal`; use the async
+  API for cancellable indefinite waits).
   The asynchronous API yields to the event loop between polls, also when `pollIntervalMs`
   is `0`, but each file-system call runs synchronously.
   On macOS and Windows, it also reads the identity of a process or machine from system
   utilities such as `ps` and `reg.exe`. Each of them blocks the thread while it runs, for
   up to 5 seconds if it stalls.
+- **Pre-publish ownership check (`assertOwned()` / `assertOwnedSync()`):** Performs a
+  point-in-time server-validated ownership check (not a storage-enforced fencing token).
+  Because Node.js `fs.futimesSync`/`fs.lutimesSync` pass explicit timestamps rather than
+  `NULL` (`UTIME_NOW`), POSIX requires `euid == st_uid` for the timestamp write. On
+  verified local filesystems (such as local `vfat`/`exfat`), non-owner `EPERM` still
+  verifies `(dev, ino)` identity; on remote or unverified mounts (such as NFS `all_squash`
+  or Linux SMB `uid=0`), `assertOwned()` / `assertOwnedSync()` fails closed by propagating
+  `EPERM` rather than confirming ownership without a server `SETATTR` (use Python or Rust
+  when server-validated ownership checks are needed on UID-squashed remote mounts).
 - **Aborts:** An abort ends the wait and removes the staged files.
   If the lock was acquired before the abort took effect, you get the lock as if there was no
   abort, so release it as usual.

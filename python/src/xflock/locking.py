@@ -285,21 +285,24 @@ class XfLock:
 
     def assert_owned(self) -> None:
         """
-        Server-authoritatively verify that this process still owns the lock (publish fencing).
+        Verify with the server that this process still owns the lock right now (point-in-time
+        pre-publish ownership check, not a storage-enforced fencing token).
 
         Checks process/fork identity, handle release state, and verifies on disk that
         `<lock>/held/owner-<token>.json` is still a regular non-symlink file linked in
         `<lock>/held/`, sending a server timestamp revalidation (`futimens`/`SETATTR` on
         POSIX NFSv3/v4, `utimensat` without opening a handle on Linux SMB per `XF-INS-05`,
         or Win32 `SetFileTime` on Windows) so stale client directory caches cannot hide an
-        external release or reclaim. Never blocks on planted FIFOs.
+        external release or reclaim. Never blocks on planted FIFOs. Ownership can still
+        change after this call returns (for example, via operator release or a process pause).
 
         Raises:
             LockLostError: If called from a forked child, after `release()`, or if the
                 container, `<lock>/held/`, or owner record is missing, replaced, retired,
                 or non-regular.
-            OSError: On operational filesystem failures (`EIO`, `EMFILE`, etc.) where
-                ownership could not be checked.
+            OSError: On operational filesystem failures (`EIO`, `EMFILE`, unsupported
+                server timestamp revalidation on non-local mounts, etc.) where ownership
+                could not be confirmed.
         """
         if not self.is_acquiring_process():
             raise LockLostError(
@@ -2845,7 +2848,11 @@ def acquire_xflock(
                 _raise_if_cancelled(path, cancel_event)
                 remaining = state.deadline - time.monotonic()
                 if remaining <= 0:
-                    raise _build_timeout_error(state, insp) from None
+                    fresh_insp = _inspect_as_waiter(state)
+                    if _is_own_committed_inspection(state, fresh_insp):
+                        _raise_if_cancelled(path, cancel_event)
+                        return _finish_acquisition(state)
+                    raise _build_timeout_error(state, fresh_insp) from None
             if state.poll_interval > 0:
                 _sleep_or_cancel(
                     path,

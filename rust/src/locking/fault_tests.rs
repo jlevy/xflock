@@ -7427,6 +7427,22 @@ fn v03_ergonomics_fault_injection_smb_assert_owned_holder_owner_and_private_prob
         .assert_owned_with_ops(&smb_fs, &live, &clock)
         .expect_err("EIO must be Io");
     assert!(matches!(io_err, LockError::Io { .. }), "got {io_err:?}");
+
+    // A4: unsupported utime (EINVAL/EOPNOTSUPP) fails closed on non-local (remote/SMB) mounts
+    // and succeeds ONLY on verified local filesystems.
+    smb_fs.hooks.lock().unwrap().utime = Some(Box::new(|_, _, _| Some(Err(err_einval()))));
+    let eop_remote = smb_lease
+        .assert_owned_with_ops(&smb_fs, &live, &clock)
+        .expect_err("unsupported utime on remote mount must fail closed");
+    assert!(
+        matches!(eop_remote, LockError::Io { .. }),
+        "got {eop_remote:?}"
+    );
+    smb_fs.verified_local.store(true, Ordering::Release);
+    smb_lease
+        .assert_owned_with_ops(&smb_fs, &live, &clock)
+        .expect("unsupported utime allowed on verified local FS");
+    smb_fs.verified_local.store(false, Ordering::Release);
     smb_fs.hooks.lock().unwrap().utime = None;
     assert!(smb_lease.release_with_ops(&smb_fs, &live, &clock).unwrap());
 

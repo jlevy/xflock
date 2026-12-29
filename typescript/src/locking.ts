@@ -36,6 +36,7 @@ import {
   isNotFoundError,
   isPermissionError,
   isSymlinkOrReparsePoint,
+  isVerifiedLocalFilesystem,
   isWindowsSharingError,
   makeErrnoError,
   mayLookInto,
@@ -133,7 +134,13 @@ const STICKY_OWNERSHIP_FLAG = Symbol("xflock.stickyOwnership");
 // ---- Public Option Types ----
 
 export interface LockOptions {
-  /** Max wait in ms, `0` for try-lock, or `null` to wait indefinitely (honoring `signal`). */
+  /**
+   * Max wait in ms, `0` for try-lock, or `null` to wait indefinitely.
+   *
+   * Async `acquireXflock` / `withXflock` honor `signal` during waits; synchronous
+   * `acquireXflockSync` / `withXflockSync` block the thread and do not poll `signal` during waits
+   * (use the async API for cancellable indefinite waits).
+   */
   readonly timeoutMs?: number | null;
   /** Mean contention poll sleep in ms (consider `250`–`1000` for long-wait NFS locks). */
   readonly pollIntervalMs?: number;
@@ -2639,7 +2646,7 @@ interface AcquireState {
   readonly makeParents: boolean;
   readonly fsync: boolean;
   readonly isPrivate: boolean;
-  readonly onContention: ((info: LockInfo) => void) | undefined;
+  readonly onContention: ((info: LockInfo) => unknown) | undefined;
   readonly deadlineMonoMs: number;
   contentionNotified: boolean;
   containerVerified: boolean;
@@ -3235,6 +3242,9 @@ function* acquireXflockGen(
   if (onContention !== undefined && typeof onContention !== "function") {
     throw new TypeError(`onContention must be a function or undefined, got ${typeof onContention}`);
   }
+  if (isAsyncFunction(onContention)) {
+    throw new TypeError("onContention must be synchronous and does not accept async callbacks");
+  }
 
   const nowMono = ops.clock.monotonicMs();
   const state: AcquireState = {
@@ -3344,10 +3354,24 @@ function* acquireXflockGen(
       }
       if (state.onContention !== undefined && !state.contentionNotified) {
         state.contentionNotified = true;
-        state.onContention(contentionLockInfo(ops, state, contention.insp, contention.verdict));
+        const cbResult = state.onContention(
+          contentionLockInfo(ops, state, contention.insp, contention.verdict),
+        );
+        if (isPromiseLike(cbResult)) {
+          // Suppress unhandledRejection so a rejected async/thenable callback does not crash Node
+          // while rollback runs and this call throws TypeError.
+          void (cbResult as PromiseLike<unknown>).then(undefined, () => undefined);
+          throw new TypeError(
+            "onContention must be synchronous and must not return a Promise or thenable",
+          );
+        }
         remaining = state.deadlineMonoMs - ops.clock.monotonicMs();
         if (remaining <= 0) {
-          throw buildTimeoutError(ops, state, contention.insp);
+          const freshInsp = yield* inspectAsWaiterGen(ops, state);
+          if (yield* isOwnCommittedInspectionGen(ops, state, freshInsp)) {
+            return yield* finishAcquisitionGen(ops, state);
+          }
+          throw buildTimeoutError(ops, state, freshInsp);
         }
       }
       const delayMs = Math.min(state.pollIntervalMs * ops.clock.pollJitter(), remaining);
@@ -3491,6 +3515,7 @@ function* assertOwnerFileLiveGen(
   const ownerPath = joinChildPath(held, ownerName);
   const nowS = ops.clock.nowMs() / 1000.0;
   const dl = ops.clock.monotonicMs() + WIN_DELETE_PENDING_MS;
+  const verifiedLocal = isVerifiedLocalFilesystem(ops, lockPath);
 
   for (const [dirPath, label] of [
     [lockPath, "lock container"],
@@ -3526,8 +3551,8 @@ function* assertOwnerFileLiveGen(
       "owner record vanished",
       dl,
       {
-        allowUnsupported: true,
-        allowNonOwnerEperm: isNonOwnerPosixUid(ops, ost.value),
+        allowUnsupported: verifiedLocal,
+        allowNonOwnerEperm: verifiedLocal && isNonOwnerPosixUid(ops, ost.value),
       },
     );
     return touched.ok ? null : touched.reason;
@@ -3536,6 +3561,7 @@ function* assertOwnerFileLiveGen(
   // Server-authoritative SETATTR on `<lock>/held` invalidates stale NFSv3/v4 dcache entries.
   // Skip EACCES/EPERM (e.g. another user took over `<lock>/held` under 0o755, or `<lock>/held`
   // is read-only) so `open(ownerPath)` still runs and classifies a missing owner file as lost.
+  // Suppress unsupported-utime errors only on verified local filesystems.
   const heldTouch = yield* runOwnerCheckGen(
     ops,
     () => {
@@ -3543,7 +3569,7 @@ function* assertOwnerFileLiveGen(
     },
     "lock held directory vanished",
     dl,
-    { allowUnsupported: true, allowPermissionSkip: true },
+    { allowUnsupported: verifiedLocal, allowPermissionSkip: true },
   );
   if (!heldTouch.ok) {
     return heldTouch.reason;
@@ -3621,8 +3647,8 @@ function* assertOwnerFileLiveGen(
       "owner record vanished on server",
       dl,
       {
-        allowUnsupported: true,
-        allowNonOwnerEperm: isNonOwnerPosixUid(ops, fst.value),
+        allowUnsupported: verifiedLocal,
+        allowNonOwnerEperm: verifiedLocal && isNonOwnerPosixUid(ops, fst.value),
       },
     );
     if (!touched.ok) {
@@ -3715,8 +3741,9 @@ export class XfLock implements Disposable, AsyncDisposable {
   }
 
   /**
-   * Server-authoritatively verify asynchronously that this process still owns the lock
-   * (publish fencing), throwing `LockLostError` if lost or replaced.
+   * Verify asynchronously with the server that this process still owns the lock right now
+   * (point-in-time pre-publish ownership check, not a storage-enforced fencing token), throwing
+   * `LockLostError` if lost or replaced.
    */
   async assertOwned(): Promise<void> {
     const internal = getXfLockInternals(this);
@@ -3724,8 +3751,9 @@ export class XfLock implements Disposable, AsyncDisposable {
   }
 
   /**
-   * Server-authoritatively verify synchronously that this process still owns the lock
-   * (publish fencing), throwing `LockLostError` if lost or replaced.
+   * Verify synchronously with the server that this process still owns the lock right now
+   * (point-in-time pre-publish ownership check, not a storage-enforced fencing token), throwing
+   * `LockLostError` if lost or replaced.
    */
   assertOwnedSync(): void {
     const internal = getXfLockInternals(this);

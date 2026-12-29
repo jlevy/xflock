@@ -375,6 +375,9 @@ impl LockOptions {
     }
 
     /// Wait indefinitely in the contention loop until the lock is acquired.
+    ///
+    /// Cannot be cancelled externally while waiting; for cancellable long waits, loop with a
+    /// finite [`Self::timeout`] and check an `AtomicBool` or channel between calls.
     #[must_use]
     pub fn no_timeout(mut self) -> Self {
         self.timeout = None;

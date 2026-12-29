@@ -3,6 +3,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -21,10 +22,32 @@ import {
   withXflock,
   withXflockSync,
 } from "../src/index.js";
-import { acquireXflockSyncWithOps, pruneExpiredSidecarsSync } from "../src/locking.js";
+import {
+  acquireXflockSyncWithOps,
+  acquireXflockWithOps,
+  pruneExpiredSidecarsSync,
+} from "../src/locking.js";
 import { newLockToken, serializeOwnerRecord } from "../src/protocol.js";
 
+const TS_ROOT = path.resolve(import.meta.dirname, "..");
 const tempDirs: string[] = [];
+
+function makeLocalLinuxFs(baseFs: RuntimeOps["fs"]): RuntimeOps["fs"] {
+  return {
+    ...baseFs,
+    platform: "linux",
+    statfsMagic: () => 0xef53, // EXT4_SUPER_MAGIC
+    readFileBytes(p: string): Uint8Array {
+      if (p.startsWith("/proc/self/fdinfo/")) {
+        return Buffer.from("mnt_id:\t42\n", "utf8");
+      }
+      if (p === "/proc/self/mountinfo") {
+        return Buffer.from("42 1 8:1 / / rw - ext4 /dev/sda1 rw\n", "utf8");
+      }
+      return baseFs.readFileBytes(p);
+    },
+  };
+}
 
 function makeTempDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-v03-ergo-"));
@@ -333,14 +356,18 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
     fs.rmdirSync(winOwner);
     fs.rmdirSync(path.join(winLock, "held"));
 
-    // 2. POSIX-only: EOPNOTSUPP on futimes and inode swap between fstat(fd) and lstat(ownerPath).
+    // 2. POSIX-only: EOPNOTSUPP on futimes (allowed ONLY on verified local FS per A4; fails
+    //    closed on remote/NFS mounts) and inode swap between fstat(fd) and lstat(ownerPath).
     if (process.platform !== "win32") {
       const swapLock = path.join(dir, "swap.lock");
       let fakeInoDelta = 0n;
       let unsupportedTouch = false;
+      let simulateRemoteNfs = false;
+      const localLinuxFs = makeLocalLinuxFs(baseFs);
       const swapOps: RuntimeOps = {
         fs: {
-          ...baseFs,
+          ...localLinuxFs,
+          statfsMagic: (p: string) => (simulateRemoteNfs ? 0x6969 : localLinuxFs.statfsMagic(p)),
           futimes(fd: number, a: number, m: number) {
             if (unsupportedTouch) {
               throw makeErrnoError("EOPNOTSUPP", "not supported");
@@ -360,6 +387,12 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
       const swapLease = acquireXflockSyncWithOps(swapLock, { fsync: false }, swapOps);
       unsupportedTouch = true;
       swapLease.assertOwnedSync();
+      // A4: on a remote mount (NFS), EOPNOTSUPP on futimes must propagate instead of succeeding.
+      simulateRemoteNfs = true;
+      expect(() => {
+        swapLease.assertOwnedSync();
+      }).toThrow(/not supported/);
+      simulateRemoteNfs = false;
       unsupportedTouch = false;
       fakeInoDelta = 99n;
       expect(() => {
@@ -576,17 +609,21 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
     simulateOtherUser = false;
     expect(privLease.releaseSync()).toBe(true);
 
-    // 5. Pure-Node explicit-timestamp EPERM boundary:
-    //    - st.uid !== euid (FAT/exFAT, SMB uid=0, NFS all_squash) -> succeeds!
-    //    - st.uid === euid -> still throws EPERM!
+    // 5. Pure-Node explicit-timestamp EPERM boundary (A4):
+    //    - verified local FS + st.uid !== euid (e.g. local FAT/exFAT) -> succeeds!
+    //    - verified local FS + st.uid === euid -> throws EPERM!
+    //    - remote/non-local mount (e.g. NFS all_squash, Linux SMB uid=0) + st.uid !== euid ->
+    //      fails closed by propagating EPERM (never silently confirms ownership without server SETATTR)!
     const squashLock = path.join(dir, "squash.lock");
     let simulatedOwnerUid = myEuid + 99;
     let injectFutimesEperm = false;
+    let simulateRemoteSquash = false;
+    const localLinuxFsForSquash = makeLocalLinuxFs(baseFs);
     const squashOps: RuntimeOps = {
       fs: {
-        ...baseFs,
-        platform: "linux",
-        statfsMagic: () => 0xef53, // EXT4_SUPER_MAGIC
+        ...localLinuxFsForSquash,
+        statfsMagic: (p: string) =>
+          simulateRemoteSquash ? 0x6969 : localLinuxFsForSquash.statfsMagic(p),
         getEuid: () => myEuid,
         fstat(fd: number) {
           const st = baseFs.fstat(fd);
@@ -604,6 +641,11 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
     const squashLease = acquireXflockSyncWithOps(squashLock, { fsync: false }, squashOps);
     injectFutimesEperm = true;
     squashLease.assertOwnedSync();
+    simulateRemoteSquash = true;
+    expect(() => {
+      squashLease.assertOwnedSync();
+    }).toThrow(/Operation not permitted/);
+    simulateRemoteSquash = false;
     simulatedOwnerUid = myEuid;
     expect(() => {
       squashLease.assertOwnedSync();
@@ -768,5 +810,192 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
     );
     expect(probeModes).toContain(0o600);
     expect(ppLease.releaseSync()).toBe(true);
+  });
+
+  it("S9: refreshes inspection when a slow onContention callback exceeds timeoutMs after holder release", async () => {
+    const dir = makeTempDir();
+    const baseFs = createDefaultFsOps();
+
+    for (const mode of ["sync", "async"] as const) {
+      const lockPath = path.join(dir, `s9_${mode}.lock`);
+      const holder = acquireXflockSync(lockPath, { fsync: false });
+      let nowMono = 1000;
+      const seen: LockInfo[] = [];
+      const ops: RuntimeOps = {
+        fs: baseFs,
+        clock: {
+          ...defaultRuntimeOps.clock,
+          monotonicMs: () => nowMono,
+          sleepSync(ms: number) {
+            nowMono += ms;
+            throw new Error(`unexpected sync sleep of ${ms}ms after callback exhausted timeout`);
+          },
+          sleepAsync(ms: number) {
+            nowMono += ms;
+            return Promise.reject(
+              new Error(`unexpected async sleep of ${ms}ms after callback exhausted timeout`),
+            );
+          },
+        },
+      };
+
+      const opts = {
+        timeoutMs: 50,
+        pollIntervalMs: 5000,
+        fsync: false,
+        onContention: (info: LockInfo) => {
+          seen.push(info);
+          expect(holder.releaseSync()).toBe(true);
+          nowMono += 100;
+        },
+      };
+
+      let caught: unknown;
+      try {
+        if (mode === "sync") {
+          acquireXflockSyncWithOps(lockPath, opts, ops);
+        } else {
+          await acquireXflockWithOps(lockPath, opts, ops);
+        }
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(LockTimeoutError);
+      const te = caught as LockTimeoutError;
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.token).toBe(holder.token);
+      // Fresh inspection after release sees no stale holder and does NOT speculatively acquire.
+      expect(te.holderState).toBe("contended");
+      expect(te.holderToken).toBeNull();
+      expect(te.holderOwner).toBeNull();
+      expect(fs.existsSync(path.join(lockPath, "held"))).toBe(false);
+    }
+  });
+
+  it("S3: rejects async or thenable-returning onContention without unhandledRejection in a real Node subprocess", async () => {
+    const dir = makeTempDir();
+    const lockPath = path.join(dir, "s3.lock");
+    const holder = await acquireXflock(lockPath, { fsync: false });
+
+    // Upfront rejection of async functions before touching disk.
+    const untouched = path.join(dir, "s3_untouched.lock");
+    expect(() =>
+      acquireXflockSync(untouched, {
+        timeoutMs: 0,
+        onContention: (async () => Promise.resolve()) as unknown as (info: LockInfo) => void,
+      }),
+    ).toThrow(TypeError);
+    await expect(
+      acquireXflock(untouched, {
+        timeoutMs: 0,
+        onContention: (async () => Promise.resolve()) as unknown as (info: LockInfo) => void,
+      }),
+    ).rejects.toThrow(TypeError);
+    expect(fs.existsSync(untouched)).toBe(false);
+
+    // Non-async callback returning a custom thenable is rejected at contention time and cleaned up.
+    expect(() =>
+      acquireXflockSync(lockPath, {
+        timeoutMs: 500,
+        pollIntervalMs: 10,
+        fsync: false,
+        onContention: (() => ({
+          then() {
+            return undefined;
+          },
+        })) as unknown as (info: LockInfo) => void,
+      }),
+    ).toThrow(TypeError);
+    expect(fs.readdirSync(lockPath).filter((n) => n.startsWith("stage-"))).toEqual([]);
+    await holder.release();
+
+    // Real Node subprocess test: rejecting promises/async functions in both sync and async paths
+    // must throw TypeError, remove stage-*, and exit 0 with zero unhandledRejection events.
+    const bundleDir = makeTempDir();
+    fs.writeFileSync(path.join(bundleDir, "package.json"), JSON.stringify({ type: "module" }));
+    const tscCli = path.join(TS_ROOT, "node_modules", "typescript", "bin", "tsc");
+    execFileSync(
+      process.execPath,
+      [
+        tscCli,
+        "src/index.ts",
+        "--outDir",
+        bundleDir,
+        "--rootDir",
+        "src",
+        "--module",
+        "NodeNext",
+        "--moduleResolution",
+        "NodeNext",
+        "--target",
+        "ES2022",
+        "--lib",
+        "ES2022,ESNext.Disposable",
+        "--skipLibCheck",
+        "--strict",
+        "--noEmit",
+        "false",
+      ],
+      { cwd: TS_ROOT, stdio: "pipe" },
+    );
+    const modUrl = pathToFileURL(path.join(bundleDir, "index.js")).href;
+    const subLock = path.join(dir, "s3_sub.lock");
+    const script = `
+      import assert from "node:assert/strict";
+      import fs from "node:fs";
+      import { acquireXflock, acquireXflockSync } from ${JSON.stringify(modUrl)};
+
+      let unhandled = 0;
+      process.on("unhandledRejection", () => { unhandled += 1; });
+
+      const lockPath = ${JSON.stringify(subLock)};
+      const holder = await acquireXflock(lockPath, { fsync: false });
+
+      // 1. async arrow directly -> TypeError in both async and sync APIs.
+      await assert.rejects(
+        () => acquireXflock(lockPath, {
+          timeoutMs: 1000, pollIntervalMs: 10, fsync: false,
+          onContention: async () => { throw new Error("boom-async"); },
+        }),
+        TypeError,
+      );
+      assert.throws(
+        () => acquireXflockSync(lockPath, {
+          timeoutMs: 1000, pollIntervalMs: 10, fsync: false,
+          onContention: async () => { throw new Error("boom-sync"); },
+        }),
+        TypeError,
+      );
+
+      // 2. Non-async wrapper returning a rejecting Promise -> TypeError + no unhandledRejection.
+      await assert.rejects(
+        () => acquireXflock(lockPath, {
+          timeoutMs: 1000, pollIntervalMs: 10, fsync: false,
+          onContention: () => (async () => { throw new Error("boom-promise-async"); })(),
+        }),
+        TypeError,
+      );
+      assert.throws(
+        () => acquireXflockSync(lockPath, {
+          timeoutMs: 1000, pollIntervalMs: 10, fsync: false,
+          onContention: () => Promise.reject(new Error("boom-promise-sync")),
+        }),
+        TypeError,
+      );
+
+      assert.deepEqual(
+        fs.readdirSync(lockPath).filter((n) => n.startsWith("stage-")),
+        [],
+      );
+      await holder.release();
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(unhandled, 0, "must have zero unhandledRejection events");
+      console.log("S3_OK");
+    `;
+    const subScript = path.join(dir, "s3_probe.mjs");
+    fs.writeFileSync(subScript, script, "utf8");
+    const run = spawnSync(process.execPath, [subScript], { encoding: "utf8" });
+    expect(run.status, `stderr=${run.stderr} stdout=${run.stdout}`).toBe(0);
+    expect(run.stdout.trim()).toBe("S3_OK");
   });
 });
