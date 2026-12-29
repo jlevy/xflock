@@ -7687,7 +7687,11 @@ def test_q3_cloned_vm_earlier_boot_requires_local_fs_and_token_before_boot_time(
     def _check_local_fs(_path: Path) -> bool:
         return local_fs_box[0]
 
+    def _allow_look(_path: Path) -> bool:
+        return True
+
     monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(_fs, "_may_look_into", _allow_look)
     monkeypatch.setattr(_liveness, "_local_host", lambda: "clone-vm.example")
     monkeypatch.setattr(_liveness, "_local_machine_id", lambda: "a" * 32)
     monkeypatch.setattr(_liveness, "_local_boot_id", lambda: _BOOT_ID)

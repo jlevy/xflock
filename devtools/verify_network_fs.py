@@ -475,6 +475,16 @@ def _driver_overlap_worker(
     return intervals, None
 
 
+def _overlap_worker_entry(
+    args: tuple[str, int, float, float, float, bool, bool],
+    result_path_str: str,
+) -> None:
+    intervals, err = _overlap_worker(args)
+    Path(result_path_str).write_text(
+        json.dumps({"intervals": intervals, "error": err}), encoding="utf-8"
+    )
+
+
 def run_overlap_oracle(
     mounts: list[Path],
     *,
@@ -501,36 +511,56 @@ def run_overlap_oracle(
     lock_paths = [str(mounts[i % len(mounts)] / lock_name) for i in range(processes)]
 
     results: list[tuple[list[tuple[float, float]], str | None]]
+    timed_out = False
     if resolved_drivers is None:
         worker_args = [
             (lp, holds, hold_seconds, gap_max_seconds, acquire_timeout, fsync, broken_lock)
             for lp in lock_paths
         ]
         ctx = multiprocessing.get_context("spawn")
-        pool = ctx.Pool(processes=processes)
-        timed_out = False
-        try:
-            pending = pool.map_async(_overlap_worker, worker_args)
-            try:
-                results = pending.get(timeout=time_limit)
-            except multiprocessing.TimeoutError:
+        with tempfile.TemporaryDirectory(prefix="xflock-oracle-") as res_tmp:
+            res_dir = Path(res_tmp)
+            res_paths = [res_dir / f"worker-{i}.json" for i in range(processes)]
+            # Daemon processes avoid an unbounded `atexit` join if a child wedges in the kernel.
+            procs = [
+                ctx.Process(
+                    target=_overlap_worker_entry,
+                    args=(arg, str(rpath)),
+                    daemon=True,
+                )
+                for arg, rpath in zip(worker_args, res_paths, strict=True)
+            ]
+            for proc in procs:
+                proc.start()
+            deadline = time.monotonic() + time_limit
+            for proc in procs:
+                remaining = max(0.0, deadline - time.monotonic())
+                proc.join(timeout=remaining)
+            alive = [proc for proc in procs if proc.is_alive()]
+            if alive:
                 timed_out = True
                 # A worker can block in the kernel, where the lock timeout cannot reach it.
-                for worker in getattr(pool, "_pool", ()):
-                    if worker.pid is not None and worker.is_alive():
-                        info = _describe_blocked_worker(worker.pid)
+                for proc in alive:
+                    if proc.pid is not None:
+                        info = _describe_blocked_worker(proc.pid)
                         if info:
                             print(info, flush=True)
-                        _kill_process_tree(worker.pid)
+                        _kill_process_tree(proc.pid)
+                for proc in alive:
+                    proc.join(timeout=1.0)
                 results = [([], f"workers did not finish within {time_limit:g} s")]
-        finally:
-            if timed_out:
-                # Avoid unbounded pool.join() when a child is stuck in uninterruptible kernel sleep.
-                with contextlib.suppress(OSError):
-                    pool.terminate()
             else:
-                pool.close()
-                pool.join()
+                results = []
+                for idx, (proc, rpath) in enumerate(zip(procs, res_paths, strict=True)):
+                    if rpath.is_file():
+                        data = json.loads(rpath.read_text(encoding="utf-8"))
+                        intervals = [(float(a), float(b)) for a, b in data["intervals"]]
+                        err = data["error"]
+                        results.append((intervals, str(err) if err is not None else None))
+                    else:
+                        results.append(
+                            ([], f"worker {idx} exited with code {proc.exitcode} without output")
+                        )
     else:
         stop_event = threading.Event()
         active_procs: list[subprocess.Popen[str]] = []
@@ -556,6 +586,7 @@ def run_overlap_oracle(
             ]
             _done, not_done = concurrent.futures.wait(futs, timeout=time_limit)
             if not_done:
+                timed_out = True
                 stop_event.set()
                 with active_lock:
                     for proc in list(active_procs):
@@ -573,10 +604,11 @@ def run_overlap_oracle(
     completed = sum(len(intervals) for intervals in per_worker)
     overlaps = count_overlaps(per_worker)
 
-    # Best-effort cleanup of any leftover lock container on failure.
-    leftover = mounts[0] / lock_name
-    if leftover.exists():
-        shutil.rmtree(leftover, ignore_errors=True)
+    # Best-effort cleanup of any leftover lock container unless workers wedged in the kernel.
+    if not timed_out:
+        leftover = mounts[0] / lock_name
+        if leftover.exists():
+            shutil.rmtree(leftover, ignore_errors=True)
 
     return OverlapResult(
         mounts=[str(m) for m in mounts],
@@ -845,8 +877,11 @@ def _kill_process_tree(pid: int) -> None:
             pass
         except PermissionError:
             pass
-    with contextlib.suppress(ProcessLookupError):
-        os.kill(pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+        return
+    with contextlib.suppress(OSError):
+        os.kill(pid, signal.SIGTERM)
 
 
 def _release_by_token(lock_path: Path, token: str, driver: tuple[str, ...] | None) -> None:
@@ -1372,6 +1407,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="The directory of the mounts on the SMB server, for the SIGKILL stress on Linux SMB.",
     )
+    parser.add_argument(
+        "--time-limit",
+        type=float,
+        default=300.0,
+        help="Wall-clock timeout in seconds for the overlap oracle.",
+    )
     parser.add_argument("--json-out", type=Path, default=None, help="Optional JSON summary file.")
     args = parser.parse_args(argv)
 
@@ -1427,6 +1468,7 @@ def main(argv: list[str] | None = None) -> int:
             mounts,
             processes=args.processes,
             holds=args.holds,
+            time_limit=args.time_limit,
             impl=args.impl,
             driver_cmds=args.driver_cmd,
         )
@@ -1438,8 +1480,23 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"overlap-oracle: {'PASS' if oracle_ok else 'FAIL'} "
             f"holds={oracle.completed_holds}/{oracle.expected_holds} overlaps={oracle.overlaps}"
-            + (f" error={oracle.error}" if oracle.error else "")
+            + (f" error={oracle.error}" if oracle.error else ""),
+            flush=True,
         )
+        if not oracle_ok:
+            summary_fail: dict[str, Any] = {
+                "impl": args.impl,
+                "mounts": mount_info,
+                "overlap_oracle": asdict(oracle),
+                "invariants": None,
+                "sigkill_stress": None,
+                "passed": False,
+            }
+            if args.json_out is not None:
+                args.json_out.write_text(
+                    json.dumps(summary_fail, indent=2) + "\n", encoding="utf-8"
+                )
+            return 1
 
         invariants = run_invariant_checks(
             mounts[0],
