@@ -133,6 +133,19 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     finds it taken. Listing the parent does not clear this.
     Setting the timestamp of the entry and of its parent does, so the library does that
     after such a contradiction.
+  - On Linux 7.0 (through Linux 7.5-rc1), `SIGKILL` during an NFSv4.1 or NFSv4.2
+    `GETATTR` compound that requested a directory delegation (`_nfs4_proc_getattr()` in
+    `fs/nfs/nfs4proc.c`, which executes synchronously rather than asynchronously like
+    `OPEN`) can abort with `-ERESTARTSYS` after `nfsd` has granted the lease, leaving an
+    orphaned directory delegation on the server.
+    A conflicting `rename` from another NFSv4 client then stalls on `NFS4ERR_DELAY` for
+    up to the server’s lease period (90 s default) while holding `sb->s_vfs_rename_mutex`,
+    blocking other cross-directory renames on that mount until the lease expires or the
+    waiting process is killed.
+    Mutual exclusion is preserved (token-named retirement also remains safe if `nfsiod`
+    retries a `SIGKILL`ed async `rename` in the background); the Linux client workaround is
+    setting `nfsv4.directory_delegations=N` before mounting (tracked in
+    [#31](https://github.com/jlevy/xflock/issues/31)).
   - An error from the publish `rename` does not decide anything by its number.
     While the stage is in place, the lock is not acquired, and the next attempt follows after
     a sleep. On a Linux SMB mount, the rename can fail for a moment with `EACCES`, `ENOENT`,
