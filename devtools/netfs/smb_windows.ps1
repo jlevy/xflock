@@ -36,9 +36,13 @@ if ($Impl -notin @("python", "rust", "ts", "mixed")) {
 
 $ShareName = "xflocktest"
 $ShareDir = "C:\xflock-smb-share"
+$MarkerFileName = ".xflock-smb-test-share"
+$MarkerPath = Join-Path $ShareDir $MarkerFileName
 $UncA = "\\127.0.0.1\$ShareName"
 $UncB = "\\localhost\$ShareName"
 $script:DriversReady = $false
+$script:CreatedDir = $false
+$script:CreatedShare = $false
 
 function Invoke-Checked {
     param(
@@ -106,15 +110,36 @@ function Invoke-Harness {
 }
 
 function Smb-Down {
-    Get-SmbOpenFile -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -like "$ShareDir*" } |
-        Close-SmbOpenFile -Force -ErrorAction SilentlyContinue
+    param([switch]$OnlyCreated)
+
+    $sharePrefix = $ShareDir.TrimEnd('\') + '\'
+    if (-not $OnlyCreated -or $script:CreatedShare -or $script:CreatedDir) {
+        Get-SmbOpenFile -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -ieq $ShareDir -or $_.Path -ilike "$sharePrefix*" } |
+            Close-SmbOpenFile -Force -ErrorAction SilentlyContinue
+    }
+
     $existing = Get-SmbShare -Name $ShareName -ErrorAction SilentlyContinue
     if ($existing) {
-        Remove-SmbShare -Name $ShareName -Force -ErrorAction SilentlyContinue
+        if ($existing.Path -ine $ShareDir) {
+            if (-not $OnlyCreated) {
+                throw "Refusing to remove SMB share '$ShareName': Path '$($existing.Path)' does not match expected '$ShareDir'"
+            }
+        } elseif (-not $OnlyCreated -or $script:CreatedShare) {
+            Remove-SmbShare -Name $ShareName -Force -ErrorAction SilentlyContinue
+            $script:CreatedShare = $false
+        }
     }
-    if (Test-Path $ShareDir) {
-        Remove-Item -Path $ShareDir -Recurse -Force -ErrorAction SilentlyContinue
+
+    if (Test-Path -LiteralPath $ShareDir) {
+        if (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf)) {
+            if (-not $OnlyCreated) {
+                throw "Refusing to remove '$ShareDir': missing test marker '$MarkerFileName'"
+            }
+        } elseif (-not $OnlyCreated -or $script:CreatedDir) {
+            Remove-Item -LiteralPath $ShareDir -Recurse -Force -ErrorAction SilentlyContinue
+            $script:CreatedDir = $false
+        }
     }
 }
 
@@ -126,11 +151,21 @@ function Smb-Up {
         }
     }
 
-    Smb-Down
-    New-Item -ItemType Directory -Path $ShareDir -Force | Out-Null
+    $existingShare = Get-SmbShare -Name $ShareName -ErrorAction SilentlyContinue
+    if ($existingShare) {
+        throw "Refusing to overwrite pre-existing SMB share '$ShareName' (Path=$($existingShare.Path)). Run 'pwsh -File devtools/netfs/smb_windows.ps1 down' first if it belongs to a previous test run."
+    }
+    if (Test-Path -LiteralPath $ShareDir) {
+        throw "Refusing to overwrite pre-existing directory '$ShareDir'. Run 'pwsh -File devtools/netfs/smb_windows.ps1 down' first if it belongs to a previous test run."
+    }
+
+    New-Item -ItemType Directory -Path $ShareDir | Out-Null
+    $script:CreatedDir = $true
+    Set-Content -LiteralPath $MarkerPath -Value "xflock-windows-smb-test-share" -NoNewline
 
     $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
     New-SmbShare -Name $ShareName -Path $ShareDir -FullAccess @($currentUser, "Administrators") -CachingMode None | Out-Null
+    $script:CreatedShare = $true
     Get-SmbShare -Name $ShareName | Format-List Name, Path, CachingMode
 
     if (-not (Test-Path $UncA)) {
@@ -139,7 +174,7 @@ function Smb-Up {
     if (-not (Test-Path $UncB)) {
         throw "Second loopback SMB endpoint is not reachable at $UncB"
     }
-    # Touch both UNC endpoints so Get-SmbConnection shows negotiated SMB 3.x sessions.
+    # Touch both UNC endpoints so Get-SmbConnection shows negotiated SMB 3.1.1 sessions.
     Get-ChildItem -Path $UncA | Out-Null
     Get-ChildItem -Path $UncB | Out-Null
 
@@ -148,9 +183,12 @@ function Smb-Up {
         throw "No active SMB connection found in Get-SmbConnection for share '$ShareName'"
     }
     $conns | Format-Table ServerName, ShareName, Dialect, UserName, NumOpens -AutoSize
-    $smb3Conns = @($conns | Where-Object { $_.Dialect -like "3.*" })
-    if ($smb3Conns.Count -eq 0) {
-        throw "Expected negotiated SMB 3.x dialect for share '$ShareName', got: $(($conns | ForEach-Object { $_.Dialect }) -join ', ')"
+    foreach ($expectedServer in @("127.0.0.1", "localhost")) {
+        $matched = @($conns | Where-Object { $_.ServerName -ieq $expectedServer -and $_.Dialect -eq "3.1.1" })
+        if ($matched.Count -eq 0) {
+            $seen = ($conns | ForEach-Object { "$($_.ServerName):$($_.Dialect)" }) -join ", "
+            throw "Expected active SMB 3.1.1 connection to '$expectedServer\$ShareName', got: $seen"
+        }
     }
 }
 
@@ -408,18 +446,25 @@ function Smb-Test {
 
 try {
     switch ($Step) {
-        "up" { Smb-Up }
+        "up" {
+            try {
+                Smb-Up
+            } catch {
+                Smb-Down -OnlyCreated
+                throw
+            }
+        }
         "test" { Smb-Test }
         "down" { Smb-Down }
         "all" {
             Prepare-Drivers
             $osInfo = [System.Environment]::OSVersion.VersionString
             Write-Host "Windows OS: $osInfo"
-            Smb-Up
             try {
+                Smb-Up
                 Smb-Test
             } finally {
-                Smb-Down
+                Smb-Down -OnlyCreated
             }
         }
     }

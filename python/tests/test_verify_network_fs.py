@@ -396,3 +396,59 @@ def test_stale_cache_fuzz_catches_xflock_errors_and_targets_held_publish(
     assert fuzz.run_in_child("die-acquiring", d_fresh, [tmp_path, tmp_path]) is None
     assert (d_fresh / "x" / ".xflock-f02").is_file()
     assert not (d_fresh / "x" / "held").exists()
+
+
+def test_sigkill_stall_seconds_only_for_smb_or_linux_nfs4_with_dir_delegations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S4: extend SIGKILL stall allowance only on SMB or Linux nfs4 with directory_delegations=Y."""
+    param = tmp_path / "directory_delegations"
+    monkeypatch.setattr(verify_network_fs, "_NFS4_DIR_DELEGATIONS_PARAM", param)
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    nfs4_info = {"/mnt/a": "nfs4 rw,vers=4.2", "/mnt/b": "nfs4 rw,vers=4.2"}
+    nfs3_info = {"/mnt/a": "nfs rw,vers=3", "/mnt/b": "nfs rw,vers=3"}
+    ext4_info = {"/tmp/a": "ext4 rw"}
+
+    # Param file missing -> 0.0 for NFSv4, SMB still gets its allowance.
+    assert verify_network_fs._sigkill_stall_seconds(nfs4_info, on_smb=False) == 0.0  # pyright: ignore[reportPrivateUsage]
+    assert (
+        verify_network_fs._sigkill_stall_seconds(ext4_info, on_smb=True)  # pyright: ignore[reportPrivateUsage]
+        == verify_network_fs._SMB_LEAKED_HANDLE_STALL_S  # pyright: ignore[reportPrivateUsage]
+    )
+
+    # directory_delegations == Y -> applies ONLY to nfs4, keeping nfs (v3) and ext4 strict.
+    param.write_text("Y\n", encoding="utf-8")
+    assert (
+        verify_network_fs._sigkill_stall_seconds(nfs4_info, on_smb=False)  # pyright: ignore[reportPrivateUsage]
+        == verify_network_fs._NFS_DIR_DELEGATION_STALL_S  # pyright: ignore[reportPrivateUsage]
+    )
+    assert verify_network_fs._sigkill_stall_seconds(nfs3_info, on_smb=False) == 0.0  # pyright: ignore[reportPrivateUsage]
+    assert verify_network_fs._sigkill_stall_seconds(ext4_info, on_smb=False) == 0.0  # pyright: ignore[reportPrivateUsage]
+
+    # directory_delegations == N -> strict 0.0 even on nfs4.
+    param.write_text("N\n", encoding="utf-8")
+    assert verify_network_fs._sigkill_stall_seconds(nfs4_info, on_smb=False) == 0.0  # pyright: ignore[reportPrivateUsage]
+
+    # Non-Linux never applies the Linux NFSv4 directory-delegation stall allowance.
+    param.write_text("Y\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert verify_network_fs._sigkill_stall_seconds(nfs4_info, on_smb=False) == 0.0  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGKILL stress requires POSIX")
+def test_sigkill_stress_with_stall_allowance_recovers_cleanly(tmp_path: Path) -> None:
+    """S4: SIGKILL stress with a non-zero stall_seconds completes with zero overlaps and no wedges."""
+    res = verify_network_fs.run_sigkill_stress(
+        [tmp_path],
+        workers=2,
+        duration_seconds=0.4,
+        kill_interval_min=0.1,
+        kill_interval_max=0.15,
+        stall_seconds=1.0,
+        fsync=False,
+    )
+    assert res.error is None
+    assert res.overlaps == 0
+    assert res.kills > 0
+    assert res.completed_holds > 0

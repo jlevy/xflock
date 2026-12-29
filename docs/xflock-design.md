@@ -646,7 +646,8 @@ closing the flaws of Candidates 7D and 7E:
       keeps `XF-INS-05` unconditional on Linux SMB while still catching legacy `f01`
       sibling `.locktmp` directories; only non-empty `app_data/` refusal (and an `f01` lock
       whose sibling `.locktmp` was removed) cannot be detected without listing `<lock>/`.
-      **All other filesystems (local disks, NFS, macOS and Windows SMB):** List
+      **All other filesystems (local disks, NFS, and Windows SMB; macOS `smbfs` is
+      unsupported):** List
       `<lock>/`:
       - If `.xflock-f02` is present (a peer finished initialization), verify via `lstat`
         that it is a 0-byte regular non-symlink file and enter the fast path.

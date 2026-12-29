@@ -49,7 +49,7 @@ import threading
 import time
 import traceback
 import uuid
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from multiprocessing.process import BaseProcess
 from pathlib import Path
@@ -296,6 +296,29 @@ class OverlapResult:
 # A killed process can leave a file open on the SMB server. The next operation that needs that file
 # then waits until Samba gives up on the handle (docs/xflock-reference.md), 39 s in one CI run.
 _SMB_LEAKED_HANDLE_STALL_S = 45.0
+# On Linux 7.0+ (through 7.5-rc1), SIGKILL during an NFSv4 GETATTR compound that requested a
+# directory delegation can orphan that delegation on nfsd, stalling conflicting mutations inside
+# <lock>/ on NFS4ERR_DELAY for up to the server lease period plus recall grace (~90 s default,
+# observed up to ~2 min). Applied ONLY to SIGKILL stress on nfs4 with directory_delegations == Y.
+_NFS_DIR_DELEGATION_STALL_S = 150.0
+_NFS4_DIR_DELEGATIONS_PARAM = Path("/sys/module/nfsv4/parameters/directory_delegations")
+
+
+def _sigkill_stall_seconds(mount_info: Mapping[str, str], *, on_smb: bool) -> float:
+    """Return the expected kernel-bug stall allowance for SIGKILL stress (strictly 0.0 otherwise)."""
+    if on_smb:
+        return _SMB_LEAKED_HANDLE_STALL_S
+    if not sys.platform.startswith("linux"):
+        return 0.0
+    is_nfs4 = any(info.split(None, 1)[:1] == ["nfs4"] for info in mount_info.values())
+    if not is_nfs4:
+        return 0.0
+    try:
+        if _NFS4_DIR_DELEGATIONS_PARAM.read_text(encoding="utf-8").strip() == "Y":
+            return _NFS_DIR_DELEGATION_STALL_S
+    except OSError:
+        return 0.0
+    return 0.0
 
 
 @dataclass(frozen=True)
@@ -975,6 +998,7 @@ def run_sigkill_stress(
         log_dir = Path(log_tmp)
         stop_file = log_dir / "stop"
         active: list[tuple[int, BaseProcess]] = []
+        unreaped: list[BaseProcess] = []
         kill_times: dict[int, float] = {}
         kills = 0
         seq = 0
@@ -1058,24 +1082,27 @@ def run_sigkill_stress(
                         _kill_process_tree(victim.pid)
                         kills += 1
                     victim.join(timeout=5.0)
+                    if victim.is_alive():
+                        unreaped.append(victim)
                 active[victim_idx] = (slot, spawn_worker(slot))
         finally:
             stop_file.write_text("stop", encoding="utf-8")
+            all_procs = [proc for _, proc in active] + unreaped
             stop_began = time.monotonic()
             while server_dir is not None and time.monotonic() < stop_began + stop_timeout:
                 act_as_operator()
-                if not any(proc.is_alive() for _, proc in active):
+                if not any(proc.is_alive() for proc in all_procs):
                     break
                 time.sleep(0.05)
-            for _, proc in active:
+            for proc in all_procs:
                 proc.join(timeout=max(0.0, stop_began + stop_timeout - time.monotonic()))
             stop_ms = (time.monotonic() - stop_began) * 1000.0
-            blocked = [proc.pid for _, proc in active if proc.is_alive() and proc.pid is not None]
+            blocked = [proc.pid for proc in all_procs if proc.is_alive() and proc.pid is not None]
             for pid in blocked:
                 print(_describe_blocked_worker(pid), flush=True)
             for pid in blocked:
                 _kill_process_tree(pid)
-            for _, proc in active:
+            for proc in all_procs:
                 proc.join(timeout=5.0)
 
         act_as_operator()
@@ -1529,12 +1556,13 @@ def main(argv: list[str] | None = None) -> int:
         sigkill_ok = True
         if args.sigkill_seconds > 0 and os.name != "nt":
             kill_min, kill_max = (0.3, 0.9) if on_smb else (0.06, 0.18)
+            stall_s = _sigkill_stall_seconds(mount_info, on_smb=on_smb)
             sigkill = run_sigkill_stress(
                 mounts,
                 duration_seconds=args.sigkill_seconds,
                 kill_interval_min=kill_min,
                 kill_interval_max=kill_max,
-                stall_seconds=_SMB_LEAKED_HANDLE_STALL_S if on_smb else 0.0,
+                stall_seconds=stall_s,
                 server_dir=args.server_dir if on_smb else None,
                 impl=args.impl,
                 driver_cmds=args.driver_cmd,

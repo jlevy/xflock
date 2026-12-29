@@ -670,6 +670,23 @@ def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_
     assert "--locked --no-sync" not in makefile_text
     assert "--no-sync --locked" not in makefile_text
 
+    # Windows SMB loopback harness safety guards (A1 & A11).
+    win_smb = (REPO_ROOT / "devtools" / "netfs" / "smb_windows.ps1").read_text(encoding="utf-8")
+    assert '$MarkerFileName = ".xflock-smb-test-share"' in win_smb
+    assert "Test-Path -LiteralPath $MarkerPath -PathType Leaf" in win_smb
+    assert '$_.Path -ieq $ShareDir -or $_.Path -ilike "$sharePrefix*"' in win_smb
+    assert "$existing.Path -ine $ShareDir" in win_smb
+    assert "Refusing to overwrite pre-existing SMB share" in win_smb
+    assert "Refusing to overwrite pre-existing directory" in win_smb
+    assert "New-Item -ItemType Directory -Path $ShareDir -Force" not in win_smb
+    assert "Smb-Down -OnlyCreated" in win_smb
+    assert 'foreach ($expectedServer in @("127.0.0.1", "localhost"))' in win_smb
+    assert '$_.Dialect -eq "3.1.1"' in win_smb
+    # Smb-Up must never invoke Smb-Down directly.
+    smb_up_match = re.search(r"function Smb-Up \{(.*?)\n\}", win_smb, re.DOTALL)
+    assert smb_up_match is not None
+    assert "Smb-Down" not in smb_up_match.group(1)
+
 
 @pytest.mark.parametrize("readme_path", [README_PATH, PYTHON_README_PATH])
 def test_readme_python_blocks_execute_cleanly_in_isolation(
