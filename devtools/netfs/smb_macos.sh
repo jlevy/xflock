@@ -167,6 +167,8 @@ smb_up() {
    interfaces = 127.0.0.1/8
    passdb backend = tdbsam
    security = user
+   idmap config * : backend = tdb
+   idmap config * : range = 100000-999999
    private dir = $smb/state
    lock directory = $smb/state
    state directory = $smb/state
@@ -179,14 +181,23 @@ smb_up() {
    printing = bsd
    printcap name = /dev/null
    disable spoolss = yes
+   nt acl support = no
+   store dos attributes = no
+   ea support = no
+   map archive = no
+   map hidden = no
+   map system = no
 [xflocktest]
    path = $smb/share
+   read only = no
    writable = yes
    browsable = yes
    valid users = $smb_user
    force user = $smb_user
    create mask = 0666
+   force create mode = 0666
    directory mask = 0777
+   force directory mode = 0777
 CONF
 
     printf '%s\n%s\n' "$smb_pass" "$smb_pass" | sudo "$smbpasswd_bin" -c "$smb/smb.conf" -a -s "$smb_user" >/dev/null
@@ -206,9 +217,9 @@ CONF
     fi
 
     "$smbd_bin" --version
-    mount_smbfs -N -o nobrowse,nopassprompt,forcenewsession \
+    mount_smbfs -N -f 0777 -d 0777 -o nobrowse,nopassprompt,forcenewsession \
         "//${smb_user}:${smb_pass}@127.0.0.1:${port}/xflocktest" "$base/smba"
-    mount_smbfs -N -o nobrowse,nopassprompt,forcenewsession \
+    mount_smbfs -N -f 0777 -d 0777 -o nobrowse,nopassprompt,forcenewsession \
         "//${smb_user}:${smb_pass}@127.0.0.1:${port}/xflocktest" "$base/smbb"
 
     local dev_a dev_b
@@ -219,6 +230,7 @@ CONF
         exit 1
     fi
 
+    ls -ld "$base" "$smb/share" "$base/smba" "$base/smbb"
     mount | grep "$base/smb"
     smbutil statshares -m "$base/smba" || true
 }

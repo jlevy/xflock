@@ -199,7 +199,7 @@ try:
     with xflock.xflock(lock_b, timeout=15.0) as reclaimed:
         assert reclaimed.token != token
         info = xflock.inspect_xflock(lock_a)
-        assert info.status == "held", f"expected held after reclaim, got {info!r}"
+        assert info.status == "locked", f"expected locked after reclaim, got {info!r}"
         assert info.token == reclaimed.token
 
     # Offline clean_xflock removes idle f02 container on SMB cleanly.
