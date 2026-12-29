@@ -59,18 +59,31 @@ with five deliberate operational trade-offs inherent to the persistent-container
   `listdir`s and match or outperform `f01` (2.1× faster contended Windows NTFS,
   4.6×–28× faster crowded FAT/exFAT, and ~35×–50× fewer NFSv4 `<parent>` scan RPCs).
 
-### Platform Support and Known Caveats
+### Platform Support
 
 - **Windows SMB 3.1.1 verified in CI:** Live loopback Windows Server 2025 UNC share tests
   now verify 3-language mutual exclusion and cross-language crash recovery.
 - **macOS SMB (`smbfs`) explicitly unsupported:** Moved from unverified to unsupported
   after empirical testing showed Apple `smbfs`/Finder caching and `rename(2)` anomalies.
-- **Pre-existing Linux 7.0+ NFSv4 `SIGKILL` directory-delegation caveat
-  ([#31](https://github.com/jlevy/xflock/issues/31)):** An upstream Linux 7.0+ client bug
-  in `_nfs4_proc_getattr()` (present on `v0.2.0`/`f01` and `v0.3.0`/`f02` alike) can stall
-  conflicting mutations on a delegated directory for ~90–120 s after a `SIGKILL`
-  (`overlaps=0`; set `nfsv4.directory_delegations=N` before mounting to avoid stalls).
-  `f02` cuts cross-directory renames from 2 to 1 per cycle and stops mutating `<parent>`.
+
+### Known Issues
+
+- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls
+  ([#31](https://github.com/jlevy/xflock/issues/31)):** Pre-existing upstream Linux 7.0+
+  client kernel bug in `_nfs4_proc_getattr()` (present on `v0.2.0`/`f01` and `v0.3.0`/`f02`
+  alike; still unfixed through Linux 7.5-rc1).
+  - **Scope:** Affects Linux 7.0+ clients mounting **NFSv4.1 or NFSv4.2** with default
+    `nfsv4.directory_delegations=Y` when a contending process is killed with `SIGKILL`
+    mid-`GET_DIR_DELEGATION` (observed in ~0.2% of continuous `SIGKILL` stress rounds: 6 of
+    2,952 with delegations enabled, 0 of 1,566 disabled). Does **not** affect NFSv3, Linux
+    kernels before 7.0, non-Linux clients, local disks, SMB, or normal process exits.
+  - **Impact and workaround:** Stalls conflicting mutations inside `<lock>/` on
+    `NFS4ERR_DELAY` for up to the server lease period plus recall grace (~90 s default,
+    observed 103–119 s; blocks the Node.js event loop for synchronous `node:fs` calls in
+    TypeScript). **Mutual exclusion is preserved (`overlaps=0`).** Set
+    `nfsv4.directory_delegations=N` on affected Linux clients **before mounting** (never
+    toggle at runtime while delegations are held). `f02` reduces cross-directory renames
+    from 2 to 1 per cycle and stops mutating `<parent>`.
 
 ### Upgrading from `v0.2.x` to `v0.3.0`
 

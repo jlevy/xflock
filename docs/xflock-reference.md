@@ -670,17 +670,22 @@ firewall:
   Those foreign entries prevent new acquisitions until removed. Foreign entries inside an
   already-initialized `<lock>/` (outside `held/`) are ignored during active locking, but
   cause offline `clean_xflock` / `xflock clean` to refuse with `reason="not_empty"`.
-- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls:** On Linux 7.0
-  (through 7.5-rc1), killing a process with `SIGKILL` during a synchronous NFSv4 `GETATTR`
-  compound that requested a directory delegation (`_nfs4_proc_getattr`) can orphan a
-  directory delegation on `nfsd`, stalling any conflicting mutation inside `<lock>/`
-  (same-directory publish or retire `rename`, `mkdir`, `unlink`) on `NFS4ERR_DELAY` for
-  up to the server lease period plus recall grace (~90 s default, observed up to ~2 min).
-  Mutual exclusion is preserved, but note that in TypeScript’s async API (`withXflock`,
-  `acquireXflock`) synchronous `node:fs` syscalls run on the main thread and therefore
-  block the event loop for the duration of a kernel stall. On affected Linux clients, set
-  `nfsv4.directory_delegations=N` before mounting (tracked in
-  [`#31`](https://github.com/jlevy/xflock/issues/31)).
+- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls
+  ([`#31`](https://github.com/jlevy/xflock/issues/31)):** On Linux 7.0 (through 7.5-rc1),
+  killing a process with `SIGKILL` during a synchronous NFSv4 `GETATTR` compound that
+  requested a directory delegation (`_nfs4_proc_getattr`) can orphan a directory delegation
+  on `nfsd`, stalling any conflicting mutation inside `<lock>/` (same-directory publish or
+  retire `rename`, `mkdir`, `unlink`) on `NFS4ERR_DELAY` for up to the server lease period
+  plus recall grace (~90 s default, observed ~103–119 s). **Scope:** affects Linux 7.0+
+  clients mounting NFSv4.1 or NFSv4.2 with default `nfsv4.directory_delegations=Y` under
+  `SIGKILL` (~0.2% of continuous `SIGKILL` stress rounds: 6 of 2,952 with delegations
+  enabled, 0 of 1,566 disabled); does **not** affect NFSv3, Linux `< 7.0`, non-Linux
+  clients, local disks, SMB, or normal exits. **Mutual exclusion is preserved
+  (`overlaps=0`)**, though in TypeScript’s async API (`withXflock`, `acquireXflock`)
+  synchronous `node:fs` syscalls run on the main thread and block the event loop for the
+  duration of a kernel stall. On affected Linux clients, set
+  `nfsv4.directory_delegations=N` **before mounting** (never toggle at runtime while
+  delegations are held).
 - **Linux SMB mounts:** Locking, waiting, and releasing (including manual release by
   token) work there as elsewhere, but `xflock` never lists `<lock>/` or `<lock>/held/` and
   never opens an owner record inside `<lock>/held/` ([`XF-INS-05`](xflock-spec.md#32-inspection),

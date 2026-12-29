@@ -210,6 +210,13 @@ Top-level `xflock` exports:
   mount types are not refused automatically. Local block-device disks and named volumes
   inside VMs and containers are supported; see
   [Supported, Planned, and Unsupported Filesystems](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
+- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls
+  ([#31](https://github.com/jlevy/xflock/issues/31)):** An upstream Linux 7.0+ client bug
+  can stall conflicting mutations on NFSv4.1/v4.2 mounts with default
+  `directory_delegations=Y` for ~90–120 s when a contender is `SIGKILL`ed mid-RPC (which
+  blocks the Node.js event loop while synchronous `node:fs` calls wait; `overlaps=0`; does
+  not affect NFSv3, Linux `< 7.0`, non-Linux clients, local disks, or normal exits). Set
+  `nfsv4.directory_delegations=N` before mounting on affected Linux clients.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout
   does not name the holder (`XF-INS-05`). An operator finds the token and releases the lock
   with `releaseXflock`; see

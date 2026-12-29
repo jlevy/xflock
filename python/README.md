@@ -162,6 +162,13 @@ handles both protocol failures and filesystem errors.
 - **Pre-publish ownership checks (`assert_owned()`):** Performs a point-in-time
   server-validated ownership check (not a storage-enforced fencing token) and fails closed
   on remote or unverified mounts if timestamp revalidation is unsupported or denied.
+- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls
+  ([#31](https://github.com/jlevy/xflock/issues/31)):** An upstream Linux 7.0+ client bug
+  can stall conflicting mutations on NFSv4.1/v4.2 mounts with default
+  `directory_delegations=Y` for ~90–120 s when a contender is `SIGKILL`ed mid-RPC
+  (`overlaps=0`; does not affect NFSv3, Linux `< 7.0`, non-Linux clients, local disks, or
+  normal exits). Set `nfsv4.directory_delegations=N` before mounting on affected Linux
+  clients.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
   the holder. An operator finds the token and releases the lock with `release_xflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).

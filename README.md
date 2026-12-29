@@ -358,6 +358,25 @@ container directory keeps `<parent>` untouched after first use and makes publish
 same-directory atomic rename; use a fixed set of lock names and remove an idle container
 with `xflock clean <LOCK_PATH>` or `clean_xflock()` only when no process uses the lock.
 
+## Known Issues
+
+- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls
+  ([#31](https://github.com/jlevy/xflock/issues/31)):** An upstream Linux 7.0+ client bug
+  in `_nfs4_proc_getattr()` (observed through Linux 7.5-rc1) can orphan a server directory
+  delegation when a contending process is killed with `SIGKILL` mid-`GET_DIR_DELEGATION`,
+  stalling conflicting mutations inside `<lock>/` for up to the server lease period plus
+  recall grace (~90 s default, observed ~103–119 s; blocks the Node.js event loop for
+  synchronous `node:fs` calls in TypeScript). **Scope:** affects Linux 7.0+ NFSv4.1/v4.2
+  clients with default `nfsv4.directory_delegations=Y` under `SIGKILL` (~0.2% of
+  continuous `SIGKILL` stress rounds); does **not** affect NFSv3, Linux `< 7.0`, non-Linux
+  clients, local disks, SMB, or normal exits. **Mutual exclusion is preserved
+  (`overlaps=0`).** Workaround: set `nfsv4.directory_delegations=N` on affected Linux
+  clients **before mounting** (never toggle at runtime while delegations are held).
+
+For full filesystem and platform boundaries (including Linux SMB `XF-INS-05` zero-listing
+rules and pure-Node Windows limits), see
+[Operational Boundaries](docs/xflock-reference.md#operational-boundaries).
+
 ## Documentation
 
 - [docs/xflock-cli.md](docs/xflock-cli.md): Standalone CLI reference (`xflock run`,
