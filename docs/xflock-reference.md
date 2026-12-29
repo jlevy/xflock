@@ -730,11 +730,11 @@ firewall:
 - **Durability (`fsync=True` default in `xflock`) and measured cost:** Unlike
   atomic file-replacement helpers (which overwrite an *existing* file, triggering ext4’s
   `auto_da_alloc` data flush on rename), `xflock` publishes by renaming a staging
-  directory onto a *non-existent* `<lock>` path.
+  directory onto a *non-existent* `<lock>/held` path.
   On delayed-allocation filesystems such as default-mount ext4 (which can record a
   rename in the journal before flushing new file bytes to disk), skipping `fsync` lets a
   power cut roughly 6–36 seconds into a hold leave a 0-byte `owner-<token>.json` inside
-  `<lock>/` that fails closed forever as `"invalid"`, defeating earlier-boot recovery.
+  `<lock>/held/` that fails closed forever as `"invalid"`, defeating earlier-boot recovery.
   `xflock()` and `acquire_xflock()` therefore default to `fsync=True`
   (with `fsync=False` available as an explicit opt-out for latency-sensitive local
   try-lock loops). On Linux virtio ext4, an uncontended cycle measures ~2.25 ms with
@@ -756,7 +756,7 @@ firewall:
   It bounds the **contention retry loop**, never a single blocked kernel or unresponsive
   NFS/SMB syscall (such as a hard-mounted NFS server outage in uninterruptible sleep).
   `timeout=0` makes one attempt (plus at most one post-deadline retry after clearing an
-  unlocked empty `<lock>` or retiring a dead holder).
+  unlocked empty `<lock>/held` or retiring a dead holder).
   Size `timeout` to longest critical section times peak waiters plus margin (0 for
   try-locks, a few seconds for interactive CLIs, 30 s default for short updates, minutes
   for batch work); there is no queue or fairness.
@@ -798,11 +798,12 @@ until an operator releases them by token.
 
 Two platform caveats apply to read-only inspection:
 
-- **Linux SMB mounts (`XF-INS-05`):** `xflock inspect` / `inspect_xflock` returns
-  `status == "unlisted"` without listing `<lock_path>/`, and `LockTimeoutError` names no
-  holder.
-  Do not list `<lock_path>/` or read the record in it on a Linux SMB client while
-  processes wait for the lock.
+- **Linux and macOS SMB mounts (`XF-INS-05`):** When `<lock_path>/` is held or unmarked,
+  `xflock inspect` / `inspect_xflock` returns `status == "unlisted"` without listing
+  `<lock_path>/` or `<lock_path>/held/` (an initialized idle container with no `held/`
+  directory reports `status == "unlocked"`), and `LockTimeoutError` names no holder.
+  Do not list `<lock_path>/` or `<lock_path>/held/` or read the record inside on a Linux
+  or macOS SMB client while processes wait for the lock.
   Inspect on the server or on another machine where no process uses the lock, or stop the
   waiting processes first.
   The token is the part of the filename between `owner-` and `.json`.

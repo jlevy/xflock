@@ -106,6 +106,7 @@ __all__ = (
     "_parse_owner_record",
     "_parse_owner_record_with_detail",
     "_parse_token_timestamp_utc",
+    "_quote_windows_cli_arg",
     "_serialize_owner_record",
     "_unescape_mountinfo_path",
     "_validate_lock_path",

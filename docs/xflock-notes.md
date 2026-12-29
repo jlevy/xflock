@@ -20,7 +20,7 @@ an explicit opt-out), unlike typical atomic-write helpers that default to `fsync
 - **Why `xflock` defaults to `fsync=True`:** Overwriting an *existing* file via rename
   triggers ext4’s `auto_da_alloc` implicit data flush; even if a data file were lost,
   only that file is affected.
-  `xflock` renames a staging directory onto a *non-existent* `<lock>` path, which
+  `xflock` renames a staging directory onto a *non-existent* `<lock>/held` path, which
   does not trigger `auto_da_alloc`. In loopback ext4 power-cut experiments with
   `fsync=False`, holds aged 6–36 seconds left a 0-byte `owner-<token>.json` on disk that
   failed closed forever as `"invalid"`, disabling earlier-boot recovery for every
@@ -71,13 +71,14 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
 - **I/O error classification:** Inspection distinguishes filesystem I/O failures (such
   as `EMFILE` or `EIO`) from invalid on-disk content, surfacing `LockTimeoutError` with
   `holder_state="unknown"` and the observed errno rather than `"invalid"`.
-- **Empty-directory retry pacing:** When an empty `<lock>/` cannot be removed by
+- **Empty-directory retry pacing:** When an empty `<lock>/held/` cannot be removed by
   `os.rmdir()` (such as an empty mount point or an open handle on Windows), waiters
   sleep for the jittered poll interval instead of spinning at 100% CPU, retrying
   immediately only after `os.rmdir()` succeeds.
 - **Prune throttling:** Post-acquisition pruning inside `<lock>/` runs at most once per
-  15 minutes per lock path per process, is skipped for `timeout=0` and on Linux SMB
-  (`XF-PRN-04`), anchors entry ages on the filesystem’s clock across all three languages,
+  15 minutes per lock path per process, is skipped for `timeout=0` and on Linux and macOS
+  SMB (`XF-PRN-04`), anchors entry ages on the filesystem’s clock across all three
+  languages,
   and processes at most 64 expired candidates per pass so crash leftovers do not slow
   steady-state acquisitions.
 - **Cached Linux `libc` / `statfs` handle:** Python caches the `ctypes.CDLL(None)`
@@ -146,11 +147,11 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     This is skipped on a verified local filesystem. No path on Windows counts as one, so
     a contradiction between two answers costs a listing of the parent on a local drive
     too. An acquire and release without contention lists nothing.
-  - On Linux 7.0, NFSv4 directory delegations let a client keep a stale entry for `<lock>`
-    after another mount of the same export on the same host replaced it, for as long as the
-    delegation lasts.
-    The stale `<lock>` reads as absent, empty, or `ESTALE` although the publish `rename`
-    finds it taken. Listing the parent does not clear this.
+  - On Linux 7.0, NFSv4 directory delegations let a client keep a stale entry for
+    `<lock>/held` (or `<lock>`) after another mount of the same export on the same host
+    replaced it, for as long as the delegation lasts.
+    The stale `<lock>/held` reads as absent, empty, or `ESTALE` although the publish
+    `rename` finds it taken. Listing the parent does not clear this.
     Setting the timestamp of the entry and of its parent does, so the library does that
     after such a contradiction.
   - On Linux 7.0 (through Linux 7.5-rc1), `SIGKILL` during an NFSv4.1 or NFSv4.2
@@ -303,13 +304,13 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
 
 ### Public Python API Surface (`xflock`)
 
-- **Top-level `xflock` exports (23 symbols):** `__version__`, `xflock`,
+- **Top-level `xflock` exports (24 symbols):** `__version__`, `xflock`,
   `acquire_xflock`, `release_xflock`, `clean_xflock`, `inspect_xflock`,
   `is_valid_lock_name`, `format_release_command`, `XfLock`, `XfLockError`,
   `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError`,
-  `LockWrongProcessError`, `InvalidLockContainerError`, `LockCancelledError`, `LockInfo`,
-  `LockOwner`, `LockHolderState`, `LockStatus`, `LockOwnerLiveness`, `LockInvalidReason`,
-  `LockContainerInvalidReason`.
+  `ForeignEntriesPolicy`, `LockWrongProcessError`, `InvalidLockContainerError`,
+  `LockCancelledError`, `LockInfo`, `LockOwner`, `LockHolderState`, `LockStatus`,
+  `LockOwnerLiveness`, `LockInvalidReason`, `LockContainerInvalidReason`.
 - **`xflock.locking` module constants:**
 
 ```python
@@ -321,6 +322,7 @@ DEFAULT_LOCK_POLL_INTERVAL_S: float = 0.05
 - **Signatures and types:**
 
 ```python
+ForeignEntriesPolicy = Literal["raise", "warn"]
 LockHolderState = Literal["running", "contended", "unknown", "dead", "invalid"]
 LockStatus = Literal["unlocked", "empty", "locked", "unlisted", "contended", "invalid"]
 LockOwnerLiveness = Literal["running", "dead", "unknown"]
@@ -366,7 +368,7 @@ def release_xflock(
 def clean_xflock(lock_path: str | os.PathLike[str]) -> bool: ...
 def inspect_xflock(lock_path: str | os.PathLike[str]) -> LockInfo: ...
 def is_valid_lock_name(name: str) -> bool: ...
-def format_release_command(lock_path: str | os.PathLike[str], token: str) -> str: ...
+def format_release_command(lock_path: str | os.PathLike[str], *, token: str) -> str: ...
 
 class XfLock:
     lock_path: Path
@@ -449,7 +451,8 @@ share lock directories safely on Linux, macOS, Windows, NFS, and SMB.
 
 1. **`protocol.rs` (`#![forbid(unsafe_code)]`):** Wire constants, public types
    (`LockOptions`, `LockHolderState`, `LockStatus`, `LockOwnerLiveness`,
-   `LockInvalidReason`, `LockOwner`, `LockInfo`, `LockError`, `WithLockError`), token and
+   `LockInvalidReason`, `ContainerInvalidReason`, `LockOwner`, `LockInfo`, `LockError`,
+   `WithLockError`), token and
    path/name validation (`is_valid_lock_name`), pure-Rust SHA-256 and HMAC-SHA256
    `machine_id` derivation, a small reader and writer for the flat owner record, Linux
    `/proc` and `mountinfo` parsers, and the two-stage pure Rule 6 liveness evaluator.
@@ -462,7 +465,7 @@ share lock directories safely on Linux, macOS, Windows, NFS, and SMB.
    tracking, live host/machine-ID/boot-ID reads, and lazy OS process probes.
 4. **`locking.rs` (`#![forbid(unsafe_code)]`) and `lib.rs`:** Platform-neutral Rules 1–6
    state machine, non-generic public `XfLock` handle, `with_xflock`, `acquire_xflock`,
-   `release_xflock`, and read-only `inspect_xflock`.
+   `release_xflock`, `clean_xflock`, and read-only `inspect_xflock`.
 
 The only runtime dependencies are `libc` on Unix and a narrow feature set of
 `windows-sys` on Windows—zero other runtime crates.
@@ -478,7 +481,7 @@ diverge silently from `xflock` requirements and are bypassed in `rust/src/fs.rs`
    with `FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS`. That
    fallback can silently overwrite an existing directory symlink or NTFS junction at
    `<lock>`. `rust/src/fs.rs` calls Win32 `MoveFileExW(src, dst, 0)` directly on `\\?\`
-   verbatim paths for directory publish (`stage -> lock`) and cleanup
+   verbatim paths for directory publish (`stage -> held`) and cleanup
    (`stage -> clean`).
 2. **Single-winner Rule 4 file retirement on Windows (`CreateFileW` without
    `FILE_SHARE_DELETE` and `SetFileInformationByHandle(FileRenameInfo)`):** Plain
@@ -572,8 +575,9 @@ in the tests as it runs in production.
 ### Shared Generator Step Machine, Aborts, and What Blocks the Thread
 
 - **Single step machine for sync and async APIs (`locking.ts`):** Both synchronous
-  (`withXflockSync`, `acquireXflockSync`, `releaseXflockSync`, `inspectXflockSync`) and
-  asynchronous (`withXflock`, `acquireXflock`, `releaseXflock`, `inspectXflock`) entry
+  (`withXflockSync`, `acquireXflockSync`, `releaseXflockSync`, `cleanXflockSync`,
+  `inspectXflockSync`) and asynchronous (`withXflock`, `acquireXflock`, `releaseXflock`,
+  `cleanXflock`, `inspectXflock`) entry
   points execute one shared generator (`StepGen<T>`) yielding `{ sleepMs }` effects,
   eliminating drift between sync and async protocol state machines. All protocol error
   classes extend `XfLockError`.

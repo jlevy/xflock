@@ -214,7 +214,10 @@ def _format_lock_age(token: str, *, now_utc: float | None = None) -> str:
 
 
 def _quote_for_hint(raw: str) -> str:
-    return shlex.quote(_escape_text(raw))
+    escaped = _escape_text(raw)
+    if os.name == "nt":
+        return _protocol._quote_windows_cli_arg(escaped)
+    return shlex.quote(escaped)
 
 
 def _format_foreign_list(entries: Sequence[str]) -> str:

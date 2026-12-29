@@ -391,7 +391,11 @@ def _check_sticky_parent_ownership(lock_path: Path, lock_st: os.stat_result) -> 
 
 def _create_empty_exclusive_file(path: Path) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _fs._O_NOFOLLOW | _fs._O_CLOEXEC | _fs._O_BINARY
-    _fs._close(_fs._retry_eintr(os.open, path, flags, 0o664))
+    fd = _fs._retry_eintr(os.open, path, flags, 0o664)
+    try:
+        _fs._disable_macos_smb_cache(fd, path)
+    finally:
+        _fs._close(fd)
 
 
 def _check_marker_regular(
@@ -555,48 +559,76 @@ def _ensure_container_dir(
     Hot path runs `lstat(<lock>)`, Linux `XF-NAM-05` on `<lock>`, POSIX `XF-PUB-08` sticky-parent
     check, and `lstat(<lock>/.xflock-f02)` with zero `listdir`, `open`, or `read` calls.
     """
-    try:
-        _verify_existing_container(lock_path, deadline=deadline)
-    except OSError as exc:
-        is_not_found = isinstance(exc, FileNotFoundError)
-        may_be_parent_err = (
-            is_not_found
-            or isinstance(exc, NotADirectoryError)
-            or (
-                not isinstance(exc, _StickyOwnershipError)
-                and exc.errno != errno.ENOTSUP
-                and not _fs._is_linux_smb_transient_error(exc, lock_path)
-            )
-        )
-        if not may_be_parent_err:
-            raise
-        if not _fs._is_dir(lock_path.parent):
-            if not make_parents:
-                raise FileNotFoundError(
-                    errno.ENOENT,
-                    "lock parent directory does not exist (pass make_parents=True to create it)",
-                    str(lock_path.parent),
-                ) from None
-            _refuse_fuse_mount(
-                next((p for p in lock_path.parents if _fs._is_dir(p)), lock_path.parent)
-            )
-            _fs._retry_eintr(lock_path.parent.mkdir, parents=True, exist_ok=True)
-        elif not is_not_found:
-            raise
-        _refuse_fuse_mount(lock_path.parent)
-        try:
-            _fs._retry_win_permission(
-                functools.partial(os.mkdir, lock_path, _LOCK_DIR_MODE), deadline=deadline
-            )
-        except FileExistsError:
-            _fs._revalidate_parent_dir(lock_path.parent)
-        _verify_existing_container(lock_path, deadline=deadline)
-
-    if _check_marker_regular(lock_path, deadline=deadline):
-        return lock_path
-
     marker = _protocol._marker_file(lock_path)
-    # Linux SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux SMB.
+    last_stale: OSError | None = None
+    verified = False
+    for _pre_attempt in range(_INSPECT_TRANSITION_RETRIES):
+        try:
+            _verify_existing_container(lock_path, deadline=deadline)
+        except OSError as exc:
+            if exc.errno == errno.ESTALE:
+                last_stale = exc
+                _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+                continue
+            is_not_found = isinstance(exc, FileNotFoundError)
+            may_be_parent_err = (
+                is_not_found
+                or isinstance(exc, NotADirectoryError)
+                or (
+                    not isinstance(exc, _StickyOwnershipError)
+                    and exc.errno != errno.ENOTSUP
+                    and not _fs._is_linux_smb_transient_error(exc, lock_path)
+                )
+            )
+            if not may_be_parent_err:
+                raise
+            if not _fs._is_dir(lock_path.parent):
+                if not make_parents:
+                    raise FileNotFoundError(
+                        errno.ENOENT,
+                        "lock parent directory does not exist (pass make_parents=True to create it)",
+                        str(lock_path.parent),
+                    ) from None
+                _refuse_fuse_mount(
+                    next((p for p in lock_path.parents if _fs._is_dir(p)), lock_path.parent)
+                )
+                _fs._retry_eintr(lock_path.parent.mkdir, parents=True, exist_ok=True)
+            elif not is_not_found:
+                raise
+            _refuse_fuse_mount(lock_path.parent)
+            try:
+                _fs._retry_win_permission(
+                    functools.partial(os.mkdir, lock_path, _LOCK_DIR_MODE), deadline=deadline
+                )
+            except FileExistsError:
+                _fs._revalidate_parent_dir(lock_path.parent)
+            try:
+                _verify_existing_container(lock_path, deadline=deadline)
+            except OSError as post_exc:
+                if _is_missing_error(post_exc):
+                    last_stale = post_exc
+                    _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+                    continue
+                raise
+
+        try:
+            if _check_marker_regular(lock_path, deadline=deadline):
+                return lock_path
+        except OSError as exc:
+            if exc.errno == errno.ESTALE:
+                last_stale = exc
+                _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+                continue
+            raise
+        verified = True
+        break
+
+    if not verified:
+        raise _StageVanishedError(
+            last_stale or FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(lock_path))
+        )
+
+    # POSIX SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux or macOS SMB.
     if not _fs._may_look_into(lock_path):
         try:
             _fs._retry_win_permission(
@@ -604,11 +636,24 @@ def _ensure_container_dir(
             )
         except FileExistsError:
             pass
-        if not _check_marker_regular(lock_path, deadline=deadline):
-            raise _StageVanishedError(
-                FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(marker))
-            )
-        return lock_path
+        except OSError as exc:
+            if _is_missing_error(exc) or (
+                exc.errno == errno.ENOTDIR and _fs._is_linux_smb_filesystem(lock_path)
+            ):
+                _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+                raise _StageVanishedError(exc) from exc
+            raise
+        try:
+            if _check_marker_regular(lock_path, deadline=deadline):
+                return lock_path
+        except OSError as exc:
+            if exc.errno == errno.ESTALE:
+                _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+                raise _StageVanishedError(exc) from exc
+            raise
+        raise _StageVanishedError(
+            FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(marker))
+        )
 
     # All other filesystems: race-free 5-step `.init-<token>` initialization.
     for _attempt in range(_INSPECT_TRANSITION_RETRIES):
@@ -619,7 +664,13 @@ def _ensure_container_dir(
                 _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
                 continue
             raise
-        verdict = _inspect_init_entries(lock_path, entries, deadline=deadline)
+        try:
+            verdict = _inspect_init_entries(lock_path, entries, deadline=deadline)
+        except OSError as exc:
+            if exc.errno == errno.ESTALE:
+                _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+                continue
+            raise
         if verdict == "marker_ready":
             return lock_path
         if verdict == "retry":
@@ -633,6 +684,13 @@ def _ensure_container_dir(
             )
         except FileExistsError:
             continue
+        except OSError as exc:
+            if _is_missing_error(exc) or (
+                exc.errno == errno.ENOTDIR and _fs._is_linux_smb_filesystem(lock_path)
+            ):
+                _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+                continue
+            raise
         try:
             try:
                 entries2 = _retry_delete_pending(functools.partial(os.listdir, lock_path))
@@ -643,7 +701,15 @@ def _ensure_container_dir(
                     _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
                     continue
                 raise
-            verdict2 = _inspect_init_entries(lock_path, entries2, deadline=deadline)
+            try:
+                verdict2 = _inspect_init_entries(lock_path, entries2, deadline=deadline)
+            except OSError as exc:
+                if exc.errno == errno.ESTALE:
+                    with contextlib.suppress(OSError):
+                        _fs._retry_eintr(os.unlink, init_path)
+                    _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+                    continue
+                raise
             if verdict2 == "marker_ready":
                 with contextlib.suppress(OSError):
                     _fs._retry_eintr(os.unlink, init_path)
@@ -660,8 +726,14 @@ def _ensure_container_dir(
             except (FileExistsError, FileNotFoundError) as exc:
                 with contextlib.suppress(OSError):
                     _fs._retry_eintr(os.unlink, init_path)
-                if _check_marker_regular(lock_path, deadline=deadline):
-                    return lock_path
+                try:
+                    if _check_marker_regular(lock_path, deadline=deadline):
+                        return lock_path
+                except OSError as check_exc:
+                    if check_exc.errno == errno.ESTALE:
+                        _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+                        continue
+                    raise
                 if isinstance(exc, FileNotFoundError):
                     _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
                 continue
@@ -670,19 +742,37 @@ def _ensure_container_dir(
                     _fs._retry_eintr(os.unlink, init_path)
                 if exc.errno == errno.ESTALE:
                     _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
-                    if _check_marker_regular(lock_path, deadline=deadline):
-                        return lock_path
+                    try:
+                        if _check_marker_regular(lock_path, deadline=deadline):
+                            return lock_path
+                    except OSError as check_exc:
+                        if check_exc.errno == errno.ESTALE:
+                            _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+                            continue
+                        raise
                     continue
                 raise
-            if _check_marker_regular(lock_path, deadline=deadline):
-                return lock_path
+            try:
+                if _check_marker_regular(lock_path, deadline=deadline):
+                    return lock_path
+            except OSError as check_exc:
+                if check_exc.errno == errno.ESTALE:
+                    _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+                    continue
+                raise
         except BaseException:
             with contextlib.suppress(OSError):
                 _fs._retry_eintr(os.unlink, init_path)
             raise
 
-    if _check_marker_regular(lock_path, deadline=deadline):
-        return lock_path
+    try:
+        if _check_marker_regular(lock_path, deadline=deadline):
+            return lock_path
+    except OSError as exc:
+        if exc.errno == errno.ESTALE:
+            _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+            raise _StageVanishedError(exc) from exc
+        raise
     raise _StageVanishedError(
         FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(marker))
     )
@@ -1111,12 +1201,16 @@ def _maybe_prune_expired_sidecars(state: _AcquireState) -> bool:
         _LAST_PRUNE_MONO[key] = now_mono
 
     now_s: float | None = None
-    owner_path = _protocol._held_dir(state.path) / _protocol._owner_filename(state.token)
-    with contextlib.suppress(OSError):
-        now_s = _fs._retry_eintr(os.lstat, owner_path).st_mtime
-    if now_s is None:
+    # On Windows, `os.utime(owner_path, None)` stamps the local client clock via `SetFileTime`,
+    # which poisons SMB pruning if the client clock leads the server. Pass `now_s=None` so
+    # `_prune_expired_sidecars` lazily probes the filesystem clock only when candidates exist.
+    if sys.platform != "win32":
+        owner_path = _protocol._held_dir(state.path) / _protocol._owner_filename(state.token)
         with contextlib.suppress(OSError):
-            now_s = _fs._retry_eintr(os.lstat, state.path).st_mtime
+            now_s = _fs._retry_eintr(os.lstat, owner_path).st_mtime
+        if now_s is None:
+            with contextlib.suppress(OSError):
+                now_s = _fs._retry_eintr(os.lstat, state.path).st_mtime
     try:
         return _prune_expired_sidecars(state.path, now_s=now_s)
     except BaseException:
@@ -1132,7 +1226,7 @@ def _maybe_prune_expired_sidecars(state: _AcquireState) -> bool:
 
 class _StageVanishedError(Exception):
     """
-    Raised by `_prepare_stage_dir()` when the stage or `.<name>.locktmp` is missing, when the
+    Raised by `_prepare_stage_dir()` when the stage or `<lock>` container is missing, when the
     `MKDIR` of the stage was retransmitted (`EEXIST`), or on a transient SMB error. The caller
     stages again. Flush or `close()` failures never raise `_StageVanishedError`.
     """
@@ -1188,6 +1282,7 @@ def _prepare_stage_dir(
             fd = _fs._retry_eintr(os.open, stage_dir / owner_name, flags, 0o664)
         except (FileNotFoundError, FileExistsError) as exc:
             raise _StageVanishedError(exc) from exc
+        _fs._disable_macos_smb_cache(fd, stage_dir / owner_name)
         written = 0
         while written < len(encoded):
             n = _fs._retry_eintr(os.write, fd, encoded[written:])
@@ -2229,6 +2324,7 @@ def _handle_contention(
             state.retried_after_absent = True
             return "retry_now", insp
         # `rename` found a lock twice in a row that inspection cannot see.
+        _fs._revalidate_parent_dir(state.path.parent)
         _fs._drop_stale_dir_cache(state.path, held)
         return "sleep", insp
 
@@ -2817,7 +2913,9 @@ def clean_xflock(lock_path: str | os.PathLike[str]) -> bool:
     """
     Offline cleanup of an unused `f02` lock container at `lock_path`.
 
-    Call only when no process is acquiring, holding, or releasing `lock_path`. Verifies that
+    Call only when no process is acquiring, holding, or releasing `lock_path`. Because cleanup
+    intentionally lists `lock_path`, on Linux SMB (`cifs`/`smb3`) and macOS SMB (`smbfs`) mounts
+    run it strictly offline after every contender has stopped (`XF-INS-05`). Verifies that
     `lock_path` is a real non-symlink directory whose sole entry is the regular non-symlink
     `<lock>/.xflock-f02` marker before unlinking the marker and calling non-recursive
     `os.rmdir(lock_path)`. Never deletes held locks, in-flight stages, receipts, foreign

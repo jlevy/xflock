@@ -13,7 +13,9 @@ import {
   dropStaleDirCache,
   fsyncIfSupported,
   getErrnoCode,
+  isLinuxSmbFilesystem,
   makeErrnoError,
+  mayLookInto,
   nsToMs,
   readRegularFile,
   revalidateParentDir,
@@ -42,6 +44,7 @@ import {
   acquireXflockSyncWithOps,
   acquireXflockWithOps,
   clearRuntimeState,
+  inspectXflockSyncWithOps,
   pruneExpiredSidecarsSync,
   releaseForContextExitAsync,
   releaseForContextExitSync,
@@ -54,6 +57,7 @@ import {
   MARKER_FILE_NAME,
   MAX_OWNER_BYTES,
   heldDir,
+  markerFile,
   newLockToken,
   ownerFilename,
   parseOwnerRecord,
@@ -2675,5 +2679,149 @@ describe("protocol coverage: parents, fs-clock probe, foreign leftovers, diagnos
     expect(
       () => new (XfLock as unknown as new (...a: unknown[]) => XfLock)(Symbol("bad"), "/x", "t"),
     ).toThrow(TypeError);
+  });
+
+  it("recovers from ESTALE on container lstat/marker and ENOENT on init create (H1)", () => {
+    const rt = createFaultRuntime({ platform: "linux", verifiedLocal: false });
+    try {
+      const lockPath = path.join(rt.rootDir, "h1_estale.lock");
+      const first = acquireXflockSyncWithOps(lockPath, { timeoutMs: 500, fsync: false }, rt.ops);
+      expect(first.releaseSync()).toBe(true);
+
+      for (const target of [lockPath, markerFile(lockPath)]) {
+        let injected = false;
+        const estaleOps: RuntimeOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            lstat(p: string) {
+              if (!injected && p === target) {
+                injected = true;
+                throw makeErrnoError("ESTALE", "Stale file handle", p);
+              }
+              return rt.ops.fs.lstat(p);
+            },
+          },
+        };
+        const held = acquireXflockSyncWithOps(
+          lockPath,
+          { timeoutMs: 500, pollIntervalMs: 5, fsync: false },
+          estaleOps,
+        );
+        expect(injected).toBe(true);
+        expect(held.releaseSync()).toBe(true);
+      }
+
+      const initLock = path.join(rt.rootDir, "h1_init.lock");
+      let initInjected = false;
+      const initOps: RuntimeOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          open(p: string, flags: number, mode?: number) {
+            if (!initInjected && path.basename(p).startsWith(".init-")) {
+              initInjected = true;
+              throw makeErrnoError("ESTALE", "Stale file handle", p);
+            }
+            return rt.ops.fs.open(p, flags, mode);
+          },
+        },
+      };
+      const initHeld = acquireXflockSyncWithOps(
+        initLock,
+        { timeoutMs: 500, pollIntervalMs: 5, fsync: false },
+        initOps,
+      );
+      expect(initInjected).toBe(true);
+      expect(initHeld.releaseSync()).toBe(true);
+
+      // SMB fast-init ENOTDIR recovery on marker create.
+      const rtSmb = createFaultRuntime({ platform: "linux", linuxSmb: true });
+      try {
+        const smbLock = path.join(rtSmb.rootDir, "h1_smb_fast.lock");
+        let smbInjected = false;
+        const smbOps: RuntimeOps = {
+          ...rtSmb.ops,
+          fs: {
+            ...rtSmb.ops.fs,
+            open(p: string, flags: number, mode?: number) {
+              if (!smbInjected && p === markerFile(smbLock)) {
+                smbInjected = true;
+                throw makeErrnoError("ENOTDIR", "Not a directory", p);
+              }
+              return rtSmb.ops.fs.open(p, flags, mode);
+            },
+          },
+        };
+        const smbHeld = acquireXflockSyncWithOps(
+          smbLock,
+          { timeoutMs: 500, pollIntervalMs: 5, fsync: false },
+          smbOps,
+        );
+        expect(smbInjected).toBe(true);
+        expect(smbHeld.releaseSync()).toBe(true);
+      } finally {
+        rtSmb.cleanup();
+      }
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("enforces XF-INS-05 zero-listing on macOS smbfs and avoids symlink statfs fallback (L1)", () => {
+    const rtMac = createFaultRuntime({ platform: "darwin", macosSmb: true });
+    try {
+      const lockPath = path.join(rtMac.rootDir, "mac_smb.lock");
+      const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 500, fsync: false }, rtMac.ops);
+      expect(inspectXflockSyncWithOps(lockPath, rtMac.ops).status).toBe("unlisted");
+      expect(held.releaseSync()).toBe(true);
+      expect(inspectXflockSyncWithOps(lockPath, rtMac.ops).status).toBe("unlocked");
+      // Missing parent and unavailable /sbin/mount fail closed on macOS.
+      expect(mayLookInto(rtMac.ops, path.join(rtMac.rootDir, "no_such", "x.lock"))).toBe(false);
+      const failMountOps: RuntimeOps = {
+        ...rtMac.ops,
+        fs: {
+          ...rtMac.ops.fs,
+          execText: () => null,
+        },
+      };
+      expect(mayLookInto(failMountOps, lockPath)).toBe(false);
+      // Unstatable smbfs mount line is ignored cleanly.
+      const brokenMountOps: RuntimeOps = {
+        ...rtMac.ops,
+        fs: {
+          ...rtMac.ops.fs,
+          execText: () => "//u@h/s on /nonexistent/smb/mount (smbfs, nodev)\n",
+        },
+      };
+      expect(mayLookInto(brokenMountOps, lockPath)).toBe(true);
+    } finally {
+      rtMac.cleanup();
+    }
+
+    if (process.platform !== "win32") {
+      const rtLinux = createFaultRuntime({ platform: "linux" });
+      try {
+        const realDir = path.join(rtLinux.rootDir, "real_target");
+        fs.mkdirSync(realDir);
+        const link = path.join(rtLinux.rootDir, "sym.lock");
+        fs.symlinkSync(realDir, link);
+        const queried: string[] = [];
+        const symOps: RuntimeOps = {
+          ...rtLinux.ops,
+          fs: {
+            ...rtLinux.ops.fs,
+            statfsMagic(p: string) {
+              queried.push(p);
+              return null;
+            },
+          },
+        };
+        expect(isLinuxSmbFilesystem(symOps, link)).toBe(false);
+        expect(queried).not.toContain(link);
+      } finally {
+        rtLinux.cleanup();
+      }
+    }
   });
 });

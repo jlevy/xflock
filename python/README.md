@@ -118,7 +118,7 @@ Top-level `xflock` exports:
 - `clean_xflock(lock_path) -> bool` (offline removal of an idle `f02` container)
 - `inspect_xflock(lock_path) -> LockInfo` (strictly read-only; never creates containers, modifies timestamps, or reclaims)
 - `is_valid_lock_name(name: str) -> bool`
-- `format_release_command(lock_path, token) -> str`
+- `format_release_command(lock_path, *, token: str) -> str`
 - `XfLock` (`lock_path`, `token`, `released`, `release(on_foreign_entries="raise")`, `release_command()`)
 - `XfLockError` (common base class for all protocol exceptions; carries `lock_path`)
 - `LockTimeoutError(XfLockError)` (`lock_path`, `holder_token`, `holder_state`)
@@ -129,6 +129,7 @@ Top-level `xflock` exports:
 - `LockCancelledError(XfLockError)` (`lock_path`)
 - `LockInfo` (`lock_path`, `status`, `holder_state`, `invalid_reason`, `owner`, `token`, `record_token`, `foreign_entries`, `detail`, `release_command()`)
 - `LockOwner` (`format`, `token`, `host`, `pid`, `machine_id`, `boot_id`, `pidns`, `timens`, `start`)
+- `ForeignEntriesPolicy` (`Literal["raise", "warn"]`)
 - `LockHolderState` (`Literal["running", "contended", "unknown", "dead", "invalid"]`)
 - `LockStatus` (`Literal["unlocked", "empty", "locked", "unlisted", "contended", "invalid"]`)
 - `LockOwnerLiveness` (`Literal["running", "dead", "unknown"]`)

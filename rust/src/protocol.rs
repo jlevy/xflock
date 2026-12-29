@@ -312,8 +312,9 @@ pub struct LockInfo {
     pub invalid_reason: Option<LockInvalidReason>,
     /// Parsed owner metadata when a sole valid record exists (including `ForeignEntries` dirty locks).
     pub owner: Option<LockOwner>,
-    /// Filename token when `<lock>/held/` (or a legacy `f01` `<lock>/`) contains a sole regular `owner-<token>.json` (even if
-    /// unreadable or newer format `f02+`), otherwise `None`.
+    /// Filename token when `<lock>/held/` (or a legacy `f01` `<lock>/`) contains a sole regular
+    /// `owner-<token>.json` (even if unreadable or an unsupported format such as `f01` or `f03+`),
+    /// otherwise `None`.
     pub record_token: Option<String>,
     /// Sorted non-owner entry names (Unicode scalar order, capped at 64).
     pub foreign_entries: Vec<String>,
@@ -374,7 +375,7 @@ impl LockOptions {
     }
 
     /// Whether to reclaim locks whose holder is strictly proven dead under Rule 6. On a Linux SMB
-    /// mount, no lock is reclaimed.
+    /// or macOS SMB mount, no lock is reclaimed.
     #[must_use]
     pub fn reclaim_dead(mut self, reclaim_dead: bool) -> Self {
         self.reclaim_dead = reclaim_dead;
@@ -419,7 +420,7 @@ pub enum LockError {
         /// Absolute lock path that timed out.
         lock_path: PathBuf,
         /// Token of the valid holder observed at timeout, if any. Always `None` on a Linux SMB
-        /// mount.
+        /// or macOS SMB mount.
         holder_token: Option<String>,
         /// Diagnostic classification of the lock path at timeout.
         holder_state: LockHolderState,
@@ -479,12 +480,12 @@ pub enum LockError {
         message: String,
     },
     /// The owner record was retired, so the lock and its handle are released, but entries that
-    /// xflock did not create prevented removing the `<lock>` directory.
+    /// xflock did not create prevented removing the `<lock>/held` directory.
     ///
     /// The lock path stays blocked for the next acquirer until someone removes those entries.
     #[non_exhaustive]
     ForeignEntriesLeftover {
-        /// Lock directory where foreign entries remain.
+        /// Lock container path whose `<lock>/held` directory still contains foreign entries.
         lock_path: PathBuf,
         /// Token of the acquisition that was released.
         token: String,

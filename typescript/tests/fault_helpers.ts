@@ -130,6 +130,7 @@ export interface FaultRuntimeConfig {
   readonly pid?: number | (() => number);
   readonly verifiedLocal?: boolean;
   readonly linuxSmb?: boolean;
+  readonly macosSmb?: boolean;
   readonly pidns?: string | null;
   readonly timens?: string | null;
   readonly procfsOwn?: boolean;
@@ -209,6 +210,7 @@ interface EmulatedMachine {
   readonly pid: () => number;
   readonly verifiedLocal: boolean;
   readonly linuxSmb: boolean;
+  readonly macosSmb: boolean;
   readonly pidns: string | null;
   readonly timens: string | null;
   readonly procfsOwn: boolean;
@@ -280,7 +282,12 @@ function rawFacts(m: EmulatedMachine): Partial<FsOps> {
       return m.verifiedLocal ? `${header}${device} 100 50 50 50% ${m.rootDir}\n` : header;
     }
     if (command === "mount ") {
-      return `${device} on ${m.rootDir} (${m.verifiedLocal ? "apfs, local, journaled" : "smbfs, nodev"})\n`;
+      const fstype = m.verifiedLocal
+        ? "apfs, local, journaled"
+        : m.macosSmb
+          ? "smbfs, nodev"
+          : "nfs, nodev";
+      return `${device} on ${m.rootDir} (${fstype})\n`;
     }
     return null;
   };
@@ -476,8 +483,9 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
   const bootTimeUtc = config.bootTimeUtc === undefined ? TEST_BOOT_TIME_UTC : config.bootTimeUtc;
   const configPid = config.pid ?? 4242;
   const pid = typeof configPid === "function" ? configPid : () => configPid;
-  const verifiedLocal = config.verifiedLocal ?? !config.linuxSmb;
   const linuxSmb = config.linuxSmb ?? false;
+  const macosSmb = config.macosSmb ?? false;
+  const verifiedLocal = config.verifiedLocal ?? !(linuxSmb || macosSmb);
   const pidns =
     config.pidns === undefined ? (platform === "linux" ? INITIAL_PIDNS : null) : config.pidns;
   const timens =
@@ -499,6 +507,7 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
       pid,
       verifiedLocal,
       linuxSmb,
+      macosSmb,
       pidns,
       timens,
       procfsOwn,
@@ -514,10 +523,10 @@ export function createFaultRuntime(config: FaultRuntimeConfig = {}): FaultRuntim
 
   const members = { ...baseFs, ...overrides };
   const looks: string[] = [];
-  if (linuxSmb) {
-    // On Linux SMB (Option 3B / XF-INS-05), no call may list `<lock>` or `<lock>/held`, nor open
-    // `<lock>` or anything inside `<lock>/held`. Private staging/marker/receipt opens under
-    // `<lock>/` are allowed. A `catch` can hide the error, so `cleanup()` fails for each look too.
+  if (linuxSmb || macosSmb) {
+    // On Linux or macOS SMB (Option 3B / XF-INS-05), no call may list `<lock>` or `<lock>/held`,
+    // nor open `<lock>` or anything inside `<lock>/held`. Private staging/marker/receipt opens
+    // under `<lock>/` are allowed. A `catch` can hide the error, so `cleanup()` fails for each look too.
     const refuseListLock = (p: string): void => {
       if (p.split(/[\\/]/).some((part) => part.endsWith(".lock"))) {
         looks.push(p);

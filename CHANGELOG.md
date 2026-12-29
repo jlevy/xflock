@@ -24,10 +24,11 @@ across Python, Rust, and TypeScript.
   - Idle `<lock>/` containers (containing only `.xflock-f02`) remain on disk after release
     so `<parent>` stays untouched after first use.
   - `f02` does **not** share locks with `f01` (`v0.1`/`v0.2`) callers and rejects `"f01"`
-    owner records with `"unsupported lock format: f01"`. Off Linux SMB, pointing `f02` at
-    an existing `f01` `<lock>/owner-<token>.json` directory or any non-empty unrelated
-    directory fails fast with `InvalidLockContainerError` (`LockError::InvalidContainer` in
-    Rust) carrying `reason="legacy_f01_lock"` (with `record_token`) or `reason="not_a_lock"`.
+    owner records with `"unsupported lock format: f01"`. Off Linux and macOS SMB, pointing
+    `f02` at an existing `f01` `<lock>/owner-<token>.json` directory or any non-empty
+    unrelated directory fails fast with `InvalidLockContainerError`
+    (`LockError::InvalidContainer` in Rust) carrying `reason="legacy_f01_lock"` (with
+    `record_token`) or `reason="not_a_lock"`.
 
 ### Upgrading from `v0.2.x` to `v0.3.0`
 
@@ -37,18 +38,46 @@ Follow this cutover checklist for any deployment or repository upgrading from `v
 1. **Stop `v0.1`/`v0.2` callers on shared lock paths (non-rolling cutover):** `f01` and
    `f02` cannot contend on the same lock path concurrently. Drain active jobs, ensure
    existing locks are released (check with `xflock inspect`), upgrade all peers sharing a
-   lock path to `v0.3.0`, and restart. If a stray `f01` lock remains on disk, `f02` fails
-   fast with `InvalidLockContainerError(reason="legacy_f01_lock")` naming its token.
+   lock path to `v0.3.0`, and restart. Off Linux and macOS SMB, if a stray `f01` lock
+   remains on disk, `f02` fails fast with `InvalidLockContainerError(reason="legacy_f01_lock")`
+   naming its token.
+   - **Warning for Linux SMB (`cifs`/`smb3`) and macOS SMB (`smbfs`) mounts:** Under
+     `XF-INS-05`, `f02` never lists `<lock>/` on Linux or macOS SMB and initializes
+     `.xflock-f02` directly—so it **cannot detect** a pre-existing `f01`
+     `<lock>/owner-<token>.json` file and would admit a concurrent `f02` holder alongside
+     an active `f01` holder. On Linux and macOS SMB shares, you **must** verify on the
+     server (or after stopping all `f01` processes) that no legacy `f01` lock directories
+     remain before starting any `v0.3.0` caller.
 2. **Clean up legacy sibling `.<name>.locktmp/` directories:** `v0.3.0` never reads or
    deletes old `.<name>.locktmp/` (or `v0.1` `..<name>.locktmp/`) directories. Once all
    `v0.1`/`v0.2` callers have stopped, remove leftover idle `*.locktmp` directories safely.
-3. **Audit `.gitignore`, backup/sync exclusions, and helper scripts for `f01` paths:**
-   - **Ignore and exclusion rules:** Rules targeting `*.locktmp/` or `.*.locktmp/` are no
-     longer needed for `v0.3.0` (only `*.lock/` is required).
+3. **Audit error handling, permissions, `.gitignore`, watchers/backups, and helper scripts:**
+   - **New fail-fast exception and CLI exit code (`InvalidLockContainerError` / exit `74`):**
+     Callers that previously caught `LockTimeoutError` when pointing `xflock` at an
+     unrelated non-empty directory now receive `InvalidLockContainerError` immediately
+     (`LockError::InvalidContainer` in Rust; subclasses `XfLockError`, not
+     `LockTimeoutError`), and `xflock run` exits `74` (`EX_IOERR`) instead of `75`
+     (`EX_TEMPFAIL`).
+   - **POSIX sticky-parent ownership check (`XF-PUB-08`, e.g., `/tmp`):** Multi-user
+     workflows placing shared locks directly in a sticky world-writable directory (`1777`)
+     where user B acquires a container created by user A now fail immediately with
+     `PermissionError` (`EACCES`). Use a shared non-sticky group directory (such as mode
+     `2770`) for cross-user locks.
+   - **Ignore rules, file watchers, and backup/sync exclusions:** Rules targeting
+     `*.locktmp/` or `.*.locktmp/` are no longer needed for `v0.3.0` (only `*.lock/` is
+     required). Watchers or sync/backup tools that previously filtered `.<name>.locktmp/`
+     should note that `.xflock-f02`, `.init-<token>`, `held/`, `stage-<token>/`,
+     `retire-<attempt_id>.json`, and `clean-<id>/` now live inside `<lock>/` (and
+     `<lock>/` stays permanently on disk while idle).
    - **Shell/monitoring scripts checking lock state:** Because `<lock>/` persists while idle
      with `.xflock-f02`, `test -d <lock>` or `Path(lock_path).exists()` no longer indicates
      that a lock is held. Use `xflock inspect <lock>` (or `inspect_xflock` / `inspectXflock`)
      instead.
+   - **CLI JSON and legacy `f01` recovery:** `xflock inspect --json` adds
+     `"legacy_f01_lock"` to `invalid_reason` (with `record_token` set to the `f01`
+     filename token). Note that `v0.3.0` `xflock release` only retires `f02`
+     `<lock>/held/owner-<token>.json` records and cannot retire a legacy `f01` lock; clear
+     stray `f01` locks after stopping `f01` peers (or with `v0.2`).
    - **Scripts inspecting owner records or temp files directly:** Owner records moved from
      `<lock>/owner-<token>.json` to `<lock>/held/owner-<token>.json`, and staging/retire
      files moved from `.<name>.locktmp/` into `<lock>/`. Prefer `inspect_xflock`,
@@ -71,10 +100,13 @@ Follow this cutover checklist for any deployment or repository upgrading from `v
   (Rust) with structured reasons (`legacy_f01_lock`, `not_a_lock`, `not_empty`). On POSIX
   sticky world-writable parents (such as `/tmp`), `acquire` verifies
   `lstat(<lock>).st_uid in {geteuid(), stat(<parent>).st_uid}` before writing inside `<lock>/`.
-- **Linux SMB zero-listing compliance (`XF-INS-05`, `XF-PRN-04`):** On Linux SMB mounts,
-  one-time container initialization creates `.xflock-f02` directly via
-  `O_CREAT | O_EXCL | O_NOFOLLOW` and post-commit pruning skips `<lock>/`, performing zero
-  `listdir` calls across the entire acquire/inspect/release lifecycle.
+- **Linux and macOS SMB zero-listing compliance (`XF-INS-05`, `XF-PRN-04`):** On Linux SMB
+  (`cifs`/`smb3`) and macOS SMB (`smbfs`) mounts, one-time container initialization creates
+  `.xflock-f02` directly via `O_CREAT | O_EXCL | O_NOFOLLOW` (with `F_NOCACHE` on macOS
+  `smbfs` in Python and Rust to avoid deferred-close lease-break deadlocks in
+  `smbfs_vnop_reclaim`), inspection skips listing `<lock>/` and `<lock>/held/`, and
+  post-commit pruning skips `<lock>/`—performing zero `listdir` calls across the entire
+  acquire/inspect/release lifecycle.
 - **Release, cancellation, and recovery-hint ergonomics:**
   - `on_foreign_entries: Literal["raise", "warn"] = "raise"` on Python `xflock()` and
     `XfLock.release()`; `onForeignEntries` callback on TypeScript `XfLock.release()`,
@@ -86,19 +118,19 @@ Follow this cutover checklist for any deployment or repository upgrading from `v
 
 ### Fixes
 
-- **Persisted per-handle `retire_attempt_id` (`xf-72ji`):** `XfLock` handles persist one
+- **Persisted per-handle `retire_attempt_id`:** `XfLock` handles persist one
   `retire_attempt_id` across retries of `release()` across Python, Rust, and TypeScript so
   retrying after a lost rename reply and transient unreadable receipt reconciles its own
   `retire-<attempt_id>.json` instead of reporting false lock loss.
-- **TypeScript server-clock prune anchor (`xf-tsl3`):** `maybePruneExpiredSidecarsGen` now
-  lazily probes the filesystem clock via `probeFsNowGen` instead of reading client-clock
-  `lutimesSync` timestamps on `owner-<token>.json`, eliminating client/server clock-skew
-  bugs during pruning.
-- **Linux NFSv4 `EREMOTEIO` retry (`xf-t0vl`):** Bounded retry (up to 3 attempts) on
-  transient Linux NFSv4 `EREMOTEIO` during retirement even after a slow RPC exceeds the
-  1 s local retry cap.
-- **Linux SMB `SIGKILL` stress tuning (`xf-ov3i`):** Adjusted loopback SMB kill intervals
-  and duration so slow runners reliably collect live holds and kills.
+- **Server-clock prune age anchoring on TypeScript and Windows:** `maybePruneExpiredSidecarsGen`
+  in TypeScript (all platforms) and `maybe_prune_expired_sidecars` in Python and Rust on
+  Windows lazily probe the filesystem clock when pruning candidates exist rather than
+  anchoring on client-clock `lutimesSync`/`SetFileTime` timestamps on `owner-<token>.json`,
+  eliminating client/server clock-skew pruning hazards on NFS and Windows SMB.
+- **Linux NFSv4 `EREMOTEIO` retry:** Bounded retry (up to 3 attempts) on transient Linux
+  NFSv4 `EREMOTEIO` during retirement even after a slow RPC exceeds the 1 s local retry cap.
+- **Linux SMB `SIGKILL` stress tuning:** Adjusted loopback SMB kill intervals and duration
+  so slow runners reliably collect live holds and kills.
 
 ### Documentation
 

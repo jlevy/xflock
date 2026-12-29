@@ -677,13 +677,93 @@ export function anchoringCwd(ops: RuntimeOps): string {
   );
 }
 
+const MACOS_SMB_CACHE_TTL_MS = 10_000;
+const MACOS_SMB_CACHE_MAX_ENTRIES = 128;
+
+interface MacosSmbCacheEntry {
+  readonly isSmb: boolean;
+  readonly monoMs: number;
+}
+
+const macosSmbDevCache = new WeakMap<FsOps, Map<number, MacosSmbCacheEntry>>();
+
+function macosMountIsSmb(ops: RuntimeOps, targetPath: string): boolean {
+  let targetDev: number | null = null;
+  let isSymlink = false;
+  try {
+    const st = ops.fs.lstat(targetPath);
+    isSymlink = isSymlinkOrReparsePoint(st);
+    if (!isSymlink && st.isDirectory) {
+      targetDev = st.dev;
+    }
+  } catch (err) {
+    if (!isErrnoError(err)) {
+      throw err;
+    }
+  }
+  if (targetDev === null) {
+    try {
+      targetDev = ops.fs.lstat(parentDirPath(targetPath)).dev;
+    } catch {
+      if (!isSymlink) {
+        try {
+          targetDev = ops.fs.lstat(targetPath).dev;
+        } catch {
+          return true;
+        }
+      } else {
+        return true;
+      }
+    }
+  }
+
+  const nowMs = ops.clock.monotonicMs();
+  let cache = macosSmbDevCache.get(ops.fs);
+  if (cache === undefined) {
+    cache = new Map();
+    macosSmbDevCache.set(ops.fs, cache);
+  }
+  const cached = cache.get(targetDev);
+  if (cached !== undefined && nowMs - cached.monoMs < MACOS_SMB_CACHE_TTL_MS) {
+    return cached.isSmb;
+  }
+
+  const mountOut = ops.fs.execText("/sbin/mount", []);
+  if (mountOut === null) {
+    // Fail closed if `/sbin/mount` cannot run (do not cache transient failure).
+    return true;
+  }
+  let isSmb = false;
+  for (const line of mountOut.split("\n")) {
+    const m = MACOS_MOUNT_LINE_RE.exec(line.trim());
+    if (m?.[3]?.trim().toLowerCase() !== "smbfs") {
+      continue;
+    }
+    try {
+      if (ops.fs.stat(m[2]!).dev === targetDev) {
+        isSmb = true;
+        break;
+      }
+    } catch {
+      // Ignore mounts that vanished or cannot be stat'd.
+    }
+  }
+  if (cache.size >= MACOS_SMB_CACHE_MAX_ENTRIES) {
+    cache.clear();
+  }
+  cache.set(targetDev, { isSmb, monoMs: nowMs });
+  return isSmb;
+}
+
 export function isLinuxSmbFilesystem(ops: RuntimeOps, targetPath: string): boolean {
   if (ops.fs.platform !== "linux") {
     return false;
   }
+  let isSymlink = false;
   try {
     const st = ops.fs.lstat(targetPath);
-    if (!isSymlinkOrReparsePoint(st) && st.isDirectory) {
+    isSymlink = isSymlinkOrReparsePoint(st);
+    if (!isSymlink && st.isDirectory) {
       const magic = linuxStatfsMagic(ops, targetPath);
       if (magic !== null) {
         return LINUX_SMB_FS_MAGICS.has(magic);
@@ -696,22 +776,28 @@ export function isLinuxSmbFilesystem(ops: RuntimeOps, targetPath: string): boole
   }
   // Fallback checks parent first so a local symlink at `targetPath` pointing to SMB is never followed.
   let magic = linuxStatfsMagic(ops, parentDirPath(targetPath));
-  magic ??= linuxStatfsMagic(ops, targetPath);
+  if (magic === null && !isSymlink) {
+    magic = linuxStatfsMagic(ops, targetPath);
+  }
   return magic !== null && LINUX_SMB_FS_MAGICS.has(magic);
 }
 
 /**
  * Whether the verified non-symlink lock container `lockPath` (and `<lock>/held`) may be listed,
- * and a record in it opened. Not on a Linux SMB mount (XF-INS-05), and not on Linux if `statfs`
- * fails, as it can on a soft SMB mount while it reconnects.
+ * and a record in it opened. Not on a Linux SMB (`cifs`/`smb3`) or macOS SMB (`smbfs`) mount
+ * (`XF-INS-05`), and not on Linux or macOS if mount detection fails, as it can on a soft SMB
+ * mount while it reconnects.
  */
 export function mayLookInto(ops: RuntimeOps, lockPath: string): boolean {
-  if (ops.fs.platform !== "linux") {
-    return true;
+  if (ops.fs.platform === "linux") {
+    let magic = linuxStatfsMagic(ops, lockPath);
+    magic ??= linuxStatfsMagic(ops, parentDirPath(lockPath));
+    return magic !== null && !LINUX_SMB_FS_MAGICS.has(magic);
   }
-  let magic = linuxStatfsMagic(ops, lockPath);
-  magic ??= linuxStatfsMagic(ops, parentDirPath(lockPath));
-  return magic !== null && !LINUX_SMB_FS_MAGICS.has(magic);
+  if (ops.fs.platform === "darwin") {
+    return !macosMountIsSmb(ops, lockPath);
+  }
+  return true;
 }
 
 export function isLinuxFuseMount(ops: RuntimeOps, dir: string): boolean {

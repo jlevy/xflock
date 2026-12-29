@@ -32,6 +32,10 @@ try:
     import ctypes as _ctypes_module
 except ImportError:
     _ctypes_module = None
+try:
+    import fcntl as _fcntl_module
+except ImportError:
+    _fcntl_module = None
 # The first use of a codec imports it, and not every locale makes Python use UTF-8 at startup.
 codecs.lookup("utf-8")
 
@@ -48,6 +52,7 @@ __all__ = (
     "_WIN_RETRY_POLL_S",
     "_WIN_RETRY_S",
     "_close",
+    "_disable_macos_smb_cache",
     "_drop_stale_dir_cache",
     "_fsync_dir_if_supported",
     "_fsync_if_supported",
@@ -56,6 +61,7 @@ __all__ = (
     "_is_linux_fuse_mount",
     "_is_linux_smb_filesystem",
     "_is_linux_smb_transient_error",
+    "_is_macos_smb_filesystem",
     "_is_symlink_or_reparse_point",
     "_is_verified_local_filesystem",
     "_lstat_dir_or_recheck_smb",
@@ -591,20 +597,95 @@ def _linux_statfs_magic(path: Path) -> int | None:
         return None
 
 
+def _macos_statfs(path: Path) -> tuple[int, bytes] | None:
+    """Return macOS `struct statfs` `(f_flags, f_fstypename)` for `path`, or `None`."""
+    if sys.platform != "darwin":
+        return None
+    ct = _import_ctypes()
+    if ct is None:
+        return None
+    libc = _macos_libc()
+    if libc is None:
+        return None
+    try:
+        # Prefer 64-bit-inode statfs (`statfs$INODE64` on x86_64, `statfs64`/`statfs` on arm64).
+        statfs_fn = (
+            getattr(libc, "statfs$INODE64", None)
+            or getattr(libc, "statfs64", None)
+            or getattr(libc, "statfs", None)
+        )
+        if statfs_fn is None:
+            return None
+        statfs_fn.argtypes = [ct.c_char_p, ct.c_void_p]
+        statfs_fn.restype = ct.c_int
+        buf = ct.create_string_buffer(_MACOS_STATFS64_SIZE)
+        while statfs_fn(os.fsencode(path), buf) != 0:
+            if ct.get_errno() != errno.EINTR:
+                return None
+        f_flags = struct.unpack_from("@I", buf, _MACOS_STATFS64_FLAGS_OFFSET)[0]
+        raw_fstype = buf.raw[
+            _MACOS_STATFS64_FSTYPE_OFFSET : _MACOS_STATFS64_FSTYPE_OFFSET
+            + _MACOS_STATFS64_FSTYPE_LEN
+        ]
+        return f_flags, raw_fstype
+    except (OSError, AttributeError, ValueError, struct.error):
+        return None
+
+
+def _is_macos_smb_fstype(raw_fstype: bytes) -> bool:
+    return raw_fstype.split(b"\x00", 1)[0].lower() == b"smbfs"
+
+
+def _is_macos_smb_filesystem(path: Path) -> bool:
+    """Return `True` iff `path`'s filesystem is macOS `smbfs` without following a symlink at `path`."""
+    if sys.platform != "darwin":
+        return False
+    is_symlink = False
+    try:
+        st = _retry_eintr(os.lstat, path)
+        is_symlink = _is_symlink_or_reparse_point(st)
+        if not is_symlink and stat.S_ISDIR(st.st_mode):
+            info = _macos_statfs(path)
+            if info is not None:
+                return _is_macos_smb_fstype(info[1])
+    except OSError:
+        pass
+    info = _macos_statfs(path.parent)
+    if info is None and not is_symlink:
+        info = _macos_statfs(path)
+    return info is not None and _is_macos_smb_fstype(info[1])
+
+
+def _disable_macos_smb_cache(fd: int, path: Path) -> None:
+    """
+    Set `F_NOCACHE` on macOS `smbfs` opens so `smbfs_close` closes the handle synchronously
+    and drops its file lease instead of deferring close into `smbfs_vnop_reclaim` (XF-INS-05).
+    """
+    if sys.platform != "darwin" or _fcntl_module is None:
+        return
+    if not _is_macos_smb_filesystem(path):
+        return
+    f_nocache = getattr(_fcntl_module, "F_NOCACHE", 48)
+    with contextlib.suppress(OSError):
+        _fcntl_module.fcntl(fd, f_nocache, 1)
+
+
 def _is_linux_smb_filesystem(path: Path) -> bool:
     """Return `True` iff `path`'s filesystem is Linux CIFS/SMB without following a symlink at `path`."""
     if not sys.platform.startswith("linux"):
         return False
+    is_symlink = False
     try:
         st = _retry_eintr(os.lstat, path)
-        if not _is_symlink_or_reparse_point(st) and stat.S_ISDIR(st.st_mode):
+        is_symlink = _is_symlink_or_reparse_point(st)
+        if not is_symlink and stat.S_ISDIR(st.st_mode):
             magic = _linux_statfs_magic(path)
             if magic is not None:
                 return magic in _LINUX_SMB_FS_MAGICS
     except OSError:
         pass
     magic = _linux_statfs_magic(path.parent)
-    if magic is None:
+    if magic is None and not is_symlink:
         magic = _linux_statfs_magic(path)
     return magic in _LINUX_SMB_FS_MAGICS
 
@@ -612,15 +693,21 @@ def _is_linux_smb_filesystem(path: Path) -> bool:
 def _may_look_into(path: Path) -> bool:
     """
     Return whether the verified non-symlink lock container `path` (and `<lock>/held`) may be
-    listed, and a record in it opened. Not on a Linux SMB mount (XF-INS-05), and not on Linux
-    if `statfs` fails, as it can on a soft SMB mount while it reconnects.
+    listed, and a record in it opened. Not on a Linux SMB (`cifs`/`smb3`) or macOS SMB (`smbfs`)
+    mount (`XF-INS-05`), and not on Linux or macOS if `statfs` fails, as it can on a soft SMB
+    mount while it reconnects.
     """
-    if not sys.platform.startswith("linux"):
-        return True
-    magic = _linux_statfs_magic(path)
-    if magic is None:
-        magic = _linux_statfs_magic(path.parent)
-    return magic is not None and magic not in _LINUX_SMB_FS_MAGICS
+    if sys.platform.startswith("linux"):
+        magic = _linux_statfs_magic(path)
+        if magic is None:
+            magic = _linux_statfs_magic(path.parent)
+        return magic is not None and magic not in _LINUX_SMB_FS_MAGICS
+    if sys.platform == "darwin":
+        info = _macos_statfs(path)
+        if info is None:
+            info = _macos_statfs(path.parent)
+        return info is not None and not _is_macos_smb_fstype(info[1])
+    return True
 
 
 def _is_linux_fuse_mount(directory: Path) -> bool:
@@ -696,31 +783,8 @@ def _is_verified_local_filesystem(path: Path) -> bool:
         return _protocol._is_linux_local_fs(fs_magic, _linux_mount_fstype(path))
 
     if sys.platform == "darwin":
-        libc = _macos_libc()
-        if libc is None:
-            return False
-        try:
-            # Prefer 64-bit-inode statfs (`statfs$INODE64` on x86_64, `statfs64`/`statfs` on arm64).
-            statfs_fn = (
-                getattr(libc, "statfs$INODE64", None)
-                or getattr(libc, "statfs64", None)
-                or getattr(libc, "statfs", None)
-            )
-            if statfs_fn is None:
-                return False
-            statfs_fn.argtypes = [ct.c_char_p, ct.c_void_p]
-            statfs_fn.restype = ct.c_int
-            buf = ct.create_string_buffer(_MACOS_STATFS64_SIZE)
-            if statfs_fn(os.fsencode(path), buf) != 0:
-                return False
-            f_flags = struct.unpack_from("@I", buf, _MACOS_STATFS64_FLAGS_OFFSET)[0]
-            raw_fstype = buf.raw[
-                _MACOS_STATFS64_FSTYPE_OFFSET : _MACOS_STATFS64_FSTYPE_OFFSET
-                + _MACOS_STATFS64_FSTYPE_LEN
-            ]
-            return _protocol._is_macos_local_fs(f_flags, raw_fstype)
-        except (OSError, AttributeError, ValueError, struct.error):
-            return False
+        info = _macos_statfs(path)
+        return False if info is None else _protocol._is_macos_local_fs(info[0], info[1])
 
     return False
 

@@ -310,7 +310,7 @@ async function serializeInProcessReleaseAsync<T>(
 
 /**
  * Thrown when a release retired the owner record, but entries that `xflock` did not create kept it
- * from removing the `<lock>` directory.
+ * from removing the `<lock>/held` directory.
  *
  * The lock is released, and so is the handle. Nobody can acquire the lock until the listed entries
  * are gone, and `xflock` never deletes them itself.
@@ -322,7 +322,7 @@ export class ForeignEntriesLeftoverError extends XfLockError implements XflockEr
   readonly path: string;
   /** The token whose owner record was retired. */
   readonly token: string;
-  /** The names left inside `lockPath`, sorted in Unicode scalar order. */
+  /** The names left inside `<lock>/held`, sorted in Unicode scalar order. */
   readonly entries: readonly string[];
 
   constructor(
@@ -835,6 +835,43 @@ function renameInitToMarker(ops: RuntimeOps, initPath: string, marker: string): 
  * Hot path runs `lstat(<lock>)`, Linux `XF-NAM-05` on `<lock>`, POSIX `XF-PUB-08` sticky-parent
  * check, and `lstat(<lock>/.xflock-f02)` with zero `readdir`, `open`, or `read` calls.
  */
+function* checkMarkerOrRefreshGen(
+  ops: RuntimeOps,
+  lockPath: string,
+  parentDir: string,
+  deadlineMonoMs: number,
+): StepGen<"ready" | "absent" | { readonly stale: unknown }> {
+  try {
+    return (yield* checkMarkerRegularGen(ops, lockPath, deadlineMonoMs, false))
+      ? "ready"
+      : "absent";
+  } catch (err) {
+    if (getErrnoCode(err) === "ESTALE") {
+      dropStaleDirCache(ops, parentDir, lockPath);
+      return { stale: err };
+    }
+    throw err;
+  }
+}
+
+function* inspectInitEntriesOrRefreshGen(
+  ops: RuntimeOps,
+  lockPath: string,
+  parentDir: string,
+  entries: readonly string[],
+  deadlineMonoMs: number,
+): StepGen<"marker_ready" | "retry" | "clean"> {
+  try {
+    return yield* inspectInitEntriesGen(ops, lockPath, entries, deadlineMonoMs);
+  } catch (err) {
+    if (getErrnoCode(err) === "ESTALE") {
+      dropStaleDirCache(ops, parentDir, lockPath);
+      return "retry";
+    }
+    throw err;
+  }
+}
+
 function* ensureContainerDirGen(
   ops: RuntimeOps,
   lockPath: string,
@@ -842,61 +879,94 @@ function* ensureContainerDirGen(
   deadlineMonoMs = Infinity,
 ): StepGen<void> {
   const parentDir = parentDirPath(lockPath);
-  try {
-    yield* verifyExistingContainerGen(ops, lockPath, deadlineMonoMs);
-  } catch (err) {
-    const isNotFound = isNotFoundError(err);
-    const mayBeParentErr =
-      isNotFound ||
-      isNotDirError(err) ||
-      (isErrnoError(err) &&
-        !isStickyOwnershipError(err) &&
-        getErrnoCode(err) !== "ENOTSUP" &&
-        !isLinuxSmbTransientError(ops, err, lockPath));
-    if (!mayBeParentErr) {
-      throw err;
-    }
-    if (!isParentDir(ops, lockPath)) {
-      if (!makeParents) {
-        throw makeErrnoError(
-          "ENOENT",
-          "lock parent directory does not exist (pass makeParents: true to create it)",
-          parentDir,
-        );
-      }
-      let existing = lockPath;
-      while (!isParentDir(ops, existing) && parentDirPath(existing) !== existing) {
-        existing = parentDirPath(existing);
-      }
-      refuseFuseMount(ops, parentDirPath(existing));
-      ops.fs.mkdir(parentDir, LOCK_DIR_MODE, true);
-    } else if (!isNotFound) {
-      throw err;
-    }
-    refuseFuseMount(ops, parentDir);
-    try {
-      yield* retryWinPermissionGen(
-        ops,
-        () => {
-          ops.fs.mkdir(lockPath, LOCK_DIR_MODE);
-        },
-        deadlineMonoMs,
-      );
-    } catch (mkErr) {
-      if (!isExistsError(mkErr)) {
-        throw mkErr;
-      }
-      revalidateParentDir(ops, parentDir);
-    }
-    yield* verifyExistingContainerGen(ops, lockPath, deadlineMonoMs);
-  }
-
-  if (yield* checkMarkerRegularGen(ops, lockPath, deadlineMonoMs, false)) {
-    return;
-  }
-
   const marker = markerFile(lockPath);
-  // Linux SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux SMB.
+  let lastStale: unknown = null;
+  let verified = false;
+
+  for (let preAttempt = 0; preAttempt < INSPECT_TRANSITION_RETRIES; preAttempt += 1) {
+    try {
+      yield* verifyExistingContainerGen(ops, lockPath, deadlineMonoMs);
+    } catch (err) {
+      if (getErrnoCode(err) === "ESTALE") {
+        lastStale = err;
+        dropStaleDirCache(ops, parentDir, lockPath);
+        continue;
+      }
+      const isNotFound = isNotFoundError(err);
+      const mayBeParentErr =
+        isNotFound ||
+        isNotDirError(err) ||
+        (isErrnoError(err) &&
+          !isStickyOwnershipError(err) &&
+          getErrnoCode(err) !== "ENOTSUP" &&
+          !isLinuxSmbTransientError(ops, err, lockPath));
+      if (!mayBeParentErr) {
+        throw err;
+      }
+      if (!isParentDir(ops, lockPath)) {
+        if (!makeParents) {
+          throw makeErrnoError(
+            "ENOENT",
+            "lock parent directory does not exist (pass makeParents: true to create it)",
+            parentDir,
+          );
+        }
+        let existing = lockPath;
+        while (!isParentDir(ops, existing) && parentDirPath(existing) !== existing) {
+          existing = parentDirPath(existing);
+        }
+        refuseFuseMount(ops, parentDirPath(existing));
+        ops.fs.mkdir(parentDir, LOCK_DIR_MODE, true);
+      } else if (!isNotFound) {
+        throw err;
+      }
+      refuseFuseMount(ops, parentDir);
+      try {
+        yield* retryWinPermissionGen(
+          ops,
+          () => {
+            ops.fs.mkdir(lockPath, LOCK_DIR_MODE);
+          },
+          deadlineMonoMs,
+        );
+      } catch (mkErr) {
+        if (!isExistsError(mkErr)) {
+          throw mkErr;
+        }
+        revalidateParentDir(ops, parentDir);
+      }
+      try {
+        yield* verifyExistingContainerGen(ops, lockPath, deadlineMonoMs);
+      } catch (postErr) {
+        if (isMissingError(postErr)) {
+          lastStale = postErr;
+          dropStaleDirCache(ops, parentDir, lockPath);
+          continue;
+        }
+        throw postErr;
+      }
+    }
+
+    const markerState = yield* checkMarkerOrRefreshGen(ops, lockPath, parentDir, deadlineMonoMs);
+    if (markerState === "ready") {
+      return;
+    }
+    if (markerState !== "absent") {
+      lastStale = markerState.stale;
+      continue;
+    }
+    verified = true;
+    break;
+  }
+
+  if (!verified) {
+    throw new StageVanishedError(
+      lastStale ??
+        makeErrnoError("ENOENT", `container vanished during init: ${lockPath}`, lockPath),
+    );
+  }
+
+  // POSIX SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux or macOS SMB.
   if (!mayLookInto(ops, lockPath)) {
     try {
       yield* retryWinPermissionGen(
@@ -907,15 +977,22 @@ function* ensureContainerDirGen(
         deadlineMonoMs,
       );
     } catch (err) {
+      if (isMissingError(err) || (isNotDirError(err) && isLinuxSmbFilesystem(ops, lockPath))) {
+        dropStaleDirCache(ops, parentDir, lockPath);
+        throw new StageVanishedError(err);
+      }
       if (!isExistsError(err)) {
         throw err;
       }
     }
-    if (yield* checkMarkerRegularGen(ops, lockPath, deadlineMonoMs, false)) {
+    const fastState = yield* checkMarkerOrRefreshGen(ops, lockPath, parentDir, deadlineMonoMs);
+    if (fastState === "ready") {
       return;
     }
     throw new StageVanishedError(
-      makeErrnoError("ENOENT", `marker vanished during init: ${marker}`, marker),
+      fastState === "absent"
+        ? makeErrnoError("ENOENT", `marker vanished during init: ${marker}`, marker)
+        : fastState.stale,
     );
   }
 
@@ -931,7 +1008,13 @@ function* ensureContainerDirGen(
       }
       throw err;
     }
-    const verdict = yield* inspectInitEntriesGen(ops, lockPath, entries, deadlineMonoMs);
+    const verdict = yield* inspectInitEntriesOrRefreshGen(
+      ops,
+      lockPath,
+      parentDir,
+      entries,
+      deadlineMonoMs,
+    );
     if (verdict === "marker_ready") {
       return;
     }
@@ -953,6 +1036,10 @@ function* ensureContainerDirGen(
       if (isExistsError(err)) {
         continue;
       }
+      if (isMissingError(err) || (isNotDirError(err) && isLinuxSmbFilesystem(ops, lockPath))) {
+        dropStaleDirCache(ops, parentDir, lockPath);
+        continue;
+      }
       throw err;
     }
 
@@ -968,7 +1055,13 @@ function* ensureContainerDirGen(
         }
         throw err;
       }
-      const verdict2 = yield* inspectInitEntriesGen(ops, lockPath, entries2, deadlineMonoMs);
+      const verdict2 = yield* inspectInitEntriesOrRefreshGen(
+        ops,
+        lockPath,
+        parentDir,
+        entries2,
+        deadlineMonoMs,
+      );
       if (verdict2 === "marker_ready") {
         return;
       }
@@ -990,14 +1083,16 @@ function* ensureContainerDirGen(
           if (isMissingError(err)) {
             dropStaleDirCache(ops, parentDir, lockPath);
           }
-          if (yield* checkMarkerRegularGen(ops, lockPath, deadlineMonoMs, false)) {
+          if (
+            (yield* checkMarkerOrRefreshGen(ops, lockPath, parentDir, deadlineMonoMs)) === "ready"
+          ) {
             return;
           }
           continue;
         }
         throw err;
       }
-      if (yield* checkMarkerRegularGen(ops, lockPath, deadlineMonoMs, false)) {
+      if ((yield* checkMarkerOrRefreshGen(ops, lockPath, parentDir, deadlineMonoMs)) === "ready") {
         return;
       }
     } finally {
@@ -1011,11 +1106,14 @@ function* ensureContainerDirGen(
     }
   }
 
-  if (yield* checkMarkerRegularGen(ops, lockPath, deadlineMonoMs, false)) {
+  const finalState = yield* checkMarkerOrRefreshGen(ops, lockPath, parentDir, deadlineMonoMs);
+  if (finalState === "ready") {
     return;
   }
   throw new StageVanishedError(
-    makeErrnoError("ENOENT", `marker not ready after init: ${marker}`, marker),
+    finalState === "absent"
+      ? makeErrnoError("ENOENT", `marker not ready after init: ${marker}`, marker)
+      : finalState.stale,
   );
 }
 
@@ -2814,6 +2912,7 @@ function* handleContentionGen(
       state.retriedAfterAbsent = true;
       return { action: "retry_now", insp };
     }
+    revalidateParentDir(ops, parentDirPath(state.path));
     dropStaleDirCache(ops, state.path, held);
     return { action: "sleep", insp };
   }
@@ -4009,7 +4108,9 @@ export function cleanXflockSyncWithOps(lockPath: string, ops: RuntimeOps): boole
 /**
  * Offline cleanup of an unused `f02` lock container at `lockPath`.
  *
- * Call only when no process is acquiring, holding, or releasing `lockPath`. Verifies that
+ * Call only when no process is acquiring, holding, or releasing `lockPath`. Because cleanup
+ * intentionally lists `lockPath`, on Linux SMB (`cifs`/`smb3`) and macOS SMB (`smbfs`) mounts
+ * run it strictly offline after every contender has stopped (`XF-INS-05`). Verifies that
  * `lockPath` is a real non-symlink directory whose sole entry is `<lock>/.xflock-f02` before
  * unlinking the marker and calling non-recursive `rmdir`.
  */

@@ -680,6 +680,48 @@ impl Drop for InitFileGuard<'_> {
 ///
 /// Hot path runs `lstat(<lock>)`, Linux `XF-NAM-05` on `<lock>`, POSIX `XF-PUB-08` sticky-parent
 /// check, and `lstat(<lock>/.xflock-f02)` with zero `listdir`, `open`, or `read` calls.
+enum MarkerCheckState {
+    Ready,
+    Absent,
+    Stale(io::Error),
+}
+
+fn check_marker_or_refresh(
+    lock_path: &Path,
+    parent: &Path,
+    deadline: f64,
+    fs: &dyn FsOps,
+    clock: &dyn ClockOps,
+) -> Result<MarkerCheckState, LockError> {
+    match check_marker_regular(lock_path, deadline, false, fs, clock) {
+        Ok(true) => Ok(MarkerCheckState::Ready),
+        Ok(false) => Ok(MarkerCheckState::Absent),
+        Err(LockError::Io { source, .. }) if is_estale_error(&source) => {
+            drop_stale_dir_cache(fs, parent, &[lock_path]);
+            Ok(MarkerCheckState::Stale(source))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn inspect_init_entries_or_refresh(
+    lock_path: &Path,
+    parent: &Path,
+    entries: &[String],
+    deadline: f64,
+    fs: &dyn FsOps,
+    clock: &dyn ClockOps,
+) -> Result<InitEntriesVerdict, LockError> {
+    match inspect_init_entries(lock_path, entries, deadline, fs, clock) {
+        Ok(verdict) => Ok(verdict),
+        Err(LockError::Io { source, .. }) if is_estale_error(&source) => {
+            drop_stale_dir_cache(fs, parent, &[lock_path]);
+            Ok(InitEntriesVerdict::Retry)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 fn ensure_container_dir(
     lock_path: &Path,
     make_parents: bool,
@@ -688,88 +730,127 @@ fn ensure_container_dir(
     clock: &dyn ClockOps,
 ) -> Result<EnsureOutcome, LockError> {
     let parent = lock_path.parent().unwrap_or_else(|| Path::new(""));
-    match verify_existing_container(lock_path, deadline, fs, clock) {
-        Ok(_) => {}
-        Err(orig_err) => {
-            let is_not_found = matches!(
-                orig_err,
-                LockError::Io { ref source, .. } if source.kind() == ErrorKind::NotFound
-            );
-            let may_be_parent_err = is_not_found
-                || matches!(orig_err, LockError::NotADirectory { .. })
-                || matches!(
+    let marker = protocol::marker_file(lock_path);
+    let mut last_stale: Option<io::Error> = None;
+    let mut verified = false;
+
+    for _ in 0..INSPECT_TRANSITION_RETRIES {
+        match verify_existing_container(lock_path, deadline, fs, clock) {
+            Ok(_) => {}
+            Err(LockError::Io { source, .. }) if is_estale_error(&source) => {
+                last_stale = Some(source);
+                drop_stale_dir_cache(fs, parent, &[lock_path]);
+                continue;
+            }
+            Err(orig_err) => {
+                let is_not_found = matches!(
                     orig_err,
-                    LockError::Io { ref source, .. }
-                        if !is_sticky_ownership_error(source)
-                            && source.kind() != ErrorKind::Unsupported
-                            && !is_linux_smb_transient_error(fs, source, lock_path)
+                    LockError::Io { ref source, .. } if source.kind() == ErrorKind::NotFound
                 );
-            if !may_be_parent_err {
-                return Err(orig_err);
-            }
-            if !parent_is_dir(fs, lock_path)? {
-                if !make_parents {
-                    return Err(LockError::ParentNotFound {
-                        parent: parent.to_path_buf(),
-                        message: format!(
-                            "lock parent directory does not exist (pass make_parents=True to \
-                             create it): {}",
-                            parent.display()
-                        ),
-                    });
+                let may_be_parent_err = is_not_found
+                    || matches!(orig_err, LockError::NotADirectory { .. })
+                    || matches!(
+                        orig_err,
+                        LockError::Io { ref source, .. }
+                            if !is_sticky_ownership_error(source)
+                                && source.kind() != ErrorKind::Unsupported
+                                && !is_linux_smb_transient_error(fs, source, lock_path)
+                    );
+                if !may_be_parent_err {
+                    return Err(orig_err);
                 }
-                let existing = parent
-                    .ancestors()
-                    .find(|dir| fs.stat(dir).is_ok_and(|st| st.is_dir));
-                refuse_fuse_mount(fs, existing.unwrap_or(parent), lock_path)?;
-                fs.mkdir_all(parent).map_err(|err| {
-                    if is_enotdir_error(&err) {
-                        LockError::not_a_directory(
-                            parent.to_path_buf(),
-                            format!("{err}: {}", parent.display()),
-                        )
-                    } else {
-                        LockError::io(err)
+                if !parent_is_dir(fs, lock_path)? {
+                    if !make_parents {
+                        return Err(LockError::ParentNotFound {
+                            parent: parent.to_path_buf(),
+                            message: format!(
+                                "lock parent directory does not exist (pass make_parents=True to \
+                                 create it): {}",
+                                parent.display()
+                            ),
+                        });
                     }
-                })?;
-            } else if !is_not_found {
-                return Err(orig_err);
-            }
-            refuse_fuse_mount(fs, parent, lock_path)?;
-            match retry_win_permission(fs, clock, Some(deadline), || {
-                fs.mkdir(lock_path, LOCK_DIR_MODE)
-            }) {
-                Ok(()) => {}
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                    revalidate_parent_dir(fs, parent);
+                    let existing = parent
+                        .ancestors()
+                        .find(|dir| fs.stat(dir).is_ok_and(|st| st.is_dir));
+                    refuse_fuse_mount(fs, existing.unwrap_or(parent), lock_path)?;
+                    fs.mkdir_all(parent).map_err(|err| {
+                        if is_enotdir_error(&err) {
+                            LockError::not_a_directory(
+                                parent.to_path_buf(),
+                                format!("{err}: {}", parent.display()),
+                            )
+                        } else {
+                            LockError::io(err)
+                        }
+                    })?;
+                } else if !is_not_found {
+                    return Err(orig_err);
                 }
-                Err(err) => return Err(LockError::io(err)),
+                refuse_fuse_mount(fs, parent, lock_path)?;
+                match retry_win_permission(fs, clock, Some(deadline), || {
+                    fs.mkdir(lock_path, LOCK_DIR_MODE)
+                }) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                        revalidate_parent_dir(fs, parent);
+                    }
+                    Err(err) => return Err(LockError::io(err)),
+                }
+                match verify_existing_container(lock_path, deadline, fs, clock) {
+                    Ok(_) => {}
+                    Err(LockError::Io { source, .. }) if is_missing_error(&source) => {
+                        last_stale = Some(source);
+                        drop_stale_dir_cache(fs, parent, &[lock_path]);
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                }
             }
-            verify_existing_container(lock_path, deadline, fs, clock)?;
+        }
+
+        match check_marker_or_refresh(lock_path, parent, deadline, fs, clock)? {
+            MarkerCheckState::Ready => return Ok(EnsureOutcome::Ready),
+            MarkerCheckState::Absent => {
+                verified = true;
+                break;
+            }
+            MarkerCheckState::Stale(err) => last_stale = Some(err),
         }
     }
 
-    if check_marker_regular(lock_path, deadline, false, fs, clock)? {
-        return Ok(EnsureOutcome::Ready);
+    if !verified {
+        return Ok(EnsureOutcome::Vanished(last_stale.unwrap_or_else(|| {
+            io::Error::new(
+                ErrorKind::NotFound,
+                format!("container vanished during init: {}", lock_path.display()),
+            )
+        })));
     }
 
-    let marker = protocol::marker_file(lock_path);
-    // Linux SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux SMB.
+    // POSIX SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux or macOS SMB.
     if !fs.may_look_into(lock_path) {
         match retry_win_permission(fs, clock, Some(deadline), || {
             fs.write_exclusive_file(&marker, b"", OWNER_FILE_MODE, false)
         }) {
             Ok(()) => {}
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err)
+                if is_missing_error(&err)
+                    || (is_enotdir_error(&err) && fs.is_linux_smb_filesystem(lock_path)) =>
+            {
+                drop_stale_dir_cache(fs, parent, &[lock_path]);
+                return Ok(EnsureOutcome::Vanished(err));
+            }
             Err(err) => return Err(LockError::io(err)),
         }
-        return if check_marker_regular(lock_path, deadline, false, fs, clock)? {
-            Ok(EnsureOutcome::Ready)
-        } else {
-            Ok(EnsureOutcome::Vanished(io::Error::new(
+        return match check_marker_or_refresh(lock_path, parent, deadline, fs, clock)? {
+            MarkerCheckState::Ready => Ok(EnsureOutcome::Ready),
+            MarkerCheckState::Absent => Ok(EnsureOutcome::Vanished(io::Error::new(
                 ErrorKind::NotFound,
                 format!("marker vanished during init: {}", marker.display()),
-            )))
+            ))),
+            MarkerCheckState::Stale(err) => Ok(EnsureOutcome::Vanished(err)),
         };
     }
 
@@ -783,10 +864,8 @@ fn ensure_container_dir(
             }
             Err(err) => return Err(LockError::io(err)),
         };
-        match inspect_init_entries(lock_path, &entries, deadline, fs, clock)? {
-            InitEntriesVerdict::MarkerReady => {
-                return Ok(EnsureOutcome::Ready);
-            }
+        match inspect_init_entries_or_refresh(lock_path, parent, &entries, deadline, fs, clock)? {
+            InitEntriesVerdict::MarkerReady => return Ok(EnsureOutcome::Ready),
             InitEntriesVerdict::Retry => continue,
             InitEntriesVerdict::Clean => {}
         }
@@ -799,6 +878,13 @@ fn ensure_container_dir(
         }) {
             Ok(()) => {}
             Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err)
+                if is_missing_error(&err)
+                    || (is_enotdir_error(&err) && fs.is_linux_smb_filesystem(lock_path)) =>
+            {
+                drop_stale_dir_cache(fs, parent, &[lock_path]);
+                continue;
+            }
             Err(err) => return Err(LockError::io(err)),
         }
         let mut init_guard = InitFileGuard {
@@ -816,7 +902,7 @@ fn ensure_container_dir(
             }
             Err(err) => return Err(LockError::io(err)),
         };
-        match inspect_init_entries(lock_path, &entries2, deadline, fs, clock)? {
+        match inspect_init_entries_or_refresh(lock_path, parent, &entries2, deadline, fs, clock)? {
             InitEntriesVerdict::MarkerReady => {
                 drop(init_guard);
                 return Ok(EnsureOutcome::Ready);
@@ -834,7 +920,10 @@ fn ensure_container_dir(
         }) {
             Ok(()) => {
                 init_guard.armed = false;
-                if check_marker_regular(lock_path, deadline, false, fs, clock)? {
+                if matches!(
+                    check_marker_or_refresh(lock_path, parent, deadline, fs, clock)?,
+                    MarkerCheckState::Ready
+                ) {
                     return Ok(EnsureOutcome::Ready);
                 }
             }
@@ -843,7 +932,10 @@ fn ensure_container_dir(
                 if is_missing_error(&err) {
                     drop_stale_dir_cache(fs, parent, &[lock_path]);
                 }
-                if check_marker_regular(lock_path, deadline, false, fs, clock)? {
+                if matches!(
+                    check_marker_or_refresh(lock_path, parent, deadline, fs, clock)?,
+                    MarkerCheckState::Ready
+                ) {
                     return Ok(EnsureOutcome::Ready);
                 }
             }
@@ -851,13 +943,14 @@ fn ensure_container_dir(
         }
     }
 
-    if check_marker_regular(lock_path, deadline, false, fs, clock)? {
-        return Ok(EnsureOutcome::Ready);
+    match check_marker_or_refresh(lock_path, parent, deadline, fs, clock)? {
+        MarkerCheckState::Ready => Ok(EnsureOutcome::Ready),
+        MarkerCheckState::Absent => Ok(EnsureOutcome::Vanished(io::Error::new(
+            ErrorKind::NotFound,
+            format!("marker not ready after init: {}", marker.display()),
+        ))),
+        MarkerCheckState::Stale(err) => Ok(EnsureOutcome::Vanished(err)),
     }
-    Ok(EnsureOutcome::Vanished(io::Error::new(
-        ErrorKind::NotFound,
-        format!("marker not ready after init: {}", marker.display()),
-    )))
 }
 
 fn try_rmdir_empty_lock(
@@ -1342,12 +1435,19 @@ fn maybe_prune_expired_sidecars(
         completed: false,
     };
 
-    let owner_path = protocol::held_dir(&state.path).join(protocol::owner_filename(&state.token));
-    let now_s = fs
-        .lstat(&owner_path)
-        .or_else(|_| fs.lstat(&state.path))
-        .ok()
-        .map(|st| st.mtime_s);
+    // On Windows, `utime_now` stamps the local client clock via `SetFileTime`, which poisons
+    // SMB pruning if the client clock leads the server. Pass `None` so `prune_expired_sidecars`
+    // lazily probes the filesystem clock only when candidates exist.
+    let now_s = if fs.platform_os() == PlatformOs::Win32 {
+        None
+    } else {
+        let owner_path =
+            protocol::held_dir(&state.path).join(protocol::owner_filename(&state.token));
+        fs.lstat(&owner_path)
+            .or_else(|_| fs.lstat(&state.path))
+            .ok()
+            .map(|st| st.mtime_s)
+    };
     let empty_excludes = HashSet::new();
     let res = prune_expired_sidecars(
         &state.path,
@@ -2799,6 +2899,9 @@ fn handle_contention(
             state.retried_after_absent = true;
             return Ok(ContentionAction::RetryNow);
         }
+        if let Some(parent) = state.path.parent() {
+            revalidate_parent_dir(fs, parent);
+        }
         drop_stale_dir_cache(fs, &state.path, &[&held]);
         return Ok(ContentionAction::Sleep(Box::new(insp)));
     }
@@ -3646,7 +3749,9 @@ pub(crate) fn inspect_xflock_with_ops(
 
 /// Offline cleanup of an unused `f02` lock container at `lock_path`.
 ///
-/// Call only when no process is acquiring, holding, or releasing `lock_path`. Verifies that
+/// Call only when no process is acquiring, holding, or releasing `lock_path`. Because cleanup
+/// intentionally lists `lock_path`, on Linux SMB (`cifs`/`smb3`) and macOS SMB (`smbfs`) mounts
+/// run it strictly offline after every contender has stopped (`XF-INS-05`). Verifies that
 /// `lock_path` is a real non-symlink directory whose sole entry is the regular non-symlink
 /// `<lock>/.xflock-f02` marker before unlinking the marker and calling non-recursive `rmdir`.
 /// Never deletes held locks, in-flight stages, receipts, foreign files, legacy `f01` locks, or

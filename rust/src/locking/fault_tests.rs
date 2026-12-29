@@ -6983,3 +6983,78 @@ fn f02_inspect_xflock_churn_estale_and_owner_edge_cases() {
     assert_eq!(r_info.status, LockStatus::Locked);
     assert_eq!(r_info.holder_state, Some(LockOwnerLiveness::Unknown));
 }
+
+#[test]
+fn h1_estale_and_m1_windows_prune_anchor_recover_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+
+    // 1. ESTALE on lstat(<lock>) and lstat(<lock>/.xflock-f02) during acquire recovers.
+    let lock = dir.path().join("h1_estale.lock");
+    make_container(&lock);
+    for target in [lock.clone(), protocol::marker_file(&lock)] {
+        let fs = FaultFs::new(PlatformOs::Linux);
+        let injected = Arc::new(AtomicBool::new(false));
+        let t = target.clone();
+        let inj = Arc::clone(&injected);
+        fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
+            if p == t && !inj.swap(true, Ordering::AcqRel) {
+                return Some(Err(err_estale()));
+            }
+            None
+        }));
+        let h = acquire_xflock_with_ops(&lock, &opts_fast(500), &fs, &live, &clock).unwrap();
+        assert!(injected.load(Ordering::Acquire));
+        assert!(h.release_with_ops(&fs, &live, &clock).unwrap());
+    }
+
+    // 2. ESTALE on write_exclusive_file(.init-*) recovers cleanly.
+    let init_lock = dir.path().join("h1_init.lock");
+    let init_fs = FaultFs::new(PlatformOs::Linux);
+    let init_injected = Arc::new(AtomicBool::new(false));
+    let i_flag = Arc::clone(&init_injected);
+    init_fs.hooks.lock().unwrap().write_exclusive = Some(Box::new(move |p, _, _, _, _| {
+        if p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(".init-"))
+            && !i_flag.swap(true, Ordering::AcqRel)
+        {
+            return Some(Err(err_estale()));
+        }
+        None
+    }));
+    let ih = acquire_xflock_with_ops(&init_lock, &opts_fast(500), &init_fs, &live, &clock).unwrap();
+    assert!(init_injected.load(Ordering::Acquire));
+    assert!(ih.release_with_ops(&init_fs, &live, &clock).unwrap());
+
+    // 3. M1: Windows maybe_prune_expired_sidecars ignores client-clock owner mtime (+2h ahead)
+    //    and lazily probes the filesystem clock instead of pruning a fresh peer stage.
+    let win_lock = dir.path().join("m1_win_prune.lock");
+    make_container(&win_lock);
+    let peer_tok = "20261229T000000Z-000000-peerstage123456";
+    let peer_stage = win_lock.join(format!("stage-{peer_tok}"));
+    std::fs::create_dir(&peer_stage).unwrap();
+    std::fs::write(peer_stage.join(protocol::owner_filename(peer_tok)), b"{}").unwrap();
+    let win_fs = FaultFs::new(PlatformOs::Win32);
+    let fake_future_mtime = 4_000_000_000.0;
+    win_fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, inner| {
+        if p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("owner-"))
+        {
+            let mut st = inner.lstat(p).ok()?;
+            st.mtime_s = fake_future_mtime;
+            return Some(Ok(st));
+        }
+        None
+    }));
+    // Clear throttle and run acquire with timeout > 0 so maybe_prune_expired_sidecars runs.
+    LAST_PRUNE_MONO.get().map.lock().unwrap().clear();
+    let wh = acquire_xflock_with_ops(&win_lock, &opts_fast(500), &win_fs, &live, &clock).unwrap();
+    assert!(
+        peer_stage.exists(),
+        "Windows client-clock owner mtime must not prematurely prune a fresh peer stage"
+    );
+    assert!(wh.release_with_ops(&win_fs, &live, &clock).unwrap());
+}

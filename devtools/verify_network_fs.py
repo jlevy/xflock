@@ -507,13 +507,30 @@ def run_overlap_oracle(
             for lp in lock_paths
         ]
         ctx = multiprocessing.get_context("spawn")
-        with ctx.Pool(processes=processes) as pool:
+        pool = ctx.Pool(processes=processes)
+        timed_out = False
+        try:
             pending = pool.map_async(_overlap_worker, worker_args)
             try:
                 results = pending.get(timeout=time_limit)
             except multiprocessing.TimeoutError:
+                timed_out = True
                 # A worker can block in the kernel, where the lock timeout cannot reach it.
+                for worker in getattr(pool, "_pool", ()):
+                    if worker.pid is not None and worker.is_alive():
+                        info = _describe_blocked_worker(worker.pid)
+                        if info:
+                            print(info, flush=True)
+                        _kill_process_tree(worker.pid)
                 results = [([], f"workers did not finish within {time_limit:g} s")]
+        finally:
+            if timed_out:
+                # Avoid unbounded pool.join() when a child is stuck in uninterruptible kernel sleep.
+                with contextlib.suppress(OSError):
+                    pool.terminate()
+            else:
+                pool.close()
+                pool.join()
     else:
         stop_event = threading.Event()
         active_procs: list[subprocess.Popen[str]] = []
@@ -794,7 +811,17 @@ def _driver_sigkill_worker(
 
 
 def _describe_blocked_worker(pid: int) -> str:
-    """List a worker and its driver with the kernel function that each one waits in (Linux)."""
+    """List a worker and its driver with the kernel function that each one waits in."""
+    if sys.platform == "darwin":
+        res = subprocess.run(
+            ["ps", "-o", "pid,ppid,stat,wchan,command", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return "\n".join(
+            f"  blocked {ln.strip()}" for ln in res.stdout.splitlines()[1:] if ln.strip()
+        )
     lines: list[str] = []
     for stat in sorted(Path("/proc").glob("[0-9]*/stat")):
         with contextlib.suppress(OSError, IndexError, ValueError):
@@ -1385,11 +1412,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0 if ok else 1
 
-        on_smb = _fs._is_linux_smb_filesystem(mounts[0] / "x")
+        on_smb = not _fs._may_look_into(mounts[0] / "x")
         if on_smb and args.sigkill_seconds > 0 and args.server_dir is None:
             parser.error(
-                "on a Linux SMB mount, pass --server-dir or --sigkill-seconds 0: the SIGKILL "
-                "stress looks into a lock that others wait for, which is safe only on the server"
+                "on a Linux or macOS SMB mount, pass --server-dir or --sigkill-seconds 0: the "
+                "SIGKILL stress looks into a lock that others wait for, which is safe only on "
+                "the server"
             )
 
         mount_info = {str(mount): describe_mount(mount) for mount in mounts}

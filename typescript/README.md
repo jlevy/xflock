@@ -193,17 +193,19 @@ Top-level `xflock` exports:
   mount types are not refused automatically. Local block-device disks and named volumes
   inside VMs and containers are supported; see
   [Supported, Planned, and Unsupported Filesystems](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
-- **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
-  the holder. An operator finds the token and releases the lock with `releaseXflock`; see
+- **Linux and macOS SMB mounts:** The lock of a crashed holder stays held, and a timeout
+  does not name the holder (`XF-INS-05`). An operator finds the token and releases the lock
+  with `releaseXflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
 - **Paths on Windows:** A path relative to a drive (`C:name`, `\name`) or on a drive that is
   not a letter from A to Z (`1:\name`) is refused.
 - **Paths that are not UTF-8:** Node.js has only text for paths, so you cannot lock a path
   below a directory whose name is not valid UTF-8. A relative lock path is refused if the
   working directory has such a name, and so is a path with an unpaired surrogate.
-- **Stage pruning uses filesystem time:** Expired protocol entry pruning inside `<lock>/`
-  anchors on the filesystem’s server clock (`mtime` of the published owner record or
-  container), avoiding local clock-skew sensitivity on NFS.
+- **Stage pruning uses filesystem time:** When expired candidates exist inside `<lock>/`,
+  pruning lazily probes the filesystem’s server clock via an ephemeral `retire-<id>.json`
+  file (`probeFsNowGen`), avoiding client-clock `lutimesSync` skew sensitivity on NFS and
+  SMB.
 - **Terminated workers:** If you terminate a worker thread that holds a lock, the lock stays
   held until the process exits, unless `releaseXflock` releases it by its token.
 

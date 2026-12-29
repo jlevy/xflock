@@ -749,3 +749,210 @@ def test_format_release_command_and_handle_and_info_helpers(
     assert _protocol._quote_windows_cli_arg(r"C:\dir;calc\app.lock") == r'"C:\dir;calc\app.lock"'
     assert _protocol._quote_windows_cli_arg(r'C:\a"b\app.lock') == r'"C:\a\"b\app.lock"'
     assert _protocol._quote_windows_cli_arg(r"C:\with space\\") == r'"C:\with space\\\\"'
+
+
+#
+# ---- Adversarial review fixes: H1 ESTALE/ENOENT, M1 Windows prune anchor, macOS SMB, L1, L7 ----
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX ESTALE fault injection")
+def test_h1_ensure_container_and_contention_recover_from_estale_and_vanished_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. ESTALE on initial lstat(<lock>) and lstat(<lock>/.xflock-f02) recovers via cache refresh.
+    lock_path = tmp_path / "estale.lock"
+    with xflock(lock_path, fsync=False):
+        pass
+
+    for inject_target in (lock_path, lock_path / ".xflock-f02"):
+        real_lstat = os.lstat
+        injected = [False]
+        dropped: list[Path] = []
+        real_drop = _fs._drop_stale_dir_cache
+
+        def flaky_lstat(
+            p: Any, *, _t: Path = inject_target, _r: Any = real_lstat, _inj: list[bool] = injected
+        ) -> os.stat_result:
+            if not _inj[0] and Path(p) == _t:
+                _inj[0] = True
+                raise OSError(errno.ESTALE, "Stale file handle", str(p))
+            return _r(p)
+
+        def spy_drop(
+            parent: Path, *children: Path, _rd: Any = real_drop, _d: list[Path] = dropped
+        ) -> None:
+            _d.append(parent)
+            _rd(parent, *children)
+
+        monkeypatch.setattr(os, "lstat", flaky_lstat)
+        monkeypatch.setattr(_fs, "_drop_stale_dir_cache", spy_drop)
+        with xflock(lock_path, timeout=1.0, poll_interval=0.005, fsync=False):
+            pass
+        assert injected == [True]
+        assert lock_path.parent in dropped
+        monkeypatch.undo()
+
+    # 2. ENOENT / ESTALE on create_empty_exclusive_file during 5-step init and SMB fast-init recovers.
+    init_lock = tmp_path / "init_race.lock"
+    real_create = _locking._create_empty_exclusive_file
+    seen_init = [0]
+
+    def flaky_init_create(p: Path) -> None:
+        if p.name.startswith(".init-") and seen_init[0] == 0:
+            seen_init[0] += 1
+            raise OSError(errno.ESTALE, "Stale file handle", str(p))
+        real_create(p)
+
+    monkeypatch.setattr(_locking, "_create_empty_exclusive_file", flaky_init_create)
+    with xflock(init_lock, timeout=1.0, poll_interval=0.005, fsync=False):
+        pass
+    assert seen_init == [1]
+    monkeypatch.undo()
+
+    # Fast-init (POSIX SMB): ENOTDIR / ESTALE raises _StageVanishedError and acquire retries.
+    smb_lock = tmp_path / "smb_fast_race.lock"
+    seen_smb = [0]
+
+    def flaky_smb_create(p: Path) -> None:
+        if p.name == ".xflock-f02" and seen_smb[0] == 0:
+            seen_smb[0] += 1
+            raise OSError(errno.ENOTDIR, "Not a directory", str(p))
+        real_create(p)
+
+    def _no_look(_p: Path) -> bool:
+        return False
+
+    def _is_smb(_p: Path) -> bool:
+        return True
+
+    monkeypatch.setattr(_fs, "_may_look_into", _no_look)
+    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _is_smb)
+    monkeypatch.setattr(_locking, "_create_empty_exclusive_file", flaky_smb_create)
+    with xflock(smb_lock, timeout=1.0, poll_interval=0.005, fsync=False):
+        pass
+    assert seen_smb == [1]
+    monkeypatch.undo()
+
+    # 3. _handle_contention second consecutive "absent" revalidates <lock>'s parent directory.
+    abs_lock = tmp_path / "absent_parent.lock"
+    with xflock(abs_lock, fsync=False):
+        pass
+    revalidated: list[Path] = []
+
+    def _record_revalidate(d: Path) -> None:
+        revalidated.append(d)
+
+    def _absent_waiter(_s: Any) -> Any:
+        return _protocol._LockInspection("absent")
+
+    monkeypatch.setattr(_fs, "_revalidate_parent_dir", _record_revalidate)
+    monkeypatch.setattr(_locking, "_inspect_as_waiter", _absent_waiter)
+    state = _locking._AcquireState(
+        path=abs_lock,
+        timeout=5.0,
+        poll_interval=0.01,
+        reclaim_dead=True,
+        make_parents=False,
+        fsync=False,
+        deadline=time.monotonic() + 5.0,
+    )
+    assert _locking._handle_contention(state)[0] == "retry_now"
+    assert revalidated == []
+    assert _locking._handle_contention(state)[0] == "sleep"
+    assert revalidated == [abs_lock.parent]
+
+
+def test_m1_windows_maybe_prune_passes_now_s_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock_path = tmp_path / "win_prune.lock"
+    with xflock(lock_path, fsync=False):
+        pass
+    _locking._LAST_PRUNE_MONO.clear()
+
+    observed_now_s: list[float | None] = []
+
+    def spy_prune(_container: Path, *, now_s: float | None = None, **_kw: Any) -> bool:
+        observed_now_s.append(now_s)
+        return False
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(_locking, "_prune_expired_sidecars", spy_prune)
+    state = _locking._AcquireState(
+        path=lock_path,
+        timeout=1.0,
+        poll_interval=0.01,
+        reclaim_dead=True,
+        make_parents=False,
+        fsync=False,
+        deadline=time.monotonic() + 1.0,
+    )
+    _locking._maybe_prune_expired_sidecars(state)
+    assert observed_now_s == [None]
+
+
+def test_macos_smb_xf_ins_05_and_l1_symlink_statfs_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # macOS smbfs disables directory listing and sets F_NOCACHE on opens.
+    lock_path = tmp_path / "mac_smb.lock"
+
+    def _fake_macos_statfs(_p: Path) -> tuple[int, bytes]:
+        return (0, b"smbfs\x00" + b"\x00" * 10)
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(_fs, "_macos_statfs", _fake_macos_statfs)
+    assert _fs._is_macos_smb_filesystem(lock_path) is True
+    assert _fs._may_look_into(lock_path) is False
+
+    nocache_calls: list[Path] = []
+    real_disable = _fs._disable_macos_smb_cache
+
+    def spy_disable(fd: int, p: Path) -> None:
+        nocache_calls.append(p)
+        real_disable(fd, p)
+
+    def _forbid_listdir(p: Any) -> list[str]:
+        raise AssertionError(f"unexpected listdir({p}) on macOS SMB")
+
+    monkeypatch.setattr(_fs, "_disable_macos_smb_cache", spy_disable)
+    monkeypatch.setattr(os, "listdir", _forbid_listdir)
+    with xflock(lock_path, fsync=False) as lease:
+        info = inspect_xflock(lock_path)
+        assert info.status == "unlisted"
+        assert lease.token
+    assert inspect_xflock(lock_path).status == "unlocked"
+    assert any(p.name == ".xflock-f02" for p in nocache_calls)
+    assert any(p.name.startswith("owner-") for p in nocache_calls)
+    monkeypatch.undo()
+
+    # L1: symlink at path must not fall back to statfs(path) when statfs(parent) returns None.
+    if sys.platform != "win32":
+        target_dir = tmp_path / "real_target"
+        target_dir.mkdir()
+        link = tmp_path / "sym.lock"
+        link.symlink_to(target_dir)
+        queried: list[Path] = []
+
+        def _spy_linux_magic(p: Path) -> int | None:
+            queried.append(Path(p))
+            return None
+
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(_fs, "_linux_statfs_magic", _spy_linux_magic)
+        assert _fs._is_linux_smb_filesystem(link) is False
+        assert link not in queried
+
+
+def test_l7_windows_batch_hint_uses_windows_double_quoting(monkeypatch: pytest.MonkeyPatch) -> None:
+    import xflock._cli as _cli
+
+    monkeypatch.setattr(os, "name", "nt")
+    exc = OSError(errno.ENOEXEC, "not executable")
+    monkeypatch.setattr(exc, "winerror", 193, raising=False)
+    code, msg = _cli._classify_spawn_error(  # pyright: ignore[reportPrivateUsage]
+        ["run.cmd"], r"C:\my locks\app.lock", exc
+    )
+    assert code == _cli.EXIT_NOT_EXECUTABLE
+    assert '"C:\\my locks\\app.lock"' in msg
+    assert "'C:\\my locks\\app.lock'" not in msg

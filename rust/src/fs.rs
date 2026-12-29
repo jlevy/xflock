@@ -600,7 +600,7 @@ pub(crate) fn is_linux_smb_transient_error(fs: &dyn FsOps, err: &io::Error, path
 // ---- Windows `\\?\` Verbatim Long-Path Normalization ----
 
 /// Normalize an absolute Windows path to a `\\?\` (or `\\?\UNC\`) verbatim path so deep
-/// `.<name>.locktmp/stage-<token>/owner-<token>.json` paths never hit legacy `MAX_PATH` (260).
+/// `<lock>/stage-<token>/owner-<token>.json` paths never hit legacy `MAX_PATH` (260).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn normalize_win_verbatim_str(raw: &str) -> String {
     let normalized = raw.replace('/', "\\");
@@ -1083,6 +1083,54 @@ fn win_handle_info(
     Ok(info)
 }
 
+#[cfg(target_os = "macos")]
+fn macos_statfs(path: &Path) -> Option<(u32, [u8; 16])> {
+    let c_path = path_to_cstring(path).ok()?;
+    let mut st: libc::statfs = {
+        #[expect(
+            unsafe_code,
+            reason = "Zero-initializing C struct statfs before libc::statfs"
+        )]
+        // SAFETY: `libc::statfs` is a POD C struct.
+        unsafe {
+            std::mem::zeroed()
+        }
+    };
+    #[expect(
+        unsafe_code,
+        reason = "Querying macOS statfs(2) MNT_LOCAL flag and fstype"
+    )]
+    // SAFETY: `c_path` is valid NUL-terminated path and `st` is valid mutable `libc::statfs`.
+    raw_call(|| unsafe { libc::statfs(c_path.as_ptr(), &raw mut st) }).ok()?;
+    #[expect(clippy::cast_sign_loss, reason = "C char array bytes converted to u8")]
+    let fstype_bytes: [u8; 16] = std::array::from_fn(|i| st.f_fstypename[i] as u8);
+    Some((st.f_flags, fstype_bytes))
+}
+
+#[cfg(target_os = "macos")]
+fn is_macos_smb_fstype(raw: &[u8; 16]) -> bool {
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    raw[..end].eq_ignore_ascii_case(b"smbfs")
+}
+
+#[cfg(target_os = "macos")]
+fn is_macos_smb_path(path: &Path) -> bool {
+    let mut is_symlink = false;
+    if let Ok(st) = RealFs.lstat(path) {
+        is_symlink = st.is_symlink_or_reparse;
+        if !is_symlink && st.is_dir {
+            if let Some((_, fstype)) = macos_statfs(path) {
+                return is_macos_smb_fstype(&fstype);
+            }
+        }
+    }
+    let info = path
+        .parent()
+        .and_then(macos_statfs)
+        .or_else(|| if is_symlink { None } else { macos_statfs(path) });
+    info.is_some_and(|(_, fstype)| is_macos_smb_fstype(&fstype))
+}
+
 #[cfg(target_os = "linux")]
 fn linux_statfs_magic(path: &Path) -> Option<u64> {
     let c_path = path_to_cstring(path).ok()?;
@@ -1371,6 +1419,15 @@ impl FsOps for RealFs {
             let fd =
                 raw_call(|| unsafe { libc::open(c_path.as_ptr(), flags, mode as libc::c_uint) })?;
             let guard = FdGuard::new(fd);
+            #[cfg(target_os = "macos")]
+            if is_macos_smb_path(path) {
+                #[expect(
+                    unsafe_code,
+                    reason = "Set F_NOCACHE on macOS smbfs opens so smbfs_close closes synchronously without deferred-close lease-break deadlock"
+                )]
+                // SAFETY: `guard.fd` is a valid open file descriptor.
+                let _ = raw_call(|| unsafe { libc::fcntl(guard.fd, libc::F_NOCACHE, 1) });
+            }
 
             let mut written = 0usize;
             while written < data.len() {
@@ -1728,30 +1785,8 @@ impl FsOps for RealFs {
         }
         #[cfg(target_os = "macos")]
         {
-            let Ok(c_path) = path_to_cstring(path) else {
-                return false;
-            };
-            let mut st: libc::statfs = {
-                #[expect(
-                    unsafe_code,
-                    reason = "Zero-initializing C struct statfs before libc::statfs"
-                )]
-                // SAFETY: `libc::statfs` is a POD C struct.
-                unsafe {
-                    std::mem::zeroed()
-                }
-            };
-            #[expect(
-                unsafe_code,
-                reason = "Querying macOS statfs(2) MNT_LOCAL flag and fstype"
-            )]
-            // SAFETY: `c_path` is valid NUL-terminated path and `st` is valid mutable `libc::statfs`.
-            if raw_call(|| unsafe { libc::statfs(c_path.as_ptr(), &raw mut st) }).is_err() {
-                return false;
-            }
-            #[expect(clippy::cast_sign_loss, reason = "C char array bytes converted to u8")]
-            let fstype_bytes: [u8; 16] = std::array::from_fn(|i| st.f_fstypename[i] as u8);
-            protocol::is_macos_local_fs(st.f_flags, &fstype_bytes)
+            macos_statfs(path)
+                .is_some_and(|(flags, fstype)| protocol::is_macos_local_fs(flags, &fstype))
         }
         // Windows has no boot ID and so no earlier-boot reclaim, and `revalidate_parent_dir` may
         // list a local directory there.
@@ -1765,17 +1800,22 @@ impl FsOps for RealFs {
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool {
         #[cfg(target_os = "linux")]
         {
+            let mut is_symlink = false;
             if let Ok(st) = self.lstat(path) {
-                if !st.is_symlink_or_reparse && st.is_dir {
+                is_symlink = st.is_symlink_or_reparse;
+                if !is_symlink && st.is_dir {
                     if let Some(magic) = linux_statfs_magic(path) {
                         return LINUX_SMB_FS_MAGICS.contains(&magic);
                     }
                 }
             }
-            let magic = path
-                .parent()
-                .and_then(linux_statfs_magic)
-                .or_else(|| linux_statfs_magic(path));
+            let magic = path.parent().and_then(linux_statfs_magic).or_else(|| {
+                if is_symlink {
+                    None
+                } else {
+                    linux_statfs_magic(path)
+                }
+            });
             magic.is_some_and(|m| LINUX_SMB_FS_MAGICS.contains(&m))
         }
         #[cfg(not(target_os = "linux"))]
@@ -1792,7 +1832,12 @@ impl FsOps for RealFs {
                 linux_statfs_magic(path).or_else(|| path.parent().and_then(linux_statfs_magic));
             magic.is_some_and(|m| !LINUX_SMB_FS_MAGICS.contains(&m))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            let info = macos_statfs(path).or_else(|| path.parent().and_then(macos_statfs));
+            info.is_some_and(|(_, fstype)| !is_macos_smb_fstype(&fstype))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = path;
             true
