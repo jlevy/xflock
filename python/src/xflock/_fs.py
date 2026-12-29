@@ -629,9 +629,11 @@ def _macos_statfs(path: Path) -> tuple[int, bytes] | None:
 
 def _linux_mount_kind(path: Path) -> Literal["other", "linux_smb", "unknown"]:
     """
-    Classify `path`'s Linux filesystem without following a symlink at `path` and without falling
-    back to `path.parent` when `path` exists (for example, an SMB mount point whose `statfs`
-    fails while reconnecting must remain `"unknown"`, never inherit a local parent's `"other"`).
+    Classify `path`'s Linux filesystem without following a symlink at `path` and without letting
+    a non-SMB `path.parent` override a failed `statfs(path)` on an existing path (for example,
+    an SMB mount point whose `statfs` fails while reconnecting remains `"unknown"`, never
+    inheriting a local parent's `"other"`). If `path.parent` is itself confirmed Linux SMB, a
+    failed `statfs(path)` (e.g. a stale-cached `held` child under `cifs.ko`) stays `"linux_smb"`.
     """
     if not sys.platform.startswith("linux"):
         return "other"
@@ -641,11 +643,27 @@ def _linux_mount_kind(path: Path) -> Literal["other", "linux_smb", "unknown"]:
         magic = _linux_statfs_magic(path.parent)
     except OSError:
         magic = _linux_statfs_magic(path)
+        if magic is None:
+            parent_magic = _linux_statfs_magic(path.parent)
+            return "linux_smb" if parent_magic in _LINUX_SMB_FS_MAGICS else "unknown"
     else:
         if _is_symlink_or_reparse_point(st):
             magic = _linux_statfs_magic(path.parent)
         else:
             magic = _linux_statfs_magic(path)
+            if magic is None:
+                parent_magic = _linux_statfs_magic(path.parent)
+                if parent_magic in _LINUX_SMB_FS_MAGICS:
+                    return "linux_smb"
+                # Only fall back to a non-SMB parent if `path` vanished between lstat and statfs.
+                try:
+                    _retry_eintr(os.lstat, path)
+                except (FileNotFoundError, NotADirectoryError):
+                    magic = parent_magic
+                except OSError:
+                    return "unknown"
+                else:
+                    return "unknown"
     if magic is None:
         return "unknown"
     return "linux_smb" if magic in _LINUX_SMB_FS_MAGICS else "other"

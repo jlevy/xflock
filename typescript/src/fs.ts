@@ -689,20 +689,49 @@ function linuxMountKind(ops: RuntimeOps, targetPath: string): LinuxMountKind {
   if (ops.fs.platform !== "linux") {
     return "other";
   }
+  const parent = parentDirPath(targetPath);
   let magic: number | null;
   try {
     const st = ops.fs.lstat(targetPath);
-    magic = isSymlinkOrReparsePoint(st)
-      ? linuxStatfsMagic(ops, parentDirPath(targetPath))
-      : linuxStatfsMagic(ops, targetPath);
+    if (isSymlinkOrReparsePoint(st)) {
+      magic = linuxStatfsMagic(ops, parent);
+    } else {
+      magic = linuxStatfsMagic(ops, targetPath);
+      if (magic === null) {
+        const parentMagic = linuxStatfsMagic(ops, parent);
+        if (parentMagic !== null && LINUX_SMB_FS_MAGICS.has(parentMagic)) {
+          return "linux_smb";
+        }
+        // Only fall back to a non-SMB parent if `targetPath` vanished between lstat and statfs.
+        try {
+          ops.fs.lstat(targetPath);
+          return "unknown";
+        } catch (reErr) {
+          if (!isErrnoError(reErr)) {
+            throw reErr;
+          }
+          if (!isNotFoundError(reErr) && !isNotDirError(reErr)) {
+            return "unknown";
+          }
+          magic = parentMagic;
+        }
+      }
+    }
   } catch (err) {
     if (!isErrnoError(err)) {
       throw err;
     }
-    magic =
-      isNotFoundError(err) || isNotDirError(err)
-        ? linuxStatfsMagic(ops, parentDirPath(targetPath))
-        : linuxStatfsMagic(ops, targetPath);
+    if (isNotFoundError(err) || isNotDirError(err)) {
+      magic = linuxStatfsMagic(ops, parent);
+    } else {
+      magic = linuxStatfsMagic(ops, targetPath);
+      if (magic === null) {
+        const parentMagic = linuxStatfsMagic(ops, parent);
+        return parentMagic !== null && LINUX_SMB_FS_MAGICS.has(parentMagic)
+          ? "linux_smb"
+          : "unknown";
+      }
+    }
   }
   if (magic === null) {
     return "unknown";

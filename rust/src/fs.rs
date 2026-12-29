@@ -1176,12 +1176,30 @@ pub(crate) fn linux_mount_kind_with(
     lstat_fn: impl Fn(&Path) -> io::Result<StatInfo>,
     statfs_fn: impl Fn(&Path) -> Option<u64>,
 ) -> LinuxMountKind {
+    let parent_magic = || path.parent().and_then(&statfs_fn);
     let magic = match lstat_fn(path) {
-        Ok(st) if st.is_symlink_or_reparse => path.parent().and_then(statfs_fn),
-        Err(err) if err.kind() == ErrorKind::NotFound || is_enotdir_error(&err) => {
-            path.parent().and_then(statfs_fn)
-        }
-        Ok(_) | Err(_) => statfs_fn(path),
+        Ok(st) if st.is_symlink_or_reparse => parent_magic(),
+        Err(err) if err.kind() == ErrorKind::NotFound || is_enotdir_error(&err) => parent_magic(),
+        Ok(_) => match statfs_fn(path) {
+            Some(m) => Some(m),
+            None => match parent_magic() {
+                Some(m) if LINUX_SMB_FS_MAGICS.contains(&m) => return LinuxMountKind::LinuxSmb,
+                other => match lstat_fn(path) {
+                    // Fall back to a non-SMB parent ONLY if `path` vanished after the first lstat.
+                    Err(err) if err.kind() == ErrorKind::NotFound || is_enotdir_error(&err) => {
+                        other
+                    }
+                    _ => return LinuxMountKind::Unknown,
+                },
+            },
+        },
+        Err(_) => match statfs_fn(path) {
+            Some(m) => Some(m),
+            None => match parent_magic() {
+                Some(m) if LINUX_SMB_FS_MAGICS.contains(&m) => return LinuxMountKind::LinuxSmb,
+                _ => return LinuxMountKind::Unknown,
+            },
+        },
     };
     match magic {
         None => LinuxMountKind::Unknown,
@@ -2138,6 +2156,27 @@ mod tests {
         assert_eq!(
             linux_mount_kind_with(symlink, |_| Ok(link_stat), statfs),
             LinuxMountKind::Other
+        );
+        // Live Linux SMB cifs.ko stale-dcache race: `lstat(held)` hits stale cached attributes
+        // while `statfs(held)` fails (ENOENT/ESTALE/EIO), and parent `<lock>` is confirmed SMB2 ->
+        // must still classify as LinuxSmb so SMB ENOTDIR recheck continues.
+        let smb_lock = Path::new("/mnt/smb_share/job.lock");
+        let smb_held = Path::new("/mnt/smb_share/job.lock/held");
+        let stale_file = StatInfo {
+            is_dir: false,
+            is_file: true,
+            ..dir_stat
+        };
+        let smb_statfs = |p: &Path| -> Option<u64> {
+            if p == smb_lock {
+                Some(0xFE53_4D42) // SMB2_SUPER_MAGIC
+            } else {
+                None
+            }
+        };
+        assert_eq!(
+            linux_mount_kind_with(smb_held, |_| Ok(stale_file), smb_statfs),
+            LinuxMountKind::LinuxSmb
         );
         // Confirmed SMB magic -> LinuxSmb.
         assert_eq!(

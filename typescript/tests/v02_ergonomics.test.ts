@@ -22,7 +22,7 @@ import {
   withXflock,
   withXflockSync,
 } from "../src/index.js";
-import { makeErrnoError } from "../src/fs.js";
+import { isLinuxSmbFilesystem, makeErrnoError, mayLookInto } from "../src/fs.js";
 import {
   acquireXflockSyncWithOps,
   cleanXflockSyncWithOps,
@@ -1536,6 +1536,22 @@ describe("v0.2/v0.3 ergonomics: XfLockError, f02 containers, cleanXflock, inspec
         },
       };
       expect(inspectXflockSyncWithOps(mountPoint, a2Ops).status).toBe("unlisted");
+
+      // 1b. Live Linux SMB cifs.ko stale-dcache race: child `held` whose `lstat` returns cached
+      //     non-dir while `statfsMagic(held)` returns null under confirmed SMB parent `<lock>`
+      //     must classify as `linux_smb` (never falling out of SMB ENOTDIR recheck).
+      const smbHeld = path.join(mountPoint, "held");
+      fs.writeFileSync(smbHeld, "stale");
+      const smbChildOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          statfsMagic: (p: string) => (p === mountPoint ? 0xfe534d42 : null),
+        },
+      };
+      expect(isLinuxSmbFilesystem(smbChildOps, smbHeld)).toBe(true);
+      expect(mayLookInto(smbChildOps, smbHeld)).toBe(false);
+      fs.unlinkSync(smbHeld);
 
       // 2. A3: unknown Linux mount refuses pre-existing unmarked dir with EIO (zero readdir/writes),
       //    while allowing newly created container.

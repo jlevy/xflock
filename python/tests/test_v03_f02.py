@@ -967,6 +967,23 @@ def test_a2_linux_mount_kind_never_falls_back_to_parent_on_existing_path(
     monkeypatch.setattr(os, "lstat", eio_lstat)
     assert _fs._linux_mount_kind(existing) == "unknown"
     assert _fs._may_look_into(existing) is False
+    monkeypatch.setattr(os, "lstat", real_lstat)
+
+    # Live Linux SMB cifs.ko stale-dcache race: `lstat(held)` hits stale cached attributes while
+    # `statfs(held)` fails (ENOENT/ESTALE/EIO), and parent `<lock>` is confirmed SMB2 -> must
+    # classify as `linux_smb` so `_lstat_dir_or_recheck_smb(held)` keeps retrying.
+    smb_held = existing / "held"
+    smb_held.write_bytes(b"stale")  # Non-dir cached file at held.
+
+    def smb_parent_magic(p: Path) -> int | None:
+        if p == existing:
+            return 0xFE534D42  # SMB2_SUPER_MAGIC
+        return None
+
+    monkeypatch.setattr(_fs, "_linux_statfs_magic", smb_parent_magic)
+    assert _fs._linux_mount_kind(smb_held) == "linux_smb"
+    assert _fs._is_linux_smb_filesystem(smb_held) is True
+    assert _fs._may_look_into(smb_held) is False
 
 
 def test_a3_unknown_linux_mount_gates_init_on_container_creation(
