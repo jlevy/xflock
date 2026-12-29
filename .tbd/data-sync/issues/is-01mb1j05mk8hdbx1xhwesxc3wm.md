@@ -1,18 +1,18 @@
 ---
 type: is
 id: is-01mb1j05mk8hdbx1xhwesxc3wm
-title: "TypeScript coverage of locking.ts is under 90% on #43: test the new S1 branches"
+title: "Coverage under 90% on #43: Rust total (TypeScript is fixed)"
 kind: task
 status: open
 priority: 2
-version: 2
+version: 3
 labels:
   - pr-43
   - tests
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T18:46:29.779Z
-updated_at: 2026-12-29T18:47:08.733Z
+updated_at: 2026-12-29T19:06:23.387Z
 ---
 CI: "TypeScript test (ubuntu-latest, Node 20)" fails on #43 at 7aaa3f2ec (job 162721716719). All 296 tests pass. Line coverage of typescript/src/locking.ts is 89.84%, and the minimum is 90%. Reproduced locally with the same number, so a re-run will not help. #40 (8e1532af9) and #41 (530256bef) have 90.07% locally.
 
@@ -23,3 +23,5 @@ Suggested fix: test the three branches of checkLinuxSmbLegacyF01Sidecar, and one
 ## Notes
 
 The Windows Node 20 job (162721716822) fails for the same reason with 89.69%, a little lower than Linux (89.84%). Aim for some margin, not just 4 lines.
+
+At ade4b4558 (#43), TypeScript is fixed: locking.ts has 90.7% locally, and the four Linux and Windows test jobs pass or are running. Now Rust is short: job 162736147117 has 89.98% total line coverage (714 of 7126 lines missed, at most 712 allowed), and all Rust tests pass. #40 passes. linux_mount_kind_with has new branches that its unit test does not reach: a path that vanishes between lstat and statfs, and one whose lstat fails with another error while the parent is SMB. 570a82a added such tests for TypeScript only. Suggested fix: add both cases to the existing Rust unit test. Do not lower the threshold.
