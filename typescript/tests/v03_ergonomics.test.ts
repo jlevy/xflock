@@ -379,23 +379,39 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
     }).toThrow(LockLostError);
 
     // 3. onContention snapshots for unlisted (Linux SMB), unsupported_format, unreadable_record, and not_a_lock.
+    //    Use a deterministic clock that advances past timeoutMs inside onContention so slow CI
+    //    subprocesses (macOS ioreg / Windows reg.exe) never expire timeoutMs before the first poll.
+    let cbNowMono = 1000;
+    const cbClock = {
+      ...defaultRuntimeOps.clock,
+      monotonicMs: () => cbNowMono,
+    };
     const smbLock = path.join(dir, "smb_cb.lock");
     const smbOps: RuntimeOps = {
       fs: { ...baseFs, platform: "linux", statfsMagic: () => 0xfe534d42 },
-      clock: defaultRuntimeOps.clock,
+      clock: cbClock,
     };
     const smbHolder = acquireXflockSyncWithOps(smbLock, { fsync: false }, smbOps);
     const smbSeen: LockInfo[] = [];
     expect(() =>
       acquireXflockSyncWithOps(
         smbLock,
-        { timeoutMs: 30, pollIntervalMs: 10, fsync: false, onContention: (i) => smbSeen.push(i) },
+        {
+          timeoutMs: 5000,
+          pollIntervalMs: 10,
+          fsync: false,
+          onContention: (i) => {
+            smbSeen.push(i);
+            cbNowMono += 10_000;
+          },
+        },
         smbOps,
       ),
     ).toThrow(LockTimeoutError);
     expect(smbSeen[0]?.status).toBe("unlisted");
     expect(smbHolder.releaseSync()).toBe(true);
 
+    const cbOps: RuntimeOps = { fs: baseFs, clock: cbClock };
     for (const [name, setup, expectedReason] of [
       [
         "f99.lock",
@@ -428,12 +444,19 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
       setup(path.join(lp, "held"), newLockToken());
       const seen: LockInfo[] = [];
       expect(() =>
-        acquireXflockSync(lp, {
-          timeoutMs: 30,
-          pollIntervalMs: 10,
-          fsync: false,
-          onContention: (i) => seen.push(i),
-        }),
+        acquireXflockSyncWithOps(
+          lp,
+          {
+            timeoutMs: 5000,
+            pollIntervalMs: 10,
+            fsync: false,
+            onContention: (i) => {
+              seen.push(i);
+              cbNowMono += 10_000;
+            },
+          },
+          cbOps,
+        ),
       ).toThrow(LockTimeoutError);
       expect(seen[0]?.status).toBe("invalid");
       expect(seen[0]?.invalidReason).toBe(expectedReason);
@@ -639,14 +662,29 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
       fs.writeFileSync(path.join(deadLock, "held", `owner-${deadTok}.json`), matchedDeadBytes);
 
       const seenDead: LockInfo[] = [];
+      let deadNowMono = 1000;
+      const deadClockOps: RuntimeOps = {
+        fs: baseFs,
+        clock: {
+          ...defaultRuntimeOps.clock,
+          monotonicMs: () => deadNowMono,
+        },
+      };
       expect(() =>
-        acquireXflockSync(deadLock, {
-          timeoutMs: 40,
-          pollIntervalMs: 10,
-          reclaimDead: false,
-          fsync: false,
-          onContention: (i) => seenDead.push(i),
-        }),
+        acquireXflockSyncWithOps(
+          deadLock,
+          {
+            timeoutMs: 5000,
+            pollIntervalMs: 10,
+            reclaimDead: false,
+            fsync: false,
+            onContention: (i) => {
+              seenDead.push(i);
+              deadNowMono += 10_000;
+            },
+          },
+          deadClockOps,
+        ),
       ).toThrow(LockTimeoutError);
       expect(seenDead).toHaveLength(1);
       expect(seenDead[0]?.holderState).toBe("dead");
