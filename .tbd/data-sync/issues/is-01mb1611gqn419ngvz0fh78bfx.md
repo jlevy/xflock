@@ -1,11 +1,11 @@
 ---
 type: is
 id: is-01mb1611gqn419ngvz0fh78bfx
-title: Address review S of stack 42 (f02 container format, v0.3.0)
+title: Address reviews S and A of stack 42 (f02 container format, v0.3.0)
 kind: epic
 status: open
 priority: 1
-version: 15
+version: 21
 labels:
   - review-s
 dependencies: []
@@ -24,9 +24,18 @@ child_order_hints:
   - is-01mb16160pmsvmwj4gh444484y
   - is-01mb1616f2mx4hqg2366hqf7zq
   - is-01mb1616w3grg4zqwk5z4gqfvd
+  - is-01mb17mq0k155dpwyv5h401hc6
+  - is-01mb17mqbs1yq7dx199wa5kbdw
+  - is-01mb17mqqcsmdx1cztkgardmgv
+  - is-01mb17mr2eqa54nrt6x1qgg5yq
+  - is-01mb17mrd7dq0z9skgzxnz09jj
 created_at: 2026-12-29T15:17:15.412Z
-updated_at: 2026-12-29T15:17:20.898Z
+updated_at: 2026-12-29T15:45:34.186Z
 ---
 Review S on PR #43 (stack 42, head c2d00410a). One child per finding. NFS kill test (S4) is tracked in xf-io4t.
 
 Policy from the owner: fix every correctness bug, with the smallest fix; no new machinery for odd corner cases.
+
+## Notes
+
+Not planned, from Review A: A6 (a separate supervisor process for the overlap test; the CI job limit of 30 minutes already bounds it) and A10 (refuse a marker file that is not empty).
