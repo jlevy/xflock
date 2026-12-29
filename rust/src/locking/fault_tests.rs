@@ -1734,12 +1734,12 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
             let acquire = |timeout_ms| {
                 acquire_xflock_with_ops(&lock, &opts_fast(timeout_ms), &fs, &live, &clock)
             };
-            no_dir_for(20);
+            no_dir_for(50);
             let held = acquire(5_000).unwrap();
-            assert!(clock.total_slept() > 0.4, "{:?}", clock.sleeps());
+            assert!(clock.total_slept() > 2.0, "{:?}", clock.sleeps());
             no_dir_for(20);
             assert!(held.release_with_ops(&fs, &live, &clock).unwrap());
-            assert!(clock.total_slept() > 0.8, "{:?}", clock.sleeps());
+            assert!(clock.total_slept() > 2.8, "{:?}", clock.sleeps());
 
             no_dir_for(usize::MAX);
             for timeout_ms in [0, 500] {
@@ -4597,8 +4597,8 @@ fn catalog_faults() -> &'static [(&'static str, FaultHandler)] {
                     assert!(!err.to_string().contains(MAY_HOLD_NOTE), "{err}");
                     let slept = clock.total_slept();
                     assert!(
-                        (1.5..3.0).contains(&slept),
-                        "expected single SMB recheck (~2 s), got {slept:.3}s"
+                        (3.5..5.0).contains(&slept),
+                        "expected single SMB recheck (~4 s), got {slept:.3}s"
                     );
                     assert!(held_b1.is_file());
                     std::fs::remove_dir_all(&lock_b1).unwrap();

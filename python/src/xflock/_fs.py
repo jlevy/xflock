@@ -97,7 +97,9 @@ _NOFOLLOW_OR_NONREG_ERRNOS: frozenset[int] = _NOFOLLOW_ERRNOS | frozenset(
 
 _WIN_RETRY_S = 1.0
 _WIN_RETRY_POLL_S = 0.01
-_SMB_NOT_A_DIR_RECHECK_S = 2.0
+# Default `cifs.ko` `actimeo` is 1 s; heavy SMB contention can hit 2–3 consecutive stale
+# `S_IFREG`/`ENOTDIR` windows (~2.0–3.2 s) before revalidation clears, so wait up to 4 s.
+_SMB_NOT_A_DIR_RECHECK_S = 4.0
 _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 # Strict allow-lists of verified local, non-shared filesystems for earlier-boot reclaim (Rule 6.2).

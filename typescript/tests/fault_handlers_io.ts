@@ -2709,8 +2709,8 @@ export const FAULT_HANDLERS_IO: Readonly<Record<string, FaultHandler>> = {
       expect(readdirCalls).toBe(0);
       expect(String(err)).not.toContain(MAY_HOLD_NOTE);
       const totalSleptMs = rtB1.clock.sleeps.reduce((a, b) => a + b, 0);
-      expect(totalSleptMs).toBeGreaterThanOrEqual(1_500);
-      expect(totalSleptMs).toBeLessThan(3_000);
+      expect(totalSleptMs).toBeGreaterThanOrEqual(3_500);
+      expect(totalSleptMs).toBeLessThan(5_000);
       expect(fs.lstatSync(held).isFile()).toBe(true);
     } finally {
       rtB1.cleanup();

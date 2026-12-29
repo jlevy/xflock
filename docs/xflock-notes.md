@@ -185,7 +185,7 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   - On Linux `cifs.ko` mounts (`SMB_SUPER_MAGIC`, `CIFS_SUPER_MAGIC`,
     `SMB2_SUPER_MAGIC`), `lstat` can say for a moment that `<lock>`, `<lock>/held`, or
     `<lock>/.xflock-f02` is not a directory (or `ENOTDIR`).
-    A symlink there fails at once, and a real regular file after about 2 s. If the timeout
+    A symlink there fails at once, and a real regular file after about 4 s. If the timeout
     ends first, `acquire` raises `LockTimeoutError`, because the answer may be wrong.
   - A release on these mounts retries a refused retire rename for up to 60 s, and does not
     unlink the record in place.

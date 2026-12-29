@@ -18,7 +18,9 @@ use crate::protocol::{HELD_DIR_NAME, LINUX_FUSE_FS_MAGIC, LINUX_SMB_FS_MAGICS, P
 
 pub(crate) const WIN_RETRY_S: f64 = 1.0;
 pub(crate) const WIN_RETRY_POLL_S: f64 = 0.01;
-const SMB_NOT_A_DIR_RECHECK_S: f64 = 2.0;
+// Default `cifs.ko` `actimeo` is 1 s; heavy SMB contention can hit 2–3 consecutive stale
+// `S_IFREG`/`ENOTDIR` windows (~2.0–3.2 s) before revalidation clears, so wait up to 4 s.
+const SMB_NOT_A_DIR_RECHECK_S: f64 = 4.0;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const WIN_ERROR_INVALID_FUNCTION: i32 = 1;
 #[cfg_attr(not(windows), allow(dead_code))]

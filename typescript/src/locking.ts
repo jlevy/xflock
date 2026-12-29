@@ -116,7 +116,9 @@ function modesForPrivate(isPrivate: boolean): readonly [number, number] {
 }
 /** How often a waiter refreshes its stage, and how often one process prunes the entries of a lock. */
 const SIDECAR_INTERVAL_MS = (SIDECAR_RETENTION_S / 4.0) * 1000.0;
-const SMB_NOT_A_DIR_RECHECK_MS = 2000.0;
+// Default `cifs.ko` `actimeo` is 1 s; heavy SMB contention can hit 2–3 consecutive stale
+// `S_IFREG`/`ENOTDIR` windows (~2.0–3.2 s) before revalidation clears, so wait up to 4 s.
+const SMB_NOT_A_DIR_RECHECK_MS = 4000.0;
 const LOSS_RECHECKS = 2;
 const MACOS_PROBE_INTERVAL_MS = 1000.0;
 const SMB_LEAKED_HANDLE_WAIT_MS = 60_000.0;

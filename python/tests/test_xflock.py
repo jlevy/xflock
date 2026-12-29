@@ -8814,6 +8814,7 @@ def test_linux_smb_locktmp_that_looks_like_a_file_is_rechecked(
         with pytest.raises(LockTimeoutError, match="SMB mount can say so wrongly"):
             acquire_xflock(lock_path, timeout=timeout)
         assert time.monotonic() - began < timeout + 1.0, "the recheck ignored the timeout"
+    assert _fs._SMB_NOT_A_DIR_RECHECK_S == 4.0
     monkeypatch.setattr(_fs, "_SMB_NOT_A_DIR_RECHECK_S", 0.2)
     with pytest.raises(NotADirectoryError, match="lock path"):
         acquire_xflock(lock_path, timeout=5.0)
@@ -10552,7 +10553,7 @@ def test_rollback_unsettled_tokens_skips_inspect_when_lstat_confirms_absent(
         with pytest.raises(LockTimeoutError) as exc_b1:
             acquire_xflock(smb_file_lock, timeout=1.0, fsync=False)
     assert listdir_calls_b1 == 0
-    assert 1.5 <= slept_b1 < 3.0, f"expected single SMB recheck (~2 s), got {slept_b1:.3f}s"
+    assert 3.5 <= slept_b1 < 5.0, f"expected single SMB recheck (~4 s), got {slept_b1:.3f}s"
     assert not any("may still hold" in n for n in getattr(exc_b1.value, "__notes__", []))
     assert smb_file_held.is_file()
     smb_file_held.unlink()
