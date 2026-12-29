@@ -5,14 +5,14 @@ title: "Linux SMB: acquire fails with NotADirectoryError when held/ briefly look
 kind: bug
 status: open
 priority: 1
-version: 6
+version: 7
 labels:
   - pr-40
   - correctness
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T18:45:15.262Z
-updated_at: 2026-12-29T22:51:36.675Z
+updated_at: 2026-12-29T22:51:46.561Z
 closed_at: null
 close_reason: null
 resolution: null
@@ -65,3 +65,5 @@ Cause not known. Two ways are left to reach this error in lstat_dir_or_recheck_s
 2. The type check failed for both held and <lock>, so the path counted as not on SMB.
 
 Next step: make the error say how long the recheck ran and what the type check returned (all three languages, or at least in the test drivers), then repeat the mixed SMB SIGKILL stress until it fails. Do not raise the 2 s limit without this evidence: a real file at held would then take longer to report, and it would not help in case 2.
+
+More on case 1, from Linux v7.0 fs/smb/client/inode.c: cifs_dentry_needs_reval returns false for an inode marked CIFS_INO_DELETE_PENDING, before it looks at the age of the attributes, and also for one with a read lease. So actimeo does not bound every stale answer. This makes case 1 possible, but does not show that it happened here.
