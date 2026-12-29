@@ -333,39 +333,41 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
     fs.rmdirSync(winOwner);
     fs.rmdirSync(path.join(winLock, "held"));
 
-    // 2. Container replaced by file, EOPNOTSUPP on futimes, and inode swap between fstat and lstat.
-    const swapLock = path.join(dir, "swap.lock");
-    let fakeInoDelta = 0n;
-    let unsupportedTouch = false;
-    const swapOps: RuntimeOps = {
-      fs: {
-        ...baseFs,
-        futimes(fd: number, a: number, m: number) {
-          if (unsupportedTouch) {
-            throw makeErrnoError("EOPNOTSUPP", "not supported");
-          }
-          baseFs.futimes?.(fd, a, m);
+    // 2. POSIX-only: EOPNOTSUPP on futimes and inode swap between fstat(fd) and lstat(ownerPath).
+    if (process.platform !== "win32") {
+      const swapLock = path.join(dir, "swap.lock");
+      let fakeInoDelta = 0n;
+      let unsupportedTouch = false;
+      const swapOps: RuntimeOps = {
+        fs: {
+          ...baseFs,
+          futimes(fd: number, a: number, m: number) {
+            if (unsupportedTouch) {
+              throw makeErrnoError("EOPNOTSUPP", "not supported");
+            }
+            baseFs.futimes?.(fd, a, m);
+          },
+          lstat(p: string) {
+            const st = baseFs.lstat(p);
+            if (fakeInoDelta !== 0n && p.includes(`${path.sep}held${path.sep}owner-`)) {
+              return { ...st, ino: (st.ino ?? 1n) + fakeInoDelta };
+            }
+            return st;
+          },
         },
-        lstat(p: string) {
-          const st = baseFs.lstat(p);
-          if (fakeInoDelta !== 0n && p.includes(`${path.sep}held${path.sep}owner-`)) {
-            return { ...st, ino: (st.ino ?? 1n) + fakeInoDelta };
-          }
-          return st;
-        },
-      },
-      clock: defaultRuntimeOps.clock,
-    };
-    const swapLease = acquireXflockSyncWithOps(swapLock, { fsync: false }, swapOps);
-    unsupportedTouch = true;
-    swapLease.assertOwnedSync();
-    unsupportedTouch = false;
-    fakeInoDelta = 99n;
-    expect(() => {
+        clock: defaultRuntimeOps.clock,
+      };
+      const swapLease = acquireXflockSyncWithOps(swapLock, { fsync: false }, swapOps);
+      unsupportedTouch = true;
       swapLease.assertOwnedSync();
-    }).toThrow(LockLostError);
-    fakeInoDelta = 0n;
-    expect(swapLease.releaseSync()).toBe(true);
+      unsupportedTouch = false;
+      fakeInoDelta = 99n;
+      expect(() => {
+        swapLease.assertOwnedSync();
+      }).toThrow(LockLostError);
+      fakeInoDelta = 0n;
+      expect(swapLease.releaseSync()).toBe(true);
+    }
 
     // Container replaced by a regular file -> LockLostError.
     const fileLock = path.join(dir, "replaced.lock");

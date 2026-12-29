@@ -1232,6 +1232,59 @@ fn win_set_file_time_now(
     }
 }
 
+#[cfg(unix)]
+fn unix_fstat(fd: i32) -> io::Result<libc::stat> {
+    #[expect(
+        unsafe_code,
+        reason = "Zero-initializing POD libc::stat before libc::fstat"
+    )]
+    // SAFETY: `libc::stat` is a POD C struct.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    #[expect(unsafe_code, reason = "Calling libc::fstat on owned open fd")]
+    // SAFETY: `fd` is open and `st` is valid mutable memory.
+    raw_call(|| unsafe { libc::fstat(fd, &raw mut st) })?;
+    Ok(st)
+}
+
+#[cfg(unix)]
+fn unix_fstatat_nofollow(dir_fd: i32, name: &std::ffi::CStr) -> io::Result<libc::stat> {
+    #[expect(unsafe_code, reason = "Zero-initializing POD libc::stat")]
+    // SAFETY: `libc::stat` is a POD C struct.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    #[expect(unsafe_code, reason = "Calling libc::fstatat with AT_SYMLINK_NOFOLLOW")]
+    // SAFETY: `dir_fd` is open, `name` is NUL-terminated, `st` is valid mutable memory.
+    raw_call(|| unsafe {
+        libc::fstatat(
+            dir_fd,
+            name.as_ptr(),
+            &raw mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    })?;
+    Ok(st)
+}
+
+#[cfg(unix)]
+fn unix_futimens_now(fd: i32, ignore_perm: bool) -> io::Result<Option<String>> {
+    #[expect(
+        unsafe_code,
+        reason = "POSIX futimens(fd, NULL) forces server SETATTR on open fd"
+    )]
+    // SAFETY: `fd` is open; NULL timespec sets atime/mtime to server now.
+    match raw_call(|| unsafe { libc::futimens(fd, std::ptr::null()) }) {
+        Ok(_) => Ok(None),
+        Err(err) if is_owner_lost_errno(&err) => Ok(Some(format!("vanished on server ({err})"))),
+        Err(err)
+            if is_fsync_unsupported_errno(&err)
+                || (ignore_perm
+                    && matches!(err.raw_os_error(), Some(libc::EACCES | libc::EPERM))) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn macos_statfs(path: &Path) -> Option<(u32, [u8; 16])> {
     let c_path = path_to_cstring(path).ok()?;
@@ -1972,27 +2025,8 @@ impl FsOps for RealFs {
                     )));
                 }
                 Err(err) if err.raw_os_error() == Some(libc::EACCES) => {
-                    let mut hst: libc::stat = {
-                        #[expect(unsafe_code, reason = "Zero-initializing POD libc::stat")]
-                        // SAFETY: `libc::stat` is a POD C struct.
-                        unsafe {
-                            std::mem::zeroed()
-                        }
-                    };
-                    #[expect(
-                        unsafe_code,
-                        reason = "Distinguishing cross-user private <lock>/held/ takeover from operational EACCES"
-                    )]
-                    // SAFETY: `container_fd.fd` is open, `c_held` is NUL-terminated, `hst` is writable.
-                    match raw_call(|| unsafe {
-                        libc::fstatat(
-                            container_fd.fd,
-                            c_held.as_ptr(),
-                            &raw mut hst,
-                            libc::AT_SYMLINK_NOFOLLOW,
-                        )
-                    }) {
-                        Ok(_) => {
+                    match unix_fstatat_nofollow(container_fd.fd, &c_held) {
+                        Ok(hst) => {
                             #[expect(
                                 unsafe_code,
                                 reason = "Reading effective UID via libc::geteuid"
@@ -2020,27 +2054,12 @@ impl FsOps for RealFs {
                 Err(err) => return Err(err),
             };
 
-            // Server-authoritative SETATTR on `<lock>/held` invalidates stale NFSv3/v4 dcache
-            // entries and catches an unlinked/rmdir'd `held` directory (`ESTALE`). Ignore
-            // EACCES/EPERM (e.g. another user took over `<lock>/held` under 0o755, or `<lock>/held`
-            // is read-only) so `openat(held_fd, owner_name)` still runs and classifies missing
-            // owner records as `LockError::Lost`.
-            #[expect(
-                unsafe_code,
-                reason = "POSIX futimens(held_fd, NULL) forces server SETATTR on <lock>/held"
-            )]
-            // SAFETY: `held_fd.fd` is open; NULL timespec sets atime/mtime to server now.
-            match raw_call(|| unsafe { libc::futimens(held_fd.fd, std::ptr::null()) }) {
-                Ok(_) => {}
-                Err(err) if is_owner_lost_errno(&err) => {
-                    return Ok(VerifyOwnerResult::Lost(format!(
-                        "lock held directory vanished ({err})"
-                    )));
-                }
-                Err(err)
-                    if is_fsync_unsupported_errno(&err)
-                        || matches!(err.raw_os_error(), Some(libc::EACCES | libc::EPERM)) => {}
-                Err(err) => return Err(err),
+            // Server-authoritative SETATTR on `<lock>/held`; ignore EACCES/EPERM so
+            // `openat(held_fd, owner_name)` still classifies multi-user takeovers as Lost.
+            if let Some(reason) = unix_futimens_now(held_fd.fd, true)? {
+                return Ok(VerifyOwnerResult::Lost(format!(
+                    "lock held directory {reason}"
+                )));
             }
 
             let c_owner = std::ffi::CString::new(owner_name)
@@ -2063,27 +2082,8 @@ impl FsOps for RealFs {
                 }
                 Err(err) if err.raw_os_error() == Some(libc::EOPNOTSUPP) => {
                     // macOS/BSD `open(2)` returns EOPNOTSUPP on a Unix domain socket (Linux returns ENXIO).
-                    let mut ost: libc::stat = {
-                        #[expect(unsafe_code, reason = "Zero-initializing POD libc::stat")]
-                        // SAFETY: `libc::stat` is a POD C struct.
-                        unsafe {
-                            std::mem::zeroed()
-                        }
-                    };
-                    #[expect(
-                        unsafe_code,
-                        reason = "Checking fstatat after EOPNOTSUPP to classify Unix sockets as lost"
-                    )]
-                    // SAFETY: `held_fd.fd` is open, `c_owner` is NUL-terminated, `ost` is writable.
-                    match raw_call(|| unsafe {
-                        libc::fstatat(
-                            held_fd.fd,
-                            c_owner.as_ptr(),
-                            &raw mut ost,
-                            libc::AT_SYMLINK_NOFOLLOW,
-                        )
-                    }) {
-                        Ok(_) if (ost.st_mode & libc::S_IFMT) != libc::S_IFREG => {
+                    match unix_fstatat_nofollow(held_fd.fd, &c_owner) {
+                        Ok(ost) if (ost.st_mode & libc::S_IFMT) != libc::S_IFREG => {
                             return Ok(VerifyOwnerResult::Lost(String::from(
                                 "owner record is not a regular file",
                             )));
@@ -2099,72 +2099,32 @@ impl FsOps for RealFs {
                 Err(err) => return Err(err),
             };
 
-            let mut fst: libc::stat = {
-                #[expect(unsafe_code, reason = "Zero-initializing POD libc::stat")]
-                // SAFETY: `libc::stat` is a POD C struct.
-                unsafe {
-                    std::mem::zeroed()
-                }
-            };
-            #[expect(unsafe_code, reason = "Calling libc::fstat on owned open owner_fd")]
-            // SAFETY: `owner_fd.fd` is open and `fst` is valid mutable memory.
-            if let Err(err) = raw_call(|| unsafe { libc::fstat(owner_fd.fd, &raw mut fst) }) {
-                if is_owner_lost_errno(&err) {
+            let fst = match unix_fstat(owner_fd.fd) {
+                Ok(st) => st,
+                Err(err) if is_owner_lost_errno(&err) => {
                     return Ok(VerifyOwnerResult::Lost(format!(
                         "owner record vanished ({err})"
                     )));
                 }
-                return Err(err);
-            }
+                Err(err) => return Err(err),
+            };
             if (fst.st_mode & libc::S_IFMT) != libc::S_IFREG {
                 return Ok(VerifyOwnerResult::Lost(String::from(
                     "owner record is not a regular file",
                 )));
             }
-
-            #[expect(
-                unsafe_code,
-                reason = "POSIX futimens(owner_fd, NULL) forces NFSv3/v4 SETATTR on open owner fd"
-            )]
-            // SAFETY: `owner_fd.fd` is open; NULL timespec sets atime/mtime to server now.
-            match raw_call(|| unsafe { libc::futimens(owner_fd.fd, std::ptr::null()) }) {
-                Ok(_) => {}
-                Err(err) if is_owner_lost_errno(&err) => {
-                    return Ok(VerifyOwnerResult::Lost(format!(
-                        "owner record vanished on server ({err})"
-                    )));
-                }
-                Err(err) if is_fsync_unsupported_errno(&err) => {}
-                Err(err) => return Err(err),
+            if let Some(reason) = unix_futimens_now(owner_fd.fd, false)? {
+                return Ok(VerifyOwnerResult::Lost(format!("owner record {reason}")));
             }
-
-            let mut lst: libc::stat = {
-                #[expect(unsafe_code, reason = "Zero-initializing POD libc::stat")]
-                // SAFETY: `libc::stat` is a POD C struct.
-                unsafe {
-                    std::mem::zeroed()
-                }
-            };
-            #[expect(
-                unsafe_code,
-                reason = "fstatat(AT_SYMLINK_NOFOLLOW) verifies owner entry still links to same inode"
-            )]
-            // SAFETY: `held_fd.fd` is open, `c_owner` is NUL-terminated, `lst` is writable.
-            if let Err(err) = raw_call(|| unsafe {
-                libc::fstatat(
-                    held_fd.fd,
-                    c_owner.as_ptr(),
-                    &raw mut lst,
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            }) {
-                if is_owner_lost_errno(&err) {
+            let lst = match unix_fstatat_nofollow(held_fd.fd, &c_owner) {
+                Ok(st) => st,
+                Err(err) if is_owner_lost_errno(&err) => {
                     return Ok(VerifyOwnerResult::Lost(format!(
                         "owner record was retired or removed ({err})"
                     )));
                 }
-                return Err(err);
-            }
+                Err(err) => return Err(err),
+            };
             if (lst.st_mode & libc::S_IFMT) != libc::S_IFREG
                 || (lst.st_dev, lst.st_ino) != (fst.st_dev, fst.st_ino)
             {
@@ -2891,5 +2851,133 @@ mod tests {
         fs.rename_file_for_retire(&f, &retired).unwrap();
         assert!(!f.exists());
         assert!(retired.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_verify_owner_file_live_and_no_open_edges() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let fs = RealFs;
+        let clock = RealClock::new();
+        let owner_name = "owner-20261229T000000Z-000000-testtoken123456.json";
+
+        // Missing container, regular file container, and symlink container -> Lost.
+        let missing = dir.path().join("missing.lock");
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &missing, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &missing, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+
+        let reg = dir.path().join("reg.lock");
+        std::fs::write(&reg, b"x").unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &reg, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &reg, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+
+        let target = dir.path().join("target_dir");
+        std::fs::create_dir(&target).unwrap();
+        let sym = dir.path().join("sym.lock");
+        symlink(&target, &sym).unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &sym, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &sym, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+
+        // Real container with missing held, file held, symlink held, and 0o000 held (same UID -> EACCES).
+        let lock = dir.path().join("c.lock");
+        std::fs::create_dir(&lock).unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &lock, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+
+        let held = lock.join(HELD_DIR_NAME);
+        std::fs::write(&held, b"not a dir").unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &lock, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        std::fs::remove_file(&held).unwrap();
+
+        symlink(&target, &held).unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &lock, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        std::fs::remove_file(&held).unwrap();
+
+        std::fs::create_dir(&held).unwrap();
+        // Owner directory instead of regular file -> Lost.
+        let owner_path = held.join(owner_name);
+        std::fs::create_dir(&owner_path).unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &lock, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        std::fs::remove_dir(&owner_path).unwrap();
+
+        // Real regular owner file -> Owned.
+        std::fs::write(&owner_path, b"{}").unwrap();
+        assert_eq!(
+            fs.verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Owned
+        );
+        assert_eq!(
+            verify_owner_file_live_no_open(&fs, &clock, &lock, owner_name).unwrap(),
+            VerifyOwnerResult::Owned
+        );
+
+        // Unreadable/unsearchable `held` owned by our own UID -> propagates PermissionDenied (not Lost).
+        #[expect(
+            unsafe_code,
+            reason = "Skip root-only 0o000 EACCES assertion when running as root"
+        )]
+        // SAFETY: `geteuid` has no preconditions.
+        let is_root = unsafe { libc::geteuid() == 0 };
+        if !is_root {
+            std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let err = fs
+                .verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+            std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 }

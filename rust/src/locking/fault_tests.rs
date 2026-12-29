@@ -7484,4 +7484,36 @@ fn v03_ergonomics_fault_injection_smb_assert_owned_holder_owner_and_private_prob
         "ephemeral probe file during private pruning must use mode 0o600; events={:?}",
         priv_fs.events()
     );
+
+    // 5. assert_owned_with_ops wrong-PID / forked-child check -> LockError::Lost, plus no-timeout formatting.
+    let pid_lock = dir.path().join("pid_assert.lock");
+    let pid_lease =
+        acquire_xflock_with_ops(&pid_lock, &opts_fast(500), &plain_fs, &live, &clock).unwrap();
+    assert!(pid_lease.is_acquiring_process_with_ops(&live));
+    let other_live = FakeLiveness::new();
+    other_live
+        .pid
+        .store(live.pid.load(Ordering::Acquire) + 1, Ordering::Release);
+    assert!(!pid_lease.is_acquiring_process_with_ops(&other_live));
+    let pid_err = pid_lease
+        .assert_owned_with_ops(&plain_fs, &other_live, &clock)
+        .expect_err("wrong PID must be Lost");
+    assert!(matches!(pid_err, LockError::Lost { .. }), "got {pid_err:?}");
+    assert!(
+        pid_lease
+            .release_with_ops(&plain_fs, &live, &clock)
+            .unwrap()
+    );
+    let no_timeout_msg = format_timeout_message(
+        &pid_lock,
+        None,
+        &LockInspection::absent(),
+        0.0,
+        TimeoutVerdict::Contended,
+        true,
+        None,
+        None,
+        &live,
+    );
+    assert!(no_timeout_msg.contains("no timeout"));
 }
