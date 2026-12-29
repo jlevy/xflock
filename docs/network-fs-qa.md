@@ -13,6 +13,8 @@ For what the lock guarantees, see the [lock reference](xflock-reference.md) and
 | --- | --- | --- |
 | `devtools/verify_network_fs.py DIR` | One host, any mounted directory (`--impl python\|rust\|ts\|mixed`) | Python and the mounted drive (plus explicit driver paths for `rust`, `ts`, or `mixed`) |
 | `devtools/netfs/loopback.sh nfs` or `smb` | Real kernel NFS or SMB, one host, separate client caches (`XFLOCK_IMPL=python\|rust\|ts\|mixed` for overlap, `SIGKILL`, and invariants; stale-cache and SMB client-bug probes run Python) | Linux with sudo and NFS or CIFS support |
+| `devtools/netfs/smb_macos.sh` | Real kernel SMB 3 on macOS with two independent client sessions (`mount_smbfs -o forcenewsession`; `XFLOCK_IMPL=python\|rust\|ts\|mixed`) | macOS with Homebrew `samba` and sudo |
+| `devtools/netfs/smb_windows.ps1` | Real SMB 3 loopback UNC share on Windows (`New-SmbShare` + `\\127.0.0.1` / `\\localhost`, overlap oracle, invariants, abrupt `TerminateProcess` crash recovery; `XFLOCK_IMPL=python\|rust\|ts\|mixed`) | Windows with Administrator privileges |
 | `devtools/netfs/loopback.sh disks` | btrfs, xfs, vfat, exfat, tmpfs, and overlayfs on this machine (`XFLOCK_IMPL=python\|rust\|ts\|mixed`) | Linux with sudo |
 | `devtools/netfs/stale_cache_fuzz.py A B` | Python-specific stale-cache fuzzer (one process at a time on two mounts with crash-point hooks); part of `loopback.sh nfs` | Two mounts with separate caches |
 | `devtools/netfs/multihost_lab.py run all` | Separate machines (Python implementation and independent TCP witness): remote holders, crashes, reboots, clones, server restarts, partitions | Linux with root and QEMU |
@@ -105,6 +107,23 @@ sudo apt-get install -y nfs-kernel-server nfs-common samba cifs-utils \
 devtools/netfs/loopback.sh nfs
 devtools/netfs/loopback.sh smb
 devtools/netfs/loopback.sh disks
+```
+
+On macOS (two independent `mount_smbfs -o forcenewsession` sessions against a private
+Homebrew Samba server on port 1445):
+
+```bash
+brew install samba
+devtools/netfs/smb_macos.sh
+XFLOCK_IMPL=mixed devtools/netfs/smb_macos.sh
+```
+
+On Windows (elevated PowerShell; temporary SMB 3 loopback share via `New-SmbShare` and
+UNC endpoints `\\127.0.0.1\xflocktest` / `\\localhost\xflocktest`):
+
+```powershell
+pwsh -File devtools/netfs/smb_windows.ps1
+$env:XFLOCK_IMPL = "mixed"; pwsh -File devtools/netfs/smb_windows.ps1
 ```
 
 Each command sets up its server and mounts, tests them, and cleans up.
