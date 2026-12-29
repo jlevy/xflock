@@ -150,7 +150,7 @@ gaps). This plan supersedes PRs #30, #33, and #34 cleanly.
 | `XF-NAM-05` | Check `FUSE_SUPER_MAGIC` on `<parent>` (or deepest existing ancestor when `make_parents=True`) before creating `<lock>`, and on verified non-symlink `<lock>` itself on every acquire (catching FUSE mounts mounted directly at `<lock>`). |
 | `XF-TOK-01` | Recognized protocol entries inside `<lock>/`: `^\.xflock-f02$`, `^\.init-(<TOKEN>)$`, `^held$`, `^stage-(<TOKEN>)$`, `^retire-(<TOKEN>)\.json$`, `^clean-(<TOKEN>)$`. Inside `<lock>/held/` and `stage-<token>/`: `^owner-(<TOKEN>)\.json$`. |
 | `XF-JSN-01` | Clean `f02` baseline: writers emit `"xflock": "f02"`. Readers parse `f02` (and future `f02`–`f(n)` within the `f02+` lineage); records with `"xflock": "f01"` are rejected as unreadable (`"unsupported lock format: f01"`), and `"f03+"` as `"unsupported lock format: f03"`. `.xflock-f02` names the container layout introduced in `f02` and stays unchanged for future record-only `f03+` rolling upgrades. |
-| `XF-INS-01` / `XF-INS-05` | Strictly read-only `inspect_xflock`: absent `<lock>` → `unlocked`; non-dir/symlink `<lock>` or non-regular `.xflock-f02` → `invalid` (`not_a_lock`); valid `.xflock-f02` inspects `<lock>/held/` only (`ENOENT` → `unlocked`, empty → `empty`, held → `locked`/`invalid`, or `unlisted` on Linux SMB). When `.xflock-f02` is absent: Linux SMB returns `unlisted` without `listdir(<lock>/)`; other filesystems list `<lock>/` once (`owner-<token>.json` → `invalid` with `invalid_reason="legacy_f01_lock"` and `record_token`; empty or only valid 0-byte regular `.init-<TOKEN>` → `unlocked`; anything else → `invalid` with `invalid_reason="not_a_lock"`). |
+| `XF-INS-01` / `XF-INS-05` | Strictly read-only `inspect_xflock`: absent `<lock>` → `unlocked`; symlink/reparse/non-dir `<lock>` → raises `NotADirectoryError` (`XF-INS-01`); non-regular or non-empty `.xflock-f02` → `invalid` (`not_a_lock`); valid 0-byte regular `.xflock-f02` inspects `<lock>/held/` only (`ENOENT` → `unlocked`, empty → `empty`, held → `locked`/`invalid`, or `unlisted` on Linux SMB). When `.xflock-f02` is absent: Linux SMB returns `unlisted` without `listdir(<lock>/)`; other filesystems list `<lock>/` once (`owner-<token>.json` → `invalid` with `invalid_reason="legacy_f01_lock"` and `record_token`; empty or only valid 0-byte regular `.init-<TOKEN>` → `unlocked`; anything else → `invalid` with `invalid_reason="not_a_lock"`). |
 | `XF-RET-01` | Release targets `<lock>/held/owner-<token>.json` → `<lock>/retire-<attempt_id>.json` without requiring `.xflock-f02`. Bound lock handles persist one `retire_attempt_id` per handle so retrying `release()` after a lost-reply + unreadable-receipt outage reconciles its own receipt (`xf-72ji`). |
 | `XF-PRN-04` | Holder-only pruning (`XF-PRN-05`) skips Linux SMB completely (`not may_look_into(<lock>)`, keeping `XF-INS-05` unconditional) and on all other filesystems scans `<lock>/` and prunes expired (>1 h) `stage-*`, `retire-*`, `clean-*`, and 0-byte `.init-<TOKEN>` files (anchored to filesystem time across all 3 languages, closing `xf-tsl3`). Never touches `.xflock-f02`, `held/`, or foreign entries. |
 
@@ -200,8 +200,10 @@ Step 2.1 skips `mkdir(<lock>)` whenever Step 1.1 already saw `<lock>`.
   `conformance/tests/test_f01_refusal.py` (replacing `conformance/compat/v0.1.0/` and
   `conformance/tests/test_compat_v010.py`).
 - **Network-FS QA (`devtools/` and `.github/workflows/`):** `devtools/verify_network_fs.py`,
-  `devtools/netfs/{smb_client_bugs.py,stale_cache_fuzz.py,multihost_lab.py}`, plus new
-  Windows and macOS loopback SMB scripts wired into `.github/workflows/verify-network-fs.yml`.
+  `devtools/netfs/{smb_client_bugs.py,stale_cache_fuzz.py,multihost_lab.py}`, plus the
+  Windows loopback SMB 3.1.1 harness (`devtools/netfs/smb_windows.ps1`) wired into
+  `.github/workflows/verify-network-fs.yml` (macOS `smbfs` is documented as unsupported
+  after empirical verification).
 
 ### API Changes
 
@@ -241,42 +243,53 @@ Step 2.1 skips `mkdir(<lock>)` whenever Step 1.1 already saw `<lock>`.
 
 ## Implementation Plan
 
-### Phase 1: `f02` Container Format, CLI, Hardening, and Conformance (`feat/v03-f02-container-format`)
+### Phase 1: `f02` Container Format, CLI, Hardening, and Conformance (`feat/v03-f02-container-format`, PR #40)
 
-- [ ] Update `docs/xflock-spec.md` with normative `f02` `XF-*` clauses (`XF-LAY-01..06`,
+- [x] Update `docs/xflock-spec.md` with normative `f02` `XF-*` clauses (`XF-LAY-01..06`,
   `XF-PUB-08`, `XF-NAM-02`, `XF-NAM-05`, `XF-TOK-01`, `XF-JSN-01`, `XF-INS-01/05`,
   `XF-RET-01`, `XF-PRN-04`).
-- [ ] Implement `f02` in Python (`_protocol.py`, `_fs.py` with cached Linux `statfs` and
+- [x] Implement `f02` in Python (`_protocol.py`, `_fs.py` with cached Linux `statfs` and
   `stat(<parent>)`, `locking.py` with `InvalidLockContainerError`, `clean_xflock`, and
   per-handle `retire_attempt_id` for `xf-72ji`, `_cli.py` with `xflock clean`,
   `__init__.py`, and full unit/fault/CLI tests).
-- [ ] Regenerate Layer 0 conformance vectors (`devtools/generate_vectors.py`), update
+- [x] Regenerate Layer 0 conformance vectors (`devtools/generate_vectors.py`), update
   hand-worked `conformance/vector-goldens.json`, replace `conformance/compat/v0.1.0/`
   with `conformance/tests/test_f01_refusal.py`, and update `conformance/scenarios/`,
   `conformance/faults/catalog.json`, `conformance/test-mapping/`, `conformance/diff_fuzz.py`,
   `conformance/interop.py`, and `conformance/cli/run_cli_conformance.py`.
-- [ ] Port `f02`, `InvalidLockContainerError`, `clean_xflock`, and `xf-72ji` cleanly to
+- [x] Port `f02`, `InvalidLockContainerError`, `clean_xflock`, and `xf-72ji` cleanly to
   Rust (`protocol.rs`, `fs.rs`, `locking.rs`, `lib.rs`, conformance driver, tests).
-- [ ] Port `f02`, `InvalidLockContainerError`, `cleanXflock`/`cleanXflockSync`, `xf-72ji`,
+- [x] Port `f02`, `InvalidLockContainerError`, `cleanXflock`/`cleanXflockSync`, `xf-72ji`,
   and `xf-tsl3` (server-clock prune anchor) cleanly to TypeScript (`protocol.ts`, `fs.ts`,
   `locking.ts`, `index.ts`, conformance driver, tests).
-- [ ] Update `devtools/` network-FS harnesses (`verify_network_fs.py`, `smb_client_bugs.py`,
+- [x] Update `devtools/` network-FS harnesses (`verify_network_fs.py`, `smb_client_bugs.py`,
   `stale_cache_fuzz.py`, `multihost_lab.py`) and all companion docs (`xflock-reference.md`,
   `xflock-design.md`, `xflock-cli.md`, `xflock-notes.md`, `conformance/fs-policy-matrix.md`,
   `README.md`, `{python,rust,typescript}/README.md`) to reflect shipped `f02`.
-- [ ] Run independent strong-tier code review, `make check`, and `make conformance`.
+- [x] Run independent strong-tier code review, `make check`, and `make conformance`.
 
-### Phase 2: Windows and macOS Loopback SMB QA (`ci/macos-windows-smb-qa`)
+### Phase 2: Windows SMB 3.1.1 Loopback QA and macOS `smbfs` Non-Support (`ci/macos-windows-smb-qa`, PR #41)
 
-- [ ] Add Windows loopback SMB harness (`devtools/netfs/smb_windows.ps1` or Python helper
-  using `New-SmbShare` + `\\127.0.0.1\<share>` UNC path running `verify_network_fs.py`
-  overlap oracle, `SIGKILL` stress, and `f02` invariants in Python, Rust, and mixed modes).
-- [ ] Add macOS loopback SMB harness (`devtools/netfs/smb_macos.sh` using Homebrew Samba
-  or native `smbd` + `mount_smbfs` running `verify_network_fs.py` overlap oracle,
-  `SIGKILL` stress, empty-dir rename, and `f02` invariants across Python, Rust, and TS).
-- [ ] Wire both jobs into `.github/workflows/verify-network-fs.yml` and update
-  `docs/network-fs-qa.md`, `docs/xflock-notes.md`, and `docs/xflock-reference.md` once
-  CI passes live on both runners.
+- [x] Add Windows loopback SMB 3.1.1 harness (`devtools/netfs/smb_windows.ps1` using
+  `New-SmbShare` + `\\127.0.0.1\<share>` and `\\localhost\<share>` UNC paths running
+  `verify_network_fs.py` overlap oracle, `f02` invariants, and a `TerminateProcess`
+  crash-recovery probe across Python, Rust, and TypeScript on `windows-latest` /
+  Windows Server 2025).
+- [x] Empirically evaluate macOS `smbfs` and explicitly mark macOS `smbfs` unsupported in
+  `docs/xflock-reference.md`, `docs/xflock-notes.md`, `docs/network-fs-qa.md`, and
+  `README.md` (no macOS `smbfs` CI job).
+- [x] Wire the Windows loopback SMB 3.1.1 job into `.github/workflows/verify-network-fs.yml`
+  and verify all 5 jobs including the QEMU separate-VM multi-host NFS/9p lab.
+
+### Phase 3: Post-v0.2 Issue #38 API Ergonomics (`feat/v03-ergonomics-issue-38`, PR #43)
+
+- [x] Add server-checked `XfLock.assert_owned()` / `assertOwned()` and public
+  `is_acquiring_process()`, atomic `0o700`/`0o600` POSIX `private` modes (and
+  `xflock run --private`), context-managed Python `XfLock` (`with lease:`),
+  `LockTimeoutError.holder_owner` + one-shot `on_contention` callbacks, Python
+  `LockNameError(XfLockError, ValueError)`, indefinite waits (`timeout=None` /
+  `no_timeout()` / `timeoutMs: null`), NFS `poll_interval` guidance, and the offline
+  legacy `fcntl.flock` cutover recipe.
 
 ## Testing Strategy
 
@@ -306,8 +319,8 @@ Step 2.1 skips `mkdir(<lock>)` whenever Step 1.1 already saw `<lock>`.
   - Per-handle `retire_attempt_id` retry after lost-reply + unreadable receipt (`xf-72ji`).
 - **Live kernel QA (CI):** `verify-network-fs.yml` across Linux NFSv3/v4.1/v4.2, Linux
   SMB 3.0 (with and without `noserverino`, plus `smb_client_bugs.py`), local disk formats
-  (btrfs, xfs, vfat, exfat, tmpfs, overlayfs), plus the new Windows and macOS loopback
-  SMB jobs in Phase 2.
+  (btrfs, xfs, vfat, exfat, tmpfs, overlayfs), Windows Server 2025 loopback SMB 3.1.1,
+  and the QEMU separate-VM multi-host NFS/9p lab.
 
 ## Rollout Plan
 
@@ -319,8 +332,11 @@ Linux SMB, `f02` fails fast with `InvalidLockContainerError(reason="legacy_f01_l
 while `f01` blocks until its full timeout and fails with `"invalid"`. Mixing them live
 still carries narrow cutover hazards:
 
-- On Linux SMB, `f02` skips `listdir(<lock>/)` to keep `XF-INS-05` unconditional, so it
-  writes `.xflock-f02` directly instead of detecting a live `f01` lock.
+- On Linux SMB, `f02` skips `listdir(<lock>/)` (`XF-INS-05`), and instead guards against
+  unmigrated `f01` deployments by `lstat`ing the sibling `f01` `.locktmp` sidecar before
+  creating `.xflock-f02` (ignoring any sidecar that is itself an initialized `f02` lock);
+  removing obsolete `f01` `.locktmp` sidecars is therefore required on Linux SMB before
+  starting `v0.3`.
 - On other filesystems, if an `f01` peer wins an empty `<lock>/` between `f02` init
   steps 2 and 3, `f02` writes `.init-<token>` inside `f01`’s live `<lock>/`, causing
   `f01` release to report `ForeignEntriesLeftoverError` (or stranding `f01` if `f02` is
@@ -331,15 +347,15 @@ requires a clean stop-the-world cutover:
 
 1. Stop all `f01` callers sharing `<lock>`.
 2. Confirm `<lock>` is released (or retire any stuck `f01` lock with `v0.2` `xflock release`).
-3. Optionally remove the obsolete empty `.<name>.locktmp/` (or `<name>.locktmp/`) sibling
-   directory left by `f01`.
+3. Remove the obsolete empty `.<name>.locktmp/` (or `<name>.locktmp/` / `..<name>.locktmp/`)
+   sibling directory left by `f01` (required on Linux SMB; recommended elsewhere).
 4. Start `v0.3` (`f02`) callers, which initialize `<lock>/.xflock-f02` automatically.
 
 ### Release Choreography
 
-1. Submit the formal GitHub stack (`PR #37` → `plan/v03-f02-container-format` →
-   `feat/v03-f02-container-format` → `ci/macos-windows-smb-qa`) via `gh stack submit`,
-   publishing and verifying Metabrowser guided reviews on each layer and on the stack.
+1. Submit the formal GitHub stack (`#37` → `#39` → `#40` → `#41` → `#43`) via
+   `gh stack submit`, publishing and verifying Metabrowser guided reviews on each layer
+   and on the stack.
 2. Once the new stack is created and CI passes, close the superseded exploratory stack
    (PRs #30, #33, and #34) and supersede epic `xf-mjt5` with links to the new stack.
 3. After owner review and stack merge to `main`, cut `v0.3.0` via a separate version-bump
@@ -362,7 +378,8 @@ SMB QA) were confirmed by the owner on 2026-12-28.
   boundaries, and operator recovery
 - Superseded exploratory container stack: PRs #30, #33, and #34 (epic `xf-mjt5`)
 - Tracked backlog items included in this plan: `xf-72ji`, `xf-tsl3`, `xf-t0vl`,
-  `xf-25yl`, `xf-1u52`, `xf-ov3i`, `xf-xdi3`, and GitHub Issue #36 ergonomics (`xf-ig40`)
+  `xf-25yl`, `xf-1u52`, `xf-ov3i`, `xf-xdi3`, GitHub Issue #36 ergonomics (`xf-ig40`),
+  and GitHub Issue #38 ergonomics (`xf-3w5h`)
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
