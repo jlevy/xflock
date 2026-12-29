@@ -5,12 +5,14 @@ title: "Linux 7.0+ NFSv4 kernel bug: SIGKILL mid-GET_DIR_DELEGATION orphans dele
 kind: bug
 status: open
 priority: 3
-version: 5
-labels: []
+version: 6
+labels:
+  - review-s
+  - pr-41
 dependencies: []
 parent_id: is-01maphkrncb2318m0q43jh5qbj
 created_at: 2026-12-28T14:57:31.118Z
-updated_at: 2026-12-28T16:17:53.018Z
+updated_at: 2026-12-29T15:18:40.535Z
 ---
 ## Summary
 
@@ -134,3 +136,5 @@ Tracked internally in `tbd` bead `xf-io4t` and documented in `docs/xflock-notes.
 ## Notes
 
 Tracked on GitHub: https://github.com/jlevy/xflock/issues/31 (verified untracked/unpatched/unplanned upstream across linux-next, trondmy, anna, cel, Patchwork, Kernel/RH Bugzilla, Launchpad as of 2026-12-28; LP #2178553 warns nfsv4.directory_delegations=N must be set before mounting; clean ~80-120 LOC async getattr fix mirrors OPEN)
+
+Review S finding S4 (https://github.com/jlevy/xflock/pull/43#pullrequestreview-6546997944): the kill test still allows only 10 s on NFS at c2d00410a. Proposed answer to the CI policy question: stall_seconds of about 150 on NFSv4.1/4.2 when directory_delegations is Y; keep the overlap check and NFSv3 strict. Evidence: 6 of 2,952 stress rounds with delegations, 0 of 1,566 without, waits of 103 to 119 s. Part of epic xf-q4zq.
