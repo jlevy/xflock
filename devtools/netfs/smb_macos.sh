@@ -311,17 +311,20 @@ smb_test() {
     prepare_drivers
     mkdir -p "$base/smba/$run"
     harness --self-test-broken-lock "$base/smba/$run" "$base/smbb/$run"
-    harness --expect-non-local --processes "$procs" --holds "$holds" --sigkill-seconds 15 \
-        --server-dir "$smb/share/$run" "$base/smba/$run" "$base/smbb/$run"
+    harness --expect-non-local --time-limit 90 --processes "$procs" --holds "$holds" \
+        --sigkill-seconds 15 --server-dir "$smb/share/$run" "$base/smba/$run" "$base/smbb/$run"
     if [ "$impl" = python ]; then
         smb_inspect_clean_probe "$base/smba/$run" "$base/smbb/$run"
     fi
 }
 
 smb_down() {
+    local need_force_unmount=0
     for m in smba smbb; do
         if is_mounted "$base/$m"; then
-            umount "$base/$m" 2>/dev/null || diskutil unmount force "$base/$m" 2>/dev/null || sudo umount -f "$base/$m" || true
+            if ! umount "$base/$m" 2>/dev/null; then
+                need_force_unmount=1
+            fi
         fi
     done
     local pid_file=""
@@ -354,6 +357,13 @@ smb_down() {
         fi
         sudo rm -f "$pid_file"
     fi
+    if [ "$need_force_unmount" -eq 1 ]; then
+        for m in smba smbb; do
+            if is_mounted "$base/$m"; then
+                sudo umount -f "$base/$m" 2>/dev/null || diskutil unmount force "$base/$m" 2>/dev/null || true
+            fi
+        done
+    fi
     sudo rm -rf "$smb/state" "$smb/smb.conf"
     if ! is_mounted "$base/smba" && ! is_mounted "$base/smbb"; then
         sudo rm -rf "$smb/share" "$base/smba" "$base/smbb"
@@ -369,8 +379,10 @@ diagnose() {
     smbstatus_bin=$(find_samba_bin smbstatus 2>/dev/null || true)
     if [ -n "$smbstatus_bin" ] && [ -f "$smb/smb.conf" ]; then
         sudo "$smbstatus_bin" -L --configfile="$smb/smb.conf" || true
+        sudo "$smbstatus_bin" -S --configfile="$smb/smb.conf" || true
     fi
     ps -axo pid,ppid,stat,wchan,command | grep -E 'python|xflock|smbd|node' | grep -v grep || true
+    log show --last 3m --predicate 'sender == "smbfs" OR subsystem == "com.apple.smb"' --style compact 2>/dev/null | tail -n 80 || true
     if [ -d "$smb" ]; then
         sudo sh -c "tail -n 40 $smb/log.*" 2>/dev/null || true
     fi
