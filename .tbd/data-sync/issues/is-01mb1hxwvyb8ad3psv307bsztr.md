@@ -3,16 +3,20 @@ type: is
 id: is-01mb1hxwvyb8ad3psv307bsztr
 title: "Linux SMB: acquire fails with NotADirectoryError when held/ briefly looks like a file (regression)"
 kind: bug
-status: open
+status: closed
 priority: 1
-version: 3
+version: 4
 labels:
   - pr-40
   - correctness
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T18:45:15.262Z
-updated_at: 2026-12-29T19:06:22.469Z
+updated_at: 2026-12-29T19:25:28.355Z
+closed_at: 2026-12-29T19:25:28.355Z
+close_reason: "Fixed by a447740 and 570a82a on #40. All six Linux SMB jobs since then pass (#40 570a82aa6, #41 d984ed71f, two each on #43 ade4b4558 and b8a5bd3fc). Regression tests in the Python and Rust suites."
+resolution: null
+duplicate_of: null
 ---
 Regression from 0b39cc0 (fix for A2/A3), in Python, Rust, and TypeScript. CI: the Linux SMB job fails on #40 at 8e1532af9 (job 162721714060) and on #43 at 7aaa3f2ec (job 162721707562). A waiter gets NotADirectoryError "lock held path .../held is not a directory" while others hold and release. No two holders.
 

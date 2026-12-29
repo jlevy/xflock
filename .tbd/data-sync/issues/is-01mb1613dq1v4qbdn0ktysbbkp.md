@@ -5,7 +5,7 @@ title: "S5: assert_owned is described as publish fencing, and its NFS claim is n
 kind: bug
 status: open
 priority: 2
-version: 5
+version: 6
 labels:
   - review-s
   - pr-43
@@ -13,7 +13,7 @@ labels:
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T15:17:17.367Z
-updated_at: 2026-12-29T19:06:22.922Z
+updated_at: 2026-12-29T19:25:29.387Z
 ---
 Review S on PR #43 (stack 42, head c2d00410a). Finding S5, owning layer pr-43, class: wrong-claim.
 
@@ -30,3 +30,5 @@ CI at 7aaa3f2ec, NFS job 162721707276: the new check_two_mount_assert_owned in d
 A second NFS job at the same commit (162722104093) failed in the same step with the same error, so it is probably not a rare race. A re-run will not help.
 
 ade4b4558 (#43) refreshes the cache of mounts[1] before the rename in case B. Close only after the NFS jobs pass.
+
+The two-mount assert_owned check now passes in the NFS jobs on #43 at ade4b4558 and b8a5bd3fc. The documentation part still needs a check before closing.

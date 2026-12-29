@@ -3,16 +3,20 @@ type: is
 id: is-01mb1j05mk8hdbx1xhwesxc3wm
 title: "Coverage under 90% on #43: Rust total (TypeScript is fixed)"
 kind: task
-status: open
+status: closed
 priority: 2
-version: 3
+version: 4
 labels:
   - pr-43
   - tests
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T18:46:29.779Z
-updated_at: 2026-12-29T19:06:23.387Z
+updated_at: 2026-12-29T19:25:28.680Z
+closed_at: 2026-12-29T19:25:28.679Z
+close_reason: "Fixed by ade4b4558 (TypeScript) and b8a5bd3fc (Rust, tests only). All coverage jobs on #43 pass."
+resolution: null
+duplicate_of: null
 ---
 CI: "TypeScript test (ubuntu-latest, Node 20)" fails on #43 at 7aaa3f2ec (job 162721716719). All 296 tests pass. Line coverage of typescript/src/locking.ts is 89.84%, and the minimum is 90%. Reproduced locally with the same number, so a re-run will not help. #40 (8e1532af9) and #41 (530256bef) have 90.07% locally.
 

@@ -5,7 +5,7 @@ title: "S14: Stack 42: PR texts and plan do not match the content; run the multi
 kind: task
 status: open
 priority: 3
-version: 2
+version: 3
 labels:
   - review-s
   - stack-42
@@ -13,7 +13,7 @@ labels:
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T15:17:20.898Z
-updated_at: 2026-12-29T15:45:33.795Z
+updated_at: 2026-12-29T19:25:29.979Z
 ---
 Review S on PR #43 (stack 42, head c2d00410a). Finding S14, owning layer stack-42, class: process.
 
@@ -24,3 +24,5 @@ Policy from the owner: fix every correctness bug, with the smallest fix; no new 
 ## Notes
 
 Review A A9: the plan's inspection table says invalid for a symlink at the lock path; the code raises NotADirectoryError, as the spec says. Optional from Review A: A11, require SMB 3.1.1 on both endpoints or say SMB 3.x.
+
+The multi-host lab (separate VMs) passed on #43 at b8a5bd3fc (job 162742472604). Run it again if the head changes.
