@@ -136,7 +136,7 @@ Top-level `xflock` exports:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `timeoutMs` | `number \| null` | `30_000` | Maximum wait time in milliseconds before `LockTimeoutError`, `0` for try-lock, or `null` to wait indefinitely (async API honors `signal`; sync API blocks without polling `signal` during waits). |
+| `timeoutMs` | `number \| null` | `30_000` | Maximum wait time in milliseconds before `LockTimeoutError`, `0` for try-lock, or `null` to wait indefinitely (async API honors `signal`; sync API blocks the JS thread via `Atomics.wait`, so external timers/`AbortSignal.timeout()` cannot fire during waits). |
 | `pollIntervalMs` | `number` | `50` | Mean polling interval in milliseconds (jittered 0.5x to 1.5x; use `250`–`1000` for long-wait NFS locks). |
 | `reclaimDead` | `boolean` | `true` | Automatically reclaim proven-dead local holders under Rule 6 (not on a Linux SMB mount). |
 | `makeParents` | `boolean` | `false` | Create missing parent directories before staging. |
@@ -151,10 +151,11 @@ Top-level `xflock` exports:
 - **Pure Node.js with zero native addons:** Runs out of the box without binary downloads or
   install scripts. Conforms fully to the `xflock` specification on **Linux and macOS**, and
   passes the same vectors, scenarios, and fault tests as the Python and Rust packages there.
-- **What blocks the thread:** The synchronous API blocks the thread until it returns and
-  does not poll `AbortSignal` during contention waits (so `acquireXflockSync` /
-  `withXflockSync` with `timeoutMs: null` cannot be cancelled via `signal`; use the async
-  API for cancellable indefinite waits).
+- **What blocks the thread:** The synchronous API blocks the JS thread with `Atomics.wait`
+  until it returns, so external timers and `AbortSignal.timeout()` cannot fire during
+  contention waits (`acquireXflockSync` / `withXflockSync` with `timeoutMs: null` cannot be
+  cancelled externally via `signal`, though a synchronous `abort()` inside `onContention`
+  is checked; use the async API for externally cancellable indefinite waits).
   The asynchronous API yields to the event loop between polls, also when `pollIntervalMs`
   is `0`, but each file-system call runs synchronously.
   On macOS and Windows, it also reads the identity of a process or machine from system

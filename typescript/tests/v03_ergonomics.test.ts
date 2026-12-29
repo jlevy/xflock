@@ -653,7 +653,29 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
     injectFutimesEperm = false;
     expect(squashLease.releaseSync()).toBe(true);
 
-    // 6. Simulated Linux SMB transient ENOTDIR recovery inside assertOwnedSync().
+    // 6. Happy-path assertOwnedSync() on simulated macOS never spawns `/bin/df` or `/sbin/mount`.
+    if (process.platform !== "win32") {
+      const macLock = path.join(dir, "mac_lazy.lock");
+      let execCalls = 0;
+      const macOps: RuntimeOps = {
+        fs: {
+          ...baseFs,
+          platform: "darwin",
+          execText(exe: string, args: readonly string[], env?: NodeJS.ProcessEnv) {
+            execCalls += 1;
+            return baseFs.execText(exe, args, env);
+          },
+        },
+        clock: defaultRuntimeOps.clock,
+      };
+      const macLease = acquireXflockSyncWithOps(macLock, { fsync: false }, macOps);
+      execCalls = 0;
+      macLease.assertOwnedSync();
+      expect(execCalls).toBe(0);
+      expect(macLease.releaseSync()).toBe(true);
+    }
+
+    // 7. Simulated Linux SMB transient ENOTDIR recovery inside assertOwnedSync().
     const smbEnLock = path.join(dir, "smb_enotdir.lock");
     let injectedEnotdir = false;
     const smbEnOps: RuntimeOps = {
@@ -870,6 +892,37 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
       expect(te.holderOwner).toBeNull();
       expect(fs.existsSync(path.join(lockPath, "held"))).toBe(false);
     }
+
+    // If onContention both aborts `signal` synchronously AND exceeds `timeoutMs`, abort wins
+    // (matching Python's `_raise_if_cancelled` check before `remaining <= 0`).
+    const abortLock = path.join(dir, "s9_abort_wins.lock");
+    const abortHolder = acquireXflockSync(abortLock, { fsync: false });
+    let abortMono = 1000;
+    const abortController = new AbortController();
+    const abortOps: RuntimeOps = {
+      fs: baseFs,
+      clock: {
+        ...defaultRuntimeOps.clock,
+        monotonicMs: () => abortMono,
+      },
+    };
+    await expect(
+      acquireXflockWithOps(
+        abortLock,
+        {
+          timeoutMs: 50,
+          pollIntervalMs: 5000,
+          fsync: false,
+          signal: abortController.signal,
+          onContention: () => {
+            abortController.abort(new Error("aborted in slow callback"));
+            abortMono += 100;
+          },
+        },
+        abortOps,
+      ),
+    ).rejects.toThrow("aborted in slow callback");
+    expect(abortHolder.releaseSync()).toBe(true);
   });
 
   it("S3: rejects async or thenable-returning onContention without unhandledRejection in a real Node subprocess", async () => {
@@ -893,7 +946,8 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
     ).rejects.toThrow(TypeError);
     expect(fs.existsSync(untouched)).toBe(false);
 
-    // Non-async callback returning a custom thenable is rejected at contention time and cleaned up.
+    // Non-async callback returning a custom thenable (including one whose `.then` throws) is
+    // rejected at contention time as TypeError and cleaned up.
     expect(() =>
       acquireXflockSync(lockPath, {
         timeoutMs: 500,
@@ -902,6 +956,18 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
         onContention: (() => ({
           then() {
             return undefined;
+          },
+        })) as unknown as (info: LockInfo) => void,
+      }),
+    ).toThrow(TypeError);
+    expect(() =>
+      acquireXflockSync(lockPath, {
+        timeoutMs: 500,
+        pollIntervalMs: 10,
+        fsync: false,
+        onContention: (() => ({
+          then() {
+            throw new Error("hostile then");
           },
         })) as unknown as (info: LockInfo) => void,
       }),

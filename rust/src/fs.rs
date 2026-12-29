@@ -1014,13 +1014,14 @@ pub(crate) fn verify_owner_file_live_no_open(
         }
         Err(err) => return Err(err),
     }
-    let verified_local = fs.is_verified_local_filesystem(lock_path);
     match fs.utime_now(&owner_path, false) {
         Ok(()) => Ok(VerifyOwnerResult::Owned),
         Err(err) if is_owner_lost_errno(&err) => Ok(VerifyOwnerResult::Lost(format!(
             "owner record vanished ({err})"
         ))),
-        Err(err) if verified_local && is_fsync_unsupported_errno(&err) => {
+        Err(err)
+            if is_fsync_unsupported_errno(&err) && fs.is_verified_local_filesystem(lock_path) =>
+        {
             Ok(VerifyOwnerResult::Owned)
         }
         Err(err) => Err(err),
@@ -1271,7 +1272,7 @@ fn unix_fstatat_nofollow(dir_fd: i32, name: &std::ffi::CStr) -> io::Result<libc:
 fn unix_futimens_now(
     fd: i32,
     ignore_perm: bool,
-    allow_unsupported: bool,
+    allow_unsupported: impl FnOnce() -> bool,
 ) -> io::Result<Option<String>> {
     #[expect(
         unsafe_code,
@@ -1282,9 +1283,8 @@ fn unix_futimens_now(
         Ok(_) => Ok(None),
         Err(err) if is_owner_lost_errno(&err) => Ok(Some(format!("vanished on server ({err})"))),
         Err(err)
-            if (allow_unsupported && is_fsync_unsupported_errno(&err))
-                || (ignore_perm
-                    && matches!(err.raw_os_error(), Some(libc::EACCES | libc::EPERM))) =>
+            if (ignore_perm && matches!(err.raw_os_error(), Some(libc::EACCES | libc::EPERM)))
+                || (is_fsync_unsupported_errno(&err) && allow_unsupported()) =>
         {
             Ok(None)
         }
@@ -2063,9 +2063,13 @@ impl FsOps for RealFs {
 
             // Server-authoritative SETATTR on `<lock>/held`; ignore EACCES/EPERM so
             // `openat(held_fd, owner_name)` still classifies multi-user takeovers as Lost.
-            // Suppress unsupported-utime errors only on verified local filesystems.
-            let verified_local = self.is_verified_local_filesystem(lock_path);
-            if let Some(reason) = unix_futimens_now(held_fd.fd, true, verified_local)? {
+            // Suppress unsupported-utime errors only on verified local filesystems (evaluated
+            // lazily on error so the happy path avoids reading `/proc/self/mountinfo`).
+            let mut verified_local: Option<bool> = None;
+            let mut is_local = || {
+                *verified_local.get_or_insert_with(|| self.is_verified_local_filesystem(lock_path))
+            };
+            if let Some(reason) = unix_futimens_now(held_fd.fd, true, &mut is_local)? {
                 return Ok(VerifyOwnerResult::Lost(format!(
                     "lock held directory {reason}"
                 )));
@@ -2122,7 +2126,7 @@ impl FsOps for RealFs {
                     "owner record is not a regular file",
                 )));
             }
-            if let Some(reason) = unix_futimens_now(owner_fd.fd, false, verified_local)? {
+            if let Some(reason) = unix_futimens_now(owner_fd.fd, false, &mut is_local)? {
                 return Ok(VerifyOwnerResult::Lost(format!("owner record {reason}")));
             }
             let lst = match unix_fstatat_nofollow(held_fd.fd, &c_owner) {

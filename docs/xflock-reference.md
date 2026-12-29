@@ -809,10 +809,11 @@ firewall:
   non-negative number, or `None` in Python (`LockOptions::no_timeout()` in Rust;
   `timeoutMs: null` in TypeScript) to wait indefinitely. Python honors `cancel_event` and
   async TypeScript (`acquireXflock` / `withXflock`) honors `AbortSignal` during indefinite
-  waits; synchronous TypeScript (`acquireXflockSync` / `withXflockSync`) blocks the thread
-  without polling `AbortSignal` during waits, and Rust’s `LockOptions::no_timeout()`
-  cannot be cancelled externally (for cancellable long waits in Rust, loop with a finite
-  `timeout` and check an `AtomicBool` or channel between calls).
+  waits; synchronous TypeScript (`acquireXflockSync` / `withXflockSync`) blocks the JS
+  thread with `Atomics.wait`, so external timers and `AbortSignal.timeout()` cannot fire
+  during waits (a synchronous `abort()` inside `onContention` is still checked), and Rust’s
+  `LockOptions::no_timeout()` cannot be cancelled externally (for cancellable long waits in
+  Rust, loop with a finite `timeout` and check an `AtomicBool` or channel between calls).
   It bounds the **contention retry loop**, never a single blocked kernel or unresponsive
   NFS/SMB syscall (such as a hard-mounted NFS server outage in uninterruptible sleep).
   `timeout=0` makes one attempt (plus at most one post-deadline retry after clearing an

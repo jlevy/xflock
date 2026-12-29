@@ -1137,7 +1137,14 @@ def _assert_owner_file_live(lock_path: Path, owner_name: str) -> str | None:
             raise
         return None
 
-    verified_local = _is_verified_local_filesystem(lock_path)
+    verified_local_cache: bool | None = None
+
+    def _is_local() -> bool:
+        nonlocal verified_local_cache
+        if verified_local_cache is None:
+            verified_local_cache = _is_verified_local_filesystem(lock_path)
+        return verified_local_cache
+
     container_fd = -1
     held_fd = -1
     owner_fd = -1
@@ -1193,7 +1200,7 @@ def _assert_owner_file_live(lock_path: Path, owner_name: str) -> str | None:
             if exc.errno in _OWNER_LOST_ERRNOS:
                 return f"lock held directory vanished ({exc.strerror or exc})"
             if exc.errno not in {errno.EACCES, errno.EPERM} and not (
-                verified_local and exc.errno in _FSYNC_UNSUPPORTED_ERRNOS
+                exc.errno in _FSYNC_UNSUPPORTED_ERRNOS and _is_local()
             ):
                 raise
 
@@ -1240,7 +1247,7 @@ def _assert_owner_file_live(lock_path: Path, owner_name: str) -> str | None:
         except OSError as exc:
             if exc.errno in _OWNER_LOST_ERRNOS:
                 return f"owner record vanished on server ({exc.strerror or exc})"
-            if not (verified_local and exc.errno in _FSYNC_UNSUPPORTED_ERRNOS):
+            if not (exc.errno in _FSYNC_UNSUPPORTED_ERRNOS and _is_local()):
                 raise
 
         # Re-verify `<lock>/held/<owner_name>` still links to the exact same inode (catches

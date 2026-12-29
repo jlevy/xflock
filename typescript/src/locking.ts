@@ -138,8 +138,9 @@ export interface LockOptions {
    * Max wait in ms, `0` for try-lock, or `null` to wait indefinitely.
    *
    * Async `acquireXflock` / `withXflock` honor `signal` during waits; synchronous
-   * `acquireXflockSync` / `withXflockSync` block the thread and do not poll `signal` during waits
-   * (use the async API for cancellable indefinite waits).
+   * `acquireXflockSync` / `withXflockSync` block the JS thread with `Atomics.wait`, so external
+   * timers and `AbortSignal.timeout()` cannot fire during waits (use the async API for externally
+   * cancellable indefinite waits).
    */
   readonly timeoutMs?: number | null;
   /** Mean contention poll sleep in ms (consider `250`–`1000` for long-wait NFS locks). */
@@ -3360,11 +3361,16 @@ function* acquireXflockGen(
         if (isPromiseLike(cbResult)) {
           // Suppress unhandledRejection so a rejected async/thenable callback does not crash Node
           // while rollback runs and this call throws TypeError.
-          void (cbResult as PromiseLike<unknown>).then(undefined, () => undefined);
+          try {
+            void (cbResult as PromiseLike<unknown>).then(undefined, () => undefined);
+          } catch {
+            // Hostile custom thenable whose `.then` threw synchronously: still throw TypeError.
+          }
           throw new TypeError(
             "onContention must be synchronous and must not return a Promise or thenable",
           );
         }
+        throwIfAborted(options?.signal);
         remaining = state.deadlineMonoMs - ops.clock.monotonicMs();
         if (remaining <= 0) {
           const freshInsp = yield* inspectAsWaiterGen(ops, state);
@@ -3444,9 +3450,9 @@ function* runOwnerCheckGen<T>(
   lostLabel: string,
   dl: number,
   options?: {
-    readonly allowUnsupported?: boolean;
+    readonly allowUnsupported?: () => boolean;
     readonly allowPermissionSkip?: boolean;
-    readonly allowNonOwnerEperm?: boolean;
+    readonly allowNonOwnerEperm?: () => boolean;
   },
 ): StepGen<
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: string }
@@ -3461,9 +3467,9 @@ function* runOwnerCheckGen<T>(
       return { ok: false, reason: `${lostLabel} (${errorMessage(err)})` };
     }
     if (
-      (options?.allowUnsupported === true && FSYNC_UNSUPPORTED_CODES.has(code)) ||
+      (FSYNC_UNSUPPORTED_CODES.has(code) && options?.allowUnsupported?.() === true) ||
       (options?.allowPermissionSkip === true && (code === "EACCES" || code === "EPERM")) ||
-      (options?.allowNonOwnerEperm === true && code === "EPERM")
+      (code === "EPERM" && options?.allowNonOwnerEperm?.() === true)
     ) {
       return { ok: true, value: undefined as T };
     }
@@ -3515,7 +3521,14 @@ function* assertOwnerFileLiveGen(
   const ownerPath = joinChildPath(held, ownerName);
   const nowS = ops.clock.nowMs() / 1000.0;
   const dl = ops.clock.monotonicMs() + WIN_DELETE_PENDING_MS;
-  const verifiedLocal = isVerifiedLocalFilesystem(ops, lockPath);
+  // Evaluate `isVerifiedLocalFilesystem` lazily (memoized once per call) ONLY when timestamp
+  // revalidation fails with an unsupported errno or non-owner EPERM, avoiding macOS `df`/`mount`
+  // subprocess spawns and Linux `/proc/self/mountinfo` reads on the happy path.
+  let verifiedLocalCache: boolean | undefined;
+  const isLocal = (): boolean => {
+    verifiedLocalCache ??= isVerifiedLocalFilesystem(ops, lockPath);
+    return verifiedLocalCache;
+  };
 
   for (const [dirPath, label] of [
     [lockPath, "lock container"],
@@ -3551,8 +3564,8 @@ function* assertOwnerFileLiveGen(
       "owner record vanished",
       dl,
       {
-        allowUnsupported: verifiedLocal,
-        allowNonOwnerEperm: verifiedLocal && isNonOwnerPosixUid(ops, ost.value),
+        allowUnsupported: isLocal,
+        allowNonOwnerEperm: () => isNonOwnerPosixUid(ops, ost.value) && isLocal(),
       },
     );
     return touched.ok ? null : touched.reason;
@@ -3569,7 +3582,7 @@ function* assertOwnerFileLiveGen(
     },
     "lock held directory vanished",
     dl,
-    { allowUnsupported: verifiedLocal, allowPermissionSkip: true },
+    { allowUnsupported: isLocal, allowPermissionSkip: true },
   );
   if (!heldTouch.ok) {
     return heldTouch.reason;
@@ -3647,8 +3660,8 @@ function* assertOwnerFileLiveGen(
       "owner record vanished on server",
       dl,
       {
-        allowUnsupported: verifiedLocal,
-        allowNonOwnerEperm: verifiedLocal && isNonOwnerPosixUid(ops, fst.value),
+        allowUnsupported: isLocal,
+        allowNonOwnerEperm: () => isNonOwnerPosixUid(ops, fst.value) && isLocal(),
       },
     );
     if (!touched.ok) {

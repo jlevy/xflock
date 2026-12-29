@@ -104,8 +104,9 @@ Follow this cutover checklist for any deployment or repository upgrading from `v
    - **TypeScript `timeoutMs: null` semantics:** Previously, passing `timeoutMs: null` in
      TypeScript fell through (`options?.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS`) to the 30 s
      default; it now waits indefinitely. Synchronous `acquireXflockSync` / `withXflockSync`
-     with `timeoutMs: null` block the thread without polling `AbortSignal` during waits
-     (use async `acquireXflock` / `withXflock` for cancellable indefinite waits).
+     with `timeoutMs: null` block the JS thread with `Atomics.wait`, so external timers and
+     `AbortSignal.timeout()` cannot fire during waits (use async `acquireXflock` /
+     `withXflock` for externally cancellable indefinite waits).
 
 #### Rolling Back to `v0.2.x`
 
@@ -157,9 +158,10 @@ If you need to roll back a deployment from `v0.3.0` (`f02`) to `v0.2.x` (`f01`):
     before the first contention sleep without extra disk I/O.
   - `LockNameError(XfLockError, ValueError)` in Python for `XF-NAM-02` / `XF-NAM-04`
     validation failures, caught by both `except XfLockError:` and `except ValueError:`.
-  - Indefinite contention waits via `timeout=None` (Python), `LockOptions::no_timeout()`
-    (Rust), and `timeoutMs: null` (TypeScript), while honoring `cancel_event` /
-    `AbortSignal`.
+  - Indefinite contention waits via `timeout=None` (Python, honoring `cancel_event`),
+    `LockOptions::no_timeout()` (Rust; loop with a finite timeout for cancellable waits),
+    and `timeoutMs: null` (TypeScript; async API honors `AbortSignal`, while sync API blocks
+    the JS thread via `Atomics.wait`).
   - `on_foreign_entries: Literal["raise", "warn"] = "raise"` on Python `xflock()` and
     `XfLock.release()`; `onForeignEntries` callback on TypeScript `XfLock.release()`,
     `releaseSync()`, `withXflock()`, and `withXflockSync()`.

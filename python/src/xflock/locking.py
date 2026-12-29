@@ -3597,8 +3597,8 @@ def xflock(
         NotADirectoryError: If `lock_path` or `<lock_path>/held` is a symlink, NTFS
             junction/reparse point, or regular file.
         InvalidLockContainerError: If `lock_path` is a legacy `f01` lock directory, a
-            non-empty unrelated directory without `.xflock-f02`, or has a non-regular
-            `.xflock-f02`.
+            non-empty unrelated directory without `.xflock-f02`, or has a non-regular or
+            non-empty `.xflock-f02`.
         LockTimeoutError: If acquisition times out.
         LockLostError: On normal exit if the lock was lost externally.
         ForeignEntriesLeftoverError: On normal exit with `on_foreign_entries="raise"` if
