@@ -5,8 +5,8 @@ Better cross-platform file locking in **Python**, **Node**, and **Rust**.
 `xflock` is a `flock`-free advisory directory mutex built around one language-neutral wire
 specification with zero third-party runtime dependencies (OS bindings only in Rust). It
 works across Linux, macOS, and Windows, on local disks (including guest disks and named
-volumes in VMs and containers), FAT/exFAT, Linux SMB, and default-option NFSv3/v4 (with
-documented pure-Node limits on Windows).
+volumes in VMs and containers), FAT/exFAT, Windows and Linux SMB, and default-option
+NFSv3/v4 (with documented pure-Node limits on Windows; macOS SMB `smbfs` is unsupported).
 
 ## Why `xflock`
 
@@ -47,8 +47,8 @@ non-POSIX filesystems where file locking is inherently difficult or unreliable.
 
 FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`, macOS and Windows FUSE), closed
 or unverified host-to-VM/container folder shares (including `virtiofs`), `9p`
-(`v9fs`, including WSL2 `/mnt/c`), NFS `soft`/`softerr` mounts and `async` exports, and
-object-store NFS/SMB gateways are not supported. On Linux, acquisition refuses
+(`v9fs`, including WSL2 `/mnt/c`), macOS SMB (`smbfs`), NFS `soft`/`softerr` mounts and
+`async` exports, and object-store NFS/SMB gateways are not supported. On Linux, acquisition refuses
 `FUSE_SUPER_MAGIC` mounts (including `virtiofs`) with `ENOTSUP` (`Unsupported` in Rust) as
 a best-effort guardrail; other platforms and mount types are not refused automatically. See
 [Supported, Planned, and Unsupported Filesystems](docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
@@ -215,8 +215,8 @@ Remove an idle container offline with `xflock clean <LOCK_PATH>` or `clean_xfloc
   ~0.03 ms) are much faster.
 - **Do you need everyday CLI, dev-tool, or agent-app locking across mixed platforms and
   mounts?** Use **`xflock`** whenever paths may span local disks (including guest disks and
-  named volumes in VMs and containers), FAT/exFAT, Linux SMB, or default-option NFSv3/v4,
-  without `flock` hangs or timer-based leases.
+  named volumes in VMs and containers), FAT/exFAT, Windows or Linux SMB, or default-option
+  NFSv3/v4, without `flock` hangs or timer-based leases.
 - **Comparing Python `flock`-free locks too?**
   [`tox-dev/filelock`](https://github.com/tox-dev/filelock) also provides `SoftFileLock`
   and `StrictSoftFileLock` alongside `FileLock`. For [`flufl.lock`](https://gitlab.com/flufl/flufl.lock),
@@ -228,7 +228,7 @@ Remove an idle container offline with `xflock clean <LOCK_PATH>` or `clean_xfloc
 | --- | --- | --- | --- | --- | --- |
 | Safe on local Linux, macOS, Windows | ✅ (Py/Rs; TS limited on Win) | ✅ | ✅ | ✅ | ✅ |
 | Safe on default-option NFS (v3/v4) | ✅ (hard; Linux nfsd verified) | ❌ | ❌ | ⚠️ (`noac` only) | ❌ |
-| Safe on SMB and FAT/exFAT | ⚠️ (Linux SMB: no listing/auto-reclaim; Win/macOS SMB unverified) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
+| Safe on SMB and FAT/exFAT | ⚠️ (Win SMB 3.1.1 full; Linux SMB 3.0 no listing/reclaim; macOS SMB unsupported) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
 | Auto-recovers after local `SIGKILL` / crash | ⚠️ (Py/Rs; not Linux SMB, TS/Win, or container reboots) | ✅ (kernel) | ⚠️ (empty-file gap; local disks only) | ❌ (manual) | ✅ |
 | ABA-safe release and reclaim | ✅ | ⚠️ (unlink race) | ⚠️ (local reclaim; racy release) | ✅ | ✅ |
@@ -333,13 +333,14 @@ repository):
   commit-boundary fault injections per language, and seeded 3-way differential fuzzing of
   Layer 0 protocol functions (2,000 cases per run).
 - **Live kernel and multi-host filesystem tests:** CI exercises Python and simultaneous
-  3-language (Python, Rust, and TypeScript) contention with `SIGKILL` crash stress on real
-  kernel **NFSv3, NFSv4.1, and NFSv4.2** (two distinct NFS clients), **SMB 3.0** (with and
-  without `serverino`, using operator token release under `XF-INS-05`), and **local disk
-  formats** (`btrfs`, `xfs`, `vfat`, `exfat`, `tmpfs`, and `overlayfs`; `ext4`, APFS, and
-  NTFS run the full unit and conformance suites in CI, with manual `ext4` `SIGKILL` and
-  power-cut stress). A weekly and pre-release Python multi-host QEMU VM lab exercises remote
-  crashes, server restarts, and network partitions.
+  3-language (Python, Rust, and TypeScript) contention with crash recovery on real kernel
+  **NFSv3, NFSv4.1, and NFSv4.2** (two distinct NFS clients), **Linux SMB 3.0** (with and
+  without `serverino`, using operator token release under `XF-INS-05`), **Windows SMB
+  3.1.1** (dual loopback UNC endpoints with `TerminateProcess` cross-language dead-holder
+  reclaim), and **local disk formats** (`btrfs`, `xfs`, `vfat`, `exfat`, `tmpfs`, and
+  `overlayfs`; `ext4`, APFS, and NTFS run the full unit and conformance suites in CI, with
+  manual `ext4` `SIGKILL` and power-cut stress). A weekly and pre-release Python multi-host
+  QEMU VM lab exercises remote crashes, server restarts, and network partitions.
 
 Each implementation is also compact (~6.0k–9.2k core LOC) enough to inspect directly.
 

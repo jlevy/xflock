@@ -594,7 +594,6 @@ def test_release_workflow_check_requires_the_hash_of_every_file(job_id: str, new
     ("old", "new"),
     [
         ("    runs-on: ubuntu-26.04", "    runs-on: ubuntu-24.04"),
-        ("    runs-on: macos-26", "    runs-on: macos-latest"),
         ("    runs-on: windows-2025", "    runs-on: windows-latest"),
         ('node-version: "24.24.0"', 'node-version: "24"'),
     ],
@@ -640,7 +639,6 @@ def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_
     assert set(netfs_jobs) == {
         "nfs-loopback",
         "smb-loopback",
-        "smb-macos-loopback",
         "smb-windows-loopback",
         "disk-formats",
         "multi-host",
@@ -653,7 +651,6 @@ def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_
     for loopback_job_id, expected_cmd in (
         ("nfs-loopback", "devtools/netfs/loopback.sh nfs"),
         ("smb-loopback", "devtools/netfs/loopback.sh smb"),
-        ("smb-macos-loopback", "devtools/netfs/smb_macos.sh"),
         ("smb-windows-loopback", "devtools/netfs/smb_windows.ps1"),
         ("disk-formats", "devtools/netfs/loopback.sh disks"),
     ):
