@@ -321,9 +321,9 @@ which have over a decade of production use. To build confidence early, `xflock` 
 normative specification with extensive multi-tier testing (~41.0k LOC of tests across the
 repository):
 
-- **~1,200 automated unit, integration, and conformance tests** across Python (622 total:
-  395 library and CLI tests plus 227 repo and release verifier tests), TypeScript
-  (279–281 per OS), Rust (85–104 per OS; 110 across targets, with one test exercising all
+- **~1,220 automated unit, integration, and conformance tests** across Python (~639 total:
+  ~410 library and CLI tests plus ~229 repo and release verifier tests), TypeScript
+  (285–286 per OS), Rust (90–103 per OS; 112 across targets, with one test exercising all
   111 catalog faults), and the conformance harness (199), running on Linux, macOS, and
   Windows in CI.
 - **100% normative spec traceability:** All 46 `XF-*` requirements are mapped to 476
@@ -341,7 +341,7 @@ repository):
   power-cut stress). A weekly and pre-release Python multi-host QEMU VM lab exercises remote
   crashes, server restarts, and network partitions.
 
-Each implementation is also compact (~4.8k–7.8k core LOC) enough to inspect directly.
+Each implementation is also compact (~5.8k–9.1k core LOC) enough to inspect directly.
 
 ### Why does `<lock>/` (with `.xflock-f02`) stay behind after release?
 

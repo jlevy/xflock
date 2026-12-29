@@ -157,7 +157,7 @@ meaningful.
 | `network-partition` | The holder is offline for longer than the NFSv4 lease | The holder keeps the lock and releases it |
 | `stale-directory` | A second mount on the same host replaces a directory the first has cached | Acquire and release both recover |
 | `cloned-host-nfs4` | A machine with the same hostname and machine ID boots during a hold | The clone times out |
-| `cloned-host-9p`, `contention-9p` | Regression checks on `9p` (unsupported in `v0.1`; verifies `mountinfo` rejects host `ext4` magic spoofing) | Clone times out; no overlaps |
+| `cloned-host-9p`, `contention-9p` | Regression checks on `9p` (unsupported; verifies `mountinfo` rejects host `ext4` magic spoofing) | Clone times out; no overlaps |
 | `snapshot-clone` | Two VMs restored from one memory snapshot, with the same boot ID | **Fails today**; see below |
 
 Run one scenario by name, as often as you like:

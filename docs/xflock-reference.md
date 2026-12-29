@@ -250,7 +250,7 @@ Here is how `xflock` compares with the major alternatives:
 | Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms Py/Rs; TS slower on macOS/Win) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ❌ | ❌ | ⚠️ | ✅ |
 | Async, reentrant, or sticky-`/tmp` multi-user | ⚠️ (TS async; POSIX sticky-`/tmp` checked) | ✅ | ✅ | ⚠️ (async/sticky) | ❌ | ⚠️ (async) | ❌ | ❌ |
 | Safe on object-store FUSE (`gcsfuse`/`s3fs`) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Source size (LOC) | ~5.0k Py core (5 mod; +0.9k CLI); ~8.3k Rs; ~6.2k TS | ~16.1k (69-file multi-lock pkg) | ~16.1k (69-file multi-lock pkg) | ~16.1k (69-file multi-lock pkg) | ~0.7k (2 files) | ~0.5k (4 files) | ~1.4k C (internal) | C engine (Py stdlib) |
+| Source size (LOC) | ~5.8k Py core (5 mod; +1.0k CLI); ~9.1k Rs; ~6.8k TS | ~16.1k (69-file multi-lock pkg) | ~16.1k (69-file multi-lock pkg) | ~16.1k (69-file multi-lock pkg) | ~0.7k (2 files) | ~0.5k (4 files) | ~1.4k C (internal) | C engine (Py stdlib) |
 | Runtime dependencies | 0 (Rust: OS bindings only) | 0 | 0 | 0 | 2 (`psutil`, `atpublic`) | 3 (npm) | Internal to Git | 0 in Python; crate in Rust |
 | Design | Self-contained `<lock>/` (`.xflock-f02`) with same-dir staged `rename` to `held/owner-<token>.json`; release moves only the token file out before `rmdir(held/)`. | Kernel advisory lock (`flock` / `LockFileEx`) on a dedicated regular file. | `O_CREAT \| O_EXCL` marker file with local `RENAME_EXCHANGE` dead-PID takeover. | Multi-file `os.link` Lamport doorway (Windows `FileRenameInfo`) under `.filelock/claims/`. | `link(2)` claim file with client-clock `utime` TTL lease expiry. | Empty `mkdir` directory refreshed by a periodic `utimes` mtime heartbeat. | `O_CREAT \| O_EXCL` `<target>.lock` committed atomically via `rename`. | Local ACID database using OS byte-range locks (`fcntl` / `LockFileEx`) and WAL shared memory. |
 | Maturity | New (Dec 2026) | ~13 yrs (since 2014) | ~11 yrs base; v4 reclaim ~2 mos | ~5 mos (since Jul 2026) | 16+ yrs (since 2010) | ~12 yrs (inactive since 2021) | 20+ yrs (since 2006) | 16+ yrs (WAL since 2010) |
@@ -359,12 +359,12 @@ behavior is live-verified in CI via `.github/workflows/verify-network-fs.yml`—
   shared-group `2770` non-sticky directory.
 - **“Source size (LOC) and Runtime dependencies”** measures shipping implementation code
   (excluding test suites).
-  `xflock` ships zero-dependency implementations in Python (~4.8k core LOC across 5
-  modules, plus ~0.9k CLI LOC across 2 modules—under a third of `filelock` 4.7.0’s
+  `xflock` ships zero-dependency implementations in Python (~5.8k core LOC across 5
+  modules, plus ~1.0k CLI LOC across 2 modules—under half of `filelock` 4.7.0’s
   ~16.1k LOC across a 69-file multi-lock package covering kernel, soft, strict,
   read-write, lease, and async locks, and avoiding native C-extension dependencies like
-  `flufl.lock`’s `psutil`) and TypeScript (~5.7k LOC of pure Node.js, including an async
-  API with `AbortSignal`), plus a Rust crate (~7.8k LOC, OS bindings only).
+  `flufl.lock`’s `psutil`) and TypeScript (~6.8k LOC of pure Node.js, including an async
+  API with `AbortSignal`), plus a Rust crate (~9.1k LOC, OS bindings only).
 - **“Maturity”** is verified from repository and release history as of December 2026:
   `xflock` itself is brand new (Dec 2026). By comparison, `filelock.FileLock` (~13 yrs,
   Feb 2014), `flufl.lock` (16+ yrs, `2.0` Nov 2010 with earlier Bazaar history), SQLite
@@ -824,7 +824,7 @@ Two platform caveats apply to read-only inspection:
 2. **Unexpected content or foreign leftovers (`status == "invalid"`):** No API bypass
    exists by design; branch on `invalid_reason`:
    - `"legacy_f01_lock"`: The directory contains a legacy `f01` `owner-<token>.json`
-     directly inside `<lock>/` without `.xflock-f02`. Stop every `v0.1`/`v0.2` caller on
+     directly inside `<lock>/` without `.xflock-f02`. Stop every `f01` caller on
      this path, release or clear the legacy lock, upgrade callers to `f02`, and retry.
    - `"unsupported_format"`: A newer or unsupported record format (such as `f03+` or an
      `f01` record placed inside `held/`) wrote the record. For newer `f03+` formats,

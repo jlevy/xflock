@@ -1310,7 +1310,149 @@ describe("v0.2/v0.3 ergonomics: XfLockError, f02 containers, cleanXflock, inspec
       );
       expect(parentHeld.releaseSync()).toBe(true);
 
-      // B1: releaseXflock refuses a symlink at `<lock>` instead of following it.
+      // B1: releaseXflock refuses a symlink/reparse-point at `<lock>` instead of following it.
+      // Cross-platform lstat-mocked reparse-point checks (run on Windows too for coverage),
+      // plus real POSIX symlinks when not on Windows.
+      {
+        const symPath = path.join(rt.rootDir, "reparse_lock.lock");
+        makeContainer(symPath);
+        const symLockOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            lstat: (p: string) => {
+              const st = rt.baseFs.lstat(p);
+              if (p === symPath) {
+                return patchStat(st, {
+                  isSymbolicLink: true,
+                  isDirectory: false,
+                  isFile: false,
+                });
+              }
+              return st;
+            },
+          },
+        };
+        expect(() => inspectXflockSyncWithOps(symPath, symLockOps)).toThrow(/symlink|reparse/i);
+        expect(() => cleanXflockSyncWithOps(symPath, symLockOps)).toThrow(/symlink|reparse/i);
+        expect(() =>
+          releaseXflockSyncWithOps(symPath, { token: newLockToken() }, symLockOps),
+        ).toThrow(/ENOTDIR|not a directory|symlink|reparse/i);
+
+        const symMarkerOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            lstat: (p: string) => {
+              const st = rt.baseFs.lstat(p);
+              if (p === markerFile(symPath)) {
+                return patchStat(st, {
+                  isSymbolicLink: true,
+                  isDirectory: false,
+                  isFile: false,
+                });
+              }
+              return st;
+            },
+          },
+        };
+        expect(inspectXflockSyncWithOps(symPath, symMarkerOps)).toMatchObject({
+          status: "invalid",
+          invalidReason: "not_a_lock",
+        });
+        expect(() =>
+          acquireXflockSyncWithOps(symPath, { timeoutMs: 0, fsync: false }, symMarkerOps),
+        ).toThrow(InvalidLockContainerError);
+
+        fs.mkdirSync(heldDir(symPath), { recursive: true });
+        const symHeldOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            lstat: (p: string) => {
+              const st = rt.baseFs.lstat(p);
+              if (p === heldDir(symPath)) {
+                return patchStat(st, {
+                  isSymbolicLink: true,
+                  isDirectory: false,
+                  isFile: false,
+                });
+              }
+              return st;
+            },
+          },
+        };
+        expect(inspectXflockSyncWithOps(symPath, symHeldOps)).toMatchObject({
+          status: "invalid",
+          invalidReason: "not_a_lock",
+          foreignEntries: ["held"],
+        });
+
+        // Cross-platform ELOOP on `<lock>` and `.xflock-f02`, plus cleanXflock ENOENT readdir races.
+        const eloopOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            lstat: (p: string) => {
+              if (p === symPath) {
+                throw makeErrnoError("ELOOP", "symlink loop", p);
+              }
+              return rt.baseFs.lstat(p);
+            },
+          },
+        };
+        expect(() => inspectXflockSyncWithOps(symPath, eloopOps)).toThrow(/symlink/i);
+        expect(() => cleanXflockSyncWithOps(symPath, eloopOps)).toThrow(/symlink/i);
+        expect(() =>
+          acquireXflockSyncWithOps(symPath, { timeoutMs: 0, fsync: false }, eloopOps),
+        ).toThrow(/symlink/i);
+
+        const eloopMarkerOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            lstat: (p: string) => {
+              if (p === markerFile(symPath)) {
+                throw makeErrnoError("ELOOP", "marker symlink loop", p);
+              }
+              return rt.baseFs.lstat(p);
+            },
+          },
+        };
+        expect(() =>
+          acquireXflockSyncWithOps(symPath, { timeoutMs: 0, fsync: false }, eloopMarkerOps),
+        ).toThrow(InvalidLockContainerError);
+
+        const cleanGoneOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            readdir: (p: string) => {
+              if (p === symPath) {
+                throw makeErrnoError("ENOENT", "disappeared", p);
+              }
+              return rt.baseFs.readdir(p);
+            },
+          },
+        };
+        expect(cleanXflockSyncWithOps(symPath, cleanGoneOps)).toBe(false);
+        const unmarkedGone = path.join(rt.rootDir, "unmarked_clean_gone.lock");
+        fs.mkdirSync(unmarkedGone);
+        const unmarkedCleanGoneOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            readdir: (p: string) => {
+              if (p === unmarkedGone) {
+                throw makeErrnoError("ENOENT", "disappeared", p);
+              }
+              return rt.baseFs.readdir(p);
+            },
+          },
+        };
+        expect(cleanXflockSyncWithOps(unmarkedGone, unmarkedCleanGoneOps)).toBe(false);
+      }
+
       if (process.platform !== "win32") {
         const realLock = path.join(rt.rootDir, "real_target.lock");
         const realHeld = acquireXflockSyncWithOps(realLock, { timeoutMs: 0, fsync: false }, rt.ops);

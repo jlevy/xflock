@@ -7,6 +7,108 @@ TypeScript packages.
 
 ## [Unreleased]
 
+Self-contained `f02` wire format, fail-fast container validation, offline container cleanup
+(`clean_xflock` / `cleanXflock` / `xflock clean`), and release/cancellation ergonomics
+across Python, Rust, and TypeScript.
+
+### Breaking Changes
+
+- **Self-contained `f02` wire format (non-rolling upgrade from `v0.1`/`v0.2` `f01`):**
+  Every protocol artifact now lives inside one persistent container directory `<lock>/`
+  marked by an immutable 0-byte `<lock>/.xflock-f02` file:
+  - Active owner record: `<lock>/held/owner-<token>.json` with `"xflock": "f02"` (same-directory
+    atomic publish `rename(<lock>/stage-<token>/, <lock>/held/)`).
+  - Transient sidecars: `<lock>/stage-<token>/`, `<lock>/retire-<attempt_id>.json`,
+    `<lock>/clean-<id>/`, and one-time initialization `<lock>/.init-<token>`.
+  - Sibling `.<name>.locktmp/` directories are **no longer created or used**.
+  - Idle `<lock>/` containers (containing only `.xflock-f02`) remain on disk after release
+    so `<parent>` stays untouched after first use.
+  - `f02` does **not** share locks with `f01` (`v0.1`/`v0.2`) callers and rejects `"f01"`
+    owner records with `"unsupported lock format: f01"`. Off Linux SMB, pointing `f02` at
+    an existing `f01` `<lock>/owner-<token>.json` directory or any non-empty unrelated
+    directory fails fast with `InvalidLockContainerError` (`LockError::InvalidContainer` in
+    Rust) carrying `reason="legacy_f01_lock"` (with `record_token`) or `reason="not_a_lock"`.
+
+### Upgrading from `v0.2.x` to `v0.3.0`
+
+Follow this cutover checklist for any deployment or repository upgrading from `v0.1.x` or
+`v0.2.x` (`f01`):
+
+1. **Stop `v0.1`/`v0.2` callers on shared lock paths (non-rolling cutover):** `f01` and
+   `f02` cannot contend on the same lock path concurrently. Drain active jobs, ensure
+   existing locks are released (check with `xflock inspect`), upgrade all peers sharing a
+   lock path to `v0.3.0`, and restart. If a stray `f01` lock remains on disk, `f02` fails
+   fast with `InvalidLockContainerError(reason="legacy_f01_lock")` naming its token.
+2. **Clean up legacy sibling `.<name>.locktmp/` directories:** `v0.3.0` never reads or
+   deletes old `.<name>.locktmp/` (or `v0.1` `..<name>.locktmp/`) directories. Once all
+   `v0.1`/`v0.2` callers have stopped, remove leftover idle `*.locktmp` directories safely.
+3. **Audit `.gitignore`, backup/sync exclusions, and helper scripts for `f01` paths:**
+   - **Ignore and exclusion rules:** Rules targeting `*.locktmp/` or `.*.locktmp/` are no
+     longer needed for `v0.3.0` (only `*.lock/` is required).
+   - **Shell/monitoring scripts checking lock state:** Because `<lock>/` persists while idle
+     with `.xflock-f02`, `test -d <lock>` or `Path(lock_path).exists()` no longer indicates
+     that a lock is held. Use `xflock inspect <lock>` (or `inspect_xflock` / `inspectXflock`)
+     instead.
+   - **Scripts inspecting owner records or temp files directly:** Owner records moved from
+     `<lock>/owner-<token>.json` to `<lock>/held/owner-<token>.json`, and staging/retire
+     files moved from `.<name>.locktmp/` into `<lock>/`. Prefer `inspect_xflock`,
+     `release_xflock`, and `clean_xflock` over direct filesystem access.
+   - **Custom offline cleanup scripts:** Replace `rm -rf <lock> .<name>.locktmp` on retired
+     lock paths with `xflock clean <lock>` or `clean_xflock(lock_path)` (`cleanXflock` in
+     TypeScript), which refuses active, non-empty, unmarked, or legacy `f01` directories.
+   - **Lock-name filters:** `is_valid_lock_name()` / `isValidLockName()` no longer reject
+     names ending in `.locktmp` (for example, `foo.locktmp` is now valid under `XF-NAM-02`).
+
+### Features
+
+- **Offline container cleanup (`clean_xflock`, `cleanXflock`, `cleanXflockSync`, `xflock clean`):**
+  Safely removes an unused, idle `f02` container directory after verifying `.xflock-f02` is
+  its sole entry; refuses active, non-empty (`reason="not_empty"`), unmarked
+  (`reason="not_a_lock"`), or legacy `f01` (`reason="legacy_f01_lock"`) directories without
+  removing `.xflock-f02`.
+- **Fail-fast container validation and POSIX sticky-parent ownership (`XF-LAY-06`, `XF-PUB-08`):**
+  Added `InvalidLockContainerError` (Python and TypeScript) and `LockError::InvalidContainer`
+  (Rust) with structured reasons (`legacy_f01_lock`, `not_a_lock`, `not_empty`). On POSIX
+  sticky world-writable parents (such as `/tmp`), `acquire` verifies
+  `lstat(<lock>).st_uid in {geteuid(), stat(<parent>).st_uid}` before writing inside `<lock>/`.
+- **Linux SMB zero-listing compliance (`XF-INS-05`, `XF-PRN-04`):** On Linux SMB mounts,
+  one-time container initialization creates `.xflock-f02` directly via
+  `O_CREAT | O_EXCL | O_NOFOLLOW` and post-commit pruning skips `<lock>/`, performing zero
+  `listdir` calls across the entire acquire/inspect/release lifecycle.
+- **Release, cancellation, and recovery-hint ergonomics:**
+  - `on_foreign_entries: Literal["raise", "warn"] = "raise"` on Python `xflock()` and
+    `XfLock.release()`; `onForeignEntries` callback on TypeScript `XfLock.release()`,
+    `releaseSync()`, `withXflock()`, and `withXflockSync()`.
+  - Cooperative cancellation via `cancel_event: threading.Event | None = None` and
+    `LockCancelledError` on Python `acquire_xflock()` and `xflock()`.
+  - Shell-safe CLI recovery command helpers: `format_release_command()`,
+    `XfLock.release_command()`, and `LockInfo.release_command()` in Python.
+
+### Fixes
+
+- **Persisted per-handle `retire_attempt_id` (`xf-72ji`):** `XfLock` handles persist one
+  `retire_attempt_id` across retries of `release()` across Python, Rust, and TypeScript so
+  retrying after a lost rename reply and transient unreadable receipt reconciles its own
+  `retire-<attempt_id>.json` instead of reporting false lock loss.
+- **TypeScript server-clock prune anchor (`xf-tsl3`):** `maybePruneExpiredSidecarsGen` now
+  lazily probes the filesystem clock via `probeFsNowGen` instead of reading client-clock
+  `lutimesSync` timestamps on `owner-<token>.json`, eliminating client/server clock-skew
+  bugs during pruning.
+- **Linux NFSv4 `EREMOTEIO` retry (`xf-t0vl`):** Bounded retry (up to 3 attempts) on
+  transient Linux NFSv4 `EREMOTEIO` during retirement even after a slow RPC exceeds the
+  1 s local retry cap.
+- **Linux SMB `SIGKILL` stress tuning (`xf-ov3i`):** Adjusted loopback SMB kill intervals
+  and duration so slow runners reliably collect live holds and kills.
+
+### Documentation
+
+- **First-principles protocol design guide (`docs/xflock-design.md`):** Added a standalone
+  first-principles derivation of the protocol from six named physical filesystem constraints
+  (`PC1`–`PC6`), walking through seven design forks and the `f02` container layout.
+- **Current `f02` documentation refresh:** Updated `docs/xflock-spec.md`,
+  `docs/xflock-reference.md`, `docs/xflock-cli.md`, `docs/xflock-notes.md`,
+  `docs/network-fs-qa.md`, `conformance/fs-policy-matrix.md`, and package READMEs for `f02`.
+
 ## [0.2.0] - 2026-12-28
 
 Ergonomics, read-only inspection, single-dot dotfile sidecars, and standalone Python CLI

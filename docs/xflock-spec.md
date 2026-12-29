@@ -103,12 +103,11 @@ For a lock at `<parent>/<name>` (`<lock>`):
           non-symlink file.
   - **Implementations MUST NOT remove `.xflock-f02`** during acquire, release, rollback,
     timeout, or pruning.
-- **Fail-fast invalid container and legacy `f01` refusal [`XF-LAY-06`]:** `xflock` `v0.1`
-  and `v0.2` (`f01`) published `owner-<token>.json` directly in `<lock>/` with a sibling
-  `.<name>.locktmp/` directory and cannot share locks with `f02`. Off Linux SMB, finding
-  `owner-<token>.json` inside `<lock>/` without `.xflock-f02` MUST fail acquire
+- **Fail-fast invalid container and legacy `f01` refusal [`XF-LAY-06`]:** Off Linux SMB,
+  finding an `owner-<token>.json` entry directly inside `<lock>/` without `.xflock-f02`
+  (the legacy `f01` layout, which cannot share locks with `f02`) MUST fail acquire
   immediately with structured reason `legacy_f01_lock` (and `record_token` extracted from
-  the filename) without reading or removing the `f01` file; finding any other non-empty
+  the filename) without reading or removing the file; finding any other non-empty
   foreign entry without `.xflock-f02` (or a non-regular `.xflock-f02`) MUST fail acquire
   immediately with structured reason `not_a_lock` without writing into `<lock>/`.
 - **Recommended `.gitignore` entry:** Name lock paths `*.lock` and ignore:
@@ -228,10 +227,10 @@ unit is the unit of that system and the record does not name it.
 
 ### Versions
 
-`f02` is the clean container-format wire baseline (`v0.3.0+`), superseding the `v0.1`–`v0.2`
-`f01` sibling-sidecar format without legacy `f01` record reading. Starting from `f02`,
-every later format reads records from `f02` through its own format tag, and no format
-needs to read records of a later one [`XF-JSN-01`]:
+This specification defines wire format **`f02`** (self-contained container layout,
+without legacy `f01` record reading). Starting from `f02`, every later format reads
+records from `f02` through its own format tag, and no format needs to read records of a
+later one [`XF-JSN-01`]:
 
 - Format tags are self-descriptive strings matching `^f(?:0[1-9]|[1-9][0-9]{1,3})$`
   (`f01`–`f09`, `f10`–`f9999`) and increase monotonically (`f02`, `f03`, …, `f99`,
