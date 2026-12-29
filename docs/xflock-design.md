@@ -5,21 +5,13 @@ Human oversight: Joshua Levy ([github.com/jlevy](https://github.com/jlevy),
 [x.com/ojoshe](https://x.com/ojoshe))\
 Model credit: Neon, with review by Fable 5.2 and Astra 6.3
 
-This document derives the `xflock` locking protocol from first principles and explains
-why simpler or alternative designs break at each decision fork.
+This document derives the `xflock` locking protocol (`f02`) from first principles and
+explains why simpler or alternative designs break at each decision fork.
 It assumes familiarity with the problem framing, kernel-lock failure catalog, prior-art
 comparison, and operational boundaries in [`xflock-reference.md`](xflock-reference.md).
 For exact RFC 2119 rules and `XF-*` requirement IDs, see
 [`xflock-spec.md`](xflock-spec.md); for per-language runtime details and verification
 records, see [`xflock-notes.md`](xflock-notes.md).
-
-**Format status:** Releases `v0.1` and `v0.2` ship wire format **`f01`** (the sibling
-sidecar layout `<parent>/<name>/` with `<parent>/.<name>.locktmp/`).
-Forks 1 through 6 below apply to both `f01` and the proposed **`f02`** container layout.
-[Fork 7](#fork-7-on-disk-layout-and-the-f02-container-design) evaluates the directory
-layout alternatives from first principles and explains why the proposed **`f02`**
-flat-container layout with a universal `.xflock-f02` marker improves on both `f01` and
-earlier container prototypes.
 
 * * *
 
@@ -338,13 +330,14 @@ filesystem library.
 ## Fork 4: Staging Retention and Cleanup (Why Detach-First Pruning and Persistent Admin Directories)
 
 **Choice:** Prune only as the current lock holder (`XF-PRN-05`, avoiding N-waiter
-`scandir` contention), throttle pruning per process (skipping `timeout=0`), retain
-abandoned `stage-*`, `retire-*`, and `clean-*` entries (plus `.init-*` in `f02`) for 1
-hour measured on the filesystem’s clock, process at most 64 candidates per pass, verify
-expired records under `XF-PRN-04` before deletion (retaining non-empty unreadable
-records), and prune an expired `stage-<token>/` by renaming it to `clean-<id>/` *before*
-unlinking `owner-<token>.json`.
-Never remove the sidecar or container directory automatically.
+`scandir` contention) and skip pruning on Linux SMB (`XF-INS-05` / `XF-PRN-04`, where
+`xflock` never lists `<lock>/`), throttle pruning per process (skipping `timeout=0`),
+retain abandoned `stage-*`, `retire-*`, `clean-*`, and `.init-*` entries for 1 hour
+measured on the filesystem’s clock, process at most 64 candidates per pass, verify expired
+records under `XF-PRN-04` before deletion (retaining non-empty unreadable records), and
+prune an expired `stage-<token>/` by renaming it to `clean-<id>/` *before* unlinking
+`owner-<token>.json`.
+Never remove the container directory automatically.
 
 ### Why not unlink `stage-<token>/owner-<token>.json` in place and then `rmdir`?
 
@@ -488,15 +481,12 @@ concurrent validation confirms its cache and rename semantics.
 
 ## Fork 7: On-Disk Layout and the `f02` Container Design
 
-> **Status:** `v0.1` and `v0.2` ship **`f01`** (sibling sidecar). **`f02`** is the
-> proposed `v0.3` first-principles container layout derived from empirical testing of
-> `f01` and container prototypes across Linux, macOS, Windows, NFSv3/v4, SMB 3.0, and
-> local disk formats (Dec 2026 CI layout-probe runs).
-
 The publish-and-retire state machine (Forks 1–6) needs a home for four entry types: the
 active lock directory, transient `stage-<token>/` directories, `retire-<attempt_id>.json`
 receipts, and `clean-<id>/` directories.
-Six concrete layouts span the design space.
+Six concrete layouts span the design space, evaluated against empirical benchmarks across
+Linux, macOS, Windows, NFSv3/v4, SMB 3.0, and local disk formats (Dec 2026 CI
+layout-probe runs).
 
 ### Candidate 7A: Flat in `<parent>/` (no sidecar, no container)
 
@@ -506,7 +496,7 @@ every contender’s staging directories, breaks file watchers, degrades NFS
 `readdir(<parent>)` and crowded FAT/exFAT directories, and forces pruning to scan all of
 `<parent>/` (`O(unrelated files)`).
 
-### Candidate 7B: Sibling sidecar (`f01`, shipped in `v0.1`–`v0.2`)
+### Candidate 7B: Sibling sidecar (`f01` layout)
 
 ```text
 <parent>/<name>/owner-<token>.json
@@ -646,12 +636,12 @@ closing the flaws of Candidates 7D and 7E:
       `<parent>`). Then verify `lstat(<lock>)`, `XF-NAM-05` on `<lock>`, and the POSIX
       sticky-directory ownership check.
    2. **Linux SMB fast-init (`XF-INS-05`):** On a Linux SMB mount, skip `listdir(<lock>/)`
-      completely and create `<lock>/.xflock-f02` directly via
+      completely—both during initialization and during holder-only pruning
+      (`XF-PRN-04`)—and create `<lock>/.xflock-f02` directly via
       `open(O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o664)` and `close` (reconciling
       `EEXIST` with `lstat` verifying a regular non-symlink file). This keeps `XF-INS-05`
-      unconditional on Linux SMB—never listing `<lock>/` even if an `f01` peer holds it—at
-      the explicit trade-off that non-empty `app_data/` refusal and `f01` fail-fast
-      detection are skipped on Linux SMB.
+      unconditional on Linux SMB at the explicit trade-off that non-empty `app_data/`
+      refusal and incompatible-format fail-fast detection are skipped on Linux SMB.
       **All other filesystems (local disks, NFS, macOS and Windows SMB):** List
       `<lock>/`:
       - If `.xflock-f02` is present (a peer finished initialization), verify via `lstat`
@@ -756,12 +746,10 @@ closing the flaws of Candidates 7D and 7E:
      `PermissionError` `access(W_OK | X_OK)` checks, `ENOENT` existence checks, and NFS
      cache-invalidation refreshes all target `<lock>` (and `<lock>/held`), not `<parent>`.
 6. **Clean `f02` format baseline (no legacy `f01` reader support):**
-   Adopting `f02` is an explicit breaking cutover in `v0.3.0` (`xflock` is brand new, so
-   `f02` drops legacy `f01` record-reading machinery completely rather than carrying
-   two-version reader code).
    `f02` pairs `.xflock-f02` with `"xflock": "f02"` in `held/owner-<token>.json`,
-   rejects `"f01"` records as an unsupported legacy format, and starts one-way forward
-   compatibility cleanly at `f02` → `f03` → ….
+   rejects `"f01"` records as an unsupported legacy format rather than carrying
+   two-version reader machinery, and starts one-way forward compatibility cleanly at
+   `f02` → `f03` → ….
    To preserve two-phase rolling upgrades ([`development.md`](development.md)) for future
    *record-only* changes, `.xflock-f02` identifies the container layout introduced in
    `f02`: a future `f03` that only adds JSON fields keeps `.xflock-f02` on disk and bumps
@@ -801,7 +789,8 @@ closing the flaws of Candidates 7D and 7E:
 
 ### Honest costs of `f02`
 
-Even the cleanest container layout carries six real costs compared with `f01`:
+Even the cleanest container layout carries five structural costs compared with a sibling
+sidecar:
 
 1. **`test -d job.lock` no longer indicates held state:** Shell checks must test
    `test -d job.lock/held` or run `xflock inspect job.lock`. This is inherent to keeping
@@ -819,25 +808,16 @@ Even the cleanest container layout carries six real costs compared with `f01`:
    uncontended and ~7% slower contended on Linux ext4, 5–11% slower (~0.02–0.04 ms) on
    btrfs, xfs, FAT, exFAT, tmpfs, and overlayfs, and 4–8% slower on NFSv3 (though
    2.1× faster on contended Windows NTFS and 4.6×–28× faster on crowded FAT/exFAT).
-5. **Non-rolling cutover from `f01`:** `f01` (`v0.1`–`v0.2`) and `f02` (`v0.3+`) cannot
-   share a lock path concurrently, and `f02` carries no legacy `f01` record-reading
-   support. Both directions fail closed—off Linux SMB, `f02` fails fast with
-   `InvalidLockContainerError(reason="legacy_f01_lock")`, while `f01` blocks until its
-   full timeout and fails with `"invalid"`. Mixing them live still carries narrow cutover
-   hazards: on Linux SMB, `f02` skips `listdir(<lock>/)` to keep `XF-INS-05`
-   unconditional (so it writes `.xflock-f02` directly instead of detecting a live `f01`
-   lock); and on other filesystems, if an `f01` peer wins an empty `<lock>/` between
-   `f02` init steps 2 and 3, `f02` writes `.init-<token>` inside `f01`’s live `<lock>/`,
-   causing `f01` release to report `ForeignEntriesLeftoverError` (or stranding `f01` if
-   `f02` is killed before step 4). Upgrading a shared path therefore requires stopping
-   `f01` peers first.
-6. **Linux SMB dead-owner reclaim and NFSv4.2 release cross-dir rename remain unsolved by
+5. **Linux SMB dead-owner reclaim and NFSv4.2 release cross-dir rename remain unsolved by
    layout alone:** Because `<token>` must stay in `owner-<token>.json` for ABA-safe
    retirement (Fork 2), discovering an unknown holder’s token on Linux SMB still collides
    with `cifs.ko` and Samba sharing modes (`PC5`), and release
    (`held/owner-<token>.json` → `retire-<attempt_id>.json`) remains a cross-directory
    rename exposed to the upstream Linux 7.0 NFSv4.2 `GET_DIR_DELEGATION` `SIGKILL` bug
-   (`xf-io4t`).
+   (`xf-io4t`). Also, because `f02` nests the held directory under `held/`, it cannot
+   share a lock path concurrently with the sibling-sidecar `f01` layout; off Linux SMB,
+   `f02` detects legacy `<lock>/owner-<token>.json` directories fail-closed via
+   `InvalidLockContainerError(reason="legacy_f01_lock")`.
 
 * * *
 
