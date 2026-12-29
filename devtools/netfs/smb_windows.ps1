@@ -106,6 +106,9 @@ function Invoke-Harness {
 }
 
 function Smb-Down {
+    Get-SmbOpenFile -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -like "$ShareDir*" } |
+        Close-SmbOpenFile -Force -ErrorAction SilentlyContinue
     $existing = Get-SmbShare -Name $ShareName -ErrorAction SilentlyContinue
     if ($existing) {
         Remove-SmbShare -Name $ShareName -Force -ErrorAction SilentlyContinue
@@ -133,17 +136,22 @@ function Smb-Up {
     if (-not (Test-Path $UncA)) {
         throw "Loopback SMB share is not reachable at $UncA"
     }
+    if (-not (Test-Path $UncB)) {
+        throw "Second loopback SMB endpoint is not reachable at $UncB"
+    }
     # Touch both UNC endpoints so Get-SmbConnection shows negotiated SMB 3.x sessions.
     Get-ChildItem -Path $UncA | Out-Null
-    if (Test-Path $UncB) {
-        Get-ChildItem -Path $UncB | Out-Null
-    }
+    Get-ChildItem -Path $UncB | Out-Null
 
     $conns = @(Get-SmbConnection -ErrorAction SilentlyContinue | Where-Object { $_.ShareName -eq $ShareName })
     if ($conns.Count -eq 0) {
         throw "No active SMB connection found in Get-SmbConnection for share '$ShareName'"
     }
     $conns | Format-Table ServerName, ShareName, Dialect, UserName, NumOpens -AutoSize
+    $smb3Conns = @($conns | Where-Object { $_.Dialect -like "3.*" })
+    if ($smb3Conns.Count -eq 0) {
+        throw "Expected negotiated SMB 3.x dialect for share '$ShareName', got: $(($conns | ForEach-Object { $_.Dialect }) -join ', ')"
+    }
 }
 
 function Test-WindowsCrashRecovery {
@@ -153,12 +161,24 @@ function Test-WindowsCrashRecovery {
     )
     Write-Host "Running Windows TerminateProcess crash-recovery and clean_xflock probe on SMB..."
     $pyCode = @'
-import os
+import queue
 import subprocess
 import sys
+import threading
 import uuid
 from pathlib import Path
 import xflock
+
+def readline_with_timeout(stream, timeout_s: float) -> str:
+    q: queue.Queue[str] = queue.Queue(maxsize=1)
+    def _reader() -> None:
+        q.put(stream.readline())
+    t = threading.Thread(target=_reader, daemon=True)
+    t.start()
+    try:
+        return q.get(timeout=timeout_s)
+    except queue.Empty as exc:
+        raise TimeoutError(f"timed out after {timeout_s}s waiting for holder token") from exc
 
 mount_a = Path(sys.argv[1])
 mount_b = Path(sys.argv[2])
@@ -180,7 +200,7 @@ proc = subprocess.Popen(
 )
 try:
     assert proc.stdout is not None
-    token = proc.stdout.readline().strip()
+    token = readline_with_timeout(proc.stdout, 20.0).strip()
     assert token, f"holder did not print token (stderr={proc.stderr.read() if proc.stderr else ''})"
 
     # Live holder blocks contender via second UNC endpoint.
@@ -216,6 +236,144 @@ finally:
     )
 }
 
+function Test-WindowsMixedCrashRecovery {
+    param(
+        [Parameter(Mandatory = $true)][string]$MountA,
+        [Parameter(Mandatory = $true)][string]$MountB
+    )
+    Write-Host "Running Windows 3-language TerminateProcess crash-recovery probe on SMB..."
+    $pyCode = @'
+import json
+import os
+import queue
+import shlex
+import subprocess
+import sys
+import threading
+import uuid
+from pathlib import Path
+import xflock
+
+def parse_driver(raw: str) -> list[str]:
+    parts = shlex.split(raw, posix=False)
+    return [
+        tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in {'"', "'"} else tok
+        for tok in parts
+    ]
+
+def readline_with_timeout(stream, timeout_s: float) -> str:
+    q: queue.Queue[str] = queue.Queue(maxsize=1)
+    def _reader() -> None:
+        q.put(stream.readline())
+    t = threading.Thread(target=_reader, daemon=True)
+    t.start()
+    try:
+        return q.get(timeout=timeout_s)
+    except queue.Empty as exc:
+        raise TimeoutError(f"timed out after {timeout_s}s waiting for driver event") from exc
+
+def run_driver(argv: list[str], extra: list[str], timeout_s: float = 30.0) -> tuple[int, dict]:
+    res = subprocess.run(
+        [*argv, *extra],
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+        check=False,
+    )
+    lines = [ln for ln in res.stdout.splitlines() if ln.strip()]
+    assert lines, f"driver produced no JSON stdout (rc={res.returncode}, stderr={res.stderr!r})"
+    return res.returncode, json.loads(lines[-1])
+
+mount_a = Path(sys.argv[1])
+mount_b = Path(sys.argv[2])
+py_drv = parse_driver(os.environ["XFLOCK_DRIVER_PYTHON"])
+rs_drv = parse_driver(os.environ["XFLOCK_DRIVER_RUST"])
+ts_drv = parse_driver(os.environ["XFLOCK_DRIVER_TS"])
+
+lock_name = f"xflock-win-mixed-crash-{uuid.uuid4().hex[:10]}.lock"
+lock_a = mount_a / lock_name
+lock_b = mount_b / lock_name
+
+holder = subprocess.Popen(
+    [*py_drv, "hold", "--lock", str(lock_a), "--timeout", "10", "--fsync", "false"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+try:
+    assert holder.stdout is not None
+    raw_ev = readline_with_timeout(holder.stdout, 20.0).strip()
+    assert raw_ev, f"holder did not emit acquired event (stderr={holder.stderr.read() if holder.stderr else ''})"
+    ev = json.loads(raw_ev)
+    assert ev.get("event") == "acquired", f"unexpected holder event: {ev!r}"
+    token = str(ev["token"])
+
+    # Live holder: Rust observes running; pure-Node TS fails closed with unknown (XF-LIV-06).
+    rc_rs_live, res_rs_live = run_driver(
+        rs_drv,
+        ["acquire", "--lock", str(lock_b), "--timeout", "0.3", "--reclaim-dead", "true", "--fsync", "false"],
+    )
+    assert rc_rs_live != 0 and res_rs_live.get("error_kind") == "timeout", res_rs_live
+    assert res_rs_live.get("holder_state") == "running", res_rs_live
+    assert res_rs_live.get("holder_token") == token, res_rs_live
+
+    rc_ts_live, res_ts_live = run_driver(
+        ts_drv,
+        ["acquire", "--lock", str(lock_b), "--timeout", "0.3", "--reclaim-dead", "true", "--fsync", "false"],
+    )
+    assert rc_ts_live != 0 and res_ts_live.get("error_kind") == "timeout", res_ts_live
+    assert res_ts_live.get("holder_state") == "unknown", res_ts_live
+    assert res_ts_live.get("holder_token") == token, res_ts_live
+
+    # Abruptly kill Python holder (TerminateProcess).
+    holder.kill()
+    holder.wait(timeout=10.0)
+
+    # Pure-Node TS must still fail closed on Windows (XF-LIV-06).
+    rc_ts_dead, res_ts_dead = run_driver(
+        ts_drv,
+        ["acquire", "--lock", str(lock_b), "--timeout", "0.3", "--reclaim-dead", "true", "--fsync", "false"],
+    )
+    assert rc_ts_dead != 0 and res_ts_dead.get("error_kind") == "timeout", res_ts_dead
+    assert res_ts_dead.get("holder_state") == "unknown", res_ts_dead
+    assert res_ts_dead.get("holder_token") == token, res_ts_dead
+
+    # Rust automatically reclaims the dead Python holder across UNC endpoints.
+    rc_rs_reclaim, res_rs_reclaim = run_driver(
+        rs_drv,
+        [
+            "acquire",
+            "--lock",
+            str(lock_b),
+            "--timeout",
+            "15",
+            "--reclaim-dead",
+            "true",
+            "--fsync",
+            "false",
+            "--release-after",
+            "true",
+        ],
+    )
+    assert rc_rs_reclaim == 0 and res_rs_reclaim.get("ok") is True, res_rs_reclaim
+    assert res_rs_reclaim.get("token") != token, res_rs_reclaim
+    assert res_rs_reclaim.get("released") is True, res_rs_reclaim
+
+    # Offline clean_xflock removes idle f02 container cleanly.
+    assert xflock.clean_xflock(lock_a) is True
+    assert not lock_a.exists()
+    print(f"win-mixed-crash-recovery: PASS rust_reclaimed_from={token} ts_fail_closed=unknown")
+finally:
+    if holder.poll() is None:
+        holder.kill()
+        holder.wait(timeout=5.0)
+'@
+    Invoke-Checked -FilePath "uv" -Arguments @(
+        "run", "--project", "python", "--locked", "python", "-c", $pyCode, $MountA, $MountB
+    )
+}
+
 function Smb-Test {
     $run = "run-$Impl-$PID"
     $procs = if ($Impl -eq "mixed") { 6 } else { 4 }
@@ -226,13 +384,11 @@ function Smb-Test {
     $mountA = Join-Path $UncA $run
     New-Item -ItemType Directory -Path $mountA -Force | Out-Null
 
-    $mounts = @($mountA)
-    if (Test-Path $UncB) {
-        $mountB = Join-Path $UncB $run
-        if (Test-Path $mountB) {
-            $mounts += $mountB
-        }
+    $mountB = Join-Path $UncB $run
+    if (-not (Test-Path $mountB)) {
+        throw "Second Windows SMB endpoint directory is not reachable at $mountB"
     }
+    $mounts = @($mountA, $mountB)
     Write-Host "Using Windows SMB endpoints: $($mounts -join ', ')"
 
     Invoke-Harness -HarnessArgs (@("--self-test-broken-lock") + $mounts)
@@ -244,8 +400,9 @@ function Smb-Test {
     ) + $mounts)
 
     if ($Impl -eq "python") {
-        $second = if ($mounts.Count -ge 2) { $mounts[1] } else { $mounts[0] }
-        Test-WindowsCrashRecovery -MountA $mounts[0] -MountB $second
+        Test-WindowsCrashRecovery -MountA $mounts[0] -MountB $mounts[1]
+    } elseif ($Impl -eq "mixed") {
+        Test-WindowsMixedCrashRecovery -MountA $mounts[0] -MountB $mounts[1]
     }
 }
 

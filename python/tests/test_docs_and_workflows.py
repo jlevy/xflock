@@ -594,6 +594,8 @@ def test_release_workflow_check_requires_the_hash_of_every_file(job_id: str, new
     ("old", "new"),
     [
         ("    runs-on: ubuntu-26.04", "    runs-on: ubuntu-24.04"),
+        ("    runs-on: macos-26", "    runs-on: macos-latest"),
+        ("    runs-on: windows-2025", "    runs-on: windows-latest"),
         ('node-version: "24.24.0"', 'node-version: "24"'),
     ],
 )

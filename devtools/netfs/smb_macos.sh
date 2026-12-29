@@ -137,6 +137,28 @@ is_mounted() {
     mount | grep -Fq " on $target (" || mount | grep -Fq " on /private$target ("
 }
 
+ensure_safe_dir() {
+    local dir=$1
+    local uid
+    uid=$(id -u)
+    if [ -L "$dir" ]; then
+        echo "error: $dir is a symlink; refusing to use it" >&2
+        exit 1
+    fi
+    if [ -e "$dir" ]; then
+        if [ ! -d "$dir" ]; then
+            echo "error: $dir exists and is not a directory" >&2
+            exit 1
+        fi
+        if [ "$(stat -f '%u' "$dir")" != "$uid" ]; then
+            echo "error: $dir is not owned by uid $uid" >&2
+            exit 1
+        fi
+    else
+        mkdir "$dir"
+    fi
+}
+
 smb_up() {
     local smbd_bin smbpasswd_bin smb_user smb_pass
     smbd_bin=$(find_samba_bin samba-dot-org-smbd || find_samba_bin smbd) || {
@@ -148,22 +170,24 @@ smb_up() {
         exit 1
     }
 
-    if [ -L "$base" ]; then
-        echo "error: $base is a symlink; refusing to use it" >&2
+    for dir in "$base" "$smb" "$smb/share" "$smb/state" "$base/smba" "$base/smbb"; do
+        ensure_safe_dir "$dir"
+    done
+    if [ -L "$smb/smb.conf" ]; then
+        echo "error: $smb/smb.conf is a symlink; refusing to use it" >&2
         exit 1
     fi
 
     smb_user=$(id -un)
     smb_pass=$(openssl rand -hex 16)
 
-    mkdir -p "$smb/share" "$smb/state" "$base/smba" "$base/smbb"
     chmod 0700 "$smb/state"
     chmod 0777 "$smb/share"
 
     cat >"$smb/smb.conf" <<CONF
 [global]
    workgroup = WORKGROUP
-   server min protocol = SMB2
+   server min protocol = SMB3
    smb ports = $port
    bind interfaces only = yes
    interfaces = 127.0.0.1/8
@@ -234,7 +258,48 @@ CONF
 
     ls -ld "$base" "$smb/share" "$base/smba" "$base/smbb"
     mount | grep "$base/smb"
-    smbutil statshares -m "$base/smba" || true
+    for m in smba smbb; do
+        local share_info
+        share_info=$(smbutil statshares -m "$base/$m")
+        printf '%s\n' "$share_info"
+        if ! printf '%s\n' "$share_info" | grep -Eq 'SMB_VERSION[[:space:]]+SMB_3\.'; then
+            echo "error: expected SMB 3.x dialect on $base/$m" >&2
+            exit 1
+        fi
+    done
+}
+
+smb_inspect_clean_probe() {
+    local mount_a=$1 mount_b=$2
+    uv run --project python --locked python - "$mount_a" "$mount_b" <<'PY'
+import sys
+import uuid
+from pathlib import Path
+import xflock
+
+mount_a = Path(sys.argv[1])
+mount_b = Path(sys.argv[2])
+lock_name = f"xflock-macos-smb-probe-{uuid.uuid4().hex[:10]}.lock"
+lock_a = mount_a / lock_name
+lock_b = mount_b / lock_name
+
+handle = xflock.acquire_xflock(lock_a, timeout=10.0)
+try:
+    held_info = xflock.inspect_xflock(lock_b)
+    assert held_info.status == "unlisted", f"expected unlisted on macOS SMB, got {held_info!r}"
+    assert held_info.token is None
+    assert held_info.owner is None
+finally:
+    handle.release()
+
+free_info = xflock.inspect_xflock(lock_b)
+assert free_info.status == "unlocked", f"expected unlocked after release, got {free_info!r}"
+
+# Offline clean_xflock removes an idle f02 container after all contenders have stopped.
+assert xflock.clean_xflock(lock_a) is True
+assert not lock_a.exists()
+print("macos-smb-inspect-clean: PASS")
+PY
 }
 
 smb_test() {
@@ -246,8 +311,11 @@ smb_test() {
     prepare_drivers
     mkdir -p "$base/smba/$run"
     harness --self-test-broken-lock "$base/smba/$run" "$base/smbb/$run"
-    harness --expect-non-local --processes "$procs" --holds "$holds" --sigkill-seconds 10 \
-        "$base/smba/$run" "$base/smbb/$run"
+    harness --expect-non-local --processes "$procs" --holds "$holds" --sigkill-seconds 15 \
+        --server-dir "$smb/share/$run" "$base/smba/$run" "$base/smbb/$run"
+    if [ "$impl" = python ]; then
+        smb_inspect_clean_probe "$base/smba/$run" "$base/smbb/$run"
+    fi
 }
 
 smb_down() {
@@ -274,16 +342,35 @@ smb_down() {
                 fi
                 sleep 0.2
             done
+            if sudo kill -0 "$pid" 2>/dev/null; then
+                sudo kill -9 "$pid" 2>/dev/null || true
+                for _ in $(seq 10); do
+                    if ! sudo kill -0 "$pid" 2>/dev/null; then
+                        break
+                    fi
+                    sleep 0.2
+                done
+            fi
         fi
         sudo rm -f "$pid_file"
     fi
     sudo rm -rf "$smb/state" "$smb/smb.conf"
+    if ! is_mounted "$base/smba" && ! is_mounted "$base/smbb"; then
+        sudo rm -rf "$smb/share" "$base/smba" "$base/smbb"
+        sudo sh -c "rm -f $smb/log.*" 2>/dev/null || true
+    fi
 }
 
 diagnose() {
     echo "--- macOS SMB diagnostics"
     mount | grep -i smb || true
     smbutil statshares -a || true
+    local smbstatus_bin=""
+    smbstatus_bin=$(find_samba_bin smbstatus 2>/dev/null || true)
+    if [ -n "$smbstatus_bin" ] && [ -f "$smb/smb.conf" ]; then
+        sudo "$smbstatus_bin" -L --configfile="$smb/smb.conf" || true
+    fi
+    ps -axo pid,ppid,stat,wchan,command | grep -E 'python|xflock|smbd|node' | grep -v grep || true
     if [ -d "$smb" ]; then
         sudo sh -c "tail -n 40 $smb/log.*" 2>/dev/null || true
     fi
