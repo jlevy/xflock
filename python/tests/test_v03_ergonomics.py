@@ -739,16 +739,24 @@ def test_on_contention_dead_reclaim_and_slow_callback_timeout(
     monkeypatch.setattr(_liveness, "_probe_owner_liveness_verdict", _always_dead)
 
     # 1. reclaim_dead=False -> on_contention fires with holder_state="dead".
+    now_dead = [1000.0]
+
+    def _sleep_dead(secs: float) -> None:
+        now_dead[0] += max(0.0, secs)
+
     seen_dead: list[xflock.LockInfo] = []
-    with pytest.raises(xflock.LockTimeoutError) as exc_dead:
-        xflock.acquire_xflock(
-            lock_path,
-            timeout=0.05,
-            poll_interval=0.01,
-            reclaim_dead=False,
-            fsync=False,
-            on_contention=seen_dead.append,
-        )
+    with monkeypatch.context() as clock_patch:
+        clock_patch.setattr(time, "monotonic", lambda: now_dead[0])
+        clock_patch.setattr(time, "sleep", _sleep_dead)
+        with pytest.raises(xflock.LockTimeoutError) as exc_dead:
+            xflock.acquire_xflock(
+                lock_path,
+                timeout=0.05,
+                poll_interval=0.01,
+                reclaim_dead=False,
+                fsync=False,
+                on_contention=seen_dead.append,
+            )
     assert exc_dead.value.holder_state == "dead"
     assert len(seen_dead) == 1
     assert seen_dead[0].holder_state == "dead"
@@ -770,20 +778,27 @@ def test_on_contention_dead_reclaim_and_slow_callback_timeout(
 
     # 3. Slow on_contention callback consuming past timeout raises immediately without extra sleep.
     with xflock.xflock(lock_path, fsync=False):
-        t0 = time.monotonic()
+        now_slow = [1000.0]
+
+        def _no_sleep(secs: float) -> None:
+            raise AssertionError(
+                f"unexpected sleep of {secs}s after slow callback exhausted timeout"
+            )
 
         def slow_cb(_info: xflock.LockInfo) -> None:
-            time.sleep(0.06)
+            now_slow[0] += 0.1
 
-        with pytest.raises(xflock.LockTimeoutError):
-            xflock.acquire_xflock(
-                lock_path,
-                timeout=0.04,
-                poll_interval=5.0,
-                fsync=False,
-                on_contention=slow_cb,
-            )
-        assert time.monotonic() - t0 < 1.0
+        with monkeypatch.context() as clock_patch:
+            clock_patch.setattr(time, "monotonic", lambda: now_slow[0])
+            clock_patch.setattr(time, "sleep", _no_sleep)
+            with pytest.raises(xflock.LockTimeoutError):
+                xflock.acquire_xflock(
+                    lock_path,
+                    timeout=0.04,
+                    poll_interval=5.0,
+                    fsync=False,
+                    on_contention=slow_cb,
+                )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits and symlinks")
@@ -837,26 +852,33 @@ def test_private_probe_mode_and_parent_edge_cases(
         )
 
 
-def test_s9_slow_on_contention_refreshes_inspection_after_holder_releases(tmp_path: Path) -> None:
+def test_s9_slow_on_contention_refreshes_inspection_after_holder_releases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     lock_path = tmp_path / "s9_fresh.lock"
     holder = xflock.acquire_xflock(lock_path, fsync=False)
     seen: list[xflock.LockInfo] = []
+    now = [1000.0]
+
+    def _no_sleep(secs: float) -> None:
+        raise AssertionError(f"unexpected sleep of {secs}s after slow callback exhausted timeout")
 
     def slow_release(info: xflock.LockInfo) -> None:
         seen.append(info)
         assert holder.release() is True
-        time.sleep(0.06)
+        now[0] += 0.1
 
-    t0 = time.monotonic()
-    with pytest.raises(xflock.LockTimeoutError) as exc_info:
-        xflock.acquire_xflock(
-            lock_path,
-            timeout=0.04,
-            poll_interval=5.0,
-            fsync=False,
-            on_contention=slow_release,
-        )
-    assert time.monotonic() - t0 < 1.0
+    with monkeypatch.context() as clock_patch:
+        clock_patch.setattr(time, "monotonic", lambda: now[0])
+        clock_patch.setattr(time, "sleep", _no_sleep)
+        with pytest.raises(xflock.LockTimeoutError) as exc_info:
+            xflock.acquire_xflock(
+                lock_path,
+                timeout=0.04,
+                poll_interval=5.0,
+                fsync=False,
+                on_contention=slow_release,
+            )
     assert len(seen) == 1
     assert seen[0].token == holder.token
     # Fresh inspection after callback sees unlocked state (not stale released holder) and does
