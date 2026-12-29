@@ -418,7 +418,8 @@ class InvalidLockContainerError(XfLockError):
     """
     Raised when `<lock>/` is not a valid `f02` container (for example, a legacy `f01` lock
     holding `owner-<token>.json` directly in `<lock>/`, an accidental non-empty directory,
-    a non-regular `.xflock-f02` marker, or a non-idle container passed to `clean_xflock()`).
+    a non-regular or non-empty `.xflock-f02` marker, or a non-idle container passed to
+    `clean_xflock()`).
 
     Attributes:
         lock_path: The absolute lock path involved in the error.

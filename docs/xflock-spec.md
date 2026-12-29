@@ -94,8 +94,8 @@ For a lock at `<parent>/<name>` (`<lock>`):
          create `<lock>/.xflock-f02` directly as above; if `<lock>/` already existed, fail
          with an operational I/O error (`EIO`) without listing or writing into `<lock>/`.
     3. **All other filesystems (race-free 5-step initialization):**
-       a. List `<lock>/`: if `.xflock-f02` is present, verify regular non-symlink file
-          via `lstat` and enter the fast path; if any `owner-<token>.json` is present,
+       a. List `<lock>/`: if `.xflock-f02` is present, verify a 0-byte regular non-symlink
+          file via `lstat` and enter the fast path; if any `owner-<token>.json` is present,
           fail fast as `legacy_f01_lock` ([`XF-LAY-06`]); verify every other entry
           matches `^\.init-(<TOKEN>)$` and is a 0-byte regular non-symlink file
           (re-checking `.xflock-f02` and re-listing boundedly on `ENOENT`/`ESTALE`),
@@ -103,7 +103,7 @@ For a lock at `<parent>/<name>` (`<lock>`):
        b. Create `<lock>/.init-<token>` via `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW`
           (0 bytes, mode `0o664`) and `close`.
        c. Re-list `<lock>/` once: check for `.xflock-f02` **first**—if present as a
-          regular non-symlink file (a racing peer finished initialization), unlink own
+          0-byte regular non-symlink file (a racing peer finished initialization), unlink own
           `.init-<token>` (suppressing `ENOENT`) and enter the fast path. Otherwise
           verify all entries are 0-byte regular non-symlink `.init-<TOKEN>` files
           (re-checking on `ENOENT`/`ESTALE`); if `owner-<token>.json` or any foreign
@@ -112,7 +112,7 @@ For a lock at `<parent>/<name>` (`<lock>`):
        d. Atomically `rename(<lock>/.init-<token>, <lock>/.xflock-f02)` (wrapped in
           bounded Windows sharing-violation retries; pre-checking symlink refusal where
           the OS rename replaces). On `EEXIST` or `ENOENT`, unlink own `.init-<token>`
-          (suppressing `ENOENT`) and verify `<lock>/.xflock-f02` is a regular
+          (suppressing `ENOENT`) and verify `<lock>/.xflock-f02` is a 0-byte regular
           non-symlink file.
   - **Implementations MUST NOT remove `.xflock-f02`** during acquire, release, rollback,
     timeout, or pruning.
