@@ -5,14 +5,14 @@ title: "Linux SMB: acquire fails with NotADirectoryError when held/ briefly look
 kind: bug
 status: open
 priority: 1
-version: 1
+version: 2
 labels:
   - pr-40
   - correctness
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T18:45:15.262Z
-updated_at: 2026-12-29T18:45:15.262Z
+updated_at: 2026-12-29T18:47:08.225Z
 ---
 Regression from 0b39cc0 (fix for A2/A3), in Python, Rust, and TypeScript. CI: the Linux SMB job fails on #40 at 8e1532af9 (job 162721714060) and on #43 at 7aaa3f2ec (job 162721707562). A waiter gets NotADirectoryError "lock held path .../held is not a directory" while others hold and release. No two holders.
 
@@ -43,3 +43,7 @@ index 712b245..ca5f854 100644
  
  
  def _may_look_into(path: Path) -> bool:
+
+## Notes
+
+A second SMB job at 7aaa3f2ec (162722103662) failed with the same error. This time it was the kill test of the mixed-language run, and the error came through a driver process (error_kind not_a_directory) instead of the in-process Python worker. The same step had passed at c2d00410a.
