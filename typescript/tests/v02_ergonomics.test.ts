@@ -1551,6 +1551,77 @@ describe("v0.2/v0.3 ergonomics: XfLockError, f02 containers, cleanXflock, inspec
       };
       expect(isLinuxSmbFilesystem(smbChildOps, smbHeld)).toBe(true);
       expect(mayLookInto(smbChildOps, smbHeld)).toBe(false);
+
+      // 1c. Cover vanished-after-lstat (falls back to ext4 parent -> other), re-lstat EIO -> unknown,
+      //     and initial lstat EIO with SMB vs ext4 parent.
+      let vanishCalls = 0;
+      const vanishOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          lstat: (p: string) => {
+            if (p === smbHeld) {
+              vanishCalls += 1;
+              if (vanishCalls === 2) {
+                throw makeErrnoError("ENOENT", "vanished", p);
+              }
+            }
+            return rt.baseFs.lstat(p);
+          },
+          statfsMagic: (p: string) => (p === mountPoint ? 0xef53 : null),
+        },
+      };
+      expect(mayLookInto(vanishOps, smbHeld)).toBe(true);
+
+      let reEioCalls = 0;
+      const reEioOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          lstat: (p: string) => {
+            if (p === smbHeld) {
+              reEioCalls += 1;
+              if (reEioCalls === 2) {
+                throw makeErrnoError("EIO", "re-lstat EIO", p);
+              }
+            }
+            return rt.baseFs.lstat(p);
+          },
+          statfsMagic: (p: string) => (p === mountPoint ? 0xef53 : null),
+        },
+      };
+      expect(mayLookInto(reEioOps, smbHeld)).toBe(false);
+
+      const eioSmbParentOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          lstat: (p: string) => {
+            if (p === smbHeld) {
+              throw makeErrnoError("EIO", "lstat EIO", p);
+            }
+            return rt.baseFs.lstat(p);
+          },
+          statfsMagic: (p: string) => (p === mountPoint ? 0xfe534d42 : null),
+        },
+      };
+      expect(isLinuxSmbFilesystem(eioSmbParentOps, smbHeld)).toBe(true);
+
+      const eioExt4ParentOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          lstat: (p: string) => {
+            if (p === smbHeld) {
+              throw makeErrnoError("EIO", "lstat EIO", p);
+            }
+            return rt.baseFs.lstat(p);
+          },
+          statfsMagic: (p: string) => (p === mountPoint ? 0xef53 : null),
+        },
+      };
+      expect(mayLookInto(eioExt4ParentOps, smbHeld)).toBe(false);
+      expect(isLinuxSmbFilesystem(eioExt4ParentOps, smbHeld)).toBe(false);
       fs.unlinkSync(smbHeld);
 
       // 2. A3: unknown Linux mount refuses pre-existing unmarked dir with EIO (zero readdir/writes),
