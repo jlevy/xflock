@@ -5,7 +5,7 @@ title: "S5: assert_owned is described as publish fencing, and its NFS claim is n
 kind: bug
 status: open
 priority: 2
-version: 2
+version: 3
 labels:
   - review-s
   - pr-43
@@ -13,7 +13,7 @@ labels:
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T15:17:17.367Z
-updated_at: 2026-12-29T15:45:32.464Z
+updated_at: 2026-12-29T18:42:15.662Z
 ---
 Review S on PR #43 (stack 42, head c2d00410a). Finding S5, owning layer pr-43, class: wrong-claim.
 
@@ -24,3 +24,5 @@ Policy from the owner: fix every correctness bug, with the smallest fix; no new 
 ## Notes
 
 See also xf-u8ab (Review A).
+
+CI at 7aaa3f2ec, NFS job 162721707276: the new check_two_mount_assert_owned in devtools/verify_network_fs.py fails on NFSv4.2 in case B. Its own os.rename through mounts[1] gets ENOENT; assert_owned itself did not fail, and case A passed. Most likely mounts[1] still has the old held/ in its cache after lease_b was released there and held/ was made again through mounts[0]. The library refreshes that cache in this situation, and the raw rename in the test does not. Proposed smallest fix, not run on NFS: call xflock._fs._drop_stale_dir_cache(lock_b.parent, lock_b) right before that os.rename.
