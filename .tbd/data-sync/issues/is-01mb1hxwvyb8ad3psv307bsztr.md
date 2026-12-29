@@ -5,14 +5,14 @@ title: "Linux SMB: acquire fails with NotADirectoryError when held/ briefly look
 kind: bug
 status: open
 priority: 1
-version: 8
+version: 9
 labels:
   - pr-40
   - correctness
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T18:45:15.262Z
-updated_at: 2026-12-29T23:16:28.790Z
+updated_at: 2026-12-29T23:31:50.195Z
 closed_at: null
 close_reason: null
 resolution: null
@@ -71,3 +71,5 @@ More on case 1, from Linux v7.0 fs/smb/client/inode.c: cifs_dentry_needs_reval r
 18ffae5d2 (#43) raises the recheck limit from 2 s to 4 s in all three languages. This can help only in case 1, and only if the stale answer ends within 4 s. The new comment says that stale answers last about 2.0 to 3.2 s, but neither the commit nor this bead has a measurement for that. The error still does not say how long the recheck ran or what the type check returned, so the next failure will not show the cause either. Please add that detail, and the source of the numbers.
 
 The failure rate was about 1 in 33 stress runs, so a few green jobs show little: it takes about 100 clean stress runs (25 SMB jobs) to be reasonably sure. The change is on #43, but the code belongs to #40, so #40 and #41 still have the 2 s limit.
+
+With the 4 s limit: 8 clean stress runs so far (one SMB job each at 18ffae5d2 and 05a4b5f53, 4 runs per job). About 100 are needed. Cause still not known, no detail added to the error yet.
