@@ -112,34 +112,49 @@ function Invoke-Harness {
 function Smb-Down {
     param([switch]$OnlyCreated)
 
-    $sharePrefix = $ShareDir.TrimEnd('\') + '\'
-    if (-not $OnlyCreated -or $script:CreatedShare -or $script:CreatedDir) {
-        Get-SmbOpenFile -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -ieq $ShareDir -or $_.Path -ilike "$sharePrefix*" } |
-            Close-SmbOpenFile -Force -ErrorAction SilentlyContinue
-    }
-
+    # Verify share-path and marker ownership BEFORE closing any open SMB handles.
     $existing = Get-SmbShare -Name $ShareName -ErrorAction SilentlyContinue
+    $shareMatches = $false
     if ($existing) {
         if ($existing.Path -ine $ShareDir) {
             if (-not $OnlyCreated) {
                 throw "Refusing to remove SMB share '$ShareName': Path '$($existing.Path)' does not match expected '$ShareDir'"
             }
-        } elseif (-not $OnlyCreated -or $script:CreatedShare) {
-            Remove-SmbShare -Name $ShareName -Force -ErrorAction SilentlyContinue
-            $script:CreatedShare = $false
+        } else {
+            $shareMatches = $true
         }
     }
 
-    if (Test-Path -LiteralPath $ShareDir) {
+    $dirExists = Test-Path -LiteralPath $ShareDir
+    $dirHasMarker = $false
+    if ($dirExists) {
         if (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf)) {
             if (-not $OnlyCreated) {
                 throw "Refusing to remove '$ShareDir': missing test marker '$MarkerFileName'"
             }
-        } elseif (-not $OnlyCreated -or $script:CreatedDir) {
-            Remove-Item -LiteralPath $ShareDir -Recurse -Force -ErrorAction SilentlyContinue
-            $script:CreatedDir = $false
+        } else {
+            $dirHasMarker = $true
         }
+    }
+
+    $canRemoveShare = $shareMatches -and (-not $OnlyCreated -or $script:CreatedShare)
+    $canRemoveDir = $dirExists -and $dirHasMarker -and (-not $OnlyCreated -or $script:CreatedDir)
+
+    if ($canRemoveShare -or $canRemoveDir) {
+        $sharePrefix = $ShareDir.TrimEnd('\') + '\'
+        Get-SmbOpenFile -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -ieq $ShareDir -or $_.Path -ilike "$sharePrefix*" } |
+            Close-SmbOpenFile -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($canRemoveShare) {
+        Remove-SmbShare -Name $ShareName -Force -ErrorAction SilentlyContinue
+        $script:CreatedShare = $false
+    }
+
+    if ($canRemoveDir) {
+        Remove-Item -LiteralPath $ShareDir -Recurse -Force -ErrorAction SilentlyContinue
+        $script:CreatedDir = $false
     }
 }
 

@@ -686,6 +686,13 @@ def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_
     smb_up_match = re.search(r"function Smb-Up \{(.*?)\n\}", win_smb, re.DOTALL)
     assert smb_up_match is not None
     assert "Smb-Down" not in smb_up_match.group(1)
+    # Smb-Down must verify share path and marker ownership BEFORE closing open SMB handles.
+    smb_down_match = re.search(r"function Smb-Down \{(.*?)\n\}", win_smb, re.DOTALL)
+    assert smb_down_match is not None
+    smb_down_body = smb_down_match.group(1)
+    close_idx = smb_down_body.index("Close-SmbOpenFile")
+    assert smb_down_body.index("$existing.Path -ine $ShareDir") < close_idx
+    assert smb_down_body.index("Test-Path -LiteralPath $MarkerPath -PathType Leaf") < close_idx
 
 
 @pytest.mark.parametrize("readme_path", [README_PATH, PYTHON_README_PATH])
