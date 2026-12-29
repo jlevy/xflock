@@ -201,7 +201,7 @@ properties:
 2. **Exact single-winner proof across lost replies (`PC4`):** Each retirement call uses a
    fresh `<attempt_id>`. On NFSv3 or NFSv4.0, if step 1 commits on the server and its
    reply is lost (causing kernel RPC retransmission or caller retry to return `ENOENT`
-   or another error), step 6 of `XF-RET-01` reconciles *any* error from step 1 against
+   or another error), step 5 of `XF-RET-01` reconciles *any* error from step 1 against
    the caller’s own `retire-<attempt_id>.json`. Finding its `<token>` inside its own
    receipt proves that *this* caller retired the lock (`release` returns `true`; rivals
    return `false` and scoped helpers report `LockLostError` accurately).
@@ -726,7 +726,9 @@ closing the flaws of Candidates 7D and 7E:
 5. **Read-only inspection (`inspect_xflock`), `release_xflock`, and read-only `<parent>`
    rules:**
    - `inspect_xflock(<lock>)` never mutates disk (`XF-INS-01`): absent `<lock>` reports
-     `unlocked`; symlink/non-dir `<lock>` or non-regular `.xflock-f02` reports `invalid`;
+     `unlocked`; symlink/non-dir `<lock>` raises `NotADirectoryError` (`LockError::NotADirectory`
+     / `ENOTDIR`), whereas non-regular `.xflock-f02` or symlink/non-dir `<lock>/held`
+     reports `invalid` (`not_a_lock`);
      valid `.xflock-f02` inspects `<lock>/held/` only (`ENOENT` → `unlocked`, empty →
      `empty`, held → `locked`/`invalid`, or `unlisted` on Linux SMB) without ever listing
      `<lock>/`. When `.xflock-f02` is absent, **Linux SMB MUST return `unlisted` without
@@ -814,7 +816,8 @@ sidecar:
    with `cifs.ko` and Samba sharing modes (`PC5`), and release
    (`held/owner-<token>.json` → `retire-<attempt_id>.json`) remains a cross-directory
    rename exposed to the upstream Linux 7.0 NFSv4.2 `GET_DIR_DELEGATION` `SIGKILL` bug
-   (`xf-io4t`). Also, because `f02` nests the held directory under `held/`, it cannot
+   ([`#31`](https://github.com/jlevy/xflock/issues/31)). Also, because `f02` nests the
+   held directory under `held/`, it cannot
    share a lock path concurrently with the sibling-sidecar `f01` layout; off Linux SMB,
    `f02` detects legacy `<lock>/owner-<token>.json` directories fail-closed via
    `InvalidLockContainerError(reason="legacy_f01_lock")`.
