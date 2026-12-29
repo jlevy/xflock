@@ -1,0 +1,22 @@
+---
+type: is
+id: is-01mb1616w3grg4zqwk5z4gqfvd
+title: "S14: Stack 42: PR texts and plan do not match the content; run the multi-host lab at the head"
+kind: task
+status: open
+priority: 3
+version: 1
+labels:
+  - review-s
+  - stack-42
+  - process
+dependencies: []
+parent_id: is-01mb1611gqn419ngvz0fh78bfx
+created_at: 2026-12-29T15:17:20.898Z
+updated_at: 2026-12-29T15:17:20.898Z
+---
+Review S on PR #43 (stack 42, head c2d00410a). Finding S14, owning layer stack-42, class: process.
+
+PR #41 and #43 name Windows Server 2022 and a kill stress on Windows (it is 2025, and one kill probe). PR #40 says symmetric for helpers that Rust or TypeScript lack. Update the plan spec (boxes, macOS harness, issue 38). Dispatch the multi-host VM lab at the final head before the merge.
+
+Policy from the owner: fix every correctness bug, with the smallest fix; no new machinery for odd corner cases.
