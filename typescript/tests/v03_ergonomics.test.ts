@@ -1064,4 +1064,128 @@ describe("v0.3.0 Issue #38 ergonomics", () => {
     expect(run.status, `stderr=${run.stderr} stdout=${run.stdout}`).toBe(0);
     expect(run.stdout.trim()).toBe("S3_OK");
   });
+
+  it("covers cross-OS assertOwned fault branches and container mkdir EEXIST/ESTALE init races", () => {
+    const dir = makeTempDir();
+    const baseFs = createDefaultFsOps();
+    const localLinuxFs = makeLocalLinuxFs(baseFs);
+
+    // 1. Cross-OS ops-injected assertOwnedSync fault branches (runs identically on Linux/macOS/Windows):
+    const lp = path.join(dir, "assert_faults.lock");
+    type Mode =
+      | "ok"
+      | "held_lutimes_estale"
+      | "open_eacces_same_uid"
+      | "open_eopnotsupp_socket"
+      | "open_eopnotsupp_regular"
+      | "fstat_not_file"
+      | "fstat_estale"
+      | "lstat_estale";
+    let mode: Mode = "ok";
+    const myEuid = baseFs.getEuid() ?? 1000;
+    const faultOps: RuntimeOps = {
+      fs: {
+        ...localLinuxFs,
+        getEuid: () => myEuid,
+        lutimes(p: string, a: number, m: number) {
+          if (mode === "held_lutimes_estale" && p.endsWith(`${path.sep}held`)) {
+            throw makeErrnoError("ESTALE", "stale held");
+          }
+          if (baseFs.platform !== "win32") {
+            baseFs.lutimes(p, a, m);
+          } else {
+            baseFs.utimes(p, a, m);
+          }
+        },
+        open(p: string, flags: number, perm?: number) {
+          if (p.includes(`${path.sep}held${path.sep}owner-`)) {
+            if (mode === "open_eacces_same_uid") {
+              throw makeErrnoError("EACCES", "same-uid denied");
+            }
+            if (mode === "open_eopnotsupp_socket" || mode === "open_eopnotsupp_regular") {
+              throw makeErrnoError("EOPNOTSUPP", "socket open");
+            }
+          }
+          return baseFs.open(p, flags, perm);
+        },
+        fstat(fd: number) {
+          if (mode === "fstat_estale") {
+            throw makeErrnoError("ESTALE", "stale fstat");
+          }
+          const st = baseFs.fstat(fd);
+          return mode === "fstat_not_file" ? { ...st, isFile: false } : st;
+        },
+        lstat(p: string) {
+          if (p.includes(`${path.sep}held${path.sep}owner-`)) {
+            if (mode === "lstat_estale") {
+              throw makeErrnoError("ESTALE", "stale lstat");
+            }
+            if (mode === "open_eopnotsupp_socket") {
+              return { ...baseFs.lstat(p), isFile: false };
+            }
+          }
+          const st = baseFs.lstat(p);
+          if (mode === "open_eacces_same_uid" && p.endsWith(`${path.sep}held`)) {
+            return { ...st, uid: myEuid };
+          }
+          return st;
+        },
+      },
+      clock: defaultRuntimeOps.clock,
+    };
+
+    const lease = acquireXflockSyncWithOps(lp, { fsync: false }, faultOps);
+    for (const lostMode of [
+      "held_lutimes_estale",
+      "open_eopnotsupp_socket",
+      "fstat_not_file",
+      "fstat_estale",
+      "lstat_estale",
+    ] as const) {
+      mode = lostMode;
+      expect(() => {
+        lease.assertOwnedSync();
+      }).toThrow(LockLostError);
+    }
+    mode = "open_eacces_same_uid";
+    expect(() => {
+      lease.assertOwnedSync();
+    }).toThrow(/same-uid denied/);
+    mode = "open_eopnotsupp_regular";
+    expect(() => {
+      lease.assertOwnedSync();
+    }).toThrow(/socket open/);
+    mode = "ok";
+    expect(lease.releaseSync()).toBe(true);
+
+    // 2. Container init race: peer wins `mkdir` (EEXIST) and initial post-mkdir `lstat` hits ESTALE.
+    const raceLock = path.join(dir, "mkdir_race.lock");
+    let racedMkdir = false;
+    let racedPostStat = false;
+    const raceOps: RuntimeOps = {
+      fs: {
+        ...localLinuxFs,
+        mkdir(p: string, perm: number, recursive?: boolean) {
+          if (p === raceLock && !racedMkdir) {
+            racedMkdir = true;
+            baseFs.mkdir(p, perm, recursive);
+            throw makeErrnoError("EEXIST", "peer created container");
+          }
+          baseFs.mkdir(p, perm, recursive);
+        },
+        lstat(p: string) {
+          if (p === raceLock && racedMkdir && !racedPostStat) {
+            racedPostStat = true;
+            throw makeErrnoError("ESTALE", "transient post-mkdir ESTALE");
+          }
+          return baseFs.lstat(p);
+        },
+      },
+      clock: defaultRuntimeOps.clock,
+    };
+    const raceLease = acquireXflockSyncWithOps(raceLock, { fsync: false }, raceOps);
+    expect(racedMkdir).toBe(true);
+    expect(racedPostStat).toBe(true);
+    expect(raceLease.releaseSync()).toBe(true);
+  });
 });

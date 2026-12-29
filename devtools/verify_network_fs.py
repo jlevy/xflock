@@ -964,8 +964,11 @@ def check_two_mount_assert_owned(mounts: list[Path]) -> None:
     if len(mounts) < 2:
         raise ValueError("check_two_mount_assert_owned requires at least two mounts")
     name = f"xflock-assert-owned-{uuid.uuid4().hex[:10]}.lock"
+    name_rename = f"xflock-assert-owned-ren-{uuid.uuid4().hex[:10]}.lock"
     lock_a = mounts[0] / name
     lock_b = mounts[1] / name
+    lock_ren_a = mounts[0] / name_rename
+    lock_ren_b = mounts[1] / name_rename
     try:
         # Case A: external release from mounts[1] and successor takeover after warming mounts[0].
         lease_a = xflock.acquire_xflock(lock_a, timeout=10.0, fsync=False)
@@ -1000,15 +1003,18 @@ def check_two_mount_assert_owned(mounts: list[Path]) -> None:
         # Case B: rename owner-<token>.json -> retire-<id>.json from mounts[1] while keeping both
         # the retired receipt inode and <lock>/held/ alive on the server (tests held_fd SETATTR
         # cache invalidation + owner_fd/lstat inode identity verification on live NFSv3/v4).
-        lease_c = xflock.acquire_xflock(lock_a, timeout=10.0, fsync=False)
-        owner_c_a = lock_a / "held" / f"owner-{lease_c.token}.json"
-        owner_c_b = lock_b / "held" / f"owner-{lease_c.token}.json"
-        os.lstat(lock_a / "held")
-        os.listdir(lock_a / "held")
+        lease_c = xflock.acquire_xflock(lock_ren_a, timeout=10.0, fsync=False)
+        owner_c_a = lock_ren_a / "held" / f"owner-{lease_c.token}.json"
+        owner_c_b = lock_ren_b / "held" / f"owner-{lease_c.token}.json"
+        os.lstat(lock_ren_a / "held")
+        os.listdir(lock_ren_a / "held")
         os.lstat(owner_c_a)
         lease_c.assert_owned()
 
-        retired_b = lock_b / f"retire-{uuid.uuid4().hex}.json"
+        # Refresh mounts[1]'s directory cache before raw os.rename so mounts[1] sees the new
+        # lock created by mounts[0] immediately without affecting mounts[0]'s warm cache.
+        _fs._drop_stale_dir_cache(mounts[1], lock_ren_b, lock_ren_b / "held")
+        retired_b = lock_ren_b / f"retire-{uuid.uuid4().hex}.json"
         os.rename(owner_c_b, retired_b)
         try:
             lease_c.assert_owned()
@@ -1019,8 +1025,9 @@ def check_two_mount_assert_owned(mounts: list[Path]) -> None:
                 "two-mount assert_owned() missed cross-mount rename-to-retire with live inode"
             )
     finally:
-        if lock_a.exists():
-            shutil.rmtree(lock_a, ignore_errors=True)
+        for leftover in (lock_a, lock_ren_a):
+            if leftover.exists():
+                shutil.rmtree(leftover, ignore_errors=True)
 
 
 def run_sigkill_stress(
