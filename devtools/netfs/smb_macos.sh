@@ -123,11 +123,13 @@ prepare_drivers() {
 
 harness() {
     prepare_drivers
-    local extra=()
     if [ "$impl" = python ] && [ -n "${XFLOCK_DRIVER_PYTHON:-}" ]; then
-        extra=(--driver-cmd "python=$XFLOCK_DRIVER_PYTHON")
+        uv run --project python --locked python devtools/verify_network_fs.py \
+            --impl "$impl" --driver-cmd "python=$XFLOCK_DRIVER_PYTHON" "$@"
+    else
+        uv run --project python --locked python devtools/verify_network_fs.py \
+            --impl "$impl" "$@"
     fi
-    uv run --project python --locked python devtools/verify_network_fs.py --impl "$impl" "${extra[@]}" "$@"
 }
 
 is_mounted() {
@@ -290,8 +292,12 @@ diagnose() {
 case "$step" in
 up | test | down) "smb_$step" ;;
 all)
+    completed=0
     finish() {
         local code=$?
+        if [ "$completed" -ne 1 ] && [ "$code" -eq 0 ]; then
+            code=1
+        fi
         if [ "$code" != 0 ]; then diagnose; fi
         smb_down
         exit "$code"
@@ -303,6 +309,7 @@ all)
     uname -a
     smb_up
     smb_test
+    completed=1
     ;;
 *)
     sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'
