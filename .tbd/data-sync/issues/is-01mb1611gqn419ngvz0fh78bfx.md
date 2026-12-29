@@ -5,7 +5,7 @@ title: Address reviews S and A of stack 42 (f02 container format, v0.3.0)
 kind: epic
 status: closed
 priority: 1
-version: 28
+version: 30
 delegate: antigravity-d1e04d4b@spud10.local
 labels:
   - review-s
@@ -35,11 +35,13 @@ child_order_hints:
   - is-01mb1d41mtc49k4wwjpet2rwpk
   - is-01mb1d424zwyc0tgck6gr2bar7
   - is-01mb1d42mry8q4xnfc1x4ht6dz
+  - is-01mb1hxwvyb8ad3psv307bsztr
+  - is-01mb1j05mk8hdbx1xhwesxc3wm
 hold: null
 hold_until: null
 review: null
 created_at: 2026-12-29T15:17:15.412Z
-updated_at: 2026-12-29T19:28:36.851Z
+updated_at: 2026-12-29T19:28:39.002Z
 started_at: 2026-12-29T17:21:12.718Z
 closed_at: 2026-12-29T19:28:36.851Z
 close_reason: "All 25 findings across Senior Reviews S and A dispositioned (23 fixed, 2 declined: A6/A8), verified 100% green CI + multi-host VM run 52593985963 (5/5 green), PR descriptions and Metabrowser guides refreshed (all ready), and marked disposition comments posted on PR #43 (#issuecomment-8197279612, #issuecomment-8197280496)."

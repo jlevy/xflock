@@ -5,7 +5,7 @@ title: "S14: Stack 42: PR texts and plan do not match the content; run the multi
 kind: task
 status: closed
 priority: 3
-version: 3
+version: 4
 labels:
   - review-s
   - stack-42
@@ -14,7 +14,7 @@ dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 review: null
 created_at: 2026-12-29T15:17:20.898Z
-updated_at: 2026-12-29T19:28:35.636Z
+updated_at: 2026-12-29T19:28:39.154Z
 closed_at: 2026-12-29T19:28:35.636Z
 close_reason: "Fixed across Stack #42 (#39 3555991, #40 570a82a, #41 d984ed7, #43 b8a5bd3); verified 100% green CI and verify-network-fs run 52593985963 (5/5 green)."
 resolution: null
@@ -29,3 +29,5 @@ Policy from the owner: fix every correctness bug, with the smallest fix; no new 
 ## Notes
 
 Review A A9: the plan's inspection table says invalid for a symlink at the lock path; the code raises NotADirectoryError, as the spec says. Optional from Review A: A11, require SMB 3.1.1 on both endpoints or say SMB 3.x.
+
+The multi-host lab (separate VMs) passed on #43 at b8a5bd3fc (job 162742472604). Run it again if the head changes.
