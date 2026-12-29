@@ -2631,6 +2631,37 @@ mod tests {
             linux_mount_kind_with(smb_held, |_| Ok(stale_file), smb_statfs),
             LinuxMountKind::LinuxSmb
         );
+        // Initial lstat EIO with confirmed SMB parent -> LinuxSmb; with direct statfs -> Other.
+        assert_eq!(
+            linux_mount_kind_with(smb_held, |_| Err(io::Error::other("EIO")), smb_statfs),
+            LinuxMountKind::LinuxSmb
+        );
+        assert_eq!(
+            linux_mount_kind_with(
+                mount_point,
+                |_| Err(io::Error::other("EIO")),
+                |_| Some(0xEF53)
+            ),
+            LinuxMountKind::Other
+        );
+        // Vanished child between lstat and statfs on non-SMB parent -> falls back to parent Other.
+        let calls = std::cell::Cell::new(0usize);
+        assert_eq!(
+            linux_mount_kind_with(
+                mount_point,
+                |_| {
+                    let n = calls.get();
+                    calls.set(n + 1);
+                    if n == 0 {
+                        Ok(dir_stat)
+                    } else {
+                        Err(io::Error::from(ErrorKind::NotFound))
+                    }
+                },
+                statfs
+            ),
+            LinuxMountKind::Other
+        );
         // Confirmed SMB magic -> LinuxSmb.
         assert_eq!(
             linux_mount_kind_with(mount_point, |_| Ok(dir_stat), |_| Some(0xFE53_4D42)),
@@ -2993,6 +3024,32 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err.kind(), ErrorKind::PermissionDenied);
             std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            // Unreadable container itself -> propagates PermissionDenied.
+            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let err_c = fs
+                .verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap_err();
+            assert_eq!(err_c.kind(), ErrorKind::PermissionDenied);
+            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+
+        // Direct Unix syscall error branches (EBADF on closed/invalid fd).
+        assert!(unix_fstat(-1).is_err());
+        let c_owner = std::ffi::CString::new(owner_name).unwrap();
+        assert!(unix_fstatat_nofollow(-1, &c_owner).is_err());
+        assert!(unix_futimens_now(-1, false, || false).is_err());
+
+        // Missing owner record inside existing `held` -> Lost for both open and no-open paths.
+        std::fs::remove_file(&owner_path).unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &lock, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
     }
 }
