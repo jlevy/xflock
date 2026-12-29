@@ -3,18 +3,18 @@ type: is
 id: is-01mb1hxwvyb8ad3psv307bsztr
 title: "Linux SMB: acquire fails with NotADirectoryError when held/ briefly looks like a file (regression)"
 kind: bug
-status: closed
+status: open
 priority: 1
-version: 4
+version: 6
 labels:
   - pr-40
   - correctness
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T18:45:15.262Z
-updated_at: 2026-12-29T19:25:28.355Z
-closed_at: 2026-12-29T19:25:28.355Z
-close_reason: "Fixed by a447740 and 570a82a on #40. All six Linux SMB jobs since then pass (#40 570a82aa6, #41 d984ed71f, two each on #43 ade4b4558 and b8a5bd3fc). Regression tests in the Python and Rust suites."
+updated_at: 2026-12-29T22:51:36.675Z
+closed_at: null
+close_reason: null
 resolution: null
 duplicate_of: null
 ---
@@ -53,3 +53,15 @@ index 712b245..ca5f854 100644
 A second SMB job at 7aaa3f2ec (162722103662) failed with the same error. This time it was the kill test of the mixed-language run, and the error came through a driver process (error_kind not_a_directory) instead of the in-process Python worker. The same step had passed at c2d00410a.
 
 Fix a447740 and tests 570a82a (#40) read at #43 head ade4b4558: a failed statfs on an existing path now counts as SMB if the parent is SMB, in all three languages. The local reproduction recovers again (Python). The bug is intermittent, so close only after the SMB jobs on #40, #41, and #43 pass.
+
+Reopened: Same error again in the Linux SMB job on #43 at b516638b0 (docs-only commit), after the fix.
+
+Reopened: job 162866960478 on #43 at b516638b0. That commit changes documentation only. The mixed-language SIGKILL stress failed; the error text is that of the Rust port, which already has the a447740 fix. No two holders (overlaps=0). First failure in about 30 stress runs (8 SMB jobs) since the fix. No failure of this kind found in the failed network runs from before 0b39cc0. A re-run would probably pass and show nothing.
+
+What is known: a447740 closed a real gap. In Linux v7.0, cifs statfs opens the path on the server (cifs_statfs, smb2_queryfs), so it fails if held was just renamed or removed.
+
+Cause not known. Two ways are left to reach this error in lstat_dir_or_recheck_smb_mode:
+1. The recheck ran for the full SMB_NOT_A_DIR_RECHECK_S (2 s) and held still looked like a file. The limit assumes that attributes expire after actimeo (1 s). The kernel does not revalidate an inode while it has a read lease, and a killed process can leave a file open on the server. Not proved.
+2. The type check failed for both held and <lock>, so the path counted as not on SMB.
+
+Next step: make the error say how long the recheck ran and what the type check returned (all three languages, or at least in the test drivers), then repeat the mixed SMB SIGKILL stress until it fails. Do not raise the 2 s limit without this evidence: a real file at held would then take longer to report, and it would not help in case 2.
