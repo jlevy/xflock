@@ -69,9 +69,10 @@ Top-level `xflock` exports:
 - `inspect_xflock(lock_path) -> Result<LockInfo, LockError>` (strictly read-only; never
   creates containers, modifies timestamps, or reclaims)
 - `is_valid_lock_name(name) -> bool`
-- `XfLock` (`lock_path()`, `token()`, `is_released()`, `release()`, panic-safe `Drop`)
+- `XfLock` (`lock_path()`, `token()`, `is_released()`, `is_acquiring_process()`,
+  `assert_owned()`, `release()`, panic-safe `Drop`)
 - `LockOptions` (built with `LockOptions::new()` and the methods `timeout`,
-  `poll_interval`, `reclaim_dead`, `make_parents`, `fsync`)
+  `no_timeout`, `poll_interval`, `reclaim_dead`, `make_parents`, `fsync`, `private`)
 - `LockInfo` (`lock_path`, `status`, `holder_state`, `invalid_reason`, `owner`, `token()`,
   `record_token`, `foreign_entries`, `detail`)
 - `LockOwner` (`format`, `token`, `host`, `pid`, `machine_id`, `boot_id`, `pidns`,
@@ -82,9 +83,9 @@ Top-level `xflock` exports:
   `MultipleOwners`, `NotALock`, `LegacyF01Lock`)
 - `ContainerInvalidReason` (`LegacyF01Lock`, `NotALock`, `NotEmpty`)
 - `LockHolderState` (`Running`, `Contended`, `Unknown`, `Dead`, `Invalid`)
-- `LockError` (`Timeout`, `Lost`, `InvalidInput`, `InvalidContainer`, `ParentNotFound`,
-  `NotADirectory`, `WrongProcess`, `ForeignEntriesLeftover`, `Io`; methods `lock_path()`
-  and `token()`)
+- `LockError` (`Timeout` with `holder_token`, `holder_state`, `holder_owner`; `Lost`;
+  `InvalidInput`; `InvalidContainer`; `ParentNotFound`; `NotADirectory`; `WrongProcess`;
+  `ForeignEntriesLeftover`; `Io`; methods `lock_path()` and `token()`)
 - `WithLockError<E>` (`Acquire(LockError)`, `Body { error, release }`,
   `Release(LockError)`)
 

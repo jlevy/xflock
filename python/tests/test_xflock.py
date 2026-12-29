@@ -294,6 +294,7 @@ def test_locking_is_zero_dependency_stdlib_only() -> None:
         "LockInfo",
         "LockInvalidReason",
         "LockLostError",
+        "LockNameError",
         "LockOwner",
         "LockOwnerLiveness",
         "LockStatus",
@@ -5340,7 +5341,9 @@ def test_public_function_signatures_and_trimmed_exports() -> None:
         "reclaim_dead",
         "make_parents",
         "fsync",
+        "private",
         "cancel_event",
+        "on_contention",
     ]
     expected_xflock_params = [
         "lock_path",
@@ -5349,8 +5352,10 @@ def test_public_function_signatures_and_trimmed_exports() -> None:
         "reclaim_dead",
         "make_parents",
         "fsync",
+        "private",
         "on_foreign_entries",
         "cancel_event",
+        "on_contention",
     ]
     assert list(inspect.signature(acquire_xflock).parameters) == expected_acquire_params
     assert list(inspect.signature(xflock).parameters) == expected_xflock_params
@@ -8256,6 +8261,7 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
         now_s: float | None = None,
         exclude_names: frozenset[str] = ml._EMPTY_NAMES,
         max_entries: int | None = ml._MAX_PRUNE_CANDIDATES_PER_ACQUIRE,
+        file_mode: int = ml._OWNER_FILE_MODE,
     ) -> bool:
         prune_calls[0] += 1
         return real_prune(
@@ -8263,6 +8269,7 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
             now_s=now_s,
             exclude_names=exclude_names,
             max_entries=max_entries,
+            file_mode=file_mode,
         )
 
     monkeypatch.setattr(ml, "_prune_expired_sidecars", spy_prune)

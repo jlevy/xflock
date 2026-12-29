@@ -702,10 +702,29 @@ firewall:
   - If a process is killed with `SIGKILL` while reading a lock record, the client can
     leave the file open on the server until the share is unmounted. The next release can
     then wait about 35 s until Samba releases that handle.
-- **Co-tenant metadata visibility:** `owner-<token>.json` is created with mode `0o664`
+- **Co-tenant metadata visibility and private modes (`private=True`):** By default,
+  `<lock>/` and `<lock>/held/` use mode `0o775` and `owner-<token>.json` uses `0o664`
   (umask-masked), readable by anyone who can traverse `<parent>` (`host`, `pid`,
-  `boot_id`, namespaces, and keyed `machine_id` hash—never the raw machine ID). Restrict
-  `<parent>` permissions (`0700` or `2770`) where that disclosure is unacceptable.
+  `boot_id`, namespaces, and keyed `machine_id` hash—never the raw machine ID). Pass
+  `private=True` (Python), `LockOptions::new().private(true)` (Rust), `private: true`
+  (TypeScript), or `xflock run --private` (CLI) to create newly created parent directories
+  (`make_parents=True`), `<lock>/`, `<lock>/held/`, and protocol files atomically at
+  `0o700` / `0o600` on POSIX (no-op on Windows; pre-existing directories are never
+  `chmod`ed).
+- **Publish fencing (`XfLock.assert_owned()`):** Read-only `inspect_xflock()` does not
+  issue a server revalidation RPC and can show stale client caches on NFSv3/v4. Call
+  `lease.assert_owned()` (`assertOwned()` / `assertOwnedSync()` in TypeScript) right
+  before an atomic publish step (such as `os.replace()`): it checks process and fork
+  identity, handle release state, and `<lock>/held/owner-<token>.json` with
+  `O_NOFOLLOW | O_NONBLOCK` + `S_ISREG` and a server timestamp revalidation
+  (`futimens` / `SETATTR` on POSIX, `utimensat` without opening the file on Linux SMB per
+  `XF-INS-05`, or Win32 `SetFileTime` on Windows), raising `LockLostError` if ownership
+  was lost or replaced.
+- **Explicit non-goals (`LOCK_SH` and `pass_fds`):** `xflock` is strictly an exclusive
+  mutex scoped to the acquiring process. Shared reader locks (`LOCK_SH` / read-write
+  locks) and child-process file-descriptor lock inheritance (`pass_fds`) are explicit
+  non-goals; keep OS `flock`/`fcntl` or a database for shared-reader workloads, and use
+  `xflock run` when you need a wrapper holding a lock across a child command’s lifetime.
 - **Unsupported filesystems:** See
   [Supported, Planned, and Unsupported Filesystems](#supported-planned-and-unsupported-filesystems)
   above, and
@@ -780,7 +799,10 @@ firewall:
   system utility (`ioreg` on macOS, `reg.exe` on Windows) on every acquire (macOS
   liveness probes also spawn synchronous utilities). Zero-length protocol entries in
   `<lock>/` are pruned after retention expires (off Linux SMB); releases are not flushed.
-- **Timeout semantics:** `timeout` must be finite and non-negative.
+- **Timeout semantics and long-wait NFS polling:** `timeout` accepts any finite
+  non-negative number, or `None` in Python (`LockOptions::no_timeout()` in Rust;
+  `timeoutMs: null` in TypeScript) to wait indefinitely while still honoring
+  `cancel_event` / `AbortSignal`.
   It bounds the **contention retry loop**, never a single blocked kernel or unresponsive
   NFS/SMB syscall (such as a hard-mounted NFS server outage in uninterruptible sleep).
   `timeout=0` makes one attempt (plus at most one post-deadline retry after clearing an
@@ -788,9 +810,18 @@ firewall:
   Size `timeout` to longest critical section times peak waiters plus margin (0 for
   try-locks, a few seconds for interactive CLIs, 30 s default for short updates, minutes
   for batch work); there is no queue or fairness.
-- **Branching on `LockTimeoutError.holder_state`:** Surface `str(exc)` (names host, PID,
-  token, and—when not `"running"`—the release call whenever a valid owner record was
-  parsed) and branch on `exc.holder_state`:
+  For long-wait NFS locks (tens of seconds or minutes), raise `poll_interval` from the
+  `0.05 s` (`50 ms`, 20 Hz) default to `0.25–1.0 s` (`250–1000 ms`) to avoid unnecessary
+  NFS metadata RPC traffic.
+- **Contention progress (`on_contention`) and `LockTimeoutError` fields:** Python
+  (`on_contention`) and TypeScript (`onContention`) accept an optional callback invoked at
+  most once with a `LockInfo` snapshot right before the first contention sleep (never on
+  immediate acquisition, immediate dead-owner reclaim, or `timeout=0`), letting
+  interactive CLIs log who holds the lock without extra disk I/O or losing jittered
+  backoff. On timeout, `LockTimeoutError` (`LockError::Timeout` in Rust) exposes
+  `holder_token`, `holder_state`, and structured `holder_owner` (`LockOwner`, `None` on
+  Linux SMB or when no valid record was parsed). Surface `str(exc)` and branch on
+  `exc.holder_state`:
   - `"running"` or `"contended"`: lock is busy; retry with backoff or a longer timeout.
     If the message says that the last attempt to publish the lock was refused, check that
     refusal first, because nobody may hold the lock.
@@ -895,6 +926,90 @@ Two platform caveats apply to read-only inspection:
    `xflock` also logs a warning if another exception hides the release failure.
    Local contenders with `reclaim_dead=True` can also reclaim the lock once that process
    exits, except on a Linux SMB mount.
+
+### Migrating from Legacy 0-Byte `fcntl.flock` Files
+
+When migrating a lock path from a legacy 0-byte `fcntl.flock` regular file onto `xflock`
+(which needs a directory at `<lock_path>`), stop all legacy `flock` writers first—including
+writers on the same host—then clear the idle regular file before calling
+`acquire_xflock()`. Do not blindly unlink the old file: a stray legacy process may still
+hold an `flock` on it, or the path may contain non-empty data.
+Clear an idle 0-byte legacy lock file safely on POSIX by pinning `<parent>` with
+`O_DIRECTORY` (following parent symlinks such as `/tmp` -> `/private/tmp` on macOS and
+`/var/run` -> `/run` on Linux, while applying `O_NOFOLLOW` to `lock_path.name`), taking a
+non-blocking exclusive `flock`, re-verifying size `0` and matching `(st_dev, st_ino)` while
+holding the `flock`, and unlinking via `dir_fd`:
+
+```python
+import errno, fcntl, os, stat
+from pathlib import Path
+
+def clear_legacy_empty_flock_file(lock_path: Path) -> bool:
+    """Remove an idle 0-byte legacy flock regular file at `lock_path`; return True if removed."""
+    try:
+        parent_fd = os.open(lock_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError:
+        return False
+    try:
+        try:
+            fd = os.open(
+                lock_path.name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=parent_fd,
+            )
+        except OSError as exc:
+            # Absent, directory, symlink (ELOOP/EMLINK/EFTYPE), or non-regular node (e.g. socket).
+            if exc.errno in {
+                errno.ENOENT,
+                errno.EISDIR,
+                errno.EPERM,
+                errno.ELOOP,
+                errno.EMLINK,
+                getattr(errno, "EFTYPE", errno.ELOOP),
+                errno.ENXIO,
+                errno.EOPNOTSUPP,
+            }:
+                return False
+            raise
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size != 0:
+                return False
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False  # An active legacy holder still holds the flock.
+            # Re-verify size and inode link identity while holding LOCK_EX.
+            st2 = os.fstat(fd)
+            try:
+                lst = os.lstat(lock_path.name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                return False
+            if (
+                not stat.S_ISREG(lst.st_mode)
+                or st2.st_size != 0
+                or (lst.st_dev, lst.st_ino) != (st2.st_dev, st2.st_ino)
+            ):
+                return False
+            try:
+                os.unlink(lock_path.name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                return False
+            return True
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent_fd)
+```
+
+`clear_legacy_empty_flock_file` is an offline cutover guard against deleting non-empty or
+actively held files, not a live cross-protocol bridge: if a legacy `flock` waiter is
+already blocked in `flock(fd, LOCK_EX)` on the old inode when this helper unlinks and
+closes it, that waiter will wake up on the unlinked inode at the same time a new `xflock`
+holder acquires `<lock_path>/` (standard `fcntl.flock` and `filelock` callers do not
+re-verify path-inode identity after `flock` returns).
+Stop all legacy `flock` writers—on the same host and across hosts on shared mounts—before
+switching a lock path from `flock` to `xflock`.
 
 * * *
 

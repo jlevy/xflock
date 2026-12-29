@@ -7356,3 +7356,132 @@ fn f02_review_fixes_a3_s1_a10_s2_s6_and_second_listdir_race() {
         assert_eq!(remaining, vec![planted.to_owned()]);
     }
 }
+
+#[test]
+fn v03_ergonomics_fault_injection_smb_assert_owned_holder_owner_and_private_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+
+    // 1. Simulated Linux SMB: assert_owned obeys XF-INS-05 (zero opens/listdirs on owner/held),
+    //    recovers from transient ENOTDIR, and reports LockError::Timeout with holder_owner=None.
+    let smb_lock = dir.path().join("smb_ergo.lock");
+    let smb_fs = FaultFs::linux_smb();
+    let smb_lease =
+        acquire_xflock_with_ops(&smb_lock, &opts_fast(500), &smb_fs, &live, &clock).unwrap();
+
+    let owner_path =
+        protocol::held_dir(&smb_lock).join(protocol::owner_filename(smb_lease.token()));
+    let enotdir_once = Arc::new(AtomicBool::new(false));
+    let e_flag = Arc::clone(&enotdir_once);
+    let op_clone = owner_path.clone();
+    smb_fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
+        if p == op_clone && !e_flag.swap(true, Ordering::AcqRel) {
+            return Some(Err(io::Error::new(
+                ErrorKind::NotADirectory,
+                "cifs actimeo ENOTDIR",
+            )));
+        }
+        None
+    }));
+    smb_lease
+        .assert_owned_with_ops(&smb_fs, &live, &clock)
+        .expect("SMB assert_owned recovers from transient ENOTDIR");
+    assert!(enotdir_once.load(Ordering::Acquire));
+    assert!(
+        !smb_fs
+            .events()
+            .iter()
+            .any(|e| e.contains("read_regular:") && e.contains("owner-")),
+        "SMB assert_owned must never open owner file (XF-INS-05)"
+    );
+    smb_fs.hooks.lock().unwrap().lstat = None;
+
+    // Timeout on Linux SMB has holder_owner == None (unlisted).
+    let smb_err = acquire_xflock_with_ops(&smb_lock, &opts_fast(0), &smb_fs, &live, &clock)
+        .expect_err("expected SMB timeout");
+    assert!(
+        matches!(
+            smb_err,
+            LockError::Timeout {
+                holder_owner: None,
+                holder_state: LockHolderState::Contended,
+                ..
+            }
+        ),
+        "got {smb_err:?}"
+    );
+
+    // 2. ESTALE on utime_now -> LockError::Lost; EIO -> LockError::Io.
+    smb_fs.hooks.lock().unwrap().utime = Some(Box::new(|_, _, _| Some(Err(err_estale()))));
+    let lost_err = smb_lease
+        .assert_owned_with_ops(&smb_fs, &live, &clock)
+        .expect_err("ESTALE must be Lost");
+    assert!(
+        matches!(lost_err, LockError::Lost { .. }),
+        "got {lost_err:?}"
+    );
+
+    smb_fs.hooks.lock().unwrap().utime = Some(Box::new(|_, _, _| Some(Err(err_eio()))));
+    let io_err = smb_lease
+        .assert_owned_with_ops(&smb_fs, &live, &clock)
+        .expect_err("EIO must be Io");
+    assert!(matches!(io_err, LockError::Io { .. }), "got {io_err:?}");
+    smb_fs.hooks.lock().unwrap().utime = None;
+    assert!(smb_lease.release_with_ops(&smb_fs, &live, &clock).unwrap());
+
+    // 3. Corrupt owner record -> LockError::Timeout with holder_owner == None.
+    let bad_lock = dir.path().join("corrupt_ergo.lock");
+    make_container(&bad_lock);
+    let bad_held = protocol::held_dir(&bad_lock);
+    std::fs::create_dir(&bad_held).unwrap();
+    std::fs::write(
+        bad_held.join(protocol::owner_filename(
+            "20261229T000000Z-000000-corrupt1234567",
+        )),
+        b"not-json",
+    )
+    .unwrap();
+    let plain_fs = FaultFs::new(PlatformOs::Linux);
+    let corrupt_err = acquire_xflock_with_ops(&bad_lock, &opts_fast(0), &plain_fs, &live, &clock)
+        .expect_err("expected corrupt timeout");
+    assert!(
+        matches!(
+            corrupt_err,
+            LockError::Timeout {
+                holder_owner: None,
+                holder_state: LockHolderState::Invalid,
+                ..
+            }
+        ),
+        "got {corrupt_err:?}"
+    );
+
+    // 4. private=true pruning probes server clock via ephemeral `retire-*` file with mode 0o600.
+    let priv_lock = dir.path().join("priv_probe.lock");
+    make_container(&priv_lock);
+    std::fs::write(
+        priv_lock.join("retire-20261229T000000Z-000000-oldreceipt1234.json"),
+        b"",
+    )
+    .unwrap();
+    let priv_fs = FaultFs::new(PlatformOs::Linux);
+    let empty = HashSet::new();
+    let _ = prune_expired_sidecars_with_mode(
+        &priv_lock,
+        None,
+        &empty,
+        None,
+        PRIVATE_OWNER_FILE_MODE,
+        &priv_fs,
+        &clock,
+    );
+    assert!(
+        priv_fs
+            .events()
+            .iter()
+            .any(|e| e.starts_with("write:") && e.contains("retire-") && e.contains(":600:")),
+        "ephemeral probe file during private pruning must use mode 0o600; events={:?}",
+        priv_fs.events()
+    );
+}

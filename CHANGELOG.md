@@ -126,7 +126,29 @@ If you need to roll back a deployment from `v0.3.0` (`f02`) to `v0.2.x` (`f01`):
   via `O_CREAT | O_EXCL | O_NOFOLLOW`, inspection skips listing `<lock>/` and
   `<lock>/held/`, and post-commit pruning skips `<lock>/`—performing zero `listdir` calls
   across the entire acquire/inspect/release lifecycle.
-- **Release, cancellation, and recovery-hint ergonomics:**
+- **Release, cancellation, ownership fencing, and ergonomics:**
+  - Server-validated publish fencing via `XfLock.assert_owned()` (`assertOwned()` /
+    `assertOwnedSync()` in TypeScript) and public `XfLock.is_acquiring_process()`
+    (`isAcquiringProcess()` in TypeScript) across Python, Rust, and TypeScript—checking
+    process/fork identity, release state, non-blocking `O_NOFOLLOW` regular-file status,
+    and server timestamp revalidation (`futimens`/`SETATTR` on POSIX, `utimensat` without
+    opening on Linux SMB per `XF-INS-05`, Win32 `SetFileTime` on Windows).
+  - Owner-only POSIX modes via `private=True` (Python), `LockOptions::private(true)`
+    (Rust), `private: true` (TypeScript), and `xflock run --private` (CLI), creating
+    newly created parent directories (`make_parents`), `<lock>/`, `<lock>/held/`, and
+    protocol files atomically at `0o700` / `0o600` without `chmod`ing existing directories.
+  - Context-managed `XfLock` in Python (`with lease:`) matching `xflock()`’s exact
+    release contract for split acquire/release error mapping (TypeScript already supports
+    `using` / `await using` and Rust provides `Drop` / `with_xflock`).
+  - Structured `holder_owner` (`LockOwner`) on `LockTimeoutError` / `LockError::Timeout`
+    (`holderOwner` in TypeScript) across all three languages, plus one-shot
+    `on_contention` / `onContention` callbacks in Python and TypeScript invoked right
+    before the first contention sleep without extra disk I/O.
+  - `LockNameError(XfLockError, ValueError)` in Python for `XF-NAM-02` / `XF-NAM-04`
+    validation failures, caught by both `except XfLockError:` and `except ValueError:`.
+  - Indefinite contention waits via `timeout=None` (Python), `LockOptions::no_timeout()`
+    (Rust), and `timeoutMs: null` (TypeScript), while honoring `cancel_event` /
+    `AbortSignal`.
   - `on_foreign_entries: Literal["raise", "warn"] = "raise"` on Python `xflock()` and
     `XfLock.release()`; `onForeignEntries` callback on TypeScript `XfLock.release()`,
     `releaseSync()`, `withXflock()`, and `withXflockSync()`.
@@ -157,8 +179,10 @@ If you need to roll back a deployment from `v0.3.0` (`f02`) to `v0.2.x` (`f01`):
   first-principles derivation of the protocol from six named physical filesystem constraints
   (`PC1`–`PC6`), walking through seven design forks and the `f02` container layout.
 - **Current `f02` documentation refresh:** Updated `docs/xflock-spec.md`,
-  `docs/xflock-reference.md`, `docs/xflock-cli.md`, `docs/xflock-notes.md`,
-  `docs/network-fs-qa.md`, `conformance/fs-policy-matrix.md`, and package READMEs for `f02`.
+  `docs/xflock-reference.md` (including explicit `LOCK_SH`/`pass_fds` non-goals, NFS
+  `poll_interval` guidance, and a safe legacy 0-byte `fcntl.flock` migration recipe),
+  `docs/xflock-cli.md`, `docs/xflock-notes.md`, `docs/network-fs-qa.md`,
+  `conformance/fs-policy-matrix.md`, and package READMEs for `f02`.
 
 ## [0.2.0] - 2026-12-28
 

@@ -43,7 +43,15 @@ export const NOFOLLOW_OR_NONREG_CODES: ReadonlySet<string> = new Set([
   "ENOTDIR",
   "EISDIR",
 ]);
-const FSYNC_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
+export const OWNER_LOST_CODES: ReadonlySet<string> = new Set([
+  ...NOFOLLOW_CODES,
+  "ENOENT",
+  "ENOTDIR",
+  "EISDIR",
+  "ESTALE",
+  "ENXIO",
+]);
+export const FSYNC_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
   "EINVAL",
   "ENOTSUP",
   "EOPNOTSUPP",
@@ -76,6 +84,7 @@ export interface StatInfo {
   readonly uid: number;
   readonly size: number;
   readonly dev: number;
+  readonly ino?: bigint;
   readonly mtimeMs: number;
   readonly ctimeMs: number;
 }
@@ -122,6 +131,7 @@ export interface FsOps {
   close(fd: number): void;
   lutimes(targetPath: string, atimeS: number, mtimeS: number): void;
   utimes(targetPath: string, atimeS: number, mtimeS: number): void;
+  futimes?(fd: number, atimeS: number, mtimeS: number): void;
   readFileBytes(targetPath: string): Uint8Array;
   /** `access(targetPath, W_OK | X_OK)`. Throws its error. */
   accessWx(targetPath: string): void;
@@ -328,6 +338,7 @@ function statsToStatInfo(st: fs.BigIntStats): StatInfo {
     uid: Number(st.uid),
     size: Number(st.size),
     dev: Number(st.dev),
+    ino: st.ino,
     mtimeMs: nsToMs(st.mtimeNs),
     ctimeMs: nsToMs(st.ctimeNs),
   };
@@ -434,6 +445,9 @@ export function createDefaultFsOps(): FsOps {
     },
     utimes(targetPath: string, atimeS: number, mtimeS: number): void {
       fs.utimesSync(targetPath, atimeS, mtimeS);
+    },
+    futimes(fd: number, atimeS: number, mtimeS: number): void {
+      fs.futimesSync(fd, atimeS, mtimeS);
     },
     readFileBytes(targetPath: string): Uint8Array {
       return fs.readFileSync(targetPath);

@@ -223,6 +223,13 @@ Remove an idle container offline with `xflock clean <LOCK_PATH>` or `clean_xfloc
   [`proper-lockfile`](https://github.com/moxystudio/node-proper-lockfile), and
   [Git `.lock`](https://github.com/git/git/blob/master/lockfile.c), see the
   [8-alternative comparison](docs/xflock-reference.md#comparison-with-alternative-locking-mechanisms).
+- **Explicit non-goals (`LOCK_SH` and `pass_fds`):** `xflock` is strictly an exclusive
+  mutex scoped to the acquiring process. Shared reader locks (`LOCK_SH` / read-write
+  locks) and child-process file-descriptor lock inheritance (`pass_fds`) are out of scope;
+  keep OS `flock`/`fcntl` or a database for shared-reader locks, and use `xflock run` when
+  a wrapper should hold a lock across a child command’s lifetime. When migrating a path
+  from legacy 0-byte `fcntl.flock` files, see the safe migration recipe in
+  [Migrating from Legacy 0-Byte `fcntl.flock` Files](docs/xflock-reference.md#migrating-from-legacy-0-byte-fcntlflock-files).
 
 | Feature | `xflock` | `filelock.FileLock` | `filelock.SoftFileLock` | `filelock.StrictSoftFileLock` | SQLite WAL |
 | --- | --- | --- | --- | --- | --- |

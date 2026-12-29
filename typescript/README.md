@@ -116,10 +116,11 @@ Top-level `xflock` exports:
 - **Read-only inspection:** `inspectXflock(lockPath)` and `inspectXflockSync(lockPath)`
   (never creates containers, modifies timestamps, or reclaims)
 - **Lock-name validation:** `isValidLockName(name)`
-- **Handle:** `XfLock` (`lockPath`, `token`, `released`, `release(options?)`,
+- **Handle:** `XfLock` (`lockPath`, `token`, `released`, `isAcquiringProcess()`,
+  `assertOwned()`, `assertOwnedSync()`, `release(options?)`,
   `releaseSync(options?)`, `Symbol.dispose`, `Symbol.asyncDispose`)
 - **Errors:** `XfLockError` (`lockPath`) base class, plus
-  `LockTimeoutError` (`lockPath`, `holderToken`, `holderState`),
+  `LockTimeoutError` (`lockPath`, `holderToken`, `holderState`, `holderOwner`),
   `LockLostError` (`lockPath`, `token`),
   `ForeignEntriesLeftoverError` (`lockPath`, `token`, `entries`),
   `LockWrongProcessError` (`lockPath`, `token`, `ownerPid`, `currentPid`), and
@@ -135,12 +136,14 @@ Top-level `xflock` exports:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `timeoutMs` | `number` | `30_000` | Maximum wait time in milliseconds before `LockTimeoutError`. |
-| `pollIntervalMs` | `number` | `50` | Mean polling interval in milliseconds (jittered 0.5x to 1.5x). |
+| `timeoutMs` | `number \| null` | `30_000` | Maximum wait time in milliseconds before `LockTimeoutError`, `0` for try-lock, or `null` to wait indefinitely (honoring `signal`). |
+| `pollIntervalMs` | `number` | `50` | Mean polling interval in milliseconds (jittered 0.5x to 1.5x; use `250`–`1000` for long-wait NFS locks). |
 | `reclaimDead` | `boolean` | `true` | Automatically reclaim proven-dead local holders under Rule 6 (not on a Linux SMB mount). |
 | `makeParents` | `boolean` | `false` | Create missing parent directories before staging. |
 | `fsync` | `boolean` | `true` | Flush staged owner file and directory before atomic commit rename. |
+| `private` | `boolean` | `false` | Create newly created directories (`0o700`) and protocol files (`0o600`) with owner-only POSIX modes (no-op on Windows; never `chmod`s existing dirs). |
 | `signal` | `AbortSignal` | `undefined` | Cancel waiting cleanly, removing staged files without touching any active holder. |
+| `onContention` | `(info: LockInfo) => void` | `undefined` | Invoked at most once with a `LockInfo` snapshot right before the first contention sleep (never on immediate acquire, immediate reclaim, or `timeoutMs: 0`). |
 | `onForeignEntries` | `(err: ForeignEntriesLeftoverError) => void` | `undefined` | Optional handler on `withXflock`, `withXflockSync`, `XfLock.release`, and `XfLock.releaseSync` invoked instead of throwing when foreign entries remain after owner retirement. |
 
 ## Platform and Implementation Notes

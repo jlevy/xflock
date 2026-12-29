@@ -34,6 +34,7 @@ xflock run [OPTIONS] <LOCK_PATH> -- <COMMAND> [ARGS...]
       --no-reclaim-dead           Disable automatic dead-owner reclaim
   -p, --make-parents              Create missing parent directories before staging
       --no-fsync                  Skip pre-commit fsync
+      --private                   Create new lock dirs/files with owner-only POSIX modes (0700/0600)
   -E, --conflict-exit-code <N>    Exit code on LockTimeoutError (0..255; default: 75)
   -q, --quiet                     Suppress xflock diagnostics on stderr (child unaffected)
 

@@ -78,7 +78,8 @@ import time
 from collections.abc import Callable, Collection, Generator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, TypeVar
+from types import TracebackType
+from typing import Literal, Self, TypeVar
 
 import xflock._fs as _fs
 import xflock._liveness as _liveness
@@ -96,6 +97,7 @@ from xflock._protocol import (
     LockInfo,
     LockInvalidReason,
     LockLostError,
+    LockNameError,
     LockOwner,
     LockOwnerLiveness,
     LockStatus,
@@ -119,6 +121,7 @@ __all__ = (
     "LockInfo",
     "LockInvalidReason",
     "LockLostError",
+    "LockNameError",
     "LockOwner",
     "LockOwnerLiveness",
     "LockStatus",
@@ -144,6 +147,18 @@ _MAX_PRUNE_EXPIRED_ATTEMPT_MULTIPLIER = 4
 _MAX_PRUNE_SCAN_MULTIPLIER = 16
 _MAX_LAST_PRUNE_ENTRIES = 4096
 _LOCK_DIR_MODE = 0o775
+_PRIVATE_LOCK_DIR_MODE = 0o700
+_OWNER_FILE_MODE = 0o664
+_PRIVATE_OWNER_FILE_MODE = 0o600
+
+
+def _modes_for_private(private: bool) -> tuple[int, int]:
+    """Return `(dir_mode, file_mode)` for POSIX creation (`0o700`/`0o600` when `private=True`)."""
+    if private:
+        return _PRIVATE_LOCK_DIR_MODE, _PRIVATE_OWNER_FILE_MODE
+    return _LOCK_DIR_MODE, _OWNER_FILE_MODE
+
+
 # How often a waiter refreshes its stage, and how often one process prunes the entries of a lock.
 _SIDECAR_INTERVAL_S = _protocol._SIDECAR_RETENTION_S / 4.0
 
@@ -217,6 +232,13 @@ def _validate_on_foreign_entries(on_foreign_entries: object) -> None:
         )
 
 
+def _validate_on_contention(on_contention: object) -> None:
+    if on_contention is not None and not callable(on_contention):
+        raise TypeError(
+            f"on_contention must be callable or None, got {type(on_contention).__name__}"
+        )
+
+
 @dataclass(frozen=True)
 class XfLock:
     """
@@ -241,7 +263,13 @@ class XfLock:
     _released: bool = field(default=False, init=False, repr=False, compare=False)
     _retire_attempt_id: str | None = field(default=None, init=False, repr=False, compare=False)
 
-    def _is_acquiring_process(self) -> bool:
+    def is_acquiring_process(self) -> bool:
+        """
+        Return `True` iff the current process is the exact process that acquired this handle.
+
+        Detects `os.fork()` children safely even across numeric PID-1 collisions in nested
+        Linux PID namespaces.
+        """
         return (
             os.getpid() == self._owner_pid and self._fork_generation is _liveness._fork_generation
         )
@@ -254,6 +282,86 @@ class XfLock:
     def release_command(self) -> str:
         """Return a shell-quoted `xflock release --token <TOKEN> -- <PATH>` recovery command."""
         return format_release_command(self.lock_path, token=self.token)
+
+    def assert_owned(self) -> None:
+        """
+        Server-authoritatively verify that this process still owns the lock (publish fencing).
+
+        Checks process/fork identity, handle release state, and verifies on disk that
+        `<lock>/held/owner-<token>.json` is still a regular non-symlink file linked in
+        `<lock>/held/`, sending a server timestamp revalidation (`futimens`/`SETATTR` on
+        POSIX NFSv3/v4, `utimensat` without opening a handle on Linux SMB per `XF-INS-05`,
+        or Win32 `SetFileTime` on Windows) so stale client directory caches cannot hide an
+        external release or reclaim. Never blocks on planted FIFOs.
+
+        Raises:
+            LockLostError: If called from a forked child, after `release()`, or if the
+                container, `<lock>/held/`, or owner record is missing, replaced, retired,
+                or non-regular.
+            OSError: On operational filesystem failures (`EIO`, `EMFILE`, etc.) where
+                ownership could not be checked.
+        """
+        if not self.is_acquiring_process():
+            raise LockLostError(
+                f"lock {self.lock_path} is not owned by pid {os.getpid()} "
+                f"(acquired by pid {self._owner_pid}; token={self.token})",
+                lock_path=self.lock_path,
+                token=self.token,
+            )
+        if self._released:
+            raise LockLostError(
+                f"lock {self.lock_path} was already released by this handle (token={self.token})",
+                lock_path=self.lock_path,
+                token=self.token,
+            )
+        reason = _fs._assert_owner_file_live(self.lock_path, _protocol._owner_filename(self.token))
+        if reason is not None:
+            raise LockLostError(
+                f"lock {self.lock_path} is no longer owned by this acquisition "
+                f"(token={self.token}): {reason}",
+                lock_path=self.lock_path,
+                token=self.token,
+            )
+
+    def __enter__(self) -> Self:
+        """
+        Enter a `with lease:` block for split acquire/release flows.
+
+        Matches `xflock()`'s context-exit release contract (`LockLostError` on normal exit
+        if externally lost, `ForeignEntriesLeftoverError`, `add_note()` on body exceptions,
+        and fork-safe unwind).
+
+        Raises:
+            LockWrongProcessError: If entered from a process other than the acquiring
+                process (for example, a forked child).
+            LockLostError: If this handle has already released its acquisition.
+        """
+        if not self.is_acquiring_process():
+            current_pid = os.getpid()
+            raise LockWrongProcessError(
+                f"refusing to enter lock context for {self.lock_path} from pid {current_pid}: "
+                f"it was acquired by pid {self._owner_pid}, and a forked child never owns its "
+                f"parent's lock",
+                lock_path=self.lock_path,
+                token=self.token,
+                owner_pid=self._owner_pid,
+                current_pid=current_pid,
+            )
+        if self._released:
+            raise LockLostError(
+                f"lock {self.lock_path} was already released by this handle (token={self.token})",
+                lock_path=self.lock_path,
+                token=self.token,
+            )
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        _exit_lock_context(self, exc_val, on_foreign_entries="raise")
 
     def release(self, *, on_foreign_entries: ForeignEntriesPolicy = "raise") -> bool:
         """
@@ -286,7 +394,7 @@ class XfLock:
                 `release()` is safe.
         """
         _validate_on_foreign_entries(on_foreign_entries)
-        if not self._is_acquiring_process():
+        if not self.is_acquiring_process():
             current_pid = os.getpid()
             raise LockWrongProcessError(
                 f"refusing to release lock {self.lock_path} from pid {current_pid}: it was "
@@ -330,7 +438,7 @@ class XfLock:
         `release()` call) released the lock, and `False` only if the lock was lost
         externally.
         """
-        if not self._is_acquiring_process():
+        if not self.is_acquiring_process():
             return True
         # `release()` returns `False` too if this handle has already released the lock, even if a
         # signal handler did so during the call.
@@ -389,9 +497,9 @@ def _check_sticky_parent_ownership(lock_path: Path, lock_st: os.stat_result) -> 
         )
 
 
-def _create_empty_exclusive_file(path: Path) -> None:
+def _create_empty_exclusive_file(path: Path, *, file_mode: int = _OWNER_FILE_MODE) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _fs._O_NOFOLLOW | _fs._O_CLOEXEC | _fs._O_BINARY
-    fd = _fs._retry_eintr(os.open, path, flags, 0o664)
+    fd = _fs._retry_eintr(os.open, path, flags, file_mode)
     _fs._close(fd)
 
 
@@ -603,7 +711,11 @@ def _inspect_init_entries(
 
 
 def _ensure_container_dir(
-    lock_path: Path, *, make_parents: bool = False, deadline: float = math.inf
+    lock_path: Path,
+    *,
+    make_parents: bool = False,
+    private: bool = False,
+    deadline: float = math.inf,
 ) -> Path:
     """
     Verify or initialize `<lock>/` and `<lock>/.xflock-f02` (`XF-LAY-05`, `XF-LAY-06`,
@@ -612,6 +724,7 @@ def _ensure_container_dir(
     Hot path runs `lstat(<lock>)`, Linux `XF-NAM-05` on `<lock>`, POSIX `XF-PUB-08` sticky-parent
     check, and `lstat(<lock>/.xflock-f02)` with zero `listdir`, `open`, or `read` calls.
     """
+    dir_mode, file_mode = _modes_for_private(private)
     marker = _protocol._marker_file(lock_path)
     last_stale: OSError | None = None
     verified = False
@@ -647,13 +760,17 @@ def _ensure_container_dir(
                 _refuse_fuse_mount(
                     next((p for p in lock_path.parents if _fs._is_dir(p)), lock_path.parent)
                 )
-                _fs._retry_eintr(lock_path.parent.mkdir, parents=True, exist_ok=True)
+                if private and sys.platform != "win32":
+                    _fs._mkdir_parents(lock_path.parent, dir_mode)
+                else:
+                    _fs._retry_eintr(lock_path.parent.mkdir, parents=True, exist_ok=True)
             elif not is_not_found:
                 raise
             _refuse_fuse_mount(lock_path.parent)
             try:
                 _fs._retry_win_permission(
-                    functools.partial(os.mkdir, lock_path, _LOCK_DIR_MODE), deadline=deadline
+                    functools.partial(os.mkdir, lock_path, dir_mode),
+                    deadline=min(deadline, time.monotonic() + _fs._WIN_RETRY_S),
                 )
                 created_container = True
             except FileExistsError:
@@ -708,7 +825,8 @@ def _ensure_container_dir(
             )
         try:
             _fs._retry_win_permission(
-                functools.partial(_create_empty_exclusive_file, marker), deadline=deadline
+                functools.partial(_create_empty_exclusive_file, marker, file_mode=file_mode),
+                deadline=min(deadline, time.monotonic() + _fs._WIN_RETRY_S),
             )
         except FileExistsError:
             pass
@@ -758,7 +876,7 @@ def _ensure_container_dir(
             try:
                 init_created = True
                 _fs._retry_win_permission(
-                    functools.partial(_create_empty_exclusive_file, init_path),
+                    functools.partial(_create_empty_exclusive_file, init_path, file_mode=file_mode),
                     deadline=min(deadline, time.monotonic() + _fs._WIN_RETRY_S),
                 )
             except FileExistsError:
@@ -890,11 +1008,13 @@ def _try_rmdir_empty_lock(path: Path, *, retry_win_deadline: float | None = None
         return False
 
 
-def _probe_fs_now(lock_path: Path) -> float:
+def _probe_fs_now(lock_path: Path, *, file_mode: int = _OWNER_FILE_MODE) -> float:
     """Measure filesystem clock by creating and removing an ephemeral `retire-<id>.json` probe."""
     probe = lock_path / f"retire-{_protocol._new_lock_token()}.json"
     try:
-        _fs._retry_win_permission(functools.partial(_create_empty_exclusive_file, probe))
+        _fs._retry_win_permission(
+            functools.partial(_create_empty_exclusive_file, probe, file_mode=file_mode)
+        )
         return _fs._retry_eintr(os.lstat, probe).st_mtime
     except OSError:
         return time.time()
@@ -1147,6 +1267,7 @@ def _prune_expired_sidecars(
     now_s: float | None = None,
     exclude_names: frozenset[str] = _EMPTY_NAMES,
     max_entries: int | None = _MAX_PRUNE_CANDIDATES_PER_ACQUIRE,
+    file_mode: int = _OWNER_FILE_MODE,
 ) -> bool:
     """
     Prune `<lock>/` protocol entries older than the retention of 1 h (Rule 5):
@@ -1214,7 +1335,7 @@ def _prune_expired_sidecars(
                 continue
             if stat.S_ISDIR(est.st_mode) and (m_stage is not None or m_clean is not None):
                 if resolved_now is None:
-                    resolved_now = _probe_fs_now(lock_path)
+                    resolved_now = _probe_fs_now(lock_path, file_mode=file_mode)
                 if (resolved_now - est.st_mtime) <= _protocol._SIDECAR_RETENTION_S:
                     continue
                 expired_attempts += 1
@@ -1232,7 +1353,7 @@ def _prune_expired_sidecars(
                         pruned_count += 1
             elif m_retire is not None and stat.S_ISREG(est.st_mode):
                 if resolved_now is None:
-                    resolved_now = _probe_fs_now(lock_path)
+                    resolved_now = _probe_fs_now(lock_path, file_mode=file_mode)
                 if _retire_receipt_age_s(est, resolved_now) <= _protocol._SIDECAR_RETENTION_S:
                     continue
                 expired_attempts += 1
@@ -1246,7 +1367,7 @@ def _prune_expired_sidecars(
                         pruned_count += 1
             elif m_init is not None and stat.S_ISREG(est.st_mode) and est.st_size == 0:
                 if resolved_now is None:
-                    resolved_now = _probe_fs_now(lock_path)
+                    resolved_now = _probe_fs_now(lock_path, file_mode=file_mode)
                 if (resolved_now - est.st_mtime) <= _protocol._SIDECAR_RETENTION_S:
                     continue
                 expired_attempts += 1
@@ -1299,8 +1420,9 @@ def _maybe_prune_expired_sidecars(state: _AcquireState) -> bool:
         if now_s is None:
             with contextlib.suppress(OSError):
                 now_s = _fs._retry_eintr(os.lstat, state.path).st_mtime
+    _, file_mode = _modes_for_private(state.private)
     try:
-        return _prune_expired_sidecars(state.path, now_s=now_s)
+        return _prune_expired_sidecars(state.path, now_s=now_s, file_mode=file_mode)
     except BaseException:
         with guard:
             if _LAST_PRUNE_MONO.get(key) == now_mono:
@@ -1330,9 +1452,11 @@ def _prepare_stage_dir(
     *,
     fsync: bool = True,
     make_parents: bool = False,
+    private: bool = False,
     deadline: float = math.inf,
     container_verified: bool = False,
 ) -> Path:
+    dir_mode, file_mode = _modes_for_private(private)
     encoded = _protocol._serialize_owner_record(token, _liveness._build_owner_identity())
     owner_name = _protocol._owner_filename(token)
     candidate = lock_path / f"stage-{token}"
@@ -1342,9 +1466,14 @@ def _prepare_stage_dir(
         for attempt in range(2):
             try:
                 if not (container_verified and attempt == 0):
-                    _ensure_container_dir(lock_path, make_parents=make_parents, deadline=deadline)
+                    _ensure_container_dir(
+                        lock_path,
+                        make_parents=make_parents,
+                        private=private,
+                        deadline=deadline,
+                    )
                 stage_dir = candidate
-                _fs._retry_win_permission(functools.partial(os.mkdir, candidate, _LOCK_DIR_MODE))
+                _fs._retry_win_permission(functools.partial(os.mkdir, candidate, dir_mode))
                 break
             except FileExistsError as exc:
                 stage_dir = None
@@ -1369,8 +1498,9 @@ def _prepare_stage_dir(
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | _fs._O_NOFOLLOW | _fs._O_CLOEXEC | _fs._O_BINARY
         )
         try:
-            # Mode 0o664 (umask-masked) allows shared-group reclaimers under umask 002 to utime.
-            fd = _fs._retry_eintr(os.open, stage_dir / owner_name, flags, 0o664)
+            # Mode 0o664 (umask-masked) allows shared-group reclaimers under umask 002 to utime;
+            # `private=True` uses 0o600 for owner-only access.
+            fd = _fs._retry_eintr(os.open, stage_dir / owner_name, flags, file_mode)
         except (FileNotFoundError, FileExistsError) as exc:
             raise _StageVanishedError(exc) from exc
         written = 0
@@ -1613,7 +1743,7 @@ def _judge_holder_at_timeout(insp: _protocol._LockInspection, lock_path: Path) -
 
 def _format_timeout_message(
     lock_path: Path,
-    timeout: float,
+    timeout: float | None,
     insp: _protocol._LockInspection,
     now_s: float,
     *,
@@ -1705,7 +1835,8 @@ def _format_timeout_message(
                 f"; xflock does not look for the holder on a Linux SMB mount, but the lock "
                 f"directory shows it (see Operator Recovery in {_protocol._REFERENCE_URL})"
             )
-    message = f"could not acquire lock {lock_path} within {timeout:g}s ({detail}); {action}"
+    timeout_text = "no timeout" if timeout is None else f"{timeout:g}s"
+    message = f"could not acquire lock {lock_path} within {timeout_text} ({detail}); {action}"
     if last_denied is not None:
         message += f"; the last attempt to publish the lock was refused with {last_denied}"
     return message
@@ -2059,13 +2190,16 @@ _ROLLBACK_POLL_S = 0.01
 @dataclass
 class _AcquireState:
     path: Path
-    timeout: float
+    timeout: float | None
     poll_interval: float
     reclaim_dead: bool
     make_parents: bool
     fsync: bool
     deadline: float
+    private: bool = False
     cancel_event: threading.Event | None = None
+    on_contention: Callable[[LockInfo], None] | None = None
+    contention_notified: bool = False
     container_verified: bool = False
     token: str = ""
     stage_dir: Path | None = None
@@ -2096,9 +2230,10 @@ def _sleep_or_cancel(lock_path: Path, cancel_event: threading.Event | None, dela
     if delay <= 0:
         _raise_if_cancelled(lock_path, cancel_event)
         return
+    bounded = min(delay, threading.TIMEOUT_MAX)
     if cancel_event is None:
-        time.sleep(delay)
-    elif cancel_event.wait(delay):
+        time.sleep(bounded)
+    elif cancel_event.wait(bounded):
         raise LockCancelledError(
             f"lock acquisition cancelled for {lock_path}",
             lock_path=lock_path,
@@ -2116,6 +2251,7 @@ def _stage_for_acquire(state: _AcquireState) -> tuple[str, Path] | None:
             stage_token,
             fsync=state.fsync,
             make_parents=state.make_parents,
+            private=state.private,
             deadline=state.deadline,
             container_verified=verified,
         )
@@ -2163,6 +2299,11 @@ def _ensure_fresh_stage(state: _AcquireState) -> bool:
 
 def _build_timeout_error(state: _AcquireState, insp: _protocol._LockInspection) -> LockTimeoutError:
     verdict = _judge_holder_at_timeout(insp, state.path)
+    holder_owner = (
+        _protocol._lock_owner_from_record(insp.info)
+        if insp.kind == "valid" and insp.info is not None
+        else None
+    )
     return LockTimeoutError(
         _format_timeout_message(
             state.path,
@@ -2177,6 +2318,62 @@ def _build_timeout_error(state: _AcquireState, insp: _protocol._LockInspection) 
         lock_path=state.path,
         holder_token=insp.token if insp.kind == "valid" else None,
         holder_state=_HOLDER_STATES[verdict],
+        holder_owner=holder_owner,
+    )
+
+
+def _contention_lock_info(
+    state: _AcquireState,
+    insp: _protocol._LockInspection,
+    liveness_verdict: Literal["verified", "unverified", "dead", "unknown"] | None = None,
+) -> LockInfo:
+    """Build a `LockInfo` snapshot from an already-observed contention inspection (zero extra I/O)."""
+    if insp.kind == "valid":
+        if insp.info is not None:
+            verdict = (
+                liveness_verdict
+                if liveness_verdict is not None
+                else _liveness._probe_owner_liveness_verdict(
+                    insp.info, lock_path=state.path, token=insp.token
+                )
+            )
+            holder_state: LockOwnerLiveness = (
+                "running" if verdict == "verified" else ("dead" if verdict == "dead" else "unknown")
+            )
+            return LockInfo(
+                lock_path=state.path,
+                status="locked",
+                holder_state=holder_state,
+                owner=_protocol._lock_owner_from_record(insp.info),
+                record_token=insp.token,
+            )
+        return LockInfo(lock_path=state.path, status="locked", record_token=insp.token)
+    if insp.kind == "unlisted":
+        return LockInfo(
+            lock_path=state.path,
+            status="unlisted",
+            detail="cannot list lock directory on this mount (XF-INS-05)",
+        )
+    if insp.kind == "empty":
+        return LockInfo(lock_path=state.path, status="empty")
+    if insp.kind == "unexpected":
+        detail = insp.detail or "unexpected lock path state"
+        if detail.startswith(_protocol._UNSUPPORTED_FORMAT_DETAIL):
+            reason: LockInvalidReason = "unsupported_format"
+        elif detail.startswith("unreadable "):
+            reason = "unreadable_record"
+        else:
+            reason = "not_a_lock"
+        return LockInfo(
+            lock_path=state.path,
+            status="invalid",
+            invalid_reason=reason,
+            detail=detail,
+        )
+    return LockInfo(
+        lock_path=state.path,
+        status="contended",
+        detail=insp.detail or "lock contended concurrently during acquisition",
     )
 
 
@@ -2394,7 +2591,11 @@ def _try_commit_stage(state: _AcquireState) -> Literal["committed", "contended",
 
 def _handle_contention(
     state: _AcquireState,
-) -> tuple[Literal["committed", "retry_now", "sleep"], _protocol._LockInspection]:
+) -> tuple[
+    Literal["committed", "retry_now", "sleep"],
+    _protocol._LockInspection,
+    Literal["verified", "unverified", "dead", "unknown"] | None,
+]:
     """Handle one contention cycle after `os.rename()` did not commit."""
     state.restage_retries = 0
     held = _protocol._held_dir(state.path)
@@ -2402,7 +2603,7 @@ def _handle_contention(
 
     if _is_own_committed_inspection(state, insp):
         # Lost-reply `EEXIST`/`ENOTEMPTY`: our staged rename already committed at `<lock>/held`.
-        return "committed", insp
+        return "committed", insp, None
 
     if insp.kind == "not_a_dir":
         raise NotADirectoryError(f"{insp.detail}: {state.path}")
@@ -2413,11 +2614,11 @@ def _handle_contention(
             raise _build_timeout_error(state, insp) from None
         if not state.retried_after_absent:
             state.retried_after_absent = True
-            return "retry_now", insp
+            return "retry_now", insp, None
         # `rename` found a lock twice in a row that inspection cannot see.
         _fs._revalidate_parent_dir(state.path.parent)
         _fs._drop_stale_dir_cache(state.path, held)
-        return "sleep", insp
+        return "sleep", insp, None
 
     state.retried_after_absent = False
 
@@ -2431,53 +2632,54 @@ def _handle_contention(
             state.retried_after_empty = False
             # `rename` and `rmdir` both found a lock whose record inspection cannot see.
             _fs._drop_stale_dir_cache(state.path, held)
-            return "sleep", insp
+            return "sleep", insp, None
         if time.monotonic() < state.deadline:
             if not state.retried_after_empty:
                 state.retried_after_empty = True
-                return "retry_now", insp
-            return "sleep", insp
+                return "retry_now", insp, None
+            return "sleep", insp, None
         if state.post_deadline_empty_retries < 1:
             state.post_deadline_empty_retries += 1
-            return "retry_now", insp
-        return "sleep", insp
+            return "retry_now", insp, None
+        return "sleep", insp, None
 
     state.retried_after_empty = False
 
     if insp.kind == "io_error":
         log.debug("Could not inspect lock path %s: %s", state.path, insp.detail)
         _fs._drop_stale_dir_cache(state.path, held)
-        return "sleep", insp
+        return "sleep", insp, None
 
     if insp.kind == "unexpected":
         log.debug("Refusing to reclaim lock path %s: %s", state.path, insp.detail)
-        return "sleep", insp
+        return "sleep", insp, None
 
-    if (
-        state.reclaim_dead
-        and insp.info is not None
-        and _liveness._probe_owner_liveness(insp.info, lock_path=state.path, token=insp.token)
-        is False
-        and _reclaim_dead_lock(state.path, insp, deadline=state.deadline)
-    ):
-        if time.monotonic() < state.deadline:
-            return "retry_now", insp
-        if state.post_deadline_reclaim_retries < 1:
-            state.post_deadline_reclaim_retries += 1
-            return "retry_now", insp
+    verdict: Literal["verified", "unverified", "dead", "unknown"] | None = None
+    if state.reclaim_dead and insp.info is not None:
+        verdict = _liveness._probe_owner_liveness_verdict(
+            insp.info, lock_path=state.path, token=insp.token
+        )
+        if verdict == "dead" and _reclaim_dead_lock(state.path, insp, deadline=state.deadline):
+            if time.monotonic() < state.deadline:
+                return "retry_now", insp, verdict
+            if state.post_deadline_reclaim_retries < 1:
+                state.post_deadline_reclaim_retries += 1
+                return "retry_now", insp, verdict
 
-    return "sleep", insp
+    return "sleep", insp, verdict
 
 
 def acquire_xflock(
     lock_path: str | os.PathLike[str],
     *,
-    timeout: float = DEFAULT_LOCK_TIMEOUT_S,
+    timeout: float | None = DEFAULT_LOCK_TIMEOUT_S,
     poll_interval: float = DEFAULT_LOCK_POLL_INTERVAL_S,
     reclaim_dead: bool = True,
     make_parents: bool = False,
     fsync: bool = True,
+    private: bool = False,
     cancel_event: threading.Event | None = None,
+    on_contention: Callable[[LockInfo], None] | None = None,
 ) -> XfLock:
     """
     Acquire an exclusive directory lock at `lock_path` and return a bound `XfLock`.
@@ -2494,10 +2696,12 @@ def acquire_xflock(
     Args:
         lock_path: Target directory path representing the mutex.
         timeout: Maximum seconds to wait in the contention loop before raising
-            `LockTimeoutError` (finite and non-negative; `0` makes one attempt). Bounds
-            the contention retry loop, not a single blocked kernel or NFS/SMB syscall.
+            `LockTimeoutError` (finite and non-negative; `0` makes one attempt; `None`
+            waits indefinitely while still honoring `cancel_event`). Bounds the contention
+            retry loop, not a single blocked kernel or NFS/SMB syscall.
         poll_interval: Mean seconds to sleep between contention retries (jittered to
-            0.5x–1.5x). Must be finite and non-negative.
+            0.5x–1.5x). Must be finite and non-negative. For long-wait NFS locks, consider
+            `0.25`–`1.0` to avoid unnecessary metadata RPC load.
         reclaim_dead: When `True` (default), automatically reclaim a lock whose owner is
             strictly proven dead on this machine and in this PID namespace (in this boot,
             or in an earlier boot on verified local filesystems on macOS and Linux's
@@ -2513,6 +2717,11 @@ def acquire_xflock(
             storage before committing `os.rename()` so a power cut on delayed-allocation
             filesystems (such as ext4) cannot leave a zero-length record. Pass `False` to
             opt out in fast try-lock loops.
+        private: When `True`, create newly created parent directories (`make_parents=True`),
+            `<lock>/`, and `stage-<token>/` (`<lock>/held/`) with mode `0o700`, and newly
+            created protocol files (`.xflock-f02`, `.init-<token>`, `owner-<token>.json`)
+            with mode `0o600` on POSIX (masked by `umask`; no-op on Windows). Pre-existing
+            directories are never `chmod`ed.
         cancel_event: Optional `threading.Event` for cooperative cancellation (for example,
             from `asyncio.to_thread` callers). Checked before mutating disk, on each loop
             iteration, during contention sleeps via `cancel_event.wait()`, and before
@@ -2520,13 +2729,22 @@ def acquire_xflock(
             uninterruptibly before `LockCancelledError` propagates. Callers offloading to a
             thread should still release a returned handle if `cancel_event.set()` raced
             after `acquire_xflock()` returned.
+        on_contention: Optional callback invoked at most once with a `LockInfo` snapshot
+            right before the first contention sleep when waiting on another holder (never
+            invoked on immediate acquisition, immediate dead-owner reclaim, or `timeout=0`).
+            Built from the waiter's lightweight contention inspection without extra disk I/O;
+            call `inspect_xflock()` when you need the full invalid-container breakdown
+            (such as `foreign_entries` or `record_token` on unreadable records).
 
     Returns:
         An `XfLock` handle (`lock_path`, `token`, `released`) bound to this acquisition
-        and process.
+        and process. Also usable directly as a `with lease:` context manager.
 
     Raises:
-        ValueError: On invalid `lock_path`, `timeout`, or `poll_interval`.
+        LockNameError: If `lock_path` fails `XF-NAM-02` / `XF-NAM-04` validation
+            (subclass of both `XfLockError` and `ValueError`).
+        ValueError: On invalid `timeout` or `poll_interval`.
+        TypeError: If `on_contention` is neither `None` nor callable.
         LockCancelledError: If `cancel_event` is set before acquisition returns.
         FileNotFoundError: If `<parent>` does not exist and `make_parents=False`.
         NotADirectoryError: If `lock_path` or `<lock>/held` is a symlink, NTFS
@@ -2542,8 +2760,9 @@ def acquire_xflock(
     """
     path = _protocol._validate_lock_path(lock_path)
     _protocol._validate_timing(timeout, poll_interval)
+    _validate_on_contention(on_contention)
     _raise_if_cancelled(path, cancel_event)
-    deadline = time.monotonic() + timeout
+    deadline = math.inf if timeout is None else time.monotonic() + timeout
     state = _AcquireState(
         path=path,
         timeout=timeout,
@@ -2552,13 +2771,17 @@ def acquire_xflock(
         make_parents=make_parents,
         fsync=fsync,
         deadline=deadline,
+        private=private,
         cancel_event=cancel_event,
+        on_contention=on_contention,
     )
 
     while True:
         _raise_if_cancelled(path, cancel_event)
         try:
-            _ensure_container_dir(path, make_parents=make_parents, deadline=deadline)
+            _ensure_container_dir(
+                path, make_parents=make_parents, private=private, deadline=deadline
+            )
             state.container_verified = True
             break
         except _StageVanishedError as vanished:
@@ -2589,10 +2812,11 @@ def acquire_xflock(
             _raise_if_cancelled(path, cancel_event)
             outcome: Literal["committed", "contended", "restage", "retry_now", "sleep"] = "restage"
             insp: _protocol._LockInspection | None = None
+            last_verdict: Literal["verified", "unverified", "dead", "unknown"] | None = None
             if _ensure_fresh_stage(state):
                 outcome = _try_commit_stage(state)
                 if outcome == "contended":
-                    outcome, insp = _handle_contention(state)
+                    outcome, insp, last_verdict = _handle_contention(state)
             if outcome == "committed":
                 _raise_if_cancelled(path, cancel_event)
                 return _finish_acquisition(state)
@@ -2611,9 +2835,22 @@ def acquire_xflock(
                     _sleep_or_cancel(path, cancel_event, min(_fs._WIN_RETRY_POLL_S, remaining))
                 state.restage_retries += 1
                 continue
+            if (
+                state.on_contention is not None
+                and not state.contention_notified
+                and insp is not None
+            ):
+                state.contention_notified = True
+                state.on_contention(_contention_lock_info(state, insp, last_verdict))
+                _raise_if_cancelled(path, cancel_event)
+                remaining = state.deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _build_timeout_error(state, insp) from None
             if state.poll_interval > 0:
                 _sleep_or_cancel(
-                    path, cancel_event, min(state.poll_interval * _poll_jitter(), remaining)
+                    path,
+                    cancel_event,
+                    min(state.poll_interval * _poll_jitter(), remaining, threading.TIMEOUT_MAX),
                 )
     except BaseException as exc:
         _rollback_failed_acquire(state, exc)
@@ -2746,7 +2983,8 @@ def inspect_xflock(lock_path: str | os.PathLike[str]) -> LockInfo:
         `foreign_entries` (capped at 64).
 
     Raises:
-        ValueError: If `lock_path` fails `XF-NAM-02` or `XF-NAM-04`.
+        LockNameError: If `lock_path` fails `XF-NAM-02` or `XF-NAM-04`
+            (subclass of both `XfLockError` and `ValueError`).
         NotADirectoryError: If `lock_path` is a symlink, reparse point, or non-directory
             (`XF-INS-01`).
         OSError: On operational filesystem errors (`EACCES`, `EIO`, `EMFILE`, etc.)
@@ -3020,7 +3258,8 @@ def clean_xflock(lock_path: str | os.PathLike[str]) -> bool:
         exist.
 
     Raises:
-        ValueError: If `lock_path` fails `XF-NAM-02` or `XF-NAM-04`.
+        LockNameError: If `lock_path` fails `XF-NAM-02` or `XF-NAM-04`
+            (subclass of both `XfLockError` and `ValueError`).
         NotADirectoryError: If `lock_path` is a symlink, reparse point, or non-directory.
         InvalidLockContainerError: If `lock_path` is not a verified `f02` container (missing,
             non-regular, or non-empty `.xflock-f02`, including legacy `f01` lock directories)
@@ -3205,7 +3444,9 @@ def release_xflock(lock_path: str | os.PathLike[str], *, token: str) -> bool:
         `True` if this call retired `token`; `False` if `lock_path` no longer held it.
 
     Raises:
-        ValueError: If `lock_path` has an invalid name or `token` fails the token grammar.
+        LockNameError: If `lock_path` fails `XF-NAM-02` or `XF-NAM-04`
+            (subclass of both `XfLockError` and `ValueError`).
+        ValueError: If `token` fails the token grammar.
         NotADirectoryError: If `lock_path` or `<lock_path>/held` is a symlink, reparse
             point, or non-directory.
         InvalidLockContainerError: If `lock_path` holds a legacy `f01` record for `token`.
@@ -3230,81 +3471,14 @@ def _release_by_token_hint(lease: XfLock) -> str:
     )
 
 
-@contextlib.contextmanager
-def xflock(
-    lock_path: str | os.PathLike[str],
+def _exit_lock_context(
+    lease: XfLock,
+    body_exc: BaseException | None,
     *,
-    timeout: float = DEFAULT_LOCK_TIMEOUT_S,
-    poll_interval: float = DEFAULT_LOCK_POLL_INTERVAL_S,
-    reclaim_dead: bool = True,
-    make_parents: bool = False,
-    fsync: bool = True,
     on_foreign_entries: ForeignEntriesPolicy = "raise",
-    cancel_event: threading.Event | None = None,
-) -> Generator[XfLock, None, None]:
-    """
-    Hold an exclusive advisory directory lock at `lock_path` for the `with` block.
-
-    Built for everyday lower-bandwidth cross-process file locking in CLIs, developer
-    tools, and coding-agent apps across local disks (including inside VMs and containers),
-    SMB, FAT/exFAT, and default-option NFSv3/v4; for hot local
-    state, prefer SQLite (WAL mode) or a transactional database. Yields an `XfLock`
-    (`lock_path`, `token`, `released`, `release()`); calling `release()` early inside the
-    block (or from a same-thread signal handler) ends the critical section cleanly without
-    a duplicate release or spurious `LockLostError` on block exit. A forked child skips
-    release on block unwind, leaving the parent's lock intact. If the `with` body raises
-    and release also fails with `OSError`, the body's exception propagates with a recovery
-    note attached via `add_note()`. Full specification:
-    https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md
-
-    Args:
-        lock_path: Target directory path representing the mutex.
-        timeout: Maximum seconds to wait in the contention loop before raising
-            `LockTimeoutError`.
-        poll_interval: Mean seconds to sleep between contention retries.
-        reclaim_dead: Whether to automatically reclaim proven-dead local holders
-            (default `True`). Pass `False` for operator-only mode, or whenever Windows
-            VM clones without `sysprep` or live RAM-snapshot-cloned VMs / `CRIU` restores
-            share a mount without unique machine IDs (or hostnames).
-        make_parents: Whether to create missing parent directories (default `False`).
-        fsync: Whether to flush staged files/directories before committing (default
-            `True` for ext4 power-cut safety; pass `False` to opt out in try-lock loops).
-        on_foreign_entries: How to handle `ForeignEntriesLeftoverError` on normal exit
-            (`"raise"` default, or `"warn"` to log a warning and continue since the
-            critical section succeeded and the owner token was retired).
-        cancel_event: Optional `threading.Event` for cooperative acquisition cancellation.
-
-    Raises:
-        ValueError: On invalid `lock_path`, `timeout`, `poll_interval`, or
-            `on_foreign_entries`.
-        LockCancelledError: If `cancel_event` is set before acquisition returns.
-        FileNotFoundError: If `<parent>` is missing and `make_parents=False`.
-        NotADirectoryError: If `lock_path` or `<lock_path>/held` is a symlink, NTFS
-            junction/reparse point, or regular file.
-        InvalidLockContainerError: If `lock_path` is a legacy `f01` lock directory, a
-            non-empty unrelated directory without `.xflock-f02`, or has a non-regular or
-            non-empty `.xflock-f02`.
-        LockTimeoutError: If acquisition times out.
-        LockLostError: On normal exit if the lock was lost externally.
-        ForeignEntriesLeftoverError: On normal exit with `on_foreign_entries="raise"` if
-            the lock was released, but foreign entries kept `<lock_path>/held` from being
-            removed.
-        OSError: On other filesystem errors during acquisition or normal-exit release. A
-            release error carries the same recovery note.
-    """
-    _validate_on_foreign_entries(on_foreign_entries)
-    lease = acquire_xflock(
-        lock_path,
-        timeout=timeout,
-        poll_interval=poll_interval,
-        reclaim_dead=reclaim_dead,
-        make_parents=make_parents,
-        fsync=fsync,
-        cancel_event=cancel_event,
-    )
-    try:
-        yield lease
-    except BaseException as body_exc:
+) -> None:
+    """Shared context-exit release handler for `xflock()` and `XfLock.__exit__()`."""
+    if body_exc is not None:
         try:
             released = lease._release_for_context_exit(on_foreign_entries="raise")  # pyright: ignore[reportPrivateUsage]
         except ForeignEntriesLeftoverError as exc:
@@ -3332,7 +3506,8 @@ def xflock(
                     lease.lock_path,
                     lease.token,
                 )
-        raise
+        return
+
     try:
         released = lease._release_for_context_exit(on_foreign_entries=on_foreign_entries)  # pyright: ignore[reportPrivateUsage]
     except ForeignEntriesLeftoverError:
@@ -3351,3 +3526,95 @@ def xflock(
             lock_path=lease.lock_path,
             token=lease.token,
         )
+
+
+@contextlib.contextmanager
+def xflock(
+    lock_path: str | os.PathLike[str],
+    *,
+    timeout: float | None = DEFAULT_LOCK_TIMEOUT_S,
+    poll_interval: float = DEFAULT_LOCK_POLL_INTERVAL_S,
+    reclaim_dead: bool = True,
+    make_parents: bool = False,
+    fsync: bool = True,
+    private: bool = False,
+    on_foreign_entries: ForeignEntriesPolicy = "raise",
+    cancel_event: threading.Event | None = None,
+    on_contention: Callable[[LockInfo], None] | None = None,
+) -> Generator[XfLock, None, None]:
+    """
+    Hold an exclusive advisory directory lock at `lock_path` for the `with` block.
+
+    Built for everyday lower-bandwidth cross-process file locking in CLIs, developer
+    tools, and coding-agent apps across local disks (including inside VMs and containers),
+    SMB, FAT/exFAT, and default-option NFSv3/v4; for hot local
+    state, prefer SQLite (WAL mode) or a transactional database. Yields an `XfLock`
+    (`lock_path`, `token`, `released`, `release()`, `assert_owned()`,
+    `is_acquiring_process()`); calling `release()` early inside the
+    block (or from a same-thread signal handler) ends the critical section cleanly without
+    a duplicate release or spurious `LockLostError` on block exit. A forked child skips
+    release on block unwind, leaving the parent's lock intact. If the `with` body raises
+    and release also fails with `OSError`, the body's exception propagates with a recovery
+    note attached via `add_note()`. Full specification:
+    https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md
+
+    Args:
+        lock_path: Target directory path representing the mutex.
+        timeout: Maximum seconds to wait in the contention loop before raising
+            `LockTimeoutError`, or `None` to wait indefinitely.
+        poll_interval: Mean seconds to sleep between contention retries.
+        reclaim_dead: Whether to automatically reclaim proven-dead local holders
+            (default `True`). Pass `False` for operator-only mode, or whenever Windows
+            VM clones without `sysprep` or live RAM-snapshot-cloned VMs / `CRIU` restores
+            share a mount without unique machine IDs (or hostnames).
+        make_parents: Whether to create missing parent directories (default `False`).
+        fsync: Whether to flush staged files/directories before committing (default
+            `True` for ext4 power-cut safety; pass `False` to opt out in try-lock loops).
+        private: When `True`, create newly created directories (`0o700`) and protocol
+            files (`0o600`) with owner-only permissions on POSIX (no-op on Windows).
+        on_foreign_entries: How to handle `ForeignEntriesLeftoverError` on normal exit
+            (`"raise"` default, or `"warn"` to log a warning and continue since the
+            critical section succeeded and the owner token was retired).
+        cancel_event: Optional `threading.Event` for cooperative acquisition cancellation.
+        on_contention: Optional callback invoked at most once with a `LockInfo` snapshot
+            right before the first contention sleep (reuses the waiter's lightweight
+            inspection with zero extra disk I/O; call `inspect_xflock()` for the full
+            invalid-container breakdown).
+
+    Raises:
+        LockNameError: If `lock_path` fails `XF-NAM-02` / `XF-NAM-04` validation.
+        ValueError: On invalid `timeout`, `poll_interval`, or `on_foreign_entries`.
+        TypeError: If `on_contention` is neither `None` nor callable.
+        LockCancelledError: If `cancel_event` is set before acquisition returns.
+        FileNotFoundError: If `<parent>` is missing and `make_parents=False`.
+        NotADirectoryError: If `lock_path` or `<lock_path>/held` is a symlink, NTFS
+            junction/reparse point, or regular file.
+        InvalidLockContainerError: If `lock_path` is a legacy `f01` lock directory, a
+            non-empty unrelated directory without `.xflock-f02`, or has a non-regular
+            `.xflock-f02`.
+        LockTimeoutError: If acquisition times out.
+        LockLostError: On normal exit if the lock was lost externally.
+        ForeignEntriesLeftoverError: On normal exit with `on_foreign_entries="raise"` if
+            the lock was released, but foreign entries kept `<lock_path>/held` from being
+            removed.
+        OSError: On other filesystem errors during acquisition or normal-exit release. A
+            release error carries the same recovery note.
+    """
+    _validate_on_foreign_entries(on_foreign_entries)
+    lease = acquire_xflock(
+        lock_path,
+        timeout=timeout,
+        poll_interval=poll_interval,
+        reclaim_dead=reclaim_dead,
+        make_parents=make_parents,
+        fsync=fsync,
+        private=private,
+        cancel_event=cancel_event,
+        on_contention=on_contention,
+    )
+    try:
+        yield lease
+    except BaseException as body_exc:
+        _exit_lock_context(lease, body_exc, on_foreign_entries="raise")
+        raise
+    _exit_lock_context(lease, None, on_foreign_entries=on_foreign_entries)

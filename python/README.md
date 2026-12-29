@@ -60,14 +60,14 @@ with xflock("state/index.lock", timeout=15.0, make_parents=True) as held:
     data["count"] += 1
     index_path.write_text(json.dumps(data), encoding="utf-8")
 
-# Split acquire/release with a bound XfLock handle (Git-style operator-only mode):
-lock = acquire_xflock("state/index.lock", timeout=15.0, reclaim_dead=False)
-try:
+# Split acquire/release with context-managed XfLock (map LockTimeoutError only on acquire)
+# and server-validated publish fencing (`assert_owned()`):
+lock = acquire_xflock("state/index.lock", timeout=15.0, reclaim_dead=False, private=True)
+with lock:
     data = json.loads(index_path.read_text(encoding="utf-8"))
     data["count"] += 1
+    lock.assert_owned()
     index_path.write_text(json.dumps(data), encoding="utf-8")
-finally:
-    lock.release()
 ```
 
 ### Inspection, Error Handling, and Safe Lock Names
@@ -112,16 +112,18 @@ and `.`, not starting with `-`, not ending with `.`, and not a Windows device na
 
 Top-level `xflock` exports:
 
-- `xflock(lock_path, *, timeout=30.0, poll_interval=0.05, reclaim_dead=True, make_parents=False, fsync=True, cancel_event=None, on_foreign_entries="raise")`
-- `acquire_xflock(..., cancel_event=None) -> XfLock`
+- `xflock(lock_path, *, timeout=30.0, poll_interval=0.05, reclaim_dead=True, make_parents=False, fsync=True, private=False, on_foreign_entries="raise", cancel_event=None, on_contention=None)`
+  (`timeout=None` waits indefinitely; use `poll_interval` of `0.25`–`1.0` for long-wait NFS locks)
+- `acquire_xflock(..., private=False, cancel_event=None, on_contention=None) -> XfLock`
 - `release_xflock(lock_path, *, token: str) -> bool`
 - `clean_xflock(lock_path) -> bool` (offline removal of an idle `f02` container)
 - `inspect_xflock(lock_path) -> LockInfo` (strictly read-only; never creates containers, modifies timestamps, or reclaims)
 - `is_valid_lock_name(name: str) -> bool`
 - `format_release_command(lock_path, *, token: str) -> str`
-- `XfLock` (`lock_path`, `token`, `released`, `release(on_foreign_entries="raise")`, `release_command()`)
+- `XfLock` (`lock_path`, `token`, `released`, `is_acquiring_process()`, `assert_owned()`, `release(on_foreign_entries="raise")`, `release_command()`, context manager `with lease:`)
 - `XfLockError` (common base class for all protocol exceptions; carries `lock_path`)
-- `LockTimeoutError(XfLockError)` (`lock_path`, `holder_token`, `holder_state`)
+- `LockNameError(XfLockError, ValueError)` (`lock_path`; raised on `XF-NAM-02`/`XF-NAM-04` invalid lock names/paths)
+- `LockTimeoutError(XfLockError)` (`lock_path`, `holder_token`, `holder_state`, `holder_owner`)
 - `LockLostError(XfLockError)` (`lock_path`, `token`)
 - `ForeignEntriesLeftoverError(XfLockError)` (`lock_path`, `token`, `entries`)
 - `LockWrongProcessError(XfLockError)` (`lock_path`, `token`, `owner_pid`, `current_pid`)
