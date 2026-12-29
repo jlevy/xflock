@@ -41,9 +41,13 @@ This plan covers two standalone, CI-green stacked PR layers above PR #37
 
 - **Phase 1 (`feat/v03-f02-container-format`):** Full `f02` wire-format cutover across
   `docs/xflock-spec.md`, Python, Rust, TypeScript, CLI (`xflock clean`), conformance
-  vectors/goldens/scenarios/faults/CLI/interop, `devtools/` network harnesses, cached
+  vectors/goldens/scenarios/faults/CLI/interop, `devtools/` network harnesses, Issue #36
+  ergonomics (`on_foreign_entries` / `onForeignEntries`, Python `cancel_event` and
+  `LockCancelledError`, Python `format_release_command` / `release_command()`), cached
   Python `statfs`, `xf-72ji` (per-handle `retire_attempt_id`), `xf-tsl3` (TypeScript
-  prune clock anchor), and companion docs.
+  prune clock anchor), `xf-t0vl` (Linux NFSv4 `EREMOTEIO` retry), `xf-25yl`, `xf-1u52`
+  (TS HFS+ timestamp precision test), `xf-ov3i` (Linux SMB SIGKILL kill-interval tuning),
+  and companion docs.
 - **Phase 2 (`ci/macos-windows-smb-qa`):** Loopback SMB QA harnesses on Windows
   (`New-SmbShare` + UNC loopback) and macOS (`smbd`/Samba + `mount_smbfs`) wired into
   `.github/workflows/verify-network-fs.yml` (`xf-xdi3`), replacing `"Win/macOS SMB
@@ -61,21 +65,26 @@ This plan covers two standalone, CI-green stacked PR layers above PR #37
   `lstat(<lock>/.xflock-f02)`. On Linux SMB, one-time initialization creates
   `.xflock-f02` directly (`O_CREAT | O_EXCL | O_NOFOLLOW`) without listing `<lock>/`
   (Option 3B).
-- **Refuse accidental non-empty directories (`app_data/`) and legacy `f01` locks with a
-  typed error (off Linux SMB):** Introduce `InvalidLockContainerError` (Rust
-  `LockError::InvalidContainer`, TypeScript `InvalidLockContainerError`) carrying
-  structured `reason` (`"legacy_f01_lock"` or `"not_a_lock"`) and optional
-  `record_token`, with zero bytes written into non-empty foreign directories.
+- **Refuse accidental non-empty directories (`app_data/`), non-empty containers on `clean`,
+  and legacy `f01` locks with a typed error (off Linux SMB):** Introduce
+  `InvalidLockContainerError` (Rust `LockError::InvalidContainer`, TypeScript
+  `InvalidLockContainerError`) carrying structured `reason` (`"legacy_f01_lock"`,
+  `"not_a_lock"`, or `"not_empty"`) and optional `record_token`, with zero bytes written
+  into non-empty foreign directories.
 - **Drop legacy `f01` reader complexity cleanly:** Start one-way forward wire
   compatibility fresh at `f02` → `f03` → …, with `.xflock-f02` versioning the container
   layout so future record-only `f03+` upgrades remain rolling-compatible.
 - **Provide safe offline container cleanup:** Ship `clean_xflock` / `cleanXflock` /
   `cleanXflockSync` and `xflock clean <LOCK_PATH>`, verifying `.xflock-f02` is the sole
   entry in `<lock>/` before unlinking and calling non-recursive `rmdir(<lock>)`.
-- **Bundle small high-ROI reliability and performance fixes:** Cache Python’s Linux
-  `libc`/`statfs` handle (avoiding per-acquire `ctypes.CDLL(None)` overhead), persist a
-  per-handle `retire_attempt_id` across all three ports (`xf-72ji`), and anchor
-  TypeScript stage pruning on filesystem server time (`xf-tsl3`).
+- **Bundle Issue #36 ergonomics and small high-ROI reliability fixes:** Ship
+  `on_foreign_entries` (Python) and `onForeignEntries` (TypeScript), Python cooperative
+  cancellation (`cancel_event: threading.Event | None` + `LockCancelledError`), Python
+  shell-safe `format_release_command` / `XfLock.release_command()` /
+  `LockInfo.release_command()`, cached Python Linux `libc`/`statfs`, per-handle
+  `retire_attempt_id` (`xf-72ji`), TypeScript filesystem-clock prune anchoring (`xf-tsl3`),
+  Linux NFSv4 `EREMOTEIO` retry (`xf-t0vl`), SMB `SIGKILL` interval tuning (`xf-ov3i`),
+  and deflaking (`xf-25yl`, `xf-1u52`).
 - **Verify `f02` live on Windows and macOS SMB:** Add Windows and macOS loopback SMB QA
   jobs alongside Linux NFSv3/v4.1/v4.2, Linux SMB 3.0, and local disk formats.
 
@@ -91,9 +100,12 @@ This plan covers two standalone, CI-green stacked PR layers above PR #37
 - **No `VERSION` bump to `0.3.0` in this feature stack:** Root `VERSION` stays at `0.2.0`
   until the dedicated release PR runs `devtools/set_version.py 0.3.0` and updates
   `CHANGELOG.md`, matching the `v0.2.0` release pattern (PR #29).
-- **Deferred to `v0.3.1+`:** Adaptive poll backoff, Python `asyncio` and cancellation,
-  `xflock inspect --token` (`xf-rswv`), `virtiofs` multi-guest QA, Rust/TS CLI ports
-  (`xf-vmvo`), and optional TypeScript Windows native addon (`xf-qfl4`).
+- **Deferred to `v0.3.1+`:** Adaptive poll backoff, Python `asyncio` and Rust
+  cancellation, `xflock inspect --token` (`xf-rswv`), `virtiofs` multi-guest QA, Rust/TS
+  CLI ports (`xf-vmvo`), and optional TypeScript Windows native addon (`xf-qfl4`).
+  Declined from Issue #36: `sanitize_lock_name` (lossy name normalization risks silent
+  collisions; use explicit hashing) and `parent_mode` (conflicts with POSIX umask
+  semantics).
 
 ## Background
 
@@ -140,7 +152,7 @@ gaps). This plan supersedes PRs #30, #33, and #34 cleanly.
 | `XF-JSN-01` | Clean `f02` baseline: writers emit `"xflock": "f02"`. Readers parse `f02` (and future `f02`–`f(n)` within the `f02+` lineage); records with `"xflock": "f01"` are rejected as unreadable (`"unsupported lock format: f01"`), and `"f03+"` as `"unsupported lock format: f03"`. `.xflock-f02` names the container layout introduced in `f02` and stays unchanged for future record-only `f03+` rolling upgrades. |
 | `XF-INS-01` / `XF-INS-05` | Strictly read-only `inspect_xflock`: absent `<lock>` → `unlocked`; non-dir/symlink `<lock>` or non-regular `.xflock-f02` → `invalid` (`not_a_lock`); valid `.xflock-f02` inspects `<lock>/held/` only (`ENOENT` → `unlocked`, empty → `empty`, held → `locked`/`invalid`, or `unlisted` on Linux SMB). When `.xflock-f02` is absent: Linux SMB returns `unlisted` without `listdir(<lock>/)`; other filesystems list `<lock>/` once (`owner-<token>.json` → `invalid` with `invalid_reason="legacy_f01_lock"` and `record_token`; empty or only valid 0-byte regular `.init-<TOKEN>` → `unlocked`; anything else → `invalid` with `invalid_reason="not_a_lock"`). |
 | `XF-RET-01` | Release targets `<lock>/held/owner-<token>.json` → `<lock>/retire-<attempt_id>.json` without requiring `.xflock-f02`. Bound lock handles persist one `retire_attempt_id` per handle so retrying `release()` after a lost-reply + unreadable-receipt outage reconciles its own receipt (`xf-72ji`). |
-| `XF-PRN-04` | Holder-only pruning (`XF-PRN-05`) scans `<lock>/` and prunes expired (>1 h) `stage-*`, `retire-*`, `clean-*`, and 0-byte `.init-<TOKEN>` files (anchored to filesystem time across all 3 languages, closing `xf-tsl3`). Never touches `.xflock-f02`, `held/`, or foreign entries. |
+| `XF-PRN-04` | Holder-only pruning (`XF-PRN-05`) skips Linux SMB completely (`not may_look_into(<lock>)`, keeping `XF-INS-05` unconditional) and on all other filesystems scans `<lock>/` and prunes expired (>1 h) `stage-*`, `retire-*`, `clean-*`, and 0-byte `.init-<TOKEN>` files (anchored to filesystem time across all 3 languages, closing `xf-tsl3`). Never touches `.xflock-f02`, `held/`, or foreign entries. |
 
 #### Read-Only `<parent>` Target Alignment
 
@@ -161,7 +173,7 @@ Step 2.1 skips `mkdir(<lock>)` whenever Step 1.1 already saw `<lock>`.
    action — documented clearly): if `<lock>/` contains *any* entry other than
    `.xflock-f02` (`held/`, `stage-*`, `retire-*`, `clean-*`, `.init-*`, or any foreign
    file such as `.DS_Store`), refuse without modifying disk and raise
-   `InvalidLockContainerError(reason="not_a_lock", ...)` naming the remaining entries.
+   `InvalidLockContainerError(reason="not_empty", ...)` naming the remaining entries.
 5. Unlink `<lock>/.xflock-f02` (suppressing `ENOENT` only if `<lock>` vanished) and call
    non-recursive `rmdir(<lock>)`. Return `True` on success.
 
@@ -194,27 +206,34 @@ Step 2.1 skips `mkdir(<lock>)` whenever Step 1.1 already saw `<lock>`.
 ### API Changes
 
 - **Python (`xflock`):**
-  - New exception: `InvalidLockContainerError(XfLockError)` with attributes `lock_path: Path`,
-    `reason: Literal["legacy_f01_lock", "not_a_lock"]`, `record_token: str | None`,
-    `entries: tuple[str, ...]`.
-  - New function: `clean_xflock(lock_path: str | os.PathLike[str]) -> bool`.
+  - New exceptions: `InvalidLockContainerError(XfLockError)` with `lock_path: Path`,
+    `reason: Literal["legacy_f01_lock", "not_a_lock", "not_empty"]`, `record_token: str | None`,
+    `entries: tuple[str, ...]`; and `LockCancelledError(XfLockError)`.
+  - New functions and helpers: `clean_xflock(lock_path) -> bool`,
+    `format_release_command(lock_path, token) -> str`, `XfLock.release_command()`,
+    `LockInfo.release_command()`.
+  - New options: `on_foreign_entries: Literal["raise", "warn"] = "raise"` on
+    `XfLock.release()` and `xflock()`; `cancel_event: threading.Event | None = None` on
+    `acquire_xflock()` and `xflock()`.
   - Extended `LockInvalidReason`: add `"legacy_f01_lock"`.
   - `is_valid_lock_name("foo.locktmp")` now returns `True`.
 - **Rust (`xflock`):**
-  - New `LockError` variant: `LockError::InvalidContainer { path: PathBuf, reason: ContainerInvalidReason, record_token: Option<String>, entries: Vec<String>, detail: String }`.
-  - New enum: `ContainerInvalidReason { LegacyF01Lock, NotALock }`.
+  - New `LockError` variant: `LockError::InvalidContainer { lock_path: PathBuf, reason: ContainerInvalidReason, record_token: Option<String>, entries: Vec<String>, message: String }`.
+  - New enum: `ContainerInvalidReason { LegacyF01Lock, NotALock, NotEmpty }`.
   - New function: `clean_xflock(lock_path: impl AsRef<Path>) -> Result<bool, LockError>`.
   - Extended `LockInvalidReason`: add `LegacyF01Lock`.
 - **TypeScript (`xflock`):**
   - New error class: `InvalidLockContainerError extends XfLockError` with `lockPath`,
-    `reason: "legacy_f01_lock" | "not_a_lock"`, `recordToken: string | null`,
+    `reason: "legacy_f01_lock" | "not_a_lock" | "not_empty"`, `recordToken: string | null`,
     `entries: readonly string[]`.
   - New functions: `cleanXflock(lockPath)` and `cleanXflockSync(lockPath)`.
+  - New options: `onForeignEntries?: (err: ForeignEntriesLeftoverError) => void` on
+    `XfLock.release()`, `XfLock.releaseSync()`, `withXflock()`, and `withXflockSync()`.
   - Extended `LockInvalidReason`: add `"legacy_f01_lock"`.
 - **CLI (`xflock`):**
-  - New subcommand: `xflock clean <LOCK_PATH>` (`exit 0` cleaned, `exit 1` absent,
-    `exit 74` invalid/non-idle container with clear stderr message naming remaining
-    entries or `legacy_f01_lock`).
+  - New subcommand: `xflock clean [--json] [--] <LOCK_PATH>` (`exit 0` cleaned, `exit 1`
+    absent, `exit 74` invalid/non-empty container with clear stderr message naming
+    remaining entries or `legacy_f01_lock`).
   - `xflock run`: exits `74` on `InvalidLockContainerError` (structured, no prose
     substring matching), printing a clear migration hint for `legacy_f01_lock`.
   - `xflock inspect --json`: `xflock-cli/v1` schema reports `"invalid_reason": "legacy_f01_lock"`
@@ -292,6 +311,32 @@ Step 2.1 skips `mkdir(<lock>)` whenever Step 1.1 already saw `<lock>`.
 
 ## Rollout Plan
 
+### Non-Rolling `f01` → `f02` Cutover Procedure
+
+`f01` (`v0.1`–`v0.2`) and `f02` (`v0.3+`) cannot share a lock path concurrently, and
+`f02` carries no legacy `f01` record-reading support. Both directions fail closed: off
+Linux SMB, `f02` fails fast with `InvalidLockContainerError(reason="legacy_f01_lock")`,
+while `f01` blocks until its full timeout and fails with `"invalid"`. Mixing them live
+still carries narrow cutover hazards:
+
+- On Linux SMB, `f02` skips `listdir(<lock>/)` to keep `XF-INS-05` unconditional, so it
+  writes `.xflock-f02` directly instead of detecting a live `f01` lock.
+- On other filesystems, if an `f01` peer wins an empty `<lock>/` between `f02` init
+  steps 2 and 3, `f02` writes `.init-<token>` inside `f01`’s live `<lock>/`, causing
+  `f01` release to report `ForeignEntriesLeftoverError` (or stranding `f01` if `f02` is
+  killed before step 4).
+
+Upgrading a shared lock path from `v0.1`/`v0.2` (`f01`) to `v0.3` (`f02`) therefore
+requires a clean stop-the-world cutover:
+
+1. Stop all `f01` callers sharing `<lock>`.
+2. Confirm `<lock>` is released (or retire any stuck `f01` lock with `v0.2` `xflock release`).
+3. Optionally remove the obsolete empty `.<name>.locktmp/` (or `<name>.locktmp/`) sibling
+   directory left by `f01`.
+4. Start `v0.3` (`f02`) callers, which initialize `<lock>/.xflock-f02` automatically.
+
+### Release Choreography
+
 1. Submit the formal GitHub stack (`PR #37` → `plan/v03-f02-container-format` →
    `feat/v03-f02-container-format` → `ci/macos-windows-smb-qa`) via `gh stack submit`,
    publishing and verifying Metabrowser guided reviews on each layer and on the stack.
@@ -316,7 +361,8 @@ SMB QA) were confirmed by the owner on 2026-12-28.
 - [`docs/xflock-reference.md`](../../../xflock-reference.md): Lock selection, filesystem
   boundaries, and operator recovery
 - Superseded exploratory container stack: PRs #30, #33, and #34 (epic `xf-mjt5`)
-- Tracked backlog items included in this plan: `xf-72ji`, `xf-tsl3`, `xf-xdi3`
+- Tracked backlog items included in this plan: `xf-72ji`, `xf-tsl3`, `xf-t0vl`,
+  `xf-25yl`, `xf-1u52`, `xf-ov3i`, `xf-xdi3`, and GitHub Issue #36 ergonomics (`xf-ig40`)
 
 <!-- This document follows common-doc-guidelines.md.
 See github.com/jlevy/practical-prose and review guidelines before editing.
