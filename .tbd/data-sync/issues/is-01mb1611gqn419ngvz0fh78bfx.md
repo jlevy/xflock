@@ -3,9 +3,10 @@ type: is
 id: is-01mb1611gqn419ngvz0fh78bfx
 title: Address reviews S and A of stack 42 (f02 container format, v0.3.0)
 kind: epic
-status: open
+status: in_progress
 priority: 1
-version: 21
+version: 27
+delegate: antigravity-d1e04d4b@spud10.local
 labels:
   - review-s
 dependencies: []
@@ -29,8 +30,16 @@ child_order_hints:
   - is-01mb17mqqcsmdx1cztkgardmgv
   - is-01mb17mr2eqa54nrt6x1qgg5yq
   - is-01mb17mrd7dq0z9skgzxnz09jj
+  - is-01mb1d40ncv9ryfct2dytn95yn
+  - is-01mb1d4155a307cxxdh9a2p87n
+  - is-01mb1d41mtc49k4wwjpet2rwpk
+  - is-01mb1d424zwyc0tgck6gr2bar7
+  - is-01mb1d42mry8q4xnfc1x4ht6dz
+hold: null
+hold_until: null
 created_at: 2026-12-29T15:17:15.412Z
-updated_at: 2026-12-29T15:45:34.186Z
+updated_at: 2026-12-29T17:21:14.903Z
+started_at: 2026-12-29T17:21:12.718Z
 ---
 Review S on PR #43 (stack 42, head c2d00410a). One child per finding. NFS kill test (S4) is tracked in xf-io4t.
 
