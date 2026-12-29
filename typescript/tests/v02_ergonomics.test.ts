@@ -31,6 +31,7 @@ import {
   inspectXflockWithOps,
   pruneExpiredSidecarsSync,
   releaseXflockSyncWithOps,
+  releaseXflockWithOps,
 } from "../src/locking.js";
 import {
   INITIAL_PIDNS,
@@ -1516,6 +1517,193 @@ describe("v0.2/v0.3 ergonomics: XfLockError, f02 containers, cleanXflock, inspec
         },
       };
       expect(inspectXflockSyncWithOps(unmarkedChurn, unmarkedEstaleOps).status).toBe("unlocked");
+    } finally {
+      rt.cleanup();
+    }
+  });
+
+  it("covers A2/A3 mount-kind gating, S1 SMB legacy sidecars, A10 marker size, S2 clean race, S6 legacy release, and S8 2nd-listdir race", async () => {
+    const rt = createFaultRuntime({ platform: "linux", verifiedLocal: true });
+    try {
+      // 1. A2: existing path whose statfsMagic returns null must remain unknown, never parent ext4.
+      const mountPoint = path.join(rt.rootDir, "mounted_smb.lock");
+      fs.mkdirSync(mountPoint);
+      const a2Ops = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          statfsMagic: (p: string) => (p === mountPoint ? null : 0xef53),
+        },
+      };
+      expect(inspectXflockSyncWithOps(mountPoint, a2Ops).status).toBe("unlisted");
+
+      // 2. A3: unknown Linux mount refuses pre-existing unmarked dir with EIO (zero readdir/writes),
+      //    while allowing newly created container.
+      const userDir = path.join(rt.rootDir, "unk_user_data");
+      fs.mkdirSync(userDir);
+      fs.writeFileSync(path.join(userDir, "precious.txt"), "keep");
+      const freshUnk = path.join(rt.rootDir, "unk_fresh.lock");
+      const a3Ops = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          statfsMagic: () => null,
+          readdir: (p: string) => {
+            if (p === userDir || p === freshUnk) {
+              throw new Error(`readdir(${p}) must not run on unknown mount`);
+            }
+            return rt.baseFs.readdir(p);
+          },
+        },
+      };
+      let errA3: unknown;
+      try {
+        acquireXflockSyncWithOps(userDir, { timeoutMs: 0, fsync: false }, a3Ops);
+      } catch (e) {
+        errA3 = e;
+      }
+      expect((errA3 as NodeJS.ErrnoException).code).toBe("EIO");
+      expect(fs.existsSync(markerFile(userDir))).toBe(false);
+      const leaseFresh = acquireXflockSyncWithOps(freshUnk, { timeoutMs: 0, fsync: false }, a3Ops);
+      expect(fs.existsSync(markerFile(freshUnk))).toBe(true);
+      expect(leaseFresh.releaseSync()).toBe(true);
+
+      // 3. S1: Confirmed Linux SMB refuses unmarked legacy `.locktmp` sidecars via lstat only,
+      //    skipping legitimate f02 lock containers named `.<name>.locktmp`.
+      const smbOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          statfsMagic: () => 0xfe534d42,
+          readdir: (p: string) => {
+            if (path.dirname(p) === rt.rootDir) {
+              throw new Error(`readdir(${p}) violated XF-INS-05 on Linux SMB`);
+            }
+            return rt.baseFs.readdir(p);
+          },
+        },
+      };
+      fs.mkdirSync(path.join(rt.rootDir, ".smbapp.lock.locktmp"));
+      const smbApp = path.join(rt.rootDir, "smbapp.lock");
+      let errS1: unknown;
+      try {
+        acquireXflockSyncWithOps(smbApp, { timeoutMs: 0, fsync: false }, smbOps);
+      } catch (e) {
+        errS1 = e;
+      }
+      expect(errS1).toBeInstanceOf(InvalidLockContainerError);
+      expect((errS1 as InvalidLockContainerError).reason).toBe("legacy_f01_lock");
+      expect(fs.existsSync(smbApp)).toBe(false);
+
+      fs.mkdirSync(path.join(rt.rootDir, ".smbdot.lock.locktmp"));
+      const smbDot = path.join(rt.rootDir, ".smbdot.lock");
+      expect(() =>
+        acquireXflockSyncWithOps(smbDot, { timeoutMs: 0, fsync: false }, smbOps),
+      ).toThrow(InvalidLockContainerError);
+
+      const f02Locktmp = path.join(rt.rootDir, ".smbjob.locktmp");
+      fs.mkdirSync(f02Locktmp);
+      fs.writeFileSync(markerFile(f02Locktmp), "");
+      const smbJob = path.join(rt.rootDir, "smbjob");
+      const jobLease = acquireXflockSyncWithOps(smbJob, { timeoutMs: 0, fsync: false }, smbOps);
+      expect(jobLease.releaseSync()).toBe(true);
+
+      // 4. A10: Non-empty `.xflock-f02` refused by acquire, inspect, and clean (bytes preserved).
+      const nem = path.join(rt.rootDir, "nonempty_marker.lock");
+      fs.mkdirSync(nem);
+      fs.writeFileSync(markerFile(nem), "user bytes");
+      expect(() => acquireXflockSyncWithOps(nem, { timeoutMs: 0, fsync: false }, rt.ops)).toThrow(
+        InvalidLockContainerError,
+      );
+      expect(inspectXflockSyncWithOps(nem, rt.ops)).toMatchObject({
+        status: "invalid",
+        invalidReason: "not_a_lock",
+      });
+      expect(() => cleanXflockSyncWithOps(nem, rt.ops)).toThrow(InvalidLockContainerError);
+      expect(fs.readFileSync(markerFile(nem), "utf8")).toBe("user bytes");
+
+      // 5. S2: cleanXflock restores `.xflock-f02` on rmdir failure and maps ENOTEMPTY -> not_empty.
+      const cleanRace = path.join(rt.rootDir, "clean_race.lock");
+      fs.mkdirSync(cleanRace);
+      fs.writeFileSync(markerFile(cleanRace), "");
+      const cleanRaceOps = {
+        ...rt.ops,
+        fs: {
+          ...rt.ops.fs,
+          rmdir: (p: string) => {
+            if (p === cleanRace) {
+              fs.writeFileSync(path.join(cleanRace, "raced"), "x");
+            }
+            rt.baseFs.rmdir(p);
+          },
+        },
+      };
+      let errS2: unknown;
+      try {
+        await cleanXflockWithOps(cleanRace, cleanRaceOps);
+      } catch (e) {
+        errS2 = e;
+      }
+      expect(errS2).toBeInstanceOf(InvalidLockContainerError);
+      expect((errS2 as InvalidLockContainerError).reason).toBe("not_empty");
+      expect((errS2 as InvalidLockContainerError).entries).toContain("raced");
+      expect(fs.statSync(markerFile(cleanRace)).size).toBe(0);
+
+      // 6. S6: releaseXflock / releaseXflockSync on legacy f01 `<lock>/owner-<tok>.json` throws
+      //    InvalidLockContainerError(reason="legacy_f01_lock") instead of returning false.
+      const f01Rel = path.join(rt.rootDir, "legacy_rel.lock");
+      fs.mkdirSync(f01Rel);
+      const legacyTok = "20261229T000000Z-000001-tslegacy0001";
+      fs.writeFileSync(path.join(f01Rel, `owner-${legacyTok}.json`), '{"xflock":"f01"}\n');
+      let errS6Sync: unknown;
+      try {
+        releaseXflockSyncWithOps(f01Rel, { token: legacyTok }, rt.ops);
+      } catch (e) {
+        errS6Sync = e;
+      }
+      expect(errS6Sync).toBeInstanceOf(InvalidLockContainerError);
+      expect((errS6Sync as InvalidLockContainerError).reason).toBe("legacy_f01_lock");
+      expect((errS6Sync as InvalidLockContainerError).recordToken).toBe(legacyTok);
+      await expect(releaseXflockWithOps(f01Rel, { token: legacyTok }, rt.ops)).rejects.toThrow(
+        InvalidLockContainerError,
+      );
+      expect(
+        releaseXflockSyncWithOps(f01Rel, { token: "20261229T000000Z-000002-other0000001" }, rt.ops),
+      ).toBe(false);
+
+      // 7. S8: foreign or legacy entry arriving between 1st and 2nd readdir unlinks `.init-*`.
+      for (const [label, planted, expectedReason] of [
+        ["foreign", "notes.txt", "not_a_lock"],
+        ["legacy", "owner-20261229T000000Z-000003-secondlist001.json", "legacy_f01_lock"],
+      ] as const) {
+        const lp = path.join(rt.rootDir, `second_list_${label}.lock`);
+        fs.mkdirSync(lp);
+        let calls = 0;
+        const raceOps = {
+          ...rt.ops,
+          fs: {
+            ...rt.ops.fs,
+            readdir: (p: string) => {
+              if (p === lp) {
+                calls += 1;
+                if (calls === 2) {
+                  fs.writeFileSync(path.join(lp, planted), "x");
+                }
+              }
+              return rt.baseFs.readdir(p);
+            },
+          },
+        };
+        let caught: unknown;
+        try {
+          acquireXflockSyncWithOps(lp, { timeoutMs: 0, fsync: false }, raceOps);
+        } catch (e) {
+          caught = e;
+        }
+        expect(caught).toBeInstanceOf(InvalidLockContainerError);
+        expect((caught as InvalidLockContainerError).reason).toBe(expectedReason);
+        expect(fs.readdirSync(lp)).toEqual([planted]);
+      }
     } finally {
       rt.cleanup();
     }

@@ -1162,6 +1162,34 @@ fn linux_mount_fstype_at(mountinfo: &Path, path: &Path) -> Option<String> {
     protocol::parse_linux_mountinfo_fstype(&text, &mount_id)
 }
 
+#[cfg(any(test, target_os = "linux"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LinuxMountKind {
+    Other,
+    LinuxSmb,
+    Unknown,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn linux_mount_kind_with(
+    path: &Path,
+    lstat_fn: impl Fn(&Path) -> io::Result<StatInfo>,
+    statfs_fn: impl Fn(&Path) -> Option<u64>,
+) -> LinuxMountKind {
+    let magic = match lstat_fn(path) {
+        Ok(st) if st.is_symlink_or_reparse => path.parent().and_then(statfs_fn),
+        Err(err) if err.kind() == ErrorKind::NotFound || is_enotdir_error(&err) => {
+            path.parent().and_then(statfs_fn)
+        }
+        Ok(_) | Err(_) => statfs_fn(path),
+    };
+    match magic {
+        None => LinuxMountKind::Unknown,
+        Some(m) if LINUX_SMB_FS_MAGICS.contains(&m) => LinuxMountKind::LinuxSmb,
+        Some(_) => LinuxMountKind::Other,
+    }
+}
+
 /// Whether both `statfs` and `mountinfo` name a local file system.
 #[cfg(target_os = "linux")]
 fn is_verified_local_linux_with(
@@ -1767,23 +1795,8 @@ impl FsOps for RealFs {
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool {
         #[cfg(target_os = "linux")]
         {
-            let mut is_symlink = false;
-            if let Ok(st) = self.lstat(path) {
-                is_symlink = st.is_symlink_or_reparse;
-                if !is_symlink && st.is_dir {
-                    if let Some(magic) = linux_statfs_magic(path) {
-                        return LINUX_SMB_FS_MAGICS.contains(&magic);
-                    }
-                }
-            }
-            let magic = path.parent().and_then(linux_statfs_magic).or_else(|| {
-                if is_symlink {
-                    None
-                } else {
-                    linux_statfs_magic(path)
-                }
-            });
-            magic.is_some_and(|m| LINUX_SMB_FS_MAGICS.contains(&m))
+            linux_mount_kind_with(path, |p| self.lstat(p), linux_statfs_magic)
+                == LinuxMountKind::LinuxSmb
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -1795,9 +1808,8 @@ impl FsOps for RealFs {
     fn may_look_into(&self, path: &Path) -> bool {
         #[cfg(target_os = "linux")]
         {
-            let magic =
-                linux_statfs_magic(path).or_else(|| path.parent().and_then(linux_statfs_magic));
-            magic.is_some_and(|m| !LINUX_SMB_FS_MAGICS.contains(&m))
+            linux_mount_kind_with(path, |p| self.lstat(p), linux_statfs_magic)
+                == LinuxMountKind::Other
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -2071,6 +2083,67 @@ mod tests {
         let unknown = dir.path().join("gone").join("x.lock");
         assert!(!RealFs.may_look_into(&unknown));
         assert!(!RealFs.is_linux_smb_filesystem(&unknown));
+    }
+
+    /// A2: an existing path whose `statfs` fails (e.g., an SMB mount point while reconnecting)
+    /// must classify as `Unknown` rather than falling back to its local parent's `statfs`.
+    #[test]
+    fn linux_mount_kind_never_falls_back_to_parent_on_existing_path() {
+        let parent = Path::new("/mnt");
+        let mount_point = Path::new("/mnt/smb_share");
+        let absent = Path::new("/mnt/absent.lock");
+        let symlink = Path::new("/mnt/link.lock");
+        let dir_stat = StatInfo {
+            is_dir: true,
+            is_file: false,
+            is_symlink_or_reparse: false,
+            size: 0,
+            mtime_s: 0.0,
+            ctime_s: 0.0,
+            mode: 0o40755,
+            uid: 0,
+        };
+        let link_stat = StatInfo {
+            is_dir: false,
+            is_symlink_or_reparse: true,
+            ..dir_stat
+        };
+        let statfs = |p: &Path| -> Option<u64> {
+            if p == parent {
+                Some(0xEF53) // ext4
+            } else {
+                None
+            }
+        };
+        // Existing mount point whose statfs fails -> Unknown (never parent ext4).
+        assert_eq!(
+            linux_mount_kind_with(mount_point, |_| Ok(dir_stat), statfs),
+            LinuxMountKind::Unknown
+        );
+        // Non-ENOENT lstat error (EIO) -> Unknown.
+        assert_eq!(
+            linux_mount_kind_with(mount_point, |_| Err(io::Error::other("EIO")), statfs),
+            LinuxMountKind::Unknown
+        );
+        // Absent child -> falls back to parent ext4 -> Other.
+        assert_eq!(
+            linux_mount_kind_with(
+                absent,
+                |_| Err(io::Error::from(ErrorKind::NotFound)),
+                statfs
+            ),
+            LinuxMountKind::Other
+        );
+        // Symlink -> queries parent, never follows symlink target.
+        assert_eq!(
+            linux_mount_kind_with(symlink, |_| Ok(link_stat), statfs),
+            LinuxMountKind::Other
+        );
+        // Confirmed SMB magic -> LinuxSmb.
+        assert_eq!(
+            linux_mount_kind_with(mount_point, |_| Ok(dir_stat), |_| Some(0xFE53_4D42)),
+            LinuxMountKind::LinuxSmb
+        );
     }
 
     #[test]

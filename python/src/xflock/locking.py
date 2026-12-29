@@ -399,8 +399,9 @@ def _check_marker_regular(
     lock_path: Path, *, deadline: float = math.inf, read_only: bool = False
 ) -> bool:
     """
-    Return `True` if `<lock>/.xflock-f02` is a regular non-symlink file, `False` if absent, or
-    raise `InvalidLockContainerError(reason="not_a_lock")` if it exists as a non-regular entry.
+    Return `True` if `<lock>/.xflock-f02` is a 0-byte regular non-symlink file, `False` if
+    absent, or raise `InvalidLockContainerError(reason="not_a_lock")` if it exists as a
+    non-regular or non-empty entry.
     """
     marker = _protocol._marker_file(lock_path)
     try:
@@ -428,7 +429,61 @@ def _check_marker_regular(
             reason="not_a_lock",
             entries=(_protocol._MARKER_FILE_NAME,),
         )
+    if mst.st_size != 0:
+        raise InvalidLockContainerError(
+            f"invalid lock container {lock_path}: {_protocol._MARKER_FILE_NAME} is not empty "
+            f"(expected 0-byte marker)",
+            lock_path=lock_path,
+            reason="not_a_lock",
+            entries=(_protocol._MARKER_FILE_NAME,),
+        )
     return True
+
+
+def _check_linux_smb_legacy_f01_sidecar(lock_path: Path) -> None:
+    """
+    On Linux SMB (where `<lock>/` cannot be listed under `XF-INS-05`), detect legacy `f01`
+    siblings (`<parent>/.<name>.locktmp`, plus `<parent>/<name>.locktmp` for dotfile names)
+    via `lstat` only before fast-initializing `.xflock-f02`.
+
+    Skips any `.locktmp` directory that is itself an initialized `f02` container (carrying a
+    valid 0-byte `.xflock-f02` marker) so legitimate `f02` lock names ending in `.locktmp`
+    coexist without false positives.
+    """
+    name = lock_path.name
+    candidates = [f".{name}.locktmp"]
+    if name.startswith("."):
+        candidates.append(f"{name}.locktmp")
+    parent = lock_path.parent
+    for cand_name in candidates:
+        cand = parent / cand_name
+        try:
+            cst = _fs._retry_eintr(os.lstat, cand)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if _fs._is_symlink_or_reparse_point(cst) or not stat.S_ISDIR(cst.st_mode):
+            continue
+        try:
+            cmst = _fs._retry_eintr(os.lstat, _protocol._marker_file(cand))
+        except FileNotFoundError:
+            pass
+        else:
+            if (
+                not _fs._is_symlink_or_reparse_point(cmst)
+                and stat.S_ISREG(cmst.st_mode)
+                and cmst.st_size == 0
+            ):
+                continue
+        raise InvalidLockContainerError(
+            f"refusing to initialize lock {lock_path} on Linux SMB because legacy xflock f01 "
+            f"sidecar directory {cand_name!r} exists in {parent}: xflock f02 cannot share a "
+            f"lock with v0.1/v0.2 callers; stop every f01 caller on this lock, release any "
+            f"legacy lock with v0.2 (or remove the stopped legacy lock and {cand_name!r}), "
+            f"upgrade to xflock f02, and retry",
+            lock_path=lock_path,
+            reason="legacy_f01_lock",
+            entries=(cand_name,),
+        )
 
 
 def _verify_existing_container(lock_path: Path, *, deadline: float) -> os.stat_result:
@@ -523,7 +578,8 @@ def _inspect_init_entries(
         raise InvalidLockContainerError(
             f"lock {lock_path} uses legacy xflock f01 format ({owner_names[0]}): xflock f02 "
             f"cannot share a lock with v0.1/v0.2 callers; stop every f01 caller on this lock, "
-            f"release or clear the legacy lock, upgrade to xflock f02, and retry",
+            f"release the legacy lock with v0.2 (or remove the stopped legacy lock and its "
+            f"sibling .locktmp directory), upgrade to xflock f02, and retry",
             lock_path=lock_path,
             reason="legacy_f01_lock",
             record_token=rec_token,
@@ -559,11 +615,13 @@ def _ensure_container_dir(
     marker = _protocol._marker_file(lock_path)
     last_stale: OSError | None = None
     verified = False
+    created_container = False
     for _pre_attempt in range(_INSPECT_TRANSITION_RETRIES):
         try:
             _verify_existing_container(lock_path, deadline=deadline)
         except OSError as exc:
             if exc.errno == errno.ESTALE:
+                created_container = False
                 last_stale = exc
                 _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
                 continue
@@ -597,12 +655,15 @@ def _ensure_container_dir(
                 _fs._retry_win_permission(
                     functools.partial(os.mkdir, lock_path, _LOCK_DIR_MODE), deadline=deadline
                 )
+                created_container = True
             except FileExistsError:
+                created_container = False
                 _fs._revalidate_parent_dir(lock_path.parent)
             try:
                 _verify_existing_container(lock_path, deadline=deadline)
             except OSError as post_exc:
                 if _is_missing_error(post_exc):
+                    created_container = False
                     last_stale = post_exc
                     _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
                     continue
@@ -613,6 +674,7 @@ def _ensure_container_dir(
                 return lock_path
         except OSError as exc:
             if exc.errno == errno.ESTALE:
+                created_container = False
                 last_stale = exc
                 _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
                 continue
@@ -625,8 +687,25 @@ def _ensure_container_dir(
             last_stale or FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(lock_path))
         )
 
-    # Linux SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux SMB.
+    # Linux SMB fast-init (Option 3B / XF-INS-05) and unknown-mount fail-closed gate:
+    # never list `<lock>/` when `_may_look_into` is False.
     if not _fs._may_look_into(lock_path):
+        if _fs._is_linux_smb_filesystem(lock_path):
+            try:
+                _check_linux_smb_legacy_f01_sidecar(lock_path)
+            except InvalidLockContainerError:
+                if created_container:
+                    with contextlib.suppress(OSError):
+                        _fs._retry_eintr(os.rmdir, lock_path)
+                raise
+        elif not created_container:
+            raise OSError(
+                errno.EIO,
+                f"cannot verify filesystem type of existing lock container {lock_path} "
+                f"(statfs unavailable); refusing to list or initialize it without risking a "
+                f"Linux SMB kernel hang (XF-INS-05)",
+                str(lock_path),
+            )
         try:
             _fs._retry_win_permission(
                 functools.partial(_create_empty_exclusive_file, marker), deadline=deadline
@@ -674,27 +753,32 @@ def _ensure_container_dir(
             continue
 
         init_path = lock_path / f".init-{_protocol._new_lock_token()}"
+        init_created = False
         try:
-            _fs._retry_win_permission(
-                functools.partial(_create_empty_exclusive_file, init_path),
-                deadline=min(deadline, time.monotonic() + _fs._WIN_RETRY_S),
-            )
-        except FileExistsError:
-            continue
-        except OSError as exc:
-            if _is_missing_error(exc) or (
-                exc.errno == errno.ENOTDIR and _fs._is_linux_smb_filesystem(lock_path)
-            ):
-                _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+            try:
+                init_created = True
+                _fs._retry_win_permission(
+                    functools.partial(_create_empty_exclusive_file, init_path),
+                    deadline=min(deadline, time.monotonic() + _fs._WIN_RETRY_S),
+                )
+            except FileExistsError:
+                init_created = False
                 continue
-            raise
-        try:
+            except OSError as exc:
+                init_created = False
+                if _is_missing_error(exc) or (
+                    exc.errno == errno.ENOTDIR and _fs._is_linux_smb_filesystem(lock_path)
+                ):
+                    _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
+                    continue
+                raise
             try:
                 entries2 = _retry_delete_pending(functools.partial(os.listdir, lock_path))
             except OSError as exc:
                 if _is_missing_error(exc):
                     with contextlib.suppress(OSError):
                         _fs._retry_eintr(os.unlink, init_path)
+                    init_created = False
                     _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
                     continue
                 raise
@@ -704,25 +788,30 @@ def _ensure_container_dir(
                 if exc.errno == errno.ESTALE:
                     with contextlib.suppress(OSError):
                         _fs._retry_eintr(os.unlink, init_path)
+                    init_created = False
                     _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
                     continue
                 raise
             if verdict2 == "marker_ready":
                 with contextlib.suppress(OSError):
                     _fs._retry_eintr(os.unlink, init_path)
+                init_created = False
                 return lock_path
             if verdict2 == "retry":
                 with contextlib.suppress(OSError):
                     _fs._retry_eintr(os.unlink, init_path)
+                init_created = False
                 continue
             try:
                 _fs._retry_win_permission(
                     functools.partial(os.rename, init_path, marker),
                     deadline=min(deadline, time.monotonic() + _fs._WIN_RETRY_S),
                 )
+                init_created = False
             except (FileExistsError, FileNotFoundError) as exc:
                 with contextlib.suppress(OSError):
                     _fs._retry_eintr(os.unlink, init_path)
+                init_created = False
                 try:
                     if _check_marker_regular(lock_path, deadline=deadline):
                         return lock_path
@@ -737,6 +826,7 @@ def _ensure_container_dir(
             except OSError as exc:
                 with contextlib.suppress(OSError):
                     _fs._retry_eintr(os.unlink, init_path)
+                init_created = False
                 if exc.errno == errno.ESTALE:
                     _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
                     try:
@@ -758,8 +848,9 @@ def _ensure_container_dir(
                     continue
                 raise
         except BaseException:
-            with contextlib.suppress(OSError):
-                _fs._retry_eintr(os.unlink, init_path)
+            if init_created:
+                with contextlib.suppress(OSError):
+                    _fs._retry_eintr(os.unlink, init_path)
             raise
 
     try:
@@ -1252,14 +1343,17 @@ def _prepare_stage_dir(
             try:
                 if not (container_verified and attempt == 0):
                     _ensure_container_dir(lock_path, make_parents=make_parents, deadline=deadline)
+                stage_dir = candidate
                 _fs._retry_win_permission(functools.partial(os.mkdir, candidate, _LOCK_DIR_MODE))
                 break
             except FileExistsError as exc:
+                stage_dir = None
                 # Retransmitted NFS MKDIR whose first reply was lost; clean empty dir & restage.
                 with contextlib.suppress(OSError):
                     _fs._retry_eintr(os.rmdir, candidate)
                 raise _StageVanishedError(exc) from exc
             except OSError as exc:
+                stage_dir = None
                 if isinstance(exc, (_StickyOwnershipError, NotADirectoryError)):
                     raise
                 if not (
@@ -1270,7 +1364,7 @@ def _prepare_stage_dir(
                 _fs._drop_stale_dir_cache(lock_path.parent, lock_path)
                 if attempt > 0:
                     raise _StageVanishedError(exc) from exc
-        stage_dir = candidate
+        assert stage_dir is not None
         flags = (
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | _fs._O_NOFOLLOW | _fs._O_CLOEXEC | _fs._O_BINARY
         )
@@ -2030,8 +2124,8 @@ def _stage_for_acquire(state: _AcquireState) -> tuple[str, Path] | None:
             raise vanished.error from None
         state.stage_error = vanished.error
         return None
-    except _StickyOwnershipError:
-        raise
+    except _StickyOwnershipError as exc:
+        raise PermissionError(exc.errno, exc.strerror, exc.filename) from None
     except PermissionError as exc:
         if sys.platform == "win32":
             raise
@@ -2095,6 +2189,7 @@ def _finish_acquisition(state: _AcquireState) -> XfLock:
     lease = XfLock(lock_path=state.path, token=state.token)
     _fs._touch_dir_nofollow(_protocol._held_dir(state.path))
     _maybe_prune_expired_sidecars(state)
+    _raise_if_cancelled(state.path, state.cancel_event)
     return lease
 
 
@@ -2471,8 +2566,8 @@ def acquire_xflock(
                 raise vanished.error from None
             state.stage_error = vanished.error
             break
-        except _StickyOwnershipError:
-            raise
+        except _StickyOwnershipError as exc:
+            raise PermissionError(exc.errno, exc.strerror, exc.filename) from None
         except PermissionError as exc:
             if sys.platform == "win32":
                 raise
@@ -2910,12 +3005,15 @@ def clean_xflock(lock_path: str | os.PathLike[str]) -> bool:
     Offline cleanup of an unused `f02` lock container at `lock_path`.
 
     Call only when no process is acquiring, holding, or releasing `lock_path`. Because cleanup
-    intentionally lists `lock_path`, on Linux SMB (`cifs`/`smb3`) mounts (XF-INS-05) run it
-    run it strictly offline after every contender has stopped (`XF-INS-05`). Verifies that
-    `lock_path` is a real non-symlink directory whose sole entry is the regular non-symlink
+    intentionally lists `lock_path`, on Linux SMB (`cifs`/`smb3`) mounts (`XF-INS-05`) run it
+    strictly offline after every contender has stopped. Verifies that `lock_path` is a real
+    non-symlink directory whose sole entry is the 0-byte regular non-symlink
     `<lock>/.xflock-f02` marker before unlinking the marker and calling non-recursive
-    `os.rmdir(lock_path)`. Never deletes held locks, in-flight stages, receipts, foreign
-    files (such as `.DS_Store`), legacy `f01` locks, or unmarked directories.
+    `os.rmdir(lock_path)`. If `os.rmdir(lock_path)` fails (for example, a concurrent caller
+    raced into the container), best-effort recreates `.xflock-f02` so the container is not
+    left unmarked, raising `InvalidLockContainerError(reason="not_empty")` on `ENOTEMPTY`.
+    Never deletes held locks, in-flight stages, receipts, foreign files (such as `.DS_Store`),
+    legacy `f01` locks, or unmarked directories.
 
     Returns:
         `True` if the verified empty container was removed; `False` if `lock_path` does not
@@ -3017,11 +3115,65 @@ def clean_xflock(lock_path: str | os.PathLike[str]) -> bool:
             _fs._retry_win_permission(functools.partial(os.rmdir, path))
         except FileNotFoundError:
             return True
+        except OSError as exc:
+            # Best-effort restore `.xflock-f02` so a failed rmdir never strands an unmarked dir.
+            with contextlib.suppress(OSError):
+                _create_empty_exclusive_file(_protocol._marker_file(path))
+            is_not_empty = (
+                exc.errno in {errno.ENOTEMPTY, errno.EEXIST}
+                or getattr(exc, "winerror", None) == _fs._WIN_ERROR_DIR_NOT_EMPTY
+            )
+            if is_not_empty:
+                rem: list[str] = []
+                with contextlib.suppress(OSError):
+                    rem = sorted(
+                        _protocol._sanitize_display_name(n)
+                        for n in _fs._retry_eintr(os.listdir, path)
+                        if n != _protocol._MARKER_FILE_NAME
+                    )[: _protocol._MAX_INSPECT_FOREIGN_ENTRIES]
+                raise InvalidLockContainerError(
+                    f"cannot clean lock container {path}: directory became non-empty during "
+                    f"cleanup",
+                    lock_path=path,
+                    reason="not_empty",
+                    entries=rem,
+                ) from exc
+            raise
         return True
     except PermissionError as exc:
         if sys.platform == "win32":
             raise
         raise _with_cross_user_hint(exc, f"cannot clean lock {path}") from exc
+
+
+def _raise_if_legacy_f01_release_target(path: Path, token: str) -> None:
+    """
+    On a `release_xflock()` miss (`False`), check via `lstat` only (zero `listdir`, safe on
+    Linux SMB) whether `<lock>/owner-<token>.json` is a legacy `f01` lock without `.xflock-f02`.
+    """
+    try:
+        _fs._retry_eintr(os.lstat, _protocol._marker_file(path))
+        return
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    owner_name = _protocol._owner_filename(token)
+    try:
+        ost = _fs._retry_eintr(os.lstat, path / owner_name)
+    except OSError:
+        return
+    if not _fs._is_symlink_or_reparse_point(ost) and stat.S_ISREG(ost.st_mode):
+        raise InvalidLockContainerError(
+            f"cannot release legacy xflock f01 lock {path} with xflock f02 ({owner_name}): "
+            f"stop every v0.1/v0.2 (f01) caller on this lock, release the legacy lock with "
+            f"v0.2 (or remove the stopped legacy lock and its sibling .locktmp directory), "
+            f"upgrade to xflock f02, and retry",
+            lock_path=path,
+            reason="legacy_f01_lock",
+            record_token=token,
+            entries=(owner_name,),
+        )
 
 
 def release_xflock(lock_path: str | os.PathLike[str], *, token: str) -> bool:
@@ -3036,9 +3188,12 @@ def release_xflock(lock_path: str | os.PathLike[str], *, token: str) -> bool:
     Moves `owner-<token>.json` out to `<lock_path>/retire-<attempt_id>.json` (or unlinks
     it in place if that fails with `ENOSPC` or `EDQUOT`), removes `<lock_path>/held` if
     empty, and unlinks the receipt. Stale, duplicate, or wrong-token calls return
-    `False` without touching any successor. If unexpected foreign entries remain inside
-    `<lock_path>/held`, `owner-<token>.json` is still retired cleanly before raising
-    `ForeignEntriesLeftoverError` listing the leftovers. Full specification:
+    `False` without touching any successor. If `<lock_path>` holds a legacy `f01`
+    `<lock_path>/owner-<token>.json` without `.xflock-f02`, raises
+    `InvalidLockContainerError(reason="legacy_f01_lock")` instead of returning `False`.
+    If unexpected foreign entries remain inside `<lock_path>/held`, `owner-<token>.json`
+    is still retired cleanly before raising `ForeignEntriesLeftoverError` listing the
+    leftovers. Full specification:
     https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md
 
     Args:
@@ -3052,6 +3207,7 @@ def release_xflock(lock_path: str | os.PathLike[str], *, token: str) -> bool:
         ValueError: If `lock_path` has an invalid name or `token` fails the token grammar.
         NotADirectoryError: If `lock_path` or `<lock_path>/held` is a symlink, reparse
             point, or non-directory.
+        InvalidLockContainerError: If `lock_path` holds a legacy `f01` record for `token`.
         PermissionError: On POSIX permission failure after bounded retry.
         ForeignEntriesLeftoverError: If `token` was retired, but foreign entries kept
             `<lock_path>/held` from being removed.
@@ -3060,7 +3216,10 @@ def release_xflock(lock_path: str | os.PathLike[str], *, token: str) -> bool:
     path = _protocol._validate_lock_path(lock_path)
     if not _protocol._is_valid_token(token):
         raise ValueError(f"invalid lock token: {token!r}")
-    return _release_checked(path, token=token)
+    released = _release_checked(path, token=token)
+    if not released:
+        _raise_if_legacy_f01_release_target(path, token)
+    return released
 
 
 def _release_by_token_hint(lease: XfLock) -> str:

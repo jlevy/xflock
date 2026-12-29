@@ -248,11 +248,17 @@ makes the whole group impossible.
 Handle case by case only what remains: real bugs and real limits of that platform.
 Slow test runs confirm such a model. They do not replace it.
 
-**Compatibility goes one way:** Every released format reads what all earlier formats wrote.
-An older `f(n)` peer (for example, `f01`) does not have to understand what a newer `f(n+1)`
-peer (for example, `f02`) writes: it treats an `f(n+1)` record as an unreadable,
-unsupported lock (`holder_state="invalid"`, with no `holder_token`) and reports that it
-needs an upgrade.
+**Compatibility goes one way (from `f02` onward):** Moving from `f01` (`v0.1`/`v0.2`) to
+`f02` (`v0.3`) is a **breaking, non-rolling container-layout cutover** (pre-1.0): `f02`
+moves all protocol state inside `<lock>/` with `<lock>/.xflock-f02`, does not read `f01`
+records, and refuses legacy `f01` lock directories instead of sharing a lock path with
+`f01` callers.
+Starting from `f02`, every later record format (`f03`, `f04`, …) keeps the `f02` container
+layout and reads every earlier record format from `f02` through its own tag.
+An older `f(n)` peer (`n >= 2`, for example `f02`) does not have to understand what a
+newer `f(n+1)` peer (for example `f03`) writes: it treats an `f(n+1)` record as an
+unreadable, unsupported lock (`holder_state="invalid"`, with no `holder_token`) and
+reports that it needs an upgrade.
 Live mutual exclusion still holds while an `f(n+1)` holder releases normally, but mixed
 formats degrade crash handling and diagnosis:
 
@@ -264,8 +270,8 @@ formats degrade crash handling and diagnosis:
   and fails with `holder_state="invalid"` and no `holder_token` instead of naming the
   holder for operator recovery.
 
-Because of that, bumping the record format (for example, `f01` to `f02`) across shared
-hosts or processes requires a **two-phase rolling upgrade**:
+Because of that, bumping the record format from `f02` onward (for example, `f02` to
+`f03`) across shared hosts or processes requires a **two-phase rolling upgrade**:
 
 1. **Phase 1 (deploy readers):** Deploy the new release across all hosts on the share
    while keeping writers emitting `f(n)`, so every host can read `f(n+1)` before any host

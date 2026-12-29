@@ -677,31 +677,41 @@ export function anchoringCwd(ops: RuntimeOps): string {
   );
 }
 
-export function isLinuxSmbFilesystem(ops: RuntimeOps, targetPath: string): boolean {
+type LinuxMountKind = "other" | "linux_smb" | "unknown";
+
+/**
+ * Classify `targetPath`'s Linux filesystem without following a symlink at `targetPath` and without
+ * falling back to `parentDirPath(targetPath)` when `targetPath` exists (so an SMB mount point
+ * whose `statfs` fails while reconnecting remains `"unknown"` rather than inheriting a local
+ * parent's `"other"`).
+ */
+function linuxMountKind(ops: RuntimeOps, targetPath: string): LinuxMountKind {
   if (ops.fs.platform !== "linux") {
-    return false;
+    return "other";
   }
-  let isSymlink = false;
+  let magic: number | null;
   try {
     const st = ops.fs.lstat(targetPath);
-    isSymlink = isSymlinkOrReparsePoint(st);
-    if (!isSymlink && st.isDirectory) {
-      const magic = linuxStatfsMagic(ops, targetPath);
-      if (magic !== null) {
-        return LINUX_SMB_FS_MAGICS.has(magic);
-      }
-    }
+    magic = isSymlinkOrReparsePoint(st)
+      ? linuxStatfsMagic(ops, parentDirPath(targetPath))
+      : linuxStatfsMagic(ops, targetPath);
   } catch (err) {
     if (!isErrnoError(err)) {
       throw err;
     }
+    magic =
+      isNotFoundError(err) || isNotDirError(err)
+        ? linuxStatfsMagic(ops, parentDirPath(targetPath))
+        : linuxStatfsMagic(ops, targetPath);
   }
-  // Fallback checks parent first so a local symlink at `targetPath` pointing to SMB is never followed.
-  let magic = linuxStatfsMagic(ops, parentDirPath(targetPath));
-  if (magic === null && !isSymlink) {
-    magic = linuxStatfsMagic(ops, targetPath);
+  if (magic === null) {
+    return "unknown";
   }
-  return magic !== null && LINUX_SMB_FS_MAGICS.has(magic);
+  return LINUX_SMB_FS_MAGICS.has(magic) ? "linux_smb" : "other";
+}
+
+export function isLinuxSmbFilesystem(ops: RuntimeOps, targetPath: string): boolean {
+  return linuxMountKind(ops, targetPath) === "linux_smb";
 }
 
 /**
@@ -710,12 +720,7 @@ export function isLinuxSmbFilesystem(ops: RuntimeOps, targetPath: string): boole
  * Linux if `statfs` fails, as it can on a soft SMB mount while it reconnects.
  */
 export function mayLookInto(ops: RuntimeOps, lockPath: string): boolean {
-  if (ops.fs.platform === "linux") {
-    let magic = linuxStatfsMagic(ops, lockPath);
-    magic ??= linuxStatfsMagic(ops, parentDirPath(lockPath));
-    return magic !== null && !LINUX_SMB_FS_MAGICS.has(magic);
-  }
-  return true;
+  return linuxMountKind(ops, lockPath) === "other";
 }
 
 export function isLinuxFuseMount(ops: RuntimeOps, dir: string): boolean {

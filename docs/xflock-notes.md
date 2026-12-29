@@ -159,10 +159,12 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     `fs/nfs/nfs4proc.c`, which executes synchronously rather than asynchronously like
     `OPEN`) can abort with `-ERESTARTSYS` after `nfsd` has granted the lease, leaving an
     orphaned directory delegation on the server.
-    A conflicting `rename` from another NFSv4 client then stalls on `NFS4ERR_DELAY` for
-    up to the server’s lease period (90 s default) while holding `sb->s_vfs_rename_mutex`,
-    blocking other cross-directory renames on that mount until the lease expires or the
-    waiting process is killed.
+    A conflicting mutation inside `<lock>/` (same-directory publish or retire `rename`,
+    `mkdir`, `unlink`) from another NFSv4 client then stalls on `NFS4ERR_DELAY` for up to
+    the server’s lease period plus recall grace (~90 s default, observed up to ~2 min)
+    while holding directory locks, blocking other contenders on that mount until the lease
+    expires or the waiting process is killed (in TypeScript’s async API, synchronous
+    `node:fs` syscalls also block the event loop during a kernel stall).
     Mutual exclusion is preserved (token-named retirement also remains safe if `nfsiod`
     retries a `SIGKILL`ed async `rename` in the background); the Linux client workaround is
     setting `nfsv4.directory_delegations=N` before mounting (tracked in
@@ -368,7 +370,7 @@ def release_xflock(
 def clean_xflock(lock_path: str | os.PathLike[str]) -> bool: ...
 def inspect_xflock(lock_path: str | os.PathLike[str]) -> LockInfo: ...
 def is_valid_lock_name(name: str) -> bool: ...
-def format_release_command(lock_path: str | os.PathLike[str], *, token: str) -> str: ...
+def format_release_command(lock_path: str | os.PathLike[str], *, token: str) -> str: ...  # Python-only helper
 
 class XfLock:
     lock_path: Path

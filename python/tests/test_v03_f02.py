@@ -115,8 +115,10 @@ def test_sticky_parent_ownership_check_follows_symlinked_parent(
 
     monkeypatch.setattr(os, "stat", fake_stat)
     monkeypatch.setattr(os, "lstat", fake_lstat)
-    with pytest.raises(PermissionError, match="sticky world-writable"):
+    with pytest.raises(PermissionError, match="sticky world-writable") as exc_info:
         acquire_xflock(lock_path, timeout=0.0, fsync=False)
+    # S12: never leak private `_StickyOwnershipError` class to callers.
+    assert type(exc_info.value) is PermissionError
 
 
 def test_preexisting_f02_container_on_linux_fuse_refused(
@@ -922,3 +924,321 @@ def test_l7_windows_batch_hint_uses_windows_double_quoting(monkeypatch: pytest.M
     assert code == _cli.EXIT_NOT_EXECUTABLE
     assert '"C:\\my locks\\app.lock"' in msg
     assert "'C:\\my locks\\app.lock'" not in msg
+
+
+#
+# ---- Review Round S & A fixes (A2, A3, S1, A10, S2, S6, S8, S11, A7) ----
+
+
+def test_a2_linux_mount_kind_never_falls_back_to_parent_on_existing_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Existing path whose `statfs` fails must classify as unknown, never inherit parent's ext4."""
+    existing = tmp_path / "mounted_smb.lock"
+    existing.mkdir()
+    absent = tmp_path / "absent.lock"
+
+    def fake_magic(p: Path) -> int | None:
+        if p == existing:
+            return None  # Reconnecting mount point: statfs(existing) fails.
+        if p == tmp_path:
+            return 0xEF53  # Local ext4 parent.
+        return None
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(_fs, "_linux_statfs_magic", fake_magic)
+
+    assert _fs._linux_mount_kind(existing) == "unknown"
+    assert _fs._may_look_into(existing) is False
+    assert _fs._is_linux_smb_filesystem(existing) is False
+
+    # Absent child legitimately falls back to parent.
+    assert _fs._linux_mount_kind(absent) == "other"
+    assert _fs._may_look_into(absent) is True
+
+    # Non-ENOENT lstat error on child returns unknown without falling back to parent.
+    real_lstat = os.lstat
+
+    def eio_lstat(p: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if Path(p) == existing:
+            raise OSError(errno.EIO, "reconnecting mount", str(p))
+        return real_lstat(p, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", eio_lstat)
+    assert _fs._linux_mount_kind(existing) == "unknown"
+    assert _fs._may_look_into(existing) is False
+
+
+def test_a3_unknown_linux_mount_gates_init_on_container_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On an unknown Linux mount, refuse pre-existing unmarked dirs with EIO; allow newly created."""
+    preexisting = tmp_path / "user_data"
+    preexisting.mkdir()
+    (preexisting / "precious.txt").write_text("keep", encoding="utf-8")
+    fresh = tmp_path / "fresh.lock"
+
+    def _always_false(_p: Path) -> bool:
+        return False
+
+    monkeypatch.setattr(_fs, "_may_look_into", _always_false)
+    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_false)
+
+    real_listdir = os.listdir
+
+    def forbid_list(p: Any = ".") -> list[str]:
+        if not isinstance(p, int) and Path(p) in (preexisting, fresh):
+            pytest.fail(f"listdir({p}) must not be called on unknown Linux mount")
+        return real_listdir(p)
+
+    monkeypatch.setattr(os, "listdir", forbid_list)
+
+    # Pre-existing unmarked directory -> operational EIO, no marker created, data untouched.
+    with pytest.raises(OSError, match="cannot verify filesystem type") as exc_info:
+        acquire_xflock(preexisting, timeout=0.0, fsync=False)
+    assert exc_info.value.errno == errno.EIO
+    assert not (preexisting / ".xflock-f02").exists()
+    assert (preexisting / "precious.txt").read_text(encoding="utf-8") == "keep"
+
+    # Brand-new lock path created by this call -> allowed to initialize directly without listing.
+    with xflock(fresh, timeout=0.5, fsync=False):
+        assert (fresh / ".xflock-f02").is_file()
+
+
+def test_s1_linux_smb_fast_init_checks_legacy_f01_sidecars_and_allows_f02_locktmp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Confirmed Linux SMB fast-init refuses unmarked legacy `.locktmp` sidecars via `lstat` only."""
+
+    def _always_false(_p: Path) -> bool:
+        return False
+
+    def _always_true(_p: Path) -> bool:
+        return True
+
+    monkeypatch.setattr(_fs, "_may_look_into", _always_false)
+    monkeypatch.setattr(_fs, "_is_linux_smb_filesystem", _always_true)
+
+    real_listdir = os.listdir
+
+    def forbid_lock_list(p: Any = ".") -> list[str]:
+        if not isinstance(p, int) and Path(p).parent == tmp_path:
+            pytest.fail(f"listdir({p}) violated XF-INS-05 on Linux SMB")
+        return real_listdir(p)
+
+    monkeypatch.setattr(os, "listdir", forbid_lock_list)
+
+    # 1. Ordinary lock with pre-existing unmarked `.app.lock.locktmp` sidecar (absent container
+    #    gets cleaned up if newly created; existing container gets no `.xflock-f02`).
+    (tmp_path / ".app.lock.locktmp").mkdir()
+    app_lock = tmp_path / "app.lock"
+    with pytest.raises(InvalidLockContainerError) as exc1:
+        acquire_xflock(app_lock, timeout=0.0, fsync=False)
+    assert exc1.value.reason == "legacy_f01_lock"
+    assert exc1.value.entries == (".app.lock.locktmp",)
+    assert not app_lock.exists()
+
+    app_lock.mkdir()
+    with pytest.raises(InvalidLockContainerError) as exc1b:
+        acquire_xflock(app_lock, timeout=0.0, fsync=False)
+    assert exc1b.value.reason == "legacy_f01_lock"
+    assert not (app_lock / ".xflock-f02").exists()
+
+    # 2. Dotfile lock with v0.2 single-dot `<name>.locktmp` AND v0.1 double-dot `.<name>.locktmp`.
+    (tmp_path / ".cfg.lock.locktmp").mkdir()
+    cfg_lock = tmp_path / ".cfg.lock"
+    with pytest.raises(InvalidLockContainerError) as exc2:
+        acquire_xflock(cfg_lock, timeout=0.0, fsync=False)
+    assert exc2.value.reason == "legacy_f01_lock"
+    assert exc2.value.entries == (".cfg.lock.locktmp",)
+
+    (tmp_path / ".cfg.lock.locktmp").rmdir()
+    (tmp_path / "..cfg.lock.locktmp").mkdir()
+    with pytest.raises(InvalidLockContainerError) as exc2b:
+        acquire_xflock(cfg_lock, timeout=0.0, fsync=False)
+    assert exc2b.value.reason == "legacy_f01_lock"
+    assert exc2b.value.entries == ("..cfg.lock.locktmp",)
+
+    # 3. Legitimate f02 lock named `.job.locktmp` (has valid 0-byte `.xflock-f02`) must NOT block `job`!
+    f02_sidecar_named = tmp_path / ".job.locktmp"
+    f02_sidecar_named.mkdir()
+    (f02_sidecar_named / ".xflock-f02").write_bytes(b"")
+    job_lock = tmp_path / "job"
+    with xflock(job_lock, timeout=0.5, fsync=False):
+        assert (job_lock / ".xflock-f02").is_file()
+
+
+def test_a10_nonempty_marker_file_refused_everywhere_and_preserved_by_clean(tmp_path: Path) -> None:
+    lock_path = tmp_path / "nonempty_marker.lock"
+    lock_path.mkdir()
+    marker = lock_path / ".xflock-f02"
+    marker.write_bytes(b"user data")
+
+    with pytest.raises(InvalidLockContainerError) as exc_acq:
+        acquire_xflock(lock_path, timeout=0.0, fsync=False)
+    assert exc_acq.value.reason == "not_a_lock"
+
+    info = inspect_xflock(lock_path)
+    assert info.status == "invalid"
+    assert info.invalid_reason == "not_a_lock"
+
+    with pytest.raises(InvalidLockContainerError) as exc_cln:
+        clean_xflock(lock_path)
+    assert exc_cln.value.reason == "not_a_lock"
+    assert marker.read_bytes() == b"user data"
+
+
+def test_s2_clean_xflock_restores_marker_and_maps_enotempty_on_rmdir_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Concurrent entry appears after marker unlink, causing rmdir ENOTEMPTY.
+    lock_path = tmp_path / "race_clean.lock"
+    with xflock(lock_path, fsync=False):
+        pass
+    real_rmdir = os.rmdir
+
+    def race_before_rmdir(p: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(p) == lock_path:
+            (lock_path / "raced_file").write_bytes(b"x")
+        real_rmdir(p, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", race_before_rmdir)
+    with pytest.raises(InvalidLockContainerError) as exc_info:
+        clean_xflock(lock_path)
+    assert exc_info.value.reason == "not_empty"
+    assert "raced_file" in exc_info.value.entries
+    assert (lock_path / ".xflock-f02").is_file()
+    assert (lock_path / ".xflock-f02").stat().st_size == 0
+    monkeypatch.undo()
+
+    # 2. Operational EIO on rmdir also restores `.xflock-f02` without masking EIO.
+    (lock_path / "raced_file").unlink()
+
+    def eio_rmdir(p: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(p) == lock_path:
+            raise OSError(errno.EIO, "transient rmdir error", str(p))
+        real_rmdir(p, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rmdir", eio_rmdir)
+    with pytest.raises(OSError) as exc_eio:
+        clean_xflock(lock_path)
+    assert exc_eio.value.errno == errno.EIO
+    assert (lock_path / ".xflock-f02").is_file()
+
+
+def test_s6_release_xflock_detects_legacy_f01_lock_instead_of_returning_false(
+    tmp_path: Path,
+) -> None:
+    f01 = tmp_path / "legacy_rel.lock"
+    f01.mkdir()
+    tok = _protocol._new_lock_token()
+    (f01 / f"owner-{tok}.json").write_text('{"xflock":"f01"}\n', encoding="utf-8")
+
+    with pytest.raises(InvalidLockContainerError) as exc_info:
+        release_xflock(f01, token=tok)
+    assert exc_info.value.reason == "legacy_f01_lock"
+    assert exc_info.value.record_token == tok
+
+    # Wrong token on legacy f01 dir or missing f02 lock still returns False.
+    other_tok = _protocol._new_lock_token()
+    assert release_xflock(f01, token=other_tok) is False
+    assert release_xflock(tmp_path / "absent.lock", token=tok) is False
+
+
+def test_s8_second_listdir_init_race_unlinks_init_file_and_fails_fast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Foreign or legacy f01 entry arriving between 1st and 2nd listdir cleans up `.init-*`."""
+    for case_name, planted_name, expected_reason in (
+        ("foreign", "notes.txt", "not_a_lock"),
+        ("legacy", f"owner-{_protocol._new_lock_token()}.json", "legacy_f01_lock"),
+    ):
+        lock_path = tmp_path / f"second_list_{case_name}.lock"
+        lock_path.mkdir()
+        real_listdir = os.listdir
+        calls = [0]
+
+        def inject_on_second_list(
+            p: Any = ".",
+            *,
+            _lp: Path = lock_path,
+            _pn: str = planted_name,
+            _c: list[int] = calls,
+            _rl: Any = real_listdir,
+        ) -> list[str]:
+            if not isinstance(p, int) and Path(p) == _lp:
+                _c[0] += 1
+                if _c[0] == 2:
+                    (_lp / _pn).write_bytes(b"data")
+            return cast("list[str]", _rl(p))
+
+        monkeypatch.setattr(os, "listdir", inject_on_second_list)
+        with pytest.raises(InvalidLockContainerError) as exc_info:
+            acquire_xflock(lock_path, timeout=0.0, fsync=False)
+        monkeypatch.undo()
+        assert exc_info.value.reason == expected_reason
+        assert calls == [2]
+        assert not (lock_path / ".xflock-f02").exists()
+        assert list(lock_path.iterdir()) == [lock_path / planted_name]
+
+
+def test_s11_interrupt_after_stage_mkdir_and_init_create_cleans_up_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. KeyboardInterrupt right after os.mkdir(stage-*) removes stage-*.
+    lock1 = tmp_path / "int_stage.lock"
+    with xflock(lock1, fsync=False):
+        pass
+    real_mkdir = os.mkdir
+
+    def interrupt_after_stage_mkdir(p: Any, *args: Any, **kwargs: Any) -> None:
+        real_mkdir(p, *args, **kwargs)
+        if Path(p).parent == lock1 and Path(p).name.startswith("stage-"):
+            raise KeyboardInterrupt("signal right after stage mkdir")
+
+    monkeypatch.setattr(os, "mkdir", interrupt_after_stage_mkdir)
+    with pytest.raises(KeyboardInterrupt):
+        acquire_xflock(lock1, timeout=0.5, fsync=False)
+    monkeypatch.undo()
+    assert sorted(p.name for p in lock1.iterdir()) == [".xflock-f02"]
+
+    # 2. KeyboardInterrupt right after creating `.init-*` unlinks `.init-*`.
+    lock2 = tmp_path / "int_init.lock"
+    lock2.mkdir()
+    real_create = _locking._create_empty_exclusive_file
+
+    def interrupt_after_init_create(p: Path) -> None:
+        real_create(p)
+        if p.name.startswith(".init-"):
+            raise KeyboardInterrupt("signal right after init create")
+
+    monkeypatch.setattr(_locking, "_create_empty_exclusive_file", interrupt_after_init_create)
+    with pytest.raises(KeyboardInterrupt):
+        acquire_xflock(lock2, timeout=0.5, fsync=False)
+    monkeypatch.undo()
+    assert list(lock2.iterdir()) == []
+
+
+def test_a7_cancel_event_during_post_commit_pruning_rolls_back_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock_path = tmp_path / "cancel_prune.lock"
+    with xflock(lock_path, fsync=False):
+        pass
+    _locking._LAST_PRUNE_MONO.clear()
+    ev = threading.Event()
+    prune_called = [False]
+
+    def slow_prune(*_args: Any, **_kwargs: Any) -> bool:
+        prune_called[0] = True
+        ev.set()
+        return False
+
+    monkeypatch.setattr(_locking, "_prune_expired_sidecars", slow_prune)
+    with pytest.raises(LockCancelledError):
+        acquire_xflock(lock_path, timeout=1.0, cancel_event=ev, fsync=False)
+    monkeypatch.undo()
+    assert prune_called == [True]
+    assert not (lock_path / "held").exists()
+    with xflock(lock_path, timeout=0.0, fsync=False):
+        pass

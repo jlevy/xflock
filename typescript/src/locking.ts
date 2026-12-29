@@ -686,7 +686,68 @@ function* checkMarkerRegularGen(
       { lockPath, reason: "not_a_lock", entries: [MARKER_FILE_NAME] },
     );
   }
+  if (mst.size !== 0) {
+    throw new InvalidLockContainerError(
+      `invalid lock container ${lockPath}: ${MARKER_FILE_NAME} is not empty (expected 0-byte marker)`,
+      { lockPath, reason: "not_a_lock", entries: [MARKER_FILE_NAME] },
+    );
+  }
   return true;
+}
+
+/**
+ * On Linux SMB (where `<lock>/` cannot be listed under `XF-INS-05`), detect legacy `f01` sibling
+ * sidecar directories (`<parent>/.<name>.locktmp`, plus `<parent>/<name>.locktmp` for dotfile
+ * lock names) via `lstat` only before fast-initializing `.xflock-f02`.
+ *
+ * Skips any `.locktmp` directory that is itself an initialized `f02` container (carrying a valid
+ * 0-byte `.xflock-f02` marker) so legitimate `f02` lock names ending in `.locktmp` coexist
+ * without false positives.
+ */
+function checkLinuxSmbLegacyF01Sidecar(ops: RuntimeOps, lockPath: string): void {
+  const name = baseNamePath(lockPath);
+  const parent = parentDirPath(lockPath);
+  const candidates = [`.${name}.locktmp`];
+  if (name.startsWith(".")) {
+    candidates.push(`${name}.locktmp`);
+  }
+  for (const candName of candidates) {
+    const cand = joinChildPath(parent, candName);
+    let cst: StatInfo;
+    try {
+      cst = ops.fs.lstat(cand);
+    } catch (err) {
+      if (isNotFoundError(err) || isNotDirError(err)) {
+        continue;
+      }
+      throw err;
+    }
+    if (isSymlinkOrReparsePoint(cst) || !cst.isDirectory) {
+      continue;
+    }
+    let isF02Container = false;
+    try {
+      const cmst = ops.fs.lstat(markerFile(cand));
+      if (!isSymlinkOrReparsePoint(cmst) && cmst.isFile && cmst.size === 0) {
+        isF02Container = true;
+      }
+    } catch (err) {
+      if (!isNotFoundError(err)) {
+        throw err;
+      }
+    }
+    if (isF02Container) {
+      continue;
+    }
+    throw new InvalidLockContainerError(
+      `refusing to initialize lock ${lockPath} on Linux SMB because legacy xflock f01 sidecar ` +
+        `directory ${reprString(candName)} exists in ${parent}: xflock f02 cannot share a lock ` +
+        `with v0.1/v0.2 callers; stop every f01 caller on this lock, release any legacy lock ` +
+        `with v0.2 (or remove the stopped legacy lock and ${reprString(candName)}), upgrade to ` +
+        `xflock f02, and retry`,
+      { lockPath, reason: "legacy_f01_lock", entries: [candName] },
+    );
+  }
 }
 
 function* verifyExistingContainerGen(
@@ -787,7 +848,8 @@ function* inspectInitEntriesGen(
     throw new InvalidLockContainerError(
       `lock ${lockPath} uses legacy xflock f01 format (${ownerNames[0]}): xflock f02 ` +
         `cannot share a lock with v0.1/v0.2 callers; stop every f01 caller on this lock, ` +
-        `release or clear the legacy lock, upgrade to xflock f02, and retry`,
+        `release the legacy lock with v0.2 (or remove the stopped legacy lock and its sibling ` +
+        `.locktmp directory), upgrade to xflock f02, and retry`,
       { lockPath, reason: "legacy_f01_lock", recordToken: recToken, entries: allShown },
     );
   }
@@ -882,12 +944,14 @@ function* ensureContainerDirGen(
   const marker = markerFile(lockPath);
   let lastStale: unknown = null;
   let verified = false;
+  let createdContainer = false;
 
   for (let preAttempt = 0; preAttempt < INSPECT_TRANSITION_RETRIES; preAttempt += 1) {
     try {
       yield* verifyExistingContainerGen(ops, lockPath, deadlineMonoMs);
     } catch (err) {
       if (getErrnoCode(err) === "ESTALE") {
+        createdContainer = false;
         lastStale = err;
         dropStaleDirCache(ops, parentDir, lockPath);
         continue;
@@ -929,16 +993,19 @@ function* ensureContainerDirGen(
           },
           deadlineMonoMs,
         );
+        createdContainer = true;
       } catch (mkErr) {
         if (!isExistsError(mkErr)) {
           throw mkErr;
         }
+        createdContainer = false;
         revalidateParentDir(ops, parentDir);
       }
       try {
         yield* verifyExistingContainerGen(ops, lockPath, deadlineMonoMs);
       } catch (postErr) {
         if (isMissingError(postErr)) {
+          createdContainer = false;
           lastStale = postErr;
           dropStaleDirCache(ops, parentDir, lockPath);
           continue;
@@ -952,6 +1019,7 @@ function* ensureContainerDirGen(
       return;
     }
     if (markerState !== "absent") {
+      createdContainer = false;
       lastStale = markerState.stale;
       continue;
     }
@@ -966,8 +1034,31 @@ function* ensureContainerDirGen(
     );
   }
 
-  // Linux SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux SMB.
+  // Linux SMB fast-init (Option 3B / XF-INS-05) and unknown-mount fail-closed gate:
+  // never list `<lock>/` when `mayLookInto` is false.
   if (!mayLookInto(ops, lockPath)) {
+    if (isLinuxSmbFilesystem(ops, lockPath)) {
+      try {
+        checkLinuxSmbLegacyF01Sidecar(ops, lockPath);
+      } catch (err) {
+        if (createdContainer) {
+          try {
+            ops.fs.rmdir(lockPath);
+          } catch {
+            // Best-effort cleanup of the newly created container directory.
+          }
+        }
+        throw err;
+      }
+    } else if (!createdContainer) {
+      throw makeErrnoError(
+        "EIO",
+        `cannot verify filesystem type of existing lock container ${lockPath} ` +
+          `(statfs unavailable); refusing to list or initialize it without risking a ` +
+          `Linux SMB kernel hang (XF-INS-05)`,
+        lockPath,
+      );
+    }
     try {
       yield* retryWinPermissionGen(
         ops,
@@ -3408,6 +3499,39 @@ export function acquireXflockSyncWithOps(
   return runSync(acquireXflockGen(ops, lockPath, options), ops, options?.signal);
 }
 
+/**
+ * On a `releaseXflock` miss (`false`), check via `lstat` only (zero `readdir`, safe on Linux SMB)
+ * whether `<lock>/owner-<token>.json` is a legacy `f01` lock without `.xflock-f02`.
+ */
+function throwIfLegacyF01ReleaseTarget(ops: RuntimeOps, lockPath: string, token: string): void {
+  try {
+    ops.fs.lstat(markerFile(lockPath));
+    return;
+  } catch (err) {
+    rethrowIfNonFsError(err);
+    if (!isNotFoundError(err)) {
+      return;
+    }
+  }
+  const ownerName = ownerFilename(token);
+  let ost: StatInfo;
+  try {
+    ost = ops.fs.lstat(joinChildPath(lockPath, ownerName));
+  } catch (err) {
+    rethrowIfNonFsError(err);
+    return;
+  }
+  if (!isSymlinkOrReparsePoint(ost) && ost.isFile) {
+    throw new InvalidLockContainerError(
+      `cannot release legacy xflock f01 lock ${lockPath} with xflock f02 (${ownerName}): ` +
+        `stop every v0.1/v0.2 (f01) caller on this lock, release the legacy lock with v0.2 ` +
+        `(or remove the stopped legacy lock and its sibling .locktmp directory), upgrade to ` +
+        `xflock f02, and retry`,
+      { lockPath, reason: "legacy_f01_lock", recordToken: token, entries: [ownerName] },
+    );
+  }
+}
+
 export async function releaseXflockWithOps(
   lockPath: string,
   options: ReleaseOptions,
@@ -3419,7 +3543,11 @@ export async function releaseXflockWithOps(
     throw new RangeError(`invalid lock token: ${reprString(String(token))}`);
   }
   return await serializeInProcessReleaseAsync(ops, validatedPath, async () => {
-    return await runAsync(releaseCheckedGen(ops, validatedPath, token), ops);
+    const released = await runAsync(releaseCheckedGen(ops, validatedPath, token), ops);
+    if (!released) {
+      throwIfLegacyF01ReleaseTarget(ops, validatedPath, token);
+    }
+    return released;
   });
 }
 
@@ -3433,7 +3561,11 @@ export function releaseXflockSyncWithOps(
   if (!isValidToken(token)) {
     throw new RangeError(`invalid lock token: ${reprString(String(token))}`);
   }
-  return runSync(releaseCheckedGen(ops, validatedPath, token), ops);
+  const released = runSync(releaseCheckedGen(ops, validatedPath, token), ops);
+  if (!released) {
+    throwIfLegacyF01ReleaseTarget(ops, validatedPath, token);
+  }
+  return released;
 }
 
 function inspectUnlockedInfo(ops: RuntimeOps, lockPath: string): LockInfo {
@@ -4085,6 +4217,28 @@ function* cleanXflockGen(ops: RuntimeOps, lockPath: string): StepGen<boolean> {
       });
     } catch (err) {
       if (!isNotFoundError(err)) {
+        // Best-effort restore `.xflock-f02` so a failed rmdir never strands an unmarked container.
+        try {
+          createEmptyExclusiveFile(ops, markerFile(path));
+        } catch (restoreErr) {
+          rethrowIfNonFsError(restoreErr);
+        }
+        if (isNotEmptyError(err)) {
+          let rem: string[] = [];
+          try {
+            rem = ops.fs
+              .readdir(path)
+              .filter((name) => name !== MARKER_FILE_NAME)
+              .sort(compareUnicodeScalar)
+              .slice(0, MAX_INSPECT_FOREIGN_ENTRIES);
+          } catch (listErr) {
+            rethrowIfNonFsError(listErr);
+          }
+          throw new InvalidLockContainerError(
+            `cannot clean lock container ${path}: directory became non-empty during cleanup`,
+            { lockPath: path, reason: "not_empty", entries: rem, cause: err },
+          );
+        }
         throw err;
       }
     }
@@ -4110,9 +4264,11 @@ export function cleanXflockSyncWithOps(lockPath: string, ops: RuntimeOps): boole
  *
  * Call only when no process is acquiring, holding, or releasing `lockPath`. Because cleanup
  * intentionally lists `lockPath`, on Linux SMB (`cifs`/`smb3`) mounts (`XF-INS-05`) run it
- * run it strictly offline after every contender has stopped (`XF-INS-05`). Verifies that
- * `lockPath` is a real non-symlink directory whose sole entry is `<lock>/.xflock-f02` before
- * unlinking the marker and calling non-recursive `rmdir`.
+ * strictly offline after every contender has stopped. Verifies that `lockPath` is a real
+ * non-symlink directory whose sole entry is the 0-byte `<lock>/.xflock-f02` marker before
+ * unlinking the marker and calling non-recursive `rmdir`. If `rmdir` fails (for example, a
+ * concurrent caller raced into the container), best-effort recreates `.xflock-f02` and throws
+ * `InvalidLockContainerError` (`reason: "not_empty"`) on `ENOTEMPTY`.
  */
 export async function cleanXflock(lockPath: string): Promise<boolean> {
   return await cleanXflockWithOps(lockPath, defaultRuntimeOps);

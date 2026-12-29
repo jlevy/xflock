@@ -66,9 +66,9 @@ For a lock at `<parent>/<name>` (`<lock>`):
   version on every acquire without listing `<lock>/`:
   - **Hot path:** Every acquire verifies `lstat(<lock>)` is a real non-symlink directory,
     runs Linux `XF-NAM-05` on `<lock>` and POSIX `XF-PUB-08` sticky-directory ownership,
-    and verifies `lstat(<lock>/.xflock-f02)` is a regular non-symlink file. If
-    `.xflock-f02` exists as a symlink, reparse point, directory, FIFO, or other
-    non-regular entry, acquire MUST fail immediately as `not_a_lock` ([`XF-LAY-06`])
+    and verifies `lstat(<lock>/.xflock-f02)` is a **0-byte** regular non-symlink file. If
+    `.xflock-f02` exists as a symlink, reparse point, directory, FIFO, non-regular entry,
+    or non-empty file, acquire MUST fail immediately as `not_a_lock` ([`XF-LAY-06`])
     without entering initialization.
   - **Initialization (when `<lock>` is absent or `.xflock-f02` returns `ENOENT`):**
     1. If `<lock>` was absent, check [`XF-NAM-05`] on `<parent>` (or deepest existing
@@ -76,11 +76,23 @@ For a lock at `<parent>/<name>` (`<lock>`):
        create `<lock>/`. Skip `mkdir(<lock>)` if `<lock>` already existed so pre-created
        containers under read-only `<parent>` succeed. Then verify `lstat(<lock>)`,
        [`XF-NAM-05`] on `<lock>`, and [`XF-PUB-08`].
-    2. **Linux SMB fast-init ([`XF-INS-05`]):** On a Linux SMB (`cifs`/`smb3`) mount (or
-       on Linux when `statfs` cannot identify the filesystem), implementations MUST NOT
-       call `listdir(<lock>/)`; instead create `<lock>/.xflock-f02` directly via
-       `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW` (0 bytes, mode `0o664`) and `close`,
-       reconciling `EEXIST` with `lstat` verifying a regular non-symlink file.
+    2. **Linux SMB fast-init and unknown-mount gate ([`XF-INS-05`]):** On Linux, classify
+       `<lock>` into confirmed SMB (`cifs`/`smb3`), non-SMB, or unknown (falling back to
+       `statfs(<parent>)` ONLY when `lstat(<lock>)` reports `ENOENT`, `ENOTDIR`, or a
+       symlink—NEVER when `statfs(<lock>)` fails on an existing non-symlink `<lock>`).
+       - On confirmed **Linux SMB**, implementations MUST NOT call `listdir(<lock>/)`.
+         Before creating `.xflock-f02`, check legacy `f01` sibling sidecar candidates via
+         `lstat` only (`<parent>/.<name>.locktmp`, plus `<parent>/<name>.locktmp` when
+         `<name>` begins with `.`): if any candidate is a real non-symlink directory
+         without a valid 0-byte `.xflock-f02` marker, remove `<lock>/` if this call just
+         created it and fail fast with `legacy_f01_lock` ([`XF-LAY-06`]). Otherwise create
+         `<lock>/.xflock-f02` directly via `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW`
+         (0 bytes, mode `0o664`) and `close`, reconciling `EEXIST` with `lstat` verifying
+         a 0-byte regular non-symlink file.
+       - On an **unknown** Linux mount (`statfs` unavailable), implementations MUST NOT
+         call `listdir(<lock>/)`. If this call created `<lock>/` (`mkdir` succeeded),
+         create `<lock>/.xflock-f02` directly as above; if `<lock>/` already existed, fail
+         with an operational I/O error (`EIO`) without listing or writing into `<lock>/`.
     3. **All other filesystems (race-free 5-step initialization):**
        a. List `<lock>/`: if `.xflock-f02` is present, verify regular non-symlink file
           via `lstat` and enter the fast path; if any `owner-<token>.json` is present,
@@ -108,9 +120,15 @@ For a lock at `<parent>/<name>` (`<lock>`):
   finding an `owner-<token>.json` entry directly inside `<lock>/` without `.xflock-f02`
   (the legacy `f01` layout, which cannot share locks with `f02`) MUST fail acquire
   immediately with structured reason `legacy_f01_lock` (and `record_token` extracted from
-  the filename) without reading or removing the file; finding any other non-empty
-  foreign entry without `.xflock-f02` (or a non-regular `.xflock-f02`) MUST fail acquire
-  immediately with structured reason `not_a_lock` without writing into `<lock>/`.
+  the filename) without reading or removing the file; on confirmed Linux SMB, finding an
+  unmarked legacy `f01` sibling `.locktmp` sidecar directory during first-time
+  initialization MUST likewise fail immediately with `legacy_f01_lock` via `lstat` only;
+  finding any other non-empty foreign entry without `.xflock-f02` (or a non-regular or
+  non-empty `.xflock-f02`) MUST fail acquire immediately with structured reason
+  `not_a_lock` without writing into `<lock>/`. When standalone `release_xflock(path,
+  token)` finds `<lock>/held` absent, `<lock>/.xflock-f02` absent, and a regular
+  non-symlink `<lock>/owner-<token>.json` present, it MUST fail with `legacy_f01_lock`
+  instead of returning `false`.
 - **Recommended `.gitignore` entry:** Name lock paths `*.lock` and ignore:
 
 ```gitignore
@@ -386,7 +404,7 @@ not misreported as `dead`:
   - `<lock>` absent (`ENOENT`): unlocked.
   - `<lock>` symlink, reparse point, or non-directory: fail immediately as not a
     directory (`NotADirectoryError` on acquire, release, inspect, and clean).
-  - `<lock>/.xflock-f02` exists and is not a regular non-symlink file: invalid
+  - `<lock>/.xflock-f02` exists and is not a 0-byte regular non-symlink file: invalid
     (`not_a_lock`).
   - `<lock>/.xflock-f02` absent (`ENOENT`):
     - On **Linux SMB** ([`XF-INS-05`]): MUST return `unlisted` without calling
@@ -425,9 +443,11 @@ not misreported as `dead`:
     implementations MUST NOT list `<lock>/` or `<lock>/held/`, and MUST NOT open a record
     inside `<lock>/held/`: while others publish or release, that can hang all of them in
     the Linux `cifs.ko` client kernel until reboot.
-    If `statfs` on Linux cannot identify the filesystem of `<lock>/` or `<parent>`, as on
-    a soft SMB mount while the client reconnects, implementations treat the lock in the
-    same way.
+    If `statfs` on Linux cannot identify the filesystem of an existing non-symlink
+    `<lock>/` (falling back to `statfs(<parent>)` only when `<lock>` is absent,
+    `ENOTDIR`, or a symlink—never when `statfs(<lock>)` fails on an existing mount
+    point), implementations treat the lock as unknown and MUST NOT list `<lock>/` or
+    `<lock>/held/`.
     (macOS SMB `smbfs` mounts are explicitly unsupported—see
     [`xflock-reference.md`](xflock-reference.md#unsupported-filesystems).)
     They use only the names that they know: `<lock>/`, `<lock>/.xflock-f02`,

@@ -521,7 +521,8 @@ def run_overlap_oracle(
         with tempfile.TemporaryDirectory(prefix="xflock-oracle-") as res_tmp:
             res_dir = Path(res_tmp)
             res_paths = [res_dir / f"worker-{i}.json" for i in range(processes)]
-            # Daemon processes avoid an unbounded `atexit` join if a child wedges in the kernel.
+            # Daemon workers are terminated if the parent exits abnormally; timed-out workers are
+            # explicitly SIGKILLed below (and CI job timeout-minutes bounds unkillable D-state).
             procs = [
                 ctx.Process(
                     target=_overlap_worker_entry,

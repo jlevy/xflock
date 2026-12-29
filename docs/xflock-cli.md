@@ -46,7 +46,8 @@ xflock release [--json] --token <TOKEN> [--] <LOCK_PATH>
 
 xflock clean [--json] [--] <LOCK_PATH>
   Offline cleanup of an idle f02 container via clean_xflock(lock_path).
-  Refuses active, non-empty, unmarked, or legacy f01 directories without mutating disk.
+  Run only when no process is using <LOCK_PATH>; refuses active, non-empty, unmarked,
+  or legacy f01 directories (and restores .xflock-f02 best-effort if rmdir races).
 ```
 
 ### Parsing Rules
@@ -173,7 +174,7 @@ Exit `74` (non-directory/symlink or operational OS error): `"status"` is `null` 
 - Exit `1`: `"released": false`, `"error": null`.
 - Exit `73`: `"released": true`, `"foreign_entries": [...]`, `"error": { "kind": "foreign_entries_leftover", "message": "..." }`.
 - Exit `74`: `"released": null` (indeterminate per `XF-RET-01`; retry only with the same
-  original token), `"error": { "kind": "not_a_directory" | "io_error", "message": "..." }`.
+  original token), `"error": { "kind": "invalid_container" | "not_a_directory" | "io_error", "message": "..." }`.
 
 ### `xflock clean --json <LOCK_PATH>`
 
@@ -252,6 +253,12 @@ already `SIG_IGN` at startup ignored (so `nohup xflock run ...` stays immune to
   waiters, then release with `xflock release --token <TOKEN> <LOCK_PATH>`. Because
   `xflock clean` intentionally lists `<lock>/` to verify it is empty, run `xflock clean` on
   Linux SMB **strictly offline** after every contender has stopped.
+- **Expired crash leftovers blocking `xflock clean`:** If a crashed process left an old
+  `stage-*`, `retire-*`, `clean-*`, or `.init-*` entry inside `<lock>/`, `xflock clean`
+  exits `74` (`invalid_reason: "not_empty"`). Once the 1-hour retention window has elapsed
+  (off Linux SMB), one normal acquire-and-release cycle (for example
+  `xflock run <LOCK_PATH> -- true`) prunes expired protocol entries automatically so
+  `xflock clean` succeeds afterward.
 - **Linux FUSE mounts (`XF-NAM-05`):** `xflock run` fails with exit `74` (`ENOTSUP`).
   `xflock inspect` and `xflock release` skip the FUSE check so operators can still inspect
   and recover locks.

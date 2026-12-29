@@ -18,12 +18,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::fs::{
-    self, ClockOps, EintrRetry, FsOps, ReadRegularResult, RealClock, RealFs, StatInfo,
-    drop_stale_dir_cache, is_ebusy_error, is_enotdir_error, is_eremoteio_error, is_estale_error,
-    is_linux_smb_transient_error, is_missing_error, is_nofollow_errno, is_nofollow_or_nonreg_errno,
-    is_not_empty_error, is_path_absent_error, is_permission_error, is_space_exhausted_errno,
-    lstat_dir_or_recheck_smb, lstat_dir_or_recheck_smb_mode, lstat_regular_or_recheck_smb_mode,
-    retry_win_permission, revalidate_parent_dir, touch_dir_nofollow, touch_owner_file_best_effort,
+    self, ClockOps, EintrRetry, ExplainedEio, FsOps, ReadRegularResult, RealClock, RealFs,
+    StatInfo, drop_stale_dir_cache, is_ebusy_error, is_enotdir_error, is_eremoteio_error,
+    is_estale_error, is_linux_smb_transient_error, is_missing_error, is_nofollow_errno,
+    is_nofollow_or_nonreg_errno, is_not_empty_error, is_path_absent_error, is_permission_error,
+    is_space_exhausted_errno, lstat_dir_or_recheck_smb, lstat_dir_or_recheck_smb_mode,
+    lstat_regular_or_recheck_smb_mode, retry_win_permission, revalidate_parent_dir,
+    touch_dir_nofollow, touch_owner_file_best_effort,
 };
 use crate::liveness::{ForkSafe, LivenessOps, RealLiveness, ReentrantLock, ReentrantLockGuard};
 use crate::protocol::{
@@ -482,7 +483,74 @@ fn check_marker_regular(
             ),
         });
     }
+    if mst.size != 0 {
+        return Err(LockError::InvalidContainer {
+            lock_path: lock_path.to_path_buf(),
+            reason: ContainerInvalidReason::NotALock,
+            record_token: None,
+            entries: vec![MARKER_FILE_NAME.to_owned()],
+            message: format!(
+                "invalid lock container {}: {MARKER_FILE_NAME} is not empty (expected 0-byte marker)",
+                lock_path.display()
+            ),
+        });
+    }
     Ok(true)
+}
+
+/// On Linux SMB (where `<lock>/` cannot be listed under `XF-INS-05`), detect legacy `f01`
+/// sibling sidecar directories (`<parent>/.<name>.locktmp`, plus `<parent>/<name>.locktmp` for
+/// dotfile lock names) via `lstat` only before fast-initializing `.xflock-f02`.
+///
+/// Skips any `.locktmp` directory that is itself an initialized `f02` container (carrying a
+/// valid 0-byte `.xflock-f02` marker) so legitimate `f02` lock names ending in `.locktmp`
+/// coexist without false positives.
+fn check_linux_smb_legacy_f01_sidecar(lock_path: &Path, fs: &dyn FsOps) -> Result<(), LockError> {
+    let Some(name) = lock_path.file_name().and_then(|n| n.to_str()) else {
+        return Ok(());
+    };
+    let parent = lock_path.parent().unwrap_or_else(|| Path::new(""));
+    let mut candidates = vec![format!(".{name}.locktmp")];
+    if name.starts_with('.') {
+        candidates.push(format!("{name}.locktmp"));
+    }
+    for cand_name in candidates {
+        let cand = parent.join(&cand_name);
+        let cst = match fs.lstat(&cand) {
+            Ok(st) => st,
+            Err(err) if err.kind() == ErrorKind::NotFound || is_enotdir_error(&err) => continue,
+            Err(err) => return Err(LockError::io(err)),
+        };
+        if cst.is_symlink_or_reparse || !cst.is_dir {
+            continue;
+        }
+        match fs.lstat(&protocol::marker_file(&cand)) {
+            Ok(marker_st)
+                if !marker_st.is_symlink_or_reparse && marker_st.is_file && marker_st.size == 0 =>
+            {
+                continue;
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(LockError::io(err)),
+        }
+        return Err(LockError::InvalidContainer {
+            lock_path: lock_path.to_path_buf(),
+            reason: ContainerInvalidReason::LegacyF01Lock,
+            record_token: None,
+            entries: vec![cand_name.clone()],
+            message: format!(
+                "refusing to initialize lock {} on Linux SMB because legacy xflock f01 sidecar \
+                 directory {cand_name:?} exists in {}: xflock f02 cannot share a lock with \
+                 v0.1/v0.2 callers; stop every f01 caller on this lock, release any legacy lock \
+                 with v0.2 (or remove the stopped legacy lock and {cand_name:?}), upgrade to \
+                 xflock f02, and retry",
+                lock_path.display(),
+                parent.display()
+            ),
+        });
+    }
+    Ok(())
 }
 
 fn verify_existing_container(
@@ -620,8 +688,9 @@ fn inspect_init_entries(
             entries: all_shown,
             message: format!(
                 "lock {} uses legacy xflock f01 format ({}): xflock f02 cannot share a lock with \
-                 v0.1/v0.2 callers; stop every f01 caller on this lock, release or clear the \
-                 legacy lock, upgrade to xflock f02, and retry",
+                 v0.1/v0.2 callers; stop every f01 caller on this lock, release the legacy lock \
+                 with v0.2 (or remove the stopped legacy lock and its sibling .locktmp \
+                 directory), upgrade to xflock f02, and retry",
                 lock_path.display(),
                 owner_names[0]
             ),
@@ -733,11 +802,13 @@ fn ensure_container_dir(
     let marker = protocol::marker_file(lock_path);
     let mut last_stale: Option<io::Error> = None;
     let mut verified = false;
+    let mut created_container = false;
 
     for _ in 0..INSPECT_TRANSITION_RETRIES {
         match verify_existing_container(lock_path, deadline, fs, clock) {
             Ok(_) => {}
             Err(LockError::Io { source, .. }) if is_estale_error(&source) => {
+                created_container = false;
                 last_stale = Some(source);
                 drop_stale_dir_cache(fs, parent, &[lock_path]);
                 continue;
@@ -791,8 +862,11 @@ fn ensure_container_dir(
                 match retry_win_permission(fs, clock, Some(deadline), || {
                     fs.mkdir(lock_path, LOCK_DIR_MODE)
                 }) {
-                    Ok(()) => {}
+                    Ok(()) => {
+                        created_container = true;
+                    }
                     Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                        created_container = false;
                         revalidate_parent_dir(fs, parent);
                     }
                     Err(err) => return Err(LockError::io(err)),
@@ -800,6 +874,7 @@ fn ensure_container_dir(
                 match verify_existing_container(lock_path, deadline, fs, clock) {
                     Ok(_) => {}
                     Err(LockError::Io { source, .. }) if is_missing_error(&source) => {
+                        created_container = false;
                         last_stale = Some(source);
                         drop_stale_dir_cache(fs, parent, &[lock_path]);
                         continue;
@@ -815,7 +890,10 @@ fn ensure_container_dir(
                 verified = true;
                 break;
             }
-            MarkerCheckState::Stale(err) => last_stale = Some(err),
+            MarkerCheckState::Stale(err) => {
+                created_container = false;
+                last_stale = Some(err);
+            }
         }
     }
 
@@ -828,8 +906,24 @@ fn ensure_container_dir(
         })));
     }
 
-    // Linux SMB fast-init (Option 3B / XF-INS-05): never list `<lock>/` on Linux SMB.
+    // Linux SMB fast-init (Option 3B / XF-INS-05) and unknown-mount fail-closed gate:
+    // never list `<lock>/` when `may_look_into` is false.
     if !fs.may_look_into(lock_path) {
+        if fs.is_linux_smb_filesystem(lock_path) {
+            if let Err(err) = check_linux_smb_legacy_f01_sidecar(lock_path, fs) {
+                if created_container {
+                    let _ = fs.rmdir(lock_path);
+                }
+                return Err(err);
+            }
+        } else if !created_container {
+            return Err(LockError::io(io::Error::other(ExplainedEio(format!(
+                "cannot verify filesystem type of existing lock container {} (statfs unavailable); \
+                 refusing to list or initialize it without risking a Linux SMB kernel hang \
+                 (XF-INS-05)",
+                lock_path.display()
+            )))));
+        }
         match retry_win_permission(fs, clock, Some(deadline), || {
             fs.write_exclusive_file(&marker, b"", OWNER_FILE_MODE, false)
         }) {
@@ -3751,11 +3845,13 @@ pub(crate) fn inspect_xflock_with_ops(
 ///
 /// Call only when no process is acquiring, holding, or releasing `lock_path`. Because cleanup
 /// intentionally lists `lock_path`, on Linux SMB (`cifs`/`smb3`) mounts (`XF-INS-05`) run it
-/// run it strictly offline after every contender has stopped (`XF-INS-05`). Verifies that
-/// `lock_path` is a real non-symlink directory whose sole entry is the regular non-symlink
+/// strictly offline after every contender has stopped. Verifies that `lock_path` is a real
+/// non-symlink directory whose sole entry is the 0-byte regular non-symlink
 /// `<lock>/.xflock-f02` marker before unlinking the marker and calling non-recursive `rmdir`.
-/// Never deletes held locks, in-flight stages, receipts, foreign files, legacy `f01` locks, or
-/// unmarked directories.
+/// If `rmdir` fails (for example, a concurrent caller raced into the container), best-effort
+/// recreates `.xflock-f02` so the container is not left unmarked, returning
+/// [`LockError::InvalidContainer`] (`NotEmpty`) on `ENOTEMPTY`. Never deletes held locks,
+/// in-flight stages, receipts, foreign files, legacy `f01` locks, or unmarked directories.
 ///
 /// Returns `Ok(true)` if the verified empty container was removed, or `Ok(false)` if `lock_path`
 /// does not exist.
@@ -3914,7 +4010,32 @@ pub(crate) fn clean_xflock_with_ops(
         match retry_win_permission(fs, clock, None, || fs.rmdir(&path)) {
             Ok(()) => Ok(true),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(true),
-            Err(err) => Err(LockError::io(err)),
+            Err(err) => {
+                // Best-effort restore `.xflock-f02` so a failed rmdir never strands an unmarked dir.
+                let _ = fs.write_exclusive_file(&marker, b"", OWNER_FILE_MODE, false);
+                if is_not_empty_error(&err) {
+                    let mut rem = fs
+                        .listdir(&path)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|name| name != MARKER_FILE_NAME)
+                        .collect::<Vec<_>>();
+                    rem.sort();
+                    rem.truncate(MAX_INSPECT_FOREIGN_ENTRIES);
+                    return Err(LockError::InvalidContainer {
+                        lock_path: path.clone(),
+                        reason: ContainerInvalidReason::NotEmpty,
+                        record_token: None,
+                        entries: rem,
+                        message: format!(
+                            "cannot clean lock container {}: directory became non-empty during \
+                             cleanup",
+                            path.display()
+                        ),
+                    });
+                }
+                Err(LockError::io(err))
+            }
         }
     })();
 
@@ -3942,6 +4063,38 @@ pub fn release_xflock(lock_path: impl AsRef<Path>, token: &str) -> Result<bool, 
     release_xflock_with_ops(lock_path.as_ref(), token, &RealFs, &clock)
 }
 
+/// On a `release_xflock` miss (`Ok(false)`), check via `lstat` only (zero `listdir`, safe on
+/// Linux SMB) whether `<lock>/owner-<token>.json` is a legacy `f01` lock without `.xflock-f02`.
+fn raise_if_legacy_f01_release_target(
+    path: &Path,
+    token: &str,
+    fs: &dyn FsOps,
+) -> Result<(), LockError> {
+    match fs.lstat(&protocol::marker_file(path)) {
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        _ => return Ok(()),
+    }
+    let owner_name = protocol::owner_filename(token);
+    if let Ok(ost) = fs.lstat(&path.join(&owner_name)) {
+        if !ost.is_symlink_or_reparse && ost.is_file {
+            return Err(LockError::InvalidContainer {
+                lock_path: path.to_path_buf(),
+                reason: ContainerInvalidReason::LegacyF01Lock,
+                record_token: Some(token.to_owned()),
+                entries: vec![owner_name.clone()],
+                message: format!(
+                    "cannot release legacy xflock f01 lock {} with xflock f02 ({owner_name}): \
+                     stop every v0.1/v0.2 (f01) caller on this lock, release the legacy lock with \
+                     v0.2 (or remove the stopped legacy lock and its sibling .locktmp directory), \
+                     upgrade to xflock f02, and retry",
+                    path.display()
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn release_xflock_with_ops(
     lock_path: &Path,
     token: &str,
@@ -3955,8 +4108,12 @@ pub(crate) fn release_xflock_with_ops(
             "invalid lock token: {token:?}"
         )));
     }
-    release_checked_with_ops(&path, token, None, None, fs, clock)
-        .map_err(|err| err.with_lock_context(&path, Some(token)))
+    let released = release_checked_with_ops(&path, token, None, None, fs, clock)
+        .map_err(|err| err.with_lock_context(&path, Some(token)))?;
+    if !released {
+        raise_if_legacy_f01_release_target(&path, token, fs)?;
+    }
+    Ok(released)
 }
 
 /// Hold an exclusive advisory directory lock at `lock_path` for the duration of closure `f`.

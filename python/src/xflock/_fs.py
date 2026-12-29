@@ -58,6 +58,7 @@ __all__ = (
     "_is_linux_smb_transient_error",
     "_is_symlink_or_reparse_point",
     "_is_verified_local_filesystem",
+    "_linux_mount_kind",
     "_lstat_dir_or_recheck_smb",
     "_lstat_regular_or_recheck_smb",
     "_macos_libc",
@@ -626,24 +627,33 @@ def _macos_statfs(path: Path) -> tuple[int, bytes] | None:
         return None
 
 
-def _is_linux_smb_filesystem(path: Path) -> bool:
-    """Return `True` iff `path`'s filesystem is Linux CIFS/SMB without following a symlink at `path`."""
+def _linux_mount_kind(path: Path) -> Literal["other", "linux_smb", "unknown"]:
+    """
+    Classify `path`'s Linux filesystem without following a symlink at `path` and without falling
+    back to `path.parent` when `path` exists (for example, an SMB mount point whose `statfs`
+    fails while reconnecting must remain `"unknown"`, never inherit a local parent's `"other"`).
+    """
     if not sys.platform.startswith("linux"):
-        return False
-    is_symlink = False
+        return "other"
     try:
         st = _retry_eintr(os.lstat, path)
-        is_symlink = _is_symlink_or_reparse_point(st)
-        if not is_symlink and stat.S_ISDIR(st.st_mode):
-            magic = _linux_statfs_magic(path)
-            if magic is not None:
-                return magic in _LINUX_SMB_FS_MAGICS
+    except (FileNotFoundError, NotADirectoryError):
+        magic = _linux_statfs_magic(path.parent)
     except OSError:
-        pass
-    magic = _linux_statfs_magic(path.parent)
-    if magic is None and not is_symlink:
         magic = _linux_statfs_magic(path)
-    return magic in _LINUX_SMB_FS_MAGICS
+    else:
+        if _is_symlink_or_reparse_point(st):
+            magic = _linux_statfs_magic(path.parent)
+        else:
+            magic = _linux_statfs_magic(path)
+    if magic is None:
+        return "unknown"
+    return "linux_smb" if magic in _LINUX_SMB_FS_MAGICS else "other"
+
+
+def _is_linux_smb_filesystem(path: Path) -> bool:
+    """Return `True` iff `path`'s filesystem is confirmed Linux CIFS/SMB."""
+    return _linux_mount_kind(path) == "linux_smb"
 
 
 def _may_look_into(path: Path) -> bool:
@@ -652,12 +662,7 @@ def _may_look_into(path: Path) -> bool:
     listed, and a record in it opened. Not on a Linux SMB (`cifs`/`smb3`) mount (`XF-INS-05`),
     and not on Linux if `statfs` fails, as it can on a soft SMB mount while it reconnects.
     """
-    if sys.platform.startswith("linux"):
-        magic = _linux_statfs_magic(path)
-        if magic is None:
-            magic = _linux_statfs_magic(path.parent)
-        return magic is not None and magic not in _LINUX_SMB_FS_MAGICS
-    return True
+    return _linux_mount_kind(path) == "other"
 
 
 def _is_linux_fuse_mount(directory: Path) -> bool:

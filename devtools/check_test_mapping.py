@@ -35,7 +35,11 @@ if str(REPO_ROOT) not in sys.path:
 
 from conformance.run_conformance import SCENARIO_FILES, load_scenarios  # noqa: E402
 
-PYTHON_TEST_FILES = ("python/tests/test_xflock.py", "python/tests/test_tier5_hardening.py")
+PYTHON_TEST_FILES = (
+    "python/tests/test_xflock.py",
+    "python/tests/test_tier5_hardening.py",
+    "python/tests/test_v03_f02.py",
+)
 
 # A port is active, and must account for every `native` row, once its manifest exists.
 LANG_MANIFESTS = {"typescript": "typescript/package.json", "rust": "rust/Cargo.toml"}

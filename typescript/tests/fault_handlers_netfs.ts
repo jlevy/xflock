@@ -897,4 +897,38 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
       }
     }
   },
+
+  "sticky-parent-foreign-owner-refused": () => {
+    const rt = createFaultRuntime({
+      platform: "linux",
+      fsOverrides: (inner) => ({
+        getEuid: () => 1000,
+        stat(p) {
+          const st = inner.stat(p);
+          if (p === rt.rootDir) {
+            return { ...st, mode: 0o41777, uid: 0 };
+          }
+          return st;
+        },
+        lstat(p) {
+          const st = inner.lstat(p);
+          if (path.basename(p) === "sticky.lock") {
+            return { ...st, uid: 2000 };
+          }
+          return st;
+        },
+      }),
+    });
+    try {
+      const lockPath = path.join(rt.rootDir, "sticky.lock");
+      fs.mkdirSync(lockPath);
+      fs.writeFileSync(path.join(lockPath, ".xflock-f02"), "");
+      const err = thrownBy(() => acquireXflockSyncWithOps(lockPath, { timeoutMs: 0 }, rt.ops));
+      expect((err as NodeJS.ErrnoException).code).toBe("EACCES");
+      expect((err as Error).message).toContain("sticky world-writable");
+      expect((err as Error).message).not.toContain("umask 002");
+    } finally {
+      rt.cleanup();
+    }
+  },
 };

@@ -599,12 +599,19 @@ firewall:
 
 ### Operational Boundaries
 
-- **Persistent container directory (use fixed lock names):** One idle container directory
-  `<lock>/` (holding the immutable 0-byte `.xflock-f02` marker) remains on disk after
-  release (see
+- **Persistent container directory (exclusive ownership; use fixed lock names):** One idle
+  container directory `<lock>/` (holding the immutable 0-byte `.xflock-f02` marker)
+  remains on disk after release (see
   [Persistent Container `<lock>/` and Offline Cleanup](#persistent-container-lock-and-offline-cleanup-clean_xflock)).
-  Use a fixed set of lock names rather than per-job or per-request names; remove idle
-  containers offline with `xflock clean <LOCK_PATH>` or `clean_xflock(lock_path)`.
+  `xflock` exclusively owns `<lock>/` and everything inside it: **never place application
+  files, sub-locks, or other data inside `<lock>/`** (for example, placing anything at
+  `<lock>/held` blocks the lock, and any extra entry blocks `clean_xflock`). Use a fixed
+  set of lock names rather than per-job or per-request names; remove idle containers
+  offline with `xflock clean <LOCK_PATH>` or `clean_xflock(lock_path)`. If a crashed
+  process left an expired `stage-*`, `retire-*`, `clean-*`, or `.init-*` entry inside
+  `<lock>/` (making `clean_xflock` refuse with `reason="not_empty"`), after the 1-hour
+  retention window (off Linux SMB) one normal acquire-and-release cycle with `timeout > 0`
+  prunes expired protocol leftovers automatically so `clean_xflock` then succeeds.
 - **Lock filename rules (`XF-NAM-02`) and dynamic keys:** Lock filenames allow up to 128
   ASCII letters, digits, `_`, `-`, and `.`, cannot start with `-`, cannot end with `.`,
   and cannot have a Windows reserved device name before the first `.`. Check candidate
@@ -649,10 +656,14 @@ firewall:
 - **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls:** On Linux 7.0
   (through 7.5-rc1), killing a process with `SIGKILL` during a synchronous NFSv4 `GETATTR`
   compound that requested a directory delegation (`_nfs4_proc_getattr`) can orphan a
-  directory delegation on `nfsd`, stalling conflicting cross-directory renames on
-  `NFS4ERR_DELAY` for up to the server lease period (90 s default). Mutual exclusion is
-  preserved; on affected Linux clients, set `nfsv4.directory_delegations=N` before
-  mounting (tracked in [`#31`](https://github.com/jlevy/xflock/issues/31)).
+  directory delegation on `nfsd`, stalling any conflicting mutation inside `<lock>/`
+  (same-directory publish or retire `rename`, `mkdir`, `unlink`) on `NFS4ERR_DELAY` for
+  up to the server lease period plus recall grace (~90 s default, observed up to ~2 min).
+  Mutual exclusion is preserved, but note that in TypeScript’s async API (`withXflock`,
+  `acquireXflock`) synchronous `node:fs` syscalls run on the main thread and therefore
+  block the event loop for the duration of a kernel stall. On affected Linux clients, set
+  `nfsv4.directory_delegations=N` before mounting (tracked in
+  [`#31`](https://github.com/jlevy/xflock/issues/31)).
 - **Linux SMB mounts:** Locking, waiting, and releasing (including manual release by
   token) work there as elsewhere, but `xflock` never lists `<lock>/` or `<lock>/held/` and
   never opens an owner record inside `<lock>/held/` ([`XF-INS-05`](xflock-spec.md#32-inspection),
@@ -825,8 +836,14 @@ Two platform caveats apply to read-only inspection:
 2. **Unexpected content or foreign leftovers (`status == "invalid"`):** No API bypass
    exists by design; branch on `invalid_reason`:
    - `"legacy_f01_lock"`: The directory contains a legacy `f01` `owner-<token>.json`
-     directly inside `<lock>/` without `.xflock-f02`. Stop every `f01` caller on
-     this path, release or clear the legacy lock, upgrade callers to `f02`, and retry.
+     directly inside `<lock>/` without `.xflock-f02` (or, on Linux SMB, an unmarked legacy
+     sibling `.locktmp` sidecar). Stop every `v0.1`/`v0.2` (`f01`) caller on this path,
+     then either release the legacy lock with `v0.2` (`xflock release --token <TOKEN>
+     <LOCK_PATH>`) or remove `<lock>/owner-<TOKEN>.json`, `<lock>/`, and its sibling
+     `.<name>.locktmp/` (or `<name>.locktmp/` for dotfiles) once all `f01` callers are
+     stopped; finally upgrade all callers to `v0.3.0` (`f02`) and retry. Note that `v0.3`
+     `release_xflock` / `xflock release` also fails fast with `legacy_f01_lock` (exit
+     `74`) if pointed at an `f01` lock instead of silently returning `False`.
    - `"unsupported_format"`: A newer or unsupported record format (such as `f03+` or an
      `f01` record placed inside `held/`) wrote the record. For newer `f03+` formats,
      **upgrade `xflock` instead of releasing or removing the directory.**
@@ -834,8 +851,12 @@ Two platform caveats apply to read-only inspection:
      damaged or left 0-byte (for example after an un-synced power cut). Confirm no holder is
      active, then retire it cleanly via
      `xflock release <LOCK_PATH> --token <record_token>` (or
-     `release_xflock(lock_path, token=info.record_token)`; in Python,
-     `info.release_command()` formats the exact shell-safe CLI command) instead of `rm -r`.
+     `release_xflock(lock_path, token=info.record_token)`) instead of `rm -r`. In Python
+     only (not Rust or TypeScript), `format_release_command()`, `XfLock.release_command()`,
+     and `LockInfo.release_command()` format a shell-quoted `xflock release` command using
+     POSIX `shlex.join` on Unix and Windows CRT double-quoting on Windows (on Windows,
+     `cmd.exe` `%VAR%` and PowerShell `$var` expansion inside double quotes remain caller
+     shell concerns; programmatic callers should call `release_xflock()` directly).
    - `"foreign_entries"`, `"multiple_owners"`, `"not_a_lock"`, or `"unreadable_record"`
      with `record_token` unset (symlink, FIFO, or directory): Confirm that `lock_path` is
      the intended path and inspect `foreign_entries` or the directory contents.

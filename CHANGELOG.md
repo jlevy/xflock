@@ -38,18 +38,26 @@ Follow this cutover checklist for any deployment or repository upgrading from `v
 1. **Stop `v0.1`/`v0.2` callers on shared lock paths (non-rolling cutover):** `f01` and
    `f02` cannot contend on the same lock path concurrently. Drain active jobs, ensure
    existing locks are released (check with `xflock inspect`), upgrade all peers sharing a
-   lock path to `v0.3.0`, and restart. Off Linux SMB, if a stray `f01` lock
-   remains on disk, `f02` fails fast with `InvalidLockContainerError(reason="legacy_f01_lock")`
-   naming its token.
-   - **Warning for Linux SMB (`cifs`/`smb3`) mounts:** Under `XF-INS-05`, `f02` never
-     lists `<lock>/` on Linux SMB and initializes `.xflock-f02` directly—so it **cannot
-     detect** a pre-existing `f01` `<lock>/owner-<token>.json` file and would admit a
-     concurrent `f02` holder alongside an active `f01` holder. On Linux SMB shares, you
-     **must** verify on the server (or after stopping all `f01` processes) that no legacy
-     `f01` lock directories remain before starting any `v0.3.0` caller.
-2. **Clean up legacy sibling `.<name>.locktmp/` directories:** `v0.3.0` never reads or
-   deletes old `.<name>.locktmp/` (or `v0.1` `..<name>.locktmp/`) directories. Once all
-   `v0.1`/`v0.2` callers have stopped, remove leftover idle `*.locktmp` directories safely.
+   lock path to `v0.3.0`, and restart. Off Linux SMB, if a stray `f01` lock remains on
+   disk, `f02` fails fast with `InvalidLockContainerError(reason="legacy_f01_lock")`
+   naming its token; clear it with `v0.2` `release_xflock` (or, once every `f01` caller
+   has stopped, remove `<lock>/owner-<TOKEN>.json`, `<lock>/`, and its sibling
+   `.locktmp` directory).
+   - **Linux SMB (`cifs`/`smb3`) mounts:** Under `XF-INS-05`, `f02` never lists `<lock>/`
+     on Linux SMB, so during first-time initialization it checks for legacy sibling
+     `.<name>.locktmp/` (and `<name>.locktmp/` for dotfile lock names) directories via
+     `lstat` only (ignoring any `.locktmp` directory that carries its own valid 0-byte
+     `.xflock-f02` marker) and fails fast with
+     `InvalidLockContainerError(reason="legacy_f01_lock")`. You **must** remove old
+     sibling `.locktmp` directories after stopping all `v0.1`/`v0.2` callers before
+     starting `v0.3.0` on Linux SMB—and because `f02` still cannot list `<lock>/` if the
+     sibling `.locktmp` was removed while an `f01` lock remained held, verify on the
+     server that no legacy `f01` `<lock>/owner-*.json` directories remain before cutover.
+2. **Clean up legacy sibling `.<name>.locktmp/` directories:** `v0.3.0` never creates or
+   deletes old `.<name>.locktmp/` (or `v0.1` `..<name>.locktmp/` / `v0.2` dotfile
+   `<name>.locktmp/`) directories. Once all `v0.1`/`v0.2` callers have stopped, remove
+   leftover idle `*.locktmp` directories safely (required before first `v0.3.0` acquire
+   on Linux SMB).
 3. **Audit error handling, permissions, `.gitignore`, watchers/backups, and helper scripts:**
    - **New fail-fast exception and CLI exit code (`InvalidLockContainerError` / exit `74`):**
      Callers that previously caught `LockTimeoutError` when pointing `xflock` at an
@@ -74,9 +82,12 @@ Follow this cutover checklist for any deployment or repository upgrading from `v
      instead.
    - **CLI JSON and legacy `f01` recovery:** `xflock inspect --json` adds
      `"legacy_f01_lock"` to `invalid_reason` (with `record_token` set to the `f01`
-     filename token). Note that `v0.3.0` `xflock release` only retires `f02`
-     `<lock>/held/owner-<token>.json` records and cannot retire a legacy `f01` lock; clear
-     stray `f01` locks after stopping `f01` peers (or with `v0.2`).
+     filename token). `v0.3.0` `release_xflock` / `xflock release` only retires `f02`
+     `<lock>/held/owner-<token>.json` records and raises
+     `InvalidLockContainerError(reason="legacy_f01_lock")` (CLI exit `74`, JSON
+     `error.kind="invalid_container"`) when pointed at a legacy `f01`
+     `<lock>/owner-<token>.json` record; stop all `f01` peers and either release with
+     `v0.2` or remove the stopped `<lock>/` and its sibling `.locktmp` directory.
    - **Scripts inspecting owner records or temp files directly:** Owner records moved from
      `<lock>/owner-<token>.json` to `<lock>/held/owner-<token>.json`, and staging/retire
      files moved from `.<name>.locktmp/` into `<lock>/`. Prefer `inspect_xflock`,
@@ -86,6 +97,17 @@ Follow this cutover checklist for any deployment or repository upgrading from `v
      TypeScript), which refuses active, non-empty, unmarked, or legacy `f01` directories.
    - **Lock-name filters:** `is_valid_lock_name()` / `isValidLockName()` no longer reject
      names ending in `.locktmp` (for example, `foo.locktmp` is now valid under `XF-NAM-02`).
+
+#### Rolling Back to `v0.2.x`
+
+If you need to roll back a deployment from `v0.3.0` (`f02`) to `v0.2.x` (`f01`):
+
+1. Stop every `v0.3.0` caller sharing the lock path and confirm no lock is held.
+2. Run `xflock clean <LOCK_PATH>` (or `clean_xflock(lock_path)`) on every idle `f02`
+   container directory so `<lock>/.xflock-f02` and `<lock>/` are removed. If an idle `f02`
+   container remains on disk, `v0.2.x` treats `<lock>/` as an occupied foreign directory
+   and times out with `"this is not a valid xflock lock"`.
+3. Start the `v0.2.x` callers.
 
 ### Features
 
