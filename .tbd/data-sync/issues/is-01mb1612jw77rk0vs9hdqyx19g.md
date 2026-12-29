@@ -3,17 +3,22 @@ type: is
 id: is-01mb1612jw77rk0vs9hdqyx19g
 title: "S2: clean leaves a container without its marker when rmdir fails"
 kind: bug
-status: open
+status: closed
 priority: 2
-version: 2
+version: 3
 labels:
   - review-s
   - pr-40
   - correctness
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
+review: null
 created_at: 2026-12-29T15:17:16.508Z
-updated_at: 2026-12-29T15:45:31.294Z
+updated_at: 2026-12-29T19:28:35.562Z
+closed_at: 2026-12-29T19:28:35.562Z
+close_reason: "Fixed across Stack #42 (#39 3555991, #40 570a82a, #41 d984ed7, #43 b8a5bd3); verified 100% green CI and verify-network-fs run 52593985963 (5/5 green)."
+resolution: null
+duplicate_of: null
 ---
 Review S on PR #43 (stack 42, head c2d00410a). Finding S2, owning layer pr-40, class: correctness.
 

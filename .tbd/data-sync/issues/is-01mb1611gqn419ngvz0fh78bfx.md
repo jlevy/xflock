@@ -3,9 +3,9 @@ type: is
 id: is-01mb1611gqn419ngvz0fh78bfx
 title: Address reviews S and A of stack 42 (f02 container format, v0.3.0)
 kind: epic
-status: in_progress
+status: closed
 priority: 1
-version: 27
+version: 28
 delegate: antigravity-d1e04d4b@spud10.local
 labels:
   - review-s
@@ -37,9 +37,14 @@ child_order_hints:
   - is-01mb1d42mry8q4xnfc1x4ht6dz
 hold: null
 hold_until: null
+review: null
 created_at: 2026-12-29T15:17:15.412Z
-updated_at: 2026-12-29T17:21:14.903Z
+updated_at: 2026-12-29T19:28:36.851Z
 started_at: 2026-12-29T17:21:12.718Z
+closed_at: 2026-12-29T19:28:36.851Z
+close_reason: "All 25 findings across Senior Reviews S and A dispositioned (23 fixed, 2 declined: A6/A8), verified 100% green CI + multi-host VM run 52593985963 (5/5 green), PR descriptions and Metabrowser guides refreshed (all ready), and marked disposition comments posted on PR #43 (#issuecomment-8197279612, #issuecomment-8197280496)."
+resolution: null
+duplicate_of: null
 ---
 Review S on PR #43 (stack 42, head c2d00410a). One child per finding. NFS kill test (S4) is tracked in xf-io4t.
 

@@ -5,14 +5,14 @@ title: "Linux 7.0+ NFSv4 kernel bug: SIGKILL mid-GET_DIR_DELEGATION orphans dele
 kind: bug
 status: open
 priority: 3
-version: 6
+version: 7
 labels:
   - review-s
   - pr-41
 dependencies: []
 parent_id: is-01maphkrncb2318m0q43jh5qbj
 created_at: 2026-12-28T14:57:31.118Z
-updated_at: 2026-12-29T15:18:40.535Z
+updated_at: 2026-12-29T19:28:36.565Z
 ---
 ## Summary
 
@@ -138,3 +138,5 @@ Tracked internally in `tbd` bead `xf-io4t` and documented in `docs/xflock-notes.
 Tracked on GitHub: https://github.com/jlevy/xflock/issues/31 (verified untracked/unpatched/unplanned upstream across linux-next, trondmy, anna, cel, Patchwork, Kernel/RH Bugzilla, Launchpad as of 2026-12-28; LP #2178553 warns nfsv4.directory_delegations=N must be set before mounting; clean ~80-120 LOC async getattr fix mirrors OPEN)
 
 Review S finding S4 (https://github.com/jlevy/xflock/pull/43#pullrequestreview-6546997944): the kill test still allows only 10 s on NFS at c2d00410a. Proposed answer to the CI policy question: stall_seconds of about 150 on NFSv4.1/4.2 when directory_delegations is Y; keep the overlap check and NFSv3 strict. Evidence: 6 of 2,952 stress rounds with delegations, 0 of 1,566 without, waits of 103 to 119 s. Part of epic xf-q4zq.
+
+S4 fixed in PR #41 commit c7eb96e (Stack #42): added `_NFS_DIR_DELEGATION_STALL_S = 150.0` and `_sigkill_stall_seconds()` in `devtools/verify_network_fs.py`, scoped strictly to `sigkill-stress` on Linux `nfs4` mounts when `/sys/module/nfsv4/parameters/directory_delegations` is `Y` (keeping NFSv3 and the overlap oracle strict), and retained unreaped victims after `victim.join(timeout=5.0)` for final cleanup; verified by `test_sigkill_stall_seconds_scopes_only_to_linux_nfs4_with_delegations` and live CI (`verify-network-fs` run 52593985963). Keeping `xf-io4t` open for optional upstream Linux kernel Issue #31 reporting and extra debugfs `diagnose()` telemetry.

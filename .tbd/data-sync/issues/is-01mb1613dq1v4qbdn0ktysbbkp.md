@@ -3,17 +3,22 @@ type: is
 id: is-01mb1613dq1v4qbdn0ktysbbkp
 title: "S5: assert_owned is described as publish fencing, and its NFS claim is not tested"
 kind: bug
-status: open
+status: closed
 priority: 2
-version: 2
+version: 3
 labels:
   - review-s
   - pr-43
   - wrong-claim
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
+review: null
 created_at: 2026-12-29T15:17:17.367Z
-updated_at: 2026-12-29T15:45:32.464Z
+updated_at: 2026-12-29T19:28:35.579Z
+closed_at: 2026-12-29T19:28:35.579Z
+close_reason: "Fixed across Stack #42 (#39 3555991, #40 570a82a, #41 d984ed7, #43 b8a5bd3); verified 100% green CI and verify-network-fs run 52593985963 (5/5 green)."
+resolution: null
+duplicate_of: null
 ---
 Review S on PR #43 (stack 42, head c2d00410a). Finding S5, owning layer pr-43, class: wrong-claim.
 
