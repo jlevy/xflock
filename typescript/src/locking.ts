@@ -886,6 +886,7 @@ function* ensureContainerDirGen(
       if (!isExistsError(mkErr)) {
         throw mkErr;
       }
+      revalidateParentDir(ops, parentDir);
     }
     yield* verifyExistingContainerGen(ops, lockPath, deadlineMonoMs);
   }
@@ -2179,11 +2180,14 @@ function* retireLockGen(
   let lossRechecks = 0;
   let lookFirst = false; // Inspect `<lock>/held` although `lstat` shows the record in place.
 
-  const confirmLoss = (): boolean => {
+  const confirmLoss = (absent: boolean): boolean => {
     if (lossRechecks >= LOSS_RECHECKS) {
       return true;
     }
     lossRechecks += 1;
+    if (absent) {
+      revalidateParentDir(ops, parentDirPath(lockPath));
+    }
     dropStaleDirCache(ops, container, held);
     return false;
   };
@@ -2220,7 +2224,7 @@ function* retireLockGen(
         if (yield* hasReceiptGen()) {
           break;
         }
-        if (!confirmLoss()) {
+        if (!confirmLoss(insp.kind === "absent")) {
           continue;
         }
         return false;

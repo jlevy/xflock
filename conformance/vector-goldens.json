@@ -127,7 +127,7 @@
      "expected": {"valid": true},
      "why": "Dotfile lock names are accepted as the final path component."},
     {"file": "names_and_paths.json", "case": "path-valid-locktmp-tail",
-     "input_sha256": "baa2835d1d9d52953c64c605fa6959954d7afa7de8b65bace497faaeb58a4bb7",
+     "input_sha256": "002d5b108779f70062dc79d6110f140bc65d934b8060e6e57ca510315d213d62",
      "expected": {"valid": true},
      "why": "In f02 a final component ending with '.locktmp' is accepted by XF-NAM-02."},
     {"file": "names_and_paths.json", "case": "path-valid-trailing-slash",

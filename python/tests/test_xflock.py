@@ -4798,7 +4798,7 @@ _NS_DRIVER_SCRIPT = (
     "    while not ready.exists() and holder.poll() is None and time.monotonic() < deadline:\n"
     "        time.sleep(0.01)\n"
     "    token = ready.read_text(encoding='utf-8')\n"
-    "    _record = json.loads((lock / f'owner-{token}.json').read_text(encoding='utf-8'))\n"
+    "    _record = json.loads((lock / 'held' / f'owner-{token}.json').read_text(encoding='utf-8'))\n"
     "    live = name.startswith('live')\n"
     "    if not live:\n"
     "        holder.kill()\n"
@@ -6012,6 +6012,7 @@ def test_guard_3_owner_file_mode_0664_and_retire_receipt_max_mtime_ctime_aging(
     # Backdated mtime + fresh ctime on POSIX -> NOT pruned while ctime is fresh!
     locktmp = _locktmp(lock_path)
     locktmp.mkdir(exist_ok=True)
+    (locktmp / ".xflock-f02").write_bytes(b"")
     tok = _protocol._new_lock_token()
     retire_file = locktmp / f"retire-{_protocol._new_lock_token()}.json"
     retire_file.write_text(json.dumps(_dead_owner_record(tok)), encoding="utf-8")

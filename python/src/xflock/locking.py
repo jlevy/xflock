@@ -589,7 +589,7 @@ def _ensure_container_dir(
                 functools.partial(os.mkdir, lock_path, _LOCK_DIR_MODE), deadline=deadline
             )
         except FileExistsError:
-            pass
+            _fs._revalidate_parent_dir(lock_path.parent)
         _verify_existing_container(lock_path, deadline=deadline)
 
     if _check_marker_regular(lock_path, deadline=deadline):
@@ -1670,7 +1670,7 @@ def _retire_lock(
         touched = False
         loss_rechecks = 0
 
-        def confirm_loss() -> bool:
+        def confirm_loss(*, absent: bool = False) -> bool:
             """
             Return `False` the first `_LOSS_RECHECKS` times, after refreshing this client's view,
             so that stale or transient answers about `<lock>/held` are checked again before
@@ -1680,6 +1680,8 @@ def _retire_lock(
             if loss_rechecks >= _LOSS_RECHECKS:
                 return True
             loss_rechecks += 1
+            if absent:
+                _fs._revalidate_parent_dir(path.parent)
             _fs._drop_stale_dir_cache(container, held)
             return False
 
@@ -1714,7 +1716,7 @@ def _retire_lock(
                 if not _check_release_inspection(path, insp, token=token):
                     if has_receipt():
                         break
-                    if not confirm_loss():
+                    if not confirm_loss(absent=insp.kind == "absent"):
                         continue
                     log.debug(
                         "Retire inspection returned False for %s token=%s: kind=%s token_seen=%s",

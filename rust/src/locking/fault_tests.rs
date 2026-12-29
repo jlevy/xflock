@@ -6493,3 +6493,493 @@ fn f02_clean_xflock_refuses_non_empty_and_legacy_f01_and_cleans_idle() {
     assert!(clean_xflock(&lock).unwrap());
     assert!(!lock.exists());
 }
+
+#[test]
+fn f02_container_init_races_anomalies_and_clean_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+
+    // 1. Legacy f01 container (`owner-<tok>.json` directly under `<lock>/`) refused by
+    //    acquire, inspect, and clean with `LegacyF01Lock` + `record_token`.
+    let f01 = dir.path().join("legacy_f01.lock");
+    std::fs::create_dir(&f01).unwrap();
+    let f01_tok = "20261229T000000Z-000001-legacyf01tok";
+    std::fs::write(f01.join(protocol::owner_filename(f01_tok)), b"{}\n").unwrap();
+    assert!(matches!(
+        acquire_xflock_with_ops(&f01, &opts_fast(0), &fs, &live, &clock),
+        Err(LockError::InvalidContainer {
+            reason: ContainerInvalidReason::LegacyF01Lock,
+            record_token: Some(ref t),
+            ..
+        }) if t == f01_tok
+    ));
+    let f01_info = inspect_xflock_with_ops(&f01, &fs, &live, &clock).unwrap();
+    assert_eq!(f01_info.status, LockStatus::Invalid);
+    assert_eq!(
+        f01_info.invalid_reason,
+        Some(LockInvalidReason::LegacyF01Lock)
+    );
+    assert_eq!(f01_info.record_token.as_deref(), Some(f01_tok));
+    assert!(matches!(
+        clean_xflock_with_ops(&f01, &fs, &clock),
+        Err(LockError::InvalidContainer {
+            reason: ContainerInvalidReason::LegacyF01Lock,
+            record_token: Some(ref t),
+            ..
+        }) if t == f01_tok
+    ));
+
+    // 2. Non-empty foreign directory (>10 entries truncation) refused by acquire, inspect, and clean.
+    let foreign = dir.path().join("foreign_dir.lock");
+    std::fs::create_dir(&foreign).unwrap();
+    for i in 0..12 {
+        std::fs::write(foreign.join(format!("item-{i:02}.txt")), b"x").unwrap();
+    }
+    let acq_err = acquire_xflock_with_ops(&foreign, &opts_fast(0), &fs, &live, &clock).unwrap_err();
+    assert!(matches!(
+        acq_err,
+        LockError::InvalidContainer {
+            reason: ContainerInvalidReason::NotALock,
+            ..
+        }
+    ));
+    assert!(acq_err.to_string().contains("(+2 more)"));
+    let foreign_info = inspect_xflock_with_ops(&foreign, &fs, &live, &clock).unwrap();
+    assert_eq!(foreign_info.status, LockStatus::Invalid);
+    assert_eq!(
+        foreign_info.invalid_reason,
+        Some(LockInvalidReason::NotALock)
+    );
+    assert!(matches!(
+        clean_xflock_with_ops(&foreign, &fs, &clock),
+        Err(LockError::InvalidContainer {
+            reason: ContainerInvalidReason::NotALock,
+            ..
+        })
+    ));
+
+    // 3. Unmarked empty dir inspects as Unlocked, refused by clean_xflock as NotALock,
+    //    and initializes cleanly on acquire (even alongside a concurrent 0-byte `.init-*`).
+    let unmarked = dir.path().join("unmarked.lock");
+    std::fs::create_dir(&unmarked).unwrap();
+    assert_eq!(
+        inspect_xflock_with_ops(&unmarked, &fs, &live, &clock)
+            .unwrap()
+            .status,
+        LockStatus::Unlocked
+    );
+    assert!(matches!(
+        clean_xflock_with_ops(&unmarked, &fs, &clock),
+        Err(LockError::InvalidContainer {
+            reason: ContainerInvalidReason::NotALock,
+            ..
+        })
+    ));
+    // Non-empty `.init-*` is treated as foreign and refused.
+    let bad_init = unmarked.join(".init-20261229T000000Z-000001-nonempty1");
+    std::fs::write(&bad_init, b"junk").unwrap();
+    assert!(matches!(
+        acquire_xflock_with_ops(&unmarked, &opts_fast(0), &fs, &live, &clock),
+        Err(LockError::InvalidContainer {
+            reason: ContainerInvalidReason::NotALock,
+            ..
+        })
+    ));
+    assert_eq!(
+        inspect_xflock_with_ops(&unmarked, &fs, &live, &clock)
+            .unwrap()
+            .status,
+        LockStatus::Invalid
+    );
+    std::fs::remove_file(&bad_init).unwrap();
+
+    // 0-byte `.init-*` allows racing peer to complete init, and inspects as Unlocked.
+    let peer_init = unmarked.join(".init-20261229T000000Z-000001-peerinit1");
+    std::fs::write(&peer_init, b"").unwrap();
+    assert_eq!(
+        inspect_xflock_with_ops(&unmarked, &fs, &live, &clock)
+            .unwrap()
+            .status,
+        LockStatus::Unlocked
+    );
+    let lease = acquire_xflock_with_ops(&unmarked, &opts_fast(500), &fs, &live, &clock).unwrap();
+    assert!(protocol::marker_file(&unmarked).is_file());
+    assert!(lease.release_with_ops(&fs, &live, &clock).unwrap());
+
+    // 4. Non-regular `.xflock-f02` (directory) and non-directory `<lock>/held` (file) + file `<lock>`.
+    let dir_marker = dir.path().join("dir_marker.lock");
+    std::fs::create_dir_all(protocol::marker_file(&dir_marker)).unwrap();
+    assert!(matches!(
+        acquire_xflock_with_ops(&dir_marker, &opts_fast(0), &fs, &live, &clock),
+        Err(LockError::InvalidContainer {
+            reason: ContainerInvalidReason::NotALock,
+            ..
+        })
+    ));
+    let dm_info = inspect_xflock_with_ops(&dir_marker, &fs, &live, &clock).unwrap();
+    assert_eq!(dm_info.status, LockStatus::Invalid);
+    assert_eq!(dm_info.invalid_reason, Some(LockInvalidReason::NotALock));
+
+    let file_held = dir.path().join("file_held.lock");
+    make_container(&file_held);
+    std::fs::write(protocol::held_dir(&file_held), b"not-a-dir").unwrap();
+    let fh_info = inspect_xflock_with_ops(&file_held, &fs, &live, &clock).unwrap();
+    assert_eq!(fh_info.status, LockStatus::Invalid);
+    assert_eq!(fh_info.invalid_reason, Some(LockInvalidReason::NotALock));
+    assert_eq!(fh_info.foreign_entries, vec!["held"]);
+
+    let file_lock = dir.path().join("file_lock.lock");
+    std::fs::write(&file_lock, b"x").unwrap();
+    assert!(matches!(
+        clean_xflock_with_ops(&file_lock, &fs, &clock),
+        Err(LockError::NotADirectory { .. })
+    ));
+    assert!(matches!(
+        inspect_xflock_with_ops(&file_lock, &fs, &live, &clock),
+        Err(LockError::NotADirectory { .. })
+    ));
+
+    // 5. Symlink checks on Unix: symlink `.xflock-f02`, symlink `<lock>/held`, symlink `<lock>`.
+    #[cfg(unix)]
+    {
+        let decoy = dir.path().join("decoy");
+        std::fs::write(&decoy, b"").unwrap();
+        let sym_marker = dir.path().join("sym_marker.lock");
+        std::fs::create_dir(&sym_marker).unwrap();
+        std::os::unix::fs::symlink(&decoy, protocol::marker_file(&sym_marker)).unwrap();
+        assert!(matches!(
+            acquire_xflock_with_ops(&sym_marker, &opts_fast(0), &fs, &live, &clock),
+            Err(LockError::InvalidContainer {
+                reason: ContainerInvalidReason::NotALock,
+                ..
+            })
+        ));
+        assert_eq!(
+            inspect_xflock_with_ops(&sym_marker, &fs, &live, &clock)
+                .unwrap()
+                .status,
+            LockStatus::Invalid
+        );
+
+        let sym_held = dir.path().join("sym_held.lock");
+        make_container(&sym_held);
+        std::os::unix::fs::symlink(&decoy, protocol::held_dir(&sym_held)).unwrap();
+        let sh_info = inspect_xflock_with_ops(&sym_held, &fs, &live, &clock).unwrap();
+        assert_eq!(sh_info.status, LockStatus::Invalid);
+        assert_eq!(sh_info.foreign_entries, vec!["held"]);
+
+        let sym_lock = dir.path().join("sym_lock.lock");
+        std::os::unix::fs::symlink(&dir_marker, &sym_lock).unwrap();
+        assert!(matches!(
+            inspect_xflock_with_ops(&sym_lock, &fs, &live, &clock),
+            Err(LockError::NotADirectory { .. })
+        ));
+        assert!(matches!(
+            clean_xflock_with_ops(&sym_lock, &fs, &clock),
+            Err(LockError::NotADirectory { .. })
+        ));
+    }
+
+    // 6. clean_xflock edges: >10 leftovers truncation, EACCES hint, vanished marker race, ENOENT unlink/rmdir races.
+    let clean_many = dir.path().join("clean_many.lock");
+    make_container(&clean_many);
+    for i in 0..12 {
+        std::fs::write(clean_many.join(format!("extra-{i:02}")), b"").unwrap();
+    }
+    let many_err = clean_xflock_with_ops(&clean_many, &fs, &clock).unwrap_err();
+    assert!(matches!(
+        many_err,
+        LockError::InvalidContainer {
+            reason: ContainerInvalidReason::NotEmpty,
+            ..
+        }
+    ));
+    assert!(many_err.to_string().contains("(+2 more)"));
+
+    let clean_perm = dir.path().join("clean_perm.lock");
+    make_container(&clean_perm);
+    let marker_perm = protocol::marker_file(&clean_perm);
+    fs.hooks.lock().unwrap().unlink = Some(Box::new(move |p, _| {
+        if p == marker_perm {
+            return Some(Err(io::Error::from(ErrorKind::PermissionDenied)));
+        }
+        None
+    }));
+    let perm_err = clean_xflock_with_ops(&clean_perm, &fs, &clock).unwrap_err();
+    assert!(
+        perm_err.to_string().contains("cannot clean lock"),
+        "{perm_err}"
+    );
+    *fs.hooks.lock().unwrap() = FaultHooks::default();
+
+    let clean_vanished = clean_perm.clone();
+    fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
+        if p == clean_vanished {
+            return Some(Ok(vec![String::from("stray")]));
+        }
+        None
+    }));
+    assert!(matches!(
+        clean_xflock_with_ops(&clean_perm, &fs, &clock),
+        Err(LockError::InvalidContainer {
+            reason: ContainerInvalidReason::NotALock,
+            ..
+        })
+    ));
+    *fs.hooks.lock().unwrap() = FaultHooks::default();
+
+    let clean_race_m = protocol::marker_file(&clean_perm);
+    let clean_race_d = clean_perm.clone();
+    fs.hooks.lock().unwrap().unlink = Some(Box::new(move |p, _| {
+        if p == clean_race_m {
+            return Some(Err(io::Error::from(ErrorKind::NotFound)));
+        }
+        None
+    }));
+    fs.hooks.lock().unwrap().rmdir = Some(Box::new(move |p, _| {
+        if p == clean_race_d {
+            return Some(Err(io::Error::from(ErrorKind::NotFound)));
+        }
+        None
+    }));
+    assert!(clean_xflock_with_ops(&clean_perm, &fs, &clock).unwrap());
+    *fs.hooks.lock().unwrap() = FaultHooks::default();
+
+    // 7. Concurrent init races: listdir ENOENT retry, peer creating marker during init,
+    //    and Windows AlreadyExists on .init -> .xflock-f02 rename.
+    let init_race = dir.path().join("init_race.lock");
+    std::fs::create_dir(&init_race).unwrap();
+    let ir_path = init_race.clone();
+    let ir_calls = Arc::new(AtomicUsize::new(0));
+    let ir_calls_h = Arc::clone(&ir_calls);
+    fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
+        if p == ir_path {
+            let n = ir_calls_h.fetch_add(1, Ordering::AcqRel);
+            if n == 0 {
+                return Some(Err(io::Error::from(ErrorKind::NotFound)));
+            }
+            if n == 1 {
+                std::fs::write(protocol::marker_file(&ir_path), b"").unwrap();
+            }
+        }
+        None
+    }));
+    let ir_held = acquire_xflock_with_ops(&init_race, &opts_fast(500), &fs, &live, &clock).unwrap();
+    assert!(ir_held.release_with_ops(&fs, &live, &clock).unwrap());
+    *fs.hooks.lock().unwrap() = FaultHooks::default();
+
+    let win_fs = FaultFs::new(PlatformOs::Win32);
+    let win_lock = dir.path().join("win_init.lock");
+    std::fs::create_dir(&win_lock).unwrap();
+    let win_marker = protocol::marker_file(&win_lock);
+    let win_injected = AtomicBool::new(false);
+    win_fs.hooks.lock().unwrap().rename = Some(Box::new(move |_src, dst, _real| {
+        if dst == win_marker && !win_injected.swap(true, Ordering::AcqRel) {
+            std::fs::write(dst, b"").unwrap();
+            return Some(Err(io::Error::from(ErrorKind::AlreadyExists)));
+        }
+        None
+    }));
+    let win_held =
+        acquire_xflock_with_ops(&win_lock, &opts_fast(500), &win_fs, &live, &clock).unwrap();
+    assert!(win_held.release_with_ops(&win_fs, &live, &clock).unwrap());
+
+    // 8. Linux SMB: unmarked container inspects as Unlisted; lstat ENOTDIR on marker retries;
+    //    fast-init handles AlreadyExists + vanishing marker.
+    let smb_fs = FaultFs::linux_smb();
+    let smb_unmarked = dir.path().join("smb_unmarked.lock");
+    std::fs::create_dir(&smb_unmarked).unwrap();
+    assert_eq!(
+        inspect_xflock_with_ops(&smb_unmarked, &smb_fs, &live, &clock)
+            .unwrap()
+            .status,
+        LockStatus::Unlisted
+    );
+    let smb_fast = dir.path().join("smb_fast.lock");
+    make_container(&smb_fast);
+    let smb_marker = protocol::marker_file(&smb_fast);
+    let smb_lstats = Arc::new(AtomicUsize::new(0));
+    let smb_lstats_h = Arc::clone(&smb_lstats);
+    smb_fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
+        if p == smb_marker && smb_lstats_h.fetch_add(1, Ordering::AcqRel) == 0 {
+            return Some(Err(err_enotdir()));
+        }
+        None
+    }));
+    let sh = acquire_xflock_with_ops(&smb_fast, &opts_fast(500), &smb_fs, &live, &clock).unwrap();
+    assert!(smb_lstats.load(Ordering::Acquire) >= 2);
+    assert!(sh.release_with_ops(&smb_fs, &live, &clock).unwrap());
+}
+
+#[test]
+fn f02_inspect_xflock_churn_estale_and_owner_edge_cases() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs = FaultFs::new(PlatformOs::Linux);
+    let live = FakeLiveness::new();
+    let clock = FakeClock::new();
+
+    // 1. Absent lock with missing parent vs existing parent.
+    let absent_deep = dir.path().join("no_such_parent").join("x.lock");
+    let deep_info = inspect_xflock_with_ops(&absent_deep, &fs, &live, &clock).unwrap();
+    assert_eq!(deep_info.status, LockStatus::Unlocked);
+    assert!(deep_info.detail.as_deref().unwrap_or("").contains("parent"));
+
+    // 2. Marked container with ESTALE churn on `<lock>`, `.xflock-f02`, `held`, and `listdir(held)`.
+    let churn = dir.path().join("churn.lock");
+    make_container(&churn);
+    let churn_held = protocol::held_dir(&churn);
+    std::fs::create_dir(&churn_held).unwrap();
+    for target in [
+        churn.clone(),
+        protocol::marker_file(&churn),
+        churn_held.clone(),
+    ] {
+        let t = target.clone();
+        fs.hooks.lock().unwrap().lstat = Some(Box::new(move |p, _| {
+            if p == t {
+                return Some(Err(err_estale()));
+            }
+            None
+        }));
+        assert_eq!(
+            inspect_xflock_with_ops(&churn, &fs, &live, &clock)
+                .unwrap()
+                .status,
+            LockStatus::Contended
+        );
+        *fs.hooks.lock().unwrap() = FaultHooks::default();
+    }
+    let ch_gone = churn_held.clone();
+    fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
+        if p == ch_gone {
+            return Some(Err(io::Error::from(ErrorKind::NotFound)));
+        }
+        None
+    }));
+    assert_eq!(
+        inspect_xflock_with_ops(&churn, &fs, &live, &clock)
+            .unwrap()
+            .status,
+        LockStatus::Unlocked
+    );
+    let ch_stale = churn_held.clone();
+    fs.hooks.lock().unwrap().listdir = Some(Box::new(move |p, _| {
+        if p == ch_stale {
+            return Some(Err(err_estale()));
+        }
+        None
+    }));
+    assert_eq!(
+        inspect_xflock_with_ops(&churn, &fs, &live, &clock)
+            .unwrap()
+            .status,
+        LockStatus::Contended
+    );
+    *fs.hooks.lock().unwrap() = FaultHooks::default();
+
+    // 3. `held/` containing foreign entries only, multiple owners, legacy f01 record inside held,
+    //    malformed JSON, mismatched token, and remote unknown / dead owners.
+    let edge = dir.path().join("edge.lock");
+    make_container(&edge);
+    let edge_held = protocol::held_dir(&edge);
+    std::fs::create_dir(&edge_held).unwrap();
+    // Empty `held/` -> Empty (mid-release / mid-commit).
+    assert_eq!(
+        inspect_xflock_with_ops(&edge, &fs, &live, &clock)
+            .unwrap()
+            .status,
+        LockStatus::Empty
+    );
+
+    // Foreign-only entries inside `held/` (>64 to exercise truncation note).
+    for i in 0..68 {
+        std::fs::write(edge_held.join(format!("junk-{i:02}")), b"x").unwrap();
+    }
+    let foreign_only_info = inspect_xflock_with_ops(&edge, &fs, &live, &clock).unwrap();
+    assert_eq!(foreign_only_info.status, LockStatus::Invalid);
+    assert_eq!(
+        foreign_only_info.invalid_reason,
+        Some(LockInvalidReason::NotALock)
+    );
+    assert!(
+        foreign_only_info
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("showing")
+    );
+
+    // Multiple owner files -> MultipleOwners.
+    let t1 = "20261229T000000Z-000001-multi000001";
+    let t2 = "20261229T000000Z-000002-multi000002";
+    std::fs::write(edge_held.join(protocol::owner_filename(t1)), b"{}\n").unwrap();
+    std::fs::write(edge_held.join(protocol::owner_filename(t2)), b"{}\n").unwrap();
+    let m_info = inspect_xflock_with_ops(&edge, &fs, &live, &clock).unwrap();
+    assert_eq!(m_info.status, LockStatus::Invalid);
+    assert_eq!(
+        m_info.invalid_reason,
+        Some(LockInvalidReason::MultipleOwners)
+    );
+
+    // Clean held, then test legacy f01 record inside `held/` -> UnsupportedFormat.
+    std::fs::remove_dir_all(&edge_held).unwrap();
+    std::fs::create_dir(&edge_held).unwrap();
+    let f01_body = format!(
+        r#"{{"xflock":"f01","token":"{t1}","host":"h","pid":1,"machine_id":null,"boot_id":null,"pidns":null,"timens":null,"start":null}}"#
+    );
+    std::fs::write(edge_held.join(protocol::owner_filename(t1)), f01_body).unwrap();
+    let uf_info = inspect_xflock_with_ops(&edge, &fs, &live, &clock).unwrap();
+    assert_eq!(uf_info.status, LockStatus::Invalid);
+    assert_eq!(
+        uf_info.invalid_reason,
+        Some(LockInvalidReason::UnsupportedFormat)
+    );
+
+    // Malformed JSON -> UnreadableRecord.
+    std::fs::write(edge_held.join(protocol::owner_filename(t1)), b"not-json").unwrap();
+    let mal_info = inspect_xflock_with_ops(&edge, &fs, &live, &clock).unwrap();
+    assert_eq!(mal_info.status, LockStatus::Invalid);
+    assert_eq!(
+        mal_info.invalid_reason,
+        Some(LockInvalidReason::UnreadableRecord)
+    );
+
+    // Non-regular owner entry (directory) -> UnreadableRecord.
+    std::fs::remove_file(edge_held.join(protocol::owner_filename(t1))).unwrap();
+    std::fs::create_dir(edge_held.join(protocol::owner_filename(t1))).unwrap();
+    let nr_info = inspect_xflock_with_ops(&edge, &fs, &live, &clock).unwrap();
+    assert_eq!(nr_info.status, LockStatus::Invalid);
+    assert_eq!(
+        nr_info.invalid_reason,
+        Some(LockInvalidReason::UnreadableRecord)
+    );
+    std::fs::remove_dir(edge_held.join(protocol::owner_filename(t1))).unwrap();
+
+    // Dead owner -> Locked with LockOwnerLiveness::Dead.
+    let dead_tok = plant_lock(&edge, &live.make_dead_owner());
+    let d_info = inspect_xflock_with_ops(&edge, &fs, &live, &clock).unwrap();
+    assert_eq!(d_info.status, LockStatus::Locked);
+    assert_eq!(d_info.holder_state, Some(LockOwnerLiveness::Dead));
+    assert_eq!(d_info.token(), Some(dead_tok.as_str()));
+
+    // Valid owner + foreign sibling -> Invalid(ForeignEntries) with owner still parsed.
+    std::fs::write(edge_held.join(".DS_Store"), b"junk").unwrap();
+    let foreign_owner_info = inspect_xflock_with_ops(&edge, &fs, &live, &clock).unwrap();
+    assert_eq!(foreign_owner_info.status, LockStatus::Invalid);
+    assert_eq!(
+        foreign_owner_info.invalid_reason,
+        Some(LockInvalidReason::ForeignEntries)
+    );
+    assert_eq!(foreign_owner_info.foreign_entries, vec![".DS_Store"]);
+
+    // Unknown remote owner -> Locked with LockOwnerLiveness::Unknown.
+    std::fs::remove_dir_all(&edge_held).unwrap();
+    let mut remote_owner = live.build_owner_identity();
+    remote_owner.host = Some(String::from("other-host.example"));
+    let _rem_tok = plant_lock(&edge, &remote_owner);
+    let r_info = inspect_xflock_with_ops(&edge, &fs, &live, &clock).unwrap();
+    assert_eq!(r_info.status, LockStatus::Locked);
+    assert_eq!(r_info.holder_state, Some(LockOwnerLiveness::Unknown));
+}

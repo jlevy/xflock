@@ -424,8 +424,8 @@ def _build_names_and_paths_vectors() -> dict[str, Any]:
         ("path-invalid-trailing-dot-slash", ["XF-NAM-04"], "/tmp/./"),
         ("path-invalid-trailing-dotdot-slash", ["XF-NAM-04"], "dir/../"),
         ("path-invalid-triple-dot-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/..."),
-        ("path-valid-locktmp-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/.app.lock.locktmp"),
-        ("path-valid-locktmp-upper-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/foo.LOCKTMP"),
+        ("path-valid-locktmp-tail", ["XF-NAM-02", "XF-NAM-04"], "nested/.app.lock.locktmp"),
+        ("path-valid-locktmp-upper-tail", ["XF-NAM-02", "XF-NAM-04"], "nested/foo.LOCKTMP"),
         ("path-invalid-dos-tail", ["XF-NAM-02", "XF-NAM-04"], "/tmp/CON.lock"),
         ("path-valid-odd-parents", ["XF-NAM-04"], "srv/host, port/.\u00e9 /app.lock"),
     ]

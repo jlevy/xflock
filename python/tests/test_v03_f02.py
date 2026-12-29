@@ -651,22 +651,26 @@ def test_format_release_command_and_handle_and_info_helpers(
     tok = _protocol._new_lock_token()
 
     # Shell-safe POSIX formatting (spaces, quotes, `$`, parent starting with `-`).
-    weird_dir = tmp_path / "-dir with 'spaces' & $HOME"
-    weird_dir.mkdir()
-    weird_lock = weird_dir / "tricky.lock"
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    posix_lock = "/tmp/-dir with 'spaces' & $HOME/tricky.lock"
+    monkeypatch.setattr(_protocol, "Path", PurePosixPath)
     monkeypatch.setattr(os, "name", "posix")
-    cmd = format_release_command(weird_lock, token=tok)
-    assert shlex.split(cmd) == ["xflock", "release", "--token", tok, "--", str(weird_lock)]
+    cmd = format_release_command(posix_lock, token=tok)
+    assert shlex.split(cmd) == ["xflock", "release", "--token", tok, "--", posix_lock]
+    monkeypatch.undo()
 
     # Windows formatting via subprocess.list2cmdline.
-    from pathlib import PureWindowsPath
-
     monkeypatch.setattr(_protocol, "Path", PureWindowsPath)
     monkeypatch.setattr(os, "name", "nt")
     win_lock = r"C:\My Work\dir with spaces\tricky.lock"
     win_cmd = format_release_command(win_lock, token=tok)
     assert win_cmd == subprocess.list2cmdline(["xflock", "release", "--token", tok, "--", win_lock])
     monkeypatch.undo()
+
+    weird_dir = tmp_path / "-dir with 'spaces' & $HOME"
+    weird_dir.mkdir()
+    weird_lock = weird_dir / "tricky.lock"
 
     # Rejects invalid path or token.
     with pytest.raises(ValueError, match="token"):

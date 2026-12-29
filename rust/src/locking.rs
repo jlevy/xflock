@@ -740,7 +740,9 @@ fn ensure_container_dir(
                 fs.mkdir(lock_path, LOCK_DIR_MODE)
             }) {
                 Ok(()) => {}
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                    revalidate_parent_dir(fs, parent);
+                }
                 Err(err) => return Err(LockError::io(err)),
             }
             verify_existing_container(lock_path, deadline, fs, clock)?;
@@ -2067,11 +2069,16 @@ pub(crate) fn retire_lock(
         // Whether to inspect `<lock>/held` although `lstat` shows the record in place.
         let mut look_first = false;
 
-        let confirm_loss = |rechecks: &mut usize| -> bool {
+        let confirm_loss = |rechecks: &mut usize, absent: bool| -> bool {
             if *rechecks >= LOSS_RECHECKS {
                 return true;
             }
             *rechecks += 1;
+            if absent {
+                if let Some(parent) = path.parent() {
+                    revalidate_parent_dir(fs, parent);
+                }
+            }
             drop_stale_dir_cache(fs, container, &[&held]);
             false
         };
@@ -2115,7 +2122,7 @@ pub(crate) fn retire_lock(
                     if has_receipt(rename_tried) {
                         break;
                     }
-                    if !confirm_loss(&mut loss_rechecks) {
+                    if !confirm_loss(&mut loss_rechecks, insp.kind == InspectionKind::Absent) {
                         continue;
                     }
                     return Ok(false);

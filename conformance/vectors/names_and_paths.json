@@ -566,7 +566,7 @@
         "XF-NAM-02",
         "XF-NAM-04"
       ],
-      "input": "/tmp/.app.lock.locktmp",
+      "input": "nested/.app.lock.locktmp",
       "expected": {
         "valid": true
       }
@@ -577,7 +577,7 @@
         "XF-NAM-02",
         "XF-NAM-04"
       ],
-      "input": "/tmp/foo.LOCKTMP",
+      "input": "nested/foo.LOCKTMP",
       "expected": {
         "valid": true
       }
