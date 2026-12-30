@@ -2,8 +2,9 @@
 
 Zero-dependency, `flock`-free advisory directory mutex for Node.js, wire-compatible
 with the Python and Rust `xflock` implementations on **Linux and macOS** across
-local disks (also in VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4
-(see [Platform and Implementation Notes](#platform-and-implementation-notes) for its
+local disks (also in VMs and containers), Windows and Linux SMB, FAT/exFAT, and
+default-option NFSv3/v4 (macOS SMB `smbfs` is unsupported; see
+[Platform and Implementation Notes](#platform-and-implementation-notes) for pure-Node
 limits on Windows).
 
 ## Installation
@@ -30,40 +31,40 @@ import {
 } from "xflock";
 
 // Check a lock filename before use:
-if (!isValidLockName("index.lock")) {
+if (!isValidLockName("example.lock")) {
   throw new Error("invalid lock name");
 }
 
 // Async scoped lock (recommended for event-loop applications; supports AbortSignal):
 await withXflock(
-  "state/index.lock",
+  "state/example.lock",
   { timeoutMs: 15_000, makeParents: true },
   async (held) => {
     if (held.released) {
       throw new Error("lock already released");
     }
-    const info = await inspectXflock("state/index.lock");
+    const info = await inspectXflock("state/example.lock");
     if (info.status !== "locked") {
       throw new Error(`unexpected lock status: ${info.status}`);
     }
-    const raw = fs.existsSync("state/index.json")
-      ? fs.readFileSync("state/index.json", "utf8")
+    const raw = fs.existsSync("state/counter.json")
+      ? fs.readFileSync("state/counter.json", "utf8")
       : '{"count":0}';
     const data = JSON.parse(raw) as { count: number };
     data.count += 1;
-    fs.writeFileSync("state/index.json", JSON.stringify(data), "utf8");
+    fs.writeFileSync("state/counter.json", JSON.stringify(data), "utf8");
   },
 );
 
 // Synchronous scoped lock:
-withXflockSync("state/index.lock", { timeoutMs: 15_000 }, () => {
+withXflockSync("state/example.lock", { timeoutMs: 15_000 }, () => {
   // Exclusive critical section.
 });
 
 // Split acquire/release with a bound XfLock handle (supports AbortSignal and Disposable):
 const controller = new AbortController();
 try {
-  const lock = await acquireXflock("state/index.lock", {
+  const lock = await acquireXflock("state/example.lock", {
     timeoutMs: 15_000,
     reclaimDead: false,
     signal: controller.signal,
@@ -116,10 +117,11 @@ Top-level `xflock` exports:
 - **Read-only inspection:** `inspectXflock(lockPath)` and `inspectXflockSync(lockPath)`
   (never creates containers, modifies timestamps, or reclaims)
 - **Lock-name validation:** `isValidLockName(name)`
-- **Handle:** `XfLock` (`lockPath`, `token`, `released`, `release(options?)`,
+- **Handle:** `XfLock` (`lockPath`, `token`, `released`, `isAcquiringProcess()`,
+  `assertOwned()`, `assertOwnedSync()`, `release(options?)`,
   `releaseSync(options?)`, `Symbol.dispose`, `Symbol.asyncDispose`)
 - **Errors:** `XfLockError` (`lockPath`) base class, plus
-  `LockTimeoutError` (`lockPath`, `holderToken`, `holderState`),
+  `LockTimeoutError` (`lockPath`, `holderToken`, `holderState`, `holderOwner`),
   `LockLostError` (`lockPath`, `token`),
   `ForeignEntriesLeftoverError` (`lockPath`, `token`, `entries`),
   `LockWrongProcessError` (`lockPath`, `token`, `ownerPid`, `currentPid`), and
@@ -135,12 +137,14 @@ Top-level `xflock` exports:
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `timeoutMs` | `number` | `30_000` | Maximum wait time in milliseconds before `LockTimeoutError`. |
-| `pollIntervalMs` | `number` | `50` | Mean polling interval in milliseconds (jittered 0.5x to 1.5x). |
+| `timeoutMs` | `number \| null` | `30_000` | Maximum wait time in milliseconds before `LockTimeoutError`, `0` for try-lock, or `null` to wait indefinitely (async API honors `signal`; sync API blocks the JS thread via `Atomics.wait`, so external timers/`AbortSignal.timeout()` cannot fire during waits). |
+| `pollIntervalMs` | `number` | `50` | Mean polling interval in milliseconds (jittered 0.5x to 1.5x; use `250`–`1000` for long-wait NFS locks). |
 | `reclaimDead` | `boolean` | `true` | Automatically reclaim proven-dead local holders under Rule 6 (not on a Linux SMB mount). |
 | `makeParents` | `boolean` | `false` | Create missing parent directories before staging. |
 | `fsync` | `boolean` | `true` | Flush staged owner file and directory before atomic commit rename. |
+| `private` | `boolean` | `false` | Create newly created directories (`0o700`) and protocol files (`0o600`) with owner-only POSIX modes (no-op on Windows; never `chmod`s existing dirs). |
 | `signal` | `AbortSignal` | `undefined` | Cancel waiting cleanly, removing staged files without touching any active holder. |
+| `onContention` | `(info: LockInfo) => void` | `undefined` | Invoked at most once with a `LockInfo` snapshot right before the first contention sleep (never on immediate acquire, immediate reclaim, or `timeoutMs: 0`). |
 | `onForeignEntries` | `(err: ForeignEntriesLeftoverError) => void` | `undefined` | Optional handler on `withXflock`, `withXflockSync`, `XfLock.release`, and `XfLock.releaseSync` invoked instead of throwing when foreign entries remain after owner retirement. |
 
 ## Platform and Implementation Notes
@@ -148,12 +152,25 @@ Top-level `xflock` exports:
 - **Pure Node.js with zero native addons:** Runs out of the box without binary downloads or
   install scripts. Conforms fully to the `xflock` specification on **Linux and macOS**, and
   passes the same vectors, scenarios, and fault tests as the Python and Rust packages there.
-- **What blocks the thread:** The synchronous API blocks the thread until it returns.
+- **What blocks the thread:** The synchronous API blocks the JS thread with `Atomics.wait`
+  until it returns, so external timers and `AbortSignal.timeout()` cannot fire during
+  contention waits (`acquireXflockSync` / `withXflockSync` with `timeoutMs: null` cannot be
+  cancelled externally via `signal`, though a synchronous `abort()` inside `onContention`
+  is checked; use the async API for externally cancellable indefinite waits).
   The asynchronous API yields to the event loop between polls, also when `pollIntervalMs`
   is `0`, but each file-system call runs synchronously.
   On macOS and Windows, it also reads the identity of a process or machine from system
   utilities such as `ps` and `reg.exe`. Each of them blocks the thread while it runs, for
   up to 5 seconds if it stalls.
+- **Pre-publish ownership check (`assertOwned()` / `assertOwnedSync()`):** Performs a
+  point-in-time server-validated ownership check (not a storage-enforced fencing token).
+  Because Node.js `fs.futimesSync`/`fs.lutimesSync` pass explicit timestamps rather than
+  `NULL` (`UTIME_NOW`), POSIX requires `euid == st_uid` for the timestamp write. On
+  verified local filesystems (such as local `vfat`/`exfat`), non-owner `EPERM` still
+  verifies `(dev, ino)` identity; on remote or unverified mounts (such as NFS `all_squash`
+  or Linux SMB `uid=0`), `assertOwned()` / `assertOwnedSync()` fails closed by propagating
+  `EPERM` rather than confirming ownership without a server `SETATTR` (use Python or Rust
+  when server-validated ownership checks are needed on UID-squashed remote mounts).
 - **Aborts:** An abort ends the wait and removes the staged files.
   If the lock was acquired before the abort took effect, you get the lock as if there was no
   abort, so release it as usual.
@@ -186,13 +203,20 @@ Top-level `xflock` exports:
   process uses the lock.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
-  (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
+  (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), macOS SMB (`smbfs`), NFS
   `soft`/`softerr` mounts and `async` exports, and object-store NFS/SMB gateways are
   unsupported. On Linux, acquisition refuses `FUSE_SUPER_MAGIC` mounts (including
   `virtiofs`) with `ENOTSUP` as a best-effort guardrail; other platforms and unsupported
   mount types are not refused automatically. Local block-device disks and named volumes
   inside VMs and containers are supported; see
   [Supported, Planned, and Unsupported Filesystems](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
+- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls
+  ([#31](https://github.com/jlevy/xflock/issues/31)):** An upstream Linux 7.0+ client bug
+  can stall conflicting mutations on NFSv4.1/v4.2 mounts with default
+  `directory_delegations=Y` for ~90–120 s when a contender is `SIGKILL`ed mid-RPC (which
+  blocks the Node.js event loop while synchronous `node:fs` calls wait; `overlaps=0`; does
+  not affect NFSv3, Linux `< 7.0`, non-Linux clients, local disks, or normal exits). Set
+  `nfsv4.directory_delegations=N` before mounting on affected Linux clients.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout
   does not name the holder (`XF-INS-05`). An operator finds the token and releases the lock
   with `releaseXflock`; see
@@ -214,6 +238,7 @@ Top-level `xflock` exports:
 For design rationale, operational boundaries, normative wire rules, and port notes, see
 the [xflock repository](https://github.com/jlevy/xflock),
 [lock reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md),
+[design guide](https://github.com/jlevy/xflock/blob/main/docs/xflock-design.md),
 [wire specification](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md), and
 [implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md#implementing-xflock-in-typescript).
 

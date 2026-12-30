@@ -2,8 +2,8 @@
 
 Cross-platform, `flock`-free advisory directory mutex implementing the
 [`xflock`](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md) wire
-specification. Safe across local disks (also in VMs and containers), SMB, FAT/exFAT, and
-default-option NFSv3/v4, and
+specification. Safe across local disks (also in VMs and containers), Windows and Linux SMB,
+FAT/exFAT, and default-option NFSv3/v4 (macOS SMB `smbfs` is unsupported), and
 wire-interoperable with the Python and TypeScript implementations.
 
 ## Installation
@@ -29,15 +29,15 @@ use xflock::{
 };
 
 fn example() -> Result<(), Box<dyn std::error::Error>> {
-    assert!(is_valid_lock_name("index.lock"));
+    assert!(is_valid_lock_name("example.lock"));
     let opts = LockOptions::new()
         .timeout(Duration::from_secs(15))
         .make_parents(true);
 
     // Scoped critical section with automatic release and lock-loss detection:
-    with_xflock("state/index.lock", &opts, |held| -> std::io::Result<()> {
+    with_xflock("state/example.lock", &opts, |held| -> std::io::Result<()> {
         assert!(!held.is_released());
-        let info = inspect_xflock("state/index.lock").unwrap();
+        let info = inspect_xflock("state/example.lock").unwrap();
         assert_eq!(info.status, LockStatus::Locked);
         Ok(())
     })?;
@@ -46,7 +46,7 @@ fn example() -> Result<(), Box<dyn std::error::Error>> {
     let operator_opts = LockOptions::new()
         .timeout(Duration::from_secs(15))
         .reclaim_dead(false);
-    let lock = acquire_xflock("state/index.lock", &operator_opts)?;
+    let lock = acquire_xflock("state/example.lock", &operator_opts)?;
     let released = lock.release()?;
     assert!(released);
     Ok(())
@@ -69,9 +69,10 @@ Top-level `xflock` exports:
 - `inspect_xflock(lock_path) -> Result<LockInfo, LockError>` (strictly read-only; never
   creates containers, modifies timestamps, or reclaims)
 - `is_valid_lock_name(name) -> bool`
-- `XfLock` (`lock_path()`, `token()`, `is_released()`, `release()`, panic-safe `Drop`)
+- `XfLock` (`lock_path()`, `token()`, `is_released()`, `is_acquiring_process()`,
+  `assert_owned()`, `release()`, panic-safe `Drop`)
 - `LockOptions` (built with `LockOptions::new()` and the methods `timeout`,
-  `poll_interval`, `reclaim_dead`, `make_parents`, `fsync`)
+  `no_timeout`, `poll_interval`, `reclaim_dead`, `make_parents`, `fsync`, `private`)
 - `LockInfo` (`lock_path`, `status`, `holder_state`, `invalid_reason`, `owner`, `token()`,
   `record_token`, `foreign_entries`, `detail`)
 - `LockOwner` (`format`, `token`, `host`, `pid`, `machine_id`, `boot_id`, `pidns`,
@@ -82,9 +83,9 @@ Top-level `xflock` exports:
   `MultipleOwners`, `NotALock`, `LegacyF01Lock`)
 - `ContainerInvalidReason` (`LegacyF01Lock`, `NotALock`, `NotEmpty`)
 - `LockHolderState` (`Running`, `Contended`, `Unknown`, `Dead`, `Invalid`)
-- `LockError` (`Timeout`, `Lost`, `InvalidInput`, `InvalidContainer`, `ParentNotFound`,
-  `NotADirectory`, `WrongProcess`, `ForeignEntriesLeftover`, `Io`; methods `lock_path()`
-  and `token()`)
+- `LockError` (`Timeout` with `holder_token`, `holder_state`, `holder_owner`; `Lost`;
+  `InvalidInput`; `InvalidContainer`; `ParentNotFound`; `NotADirectory`; `WrongProcess`;
+  `ForeignEntriesLeftover`; `Io`; methods `lock_path()` and `token()`)
 - `WithLockError<E>` (`Acquire(LockError)`, `Body { error, release }`,
   `Release(LockError)`)
 
@@ -114,13 +115,26 @@ Use `release()` or `with_xflock` when the result matters.
   and remove an idle container offline with `clean_xflock()` when no process uses the lock.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
-  (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
+  (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), macOS SMB (`smbfs`), NFS
   `soft`/`softerr` mounts and `async` exports, and object-store NFS/SMB gateways are
   unsupported. On Linux, acquisition refuses `FUSE_SUPER_MAGIC` mounts (including
   `virtiofs`) with `LockError::Io` (`ErrorKind::Unsupported`) as a best-effort guardrail;
   other platforms and unsupported mount types are not refused automatically. Local
   block-device disks and named volumes inside VMs and containers are supported; see
   [Supported, Planned, and Unsupported Filesystems](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
+- **Pre-publish ownership checks (`assert_owned()`):** Performs a point-in-time
+  server-validated ownership check (not a storage-enforced fencing token) and fails closed
+  on remote or unverified mounts if timestamp revalidation is unsupported or denied.
+- **Indefinite waits (`LockOptions::no_timeout()`):** `no_timeout()` blocks until the lock
+  is acquired and cannot be cancelled externally. For cancellable long waits, loop with a
+  finite `timeout` and check an `AtomicBool` or channel between calls.
+- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls
+  ([#31](https://github.com/jlevy/xflock/issues/31)):** An upstream Linux 7.0+ client bug
+  can stall conflicting mutations on NFSv4.1/v4.2 mounts with default
+  `directory_delegations=Y` for ~90–120 s when a contender is `SIGKILL`ed mid-RPC
+  (`overlaps=0`; does not affect NFSv3, Linux `< 7.0`, non-Linux clients, local disks, or
+  normal exits). Set `nfsv4.directory_delegations=N` before mounting on affected Linux
+  clients.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
   the holder. An operator finds the token and releases the lock with `release_xflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
@@ -159,6 +173,8 @@ See also:
   [docs/xflock-spec.md](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md)
 - **Design rationale and boundaries:**
   [docs/xflock-reference.md](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md)
+- **First-principles protocol design:**
+  [docs/xflock-design.md](https://github.com/jlevy/xflock/blob/main/docs/xflock-design.md)
 - **Implementation notes:**
   [docs/xflock-notes.md](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md)
 - **OS syscall policy matrix:**

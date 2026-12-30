@@ -280,6 +280,8 @@ export class LockTimeoutError extends XfLockError {
   /** Always `null` on a Linux SMB mount. */
   readonly holderToken: string | null;
   readonly holderState: LockHolderState;
+  /** Parsed owner metadata observed at timeout, or `null` (always `null` on Linux SMB). */
+  readonly holderOwner: LockOwner | null;
 
   constructor(
     message: string,
@@ -287,6 +289,7 @@ export class LockTimeoutError extends XfLockError {
       readonly lockPath: string;
       readonly holderToken?: string | null;
       readonly holderState?: LockHolderState;
+      readonly holderOwner?: LockOwner | null;
       readonly cause?: unknown;
     },
   ) {
@@ -298,6 +301,7 @@ export class LockTimeoutError extends XfLockError {
     );
     this.holderToken = options.holderToken ?? null;
     this.holderState = options.holderState ?? "unknown";
+    this.holderOwner = options.holderOwner ?? null;
   }
 }
 
@@ -679,15 +683,16 @@ export function validateLockPath(
   return absolute;
 }
 
-export function validateTiming(timeoutMs: number, pollIntervalMs: number): void {
+export function validateTiming(timeoutMs: number | null, pollIntervalMs: number): void {
   if (
-    typeof timeoutMs !== "number" ||
-    !Number.isFinite(timeoutMs) ||
-    timeoutMs < 0 ||
-    timeoutMs > MAX_TIMEOUT_MS
+    timeoutMs !== null &&
+    (typeof timeoutMs !== "number" ||
+      !Number.isFinite(timeoutMs) ||
+      timeoutMs < 0 ||
+      timeoutMs > MAX_TIMEOUT_MS)
   ) {
     throw new RangeError(
-      `timeoutMs must be a finite non-negative number <= ${MAX_TIMEOUT_MS}, got ${String(timeoutMs)}`,
+      `timeoutMs must be null or a finite non-negative number <= ${MAX_TIMEOUT_MS}, got ${String(timeoutMs)}`,
     );
   }
   if (

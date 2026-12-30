@@ -55,12 +55,19 @@ pinned-directory-fd and path-based layers:
   `SetFileInformationByHandle(FileRenameInfo, ReplaceIfExists=0)`) for single-winner
   Rule 4 retirement (`owner -> retire`) so concurrent NTFS retirers cannot both succeed.
 - **Minimal public handle and ergonomics:** `XfLock` exposes `lock_path`, `token`,
-  `released`, `release()`, and (in Python) `release_command()` publicly; it does not
-  expose or bind `(st_dev, st_ino)` or `pid`. Python’s `xflock()` and `XfLock.release()`
-  accept `on_foreign_entries: Literal["raise", "warn"] = "raise"`, and `acquire_xflock()`
-  and `xflock()` accept `cancel_event: threading.Event | None = None` (raising
-  `LockCancelledError`). TypeScript’s `XfLock.release()`, `releaseSync()`, `withXflock()`,
-  and `withXflockSync()` accept `onForeignEntries?: (err: ForeignEntriesLeftoverError) => void`.
+  `released`, `is_acquiring_process()`, `assert_owned()`, `release()`, and (in Python)
+  `release_command()` plus context-manager support (`with lease:`); it does not expose or
+  bind `(st_dev, st_ino)` or `pid`. Python’s `xflock()` and `XfLock.release()` accept
+  `on_foreign_entries: Literal["raise", "warn"] = "raise"`; `acquire_xflock()` and
+  `xflock()` accept `timeout: float | None` (`None` waits indefinitely), `private: bool`
+  (atomic `0o700` dirs / `0o600` files on POSIX), `cancel_event: threading.Event | None`
+  (raising `LockCancelledError`), and `on_contention: Callable[[LockInfo], None] | None`.
+  `LockNameError(XfLockError, ValueError)` lets callers catch invalid lock names under
+  either `XfLockError` or `ValueError`. TypeScript’s `XfLock` exposes
+  `isAcquiringProcess()`, `assertOwned()`, `assertOwnedSync()`, `release()`, and
+  `releaseSync()` (with `onForeignEntries`), and `LockOptions` accepts `timeoutMs: number
+  | null`, `private`, and `onContention`. All three languages attach parsed `holder_owner`
+  (`holderOwner` in TypeScript) to timeout errors.
 
 The small alphabet of lock names (`XF-NAM-02`) avoids names that a system reads as another
 entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the directory
@@ -76,8 +83,8 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   sleep for the jittered poll interval instead of spinning at 100% CPU, retrying
   immediately only after `os.rmdir()` succeeds.
 - **Prune throttling:** Post-acquisition pruning inside `<lock>/` runs at most once per
-  15 minutes per lock path per process, is skipped for `timeout=0` and on Linux and macOS
-  SMB (`XF-PRN-04`), anchors entry ages on the filesystem’s clock across all three
+  15 minutes per lock path per process, is skipped for `timeout=0` and on Linux SMB
+  (`XF-PRN-04`), anchors entry ages on the filesystem’s clock across all three
   languages,
   and processes at most 64 expired candidates per pass so crash leftovers do not slow
   steady-state acquisitions.
@@ -104,8 +111,10 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   `WaitForSingleObject(handle, 0) == WAIT_OBJECT_0` before `GetExitCodeProcess` so an
   exited process returning exit code `259` (`STILL_ACTIVE`) while another handle stays
   open is accurately detected as dead.
-- **Parameter validation and jitter:** `timeout` and `poll_interval` reject `bool`,
-  non-finite, negative, or `> threading.TIMEOUT_MAX` values with `ValueError`. Backoff
+- **Parameter validation and jitter:** `timeout` accepts `None` (wait indefinitely) or a
+  finite non-negative number `<= threading.TIMEOUT_MAX` (rejecting `bool`, `inf`, `nan`,
+  and negatives with `ValueError`); `poll_interval` requires a finite non-negative number
+  `<= threading.TIMEOUT_MAX`. Backoff
   sleeps `poll_interval × U(0.5, 1.5)` capped at remaining time using a local/CSPRNG
   jitter source that does not mutate global `random` state.
 - **Process, thread, fork, and signal ownership:**
@@ -176,7 +185,7 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   - On Linux `cifs.ko` mounts (`SMB_SUPER_MAGIC`, `CIFS_SUPER_MAGIC`,
     `SMB2_SUPER_MAGIC`), `lstat` can say for a moment that `<lock>`, `<lock>/held`, or
     `<lock>/.xflock-f02` is not a directory (or `ENOTDIR`).
-    A symlink there fails at once, and a real regular file after about 2 s. If the timeout
+    A symlink there fails at once, and a real regular file after about 4 s. If the timeout
     ends first, `acquire` raises `LockTimeoutError`, because the answer may be wrong.
   - A release on these mounts retries a refused retire rename for up to 60 s, and does not
     unlink the record in place.
@@ -316,10 +325,10 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
 
 ### Public Python API Surface (`xflock`)
 
-- **Top-level `xflock` exports (24 symbols):** `__version__`, `xflock`,
+- **Top-level `xflock` exports (25 symbols):** `__version__`, `xflock`,
   `acquire_xflock`, `release_xflock`, `clean_xflock`, `inspect_xflock`,
   `is_valid_lock_name`, `format_release_command`, `XfLock`, `XfLockError`,
-  `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError`,
+  `LockNameError`, `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError`,
   `ForeignEntriesPolicy`, `LockWrongProcessError`, `InvalidLockContainerError`,
   `LockCancelledError`, `LockInfo`, `LockOwner`, `LockHolderState`, `LockStatus`,
   `LockOwnerLiveness`, `LockInvalidReason`, `LockContainerInvalidReason`.
@@ -351,24 +360,28 @@ LockContainerInvalidReason = Literal["legacy_f01_lock", "not_a_lock", "not_empty
 def xflock(
     lock_path: str | os.PathLike[str],
     *,
-    timeout: float = DEFAULT_LOCK_TIMEOUT_S,
+    timeout: float | None = DEFAULT_LOCK_TIMEOUT_S,
     poll_interval: float = DEFAULT_LOCK_POLL_INTERVAL_S,
     reclaim_dead: bool = True,
     make_parents: bool = False,
     fsync: bool = True,
+    private: bool = False,
+    on_foreign_entries: ForeignEntriesPolicy = "raise",
     cancel_event: threading.Event | None = None,
-    on_foreign_entries: Literal["raise", "warn"] = "raise",
+    on_contention: Callable[[LockInfo], None] | None = None,
 ) -> Generator[XfLock, None, None]: ...
 
 def acquire_xflock(
     lock_path: str | os.PathLike[str],
     *,
-    timeout: float = DEFAULT_LOCK_TIMEOUT_S,
+    timeout: float | None = DEFAULT_LOCK_TIMEOUT_S,
     poll_interval: float = DEFAULT_LOCK_POLL_INTERVAL_S,
     reclaim_dead: bool = True,
     make_parents: bool = False,
     fsync: bool = True,
+    private: bool = False,
     cancel_event: threading.Event | None = None,
+    on_contention: Callable[[LockInfo], None] | None = None,
 ) -> XfLock: ...
 
 def release_xflock(
@@ -387,16 +400,24 @@ class XfLock:
     token: str
     @property
     def released(self) -> bool: ...
-    def release(self, *, on_foreign_entries: Literal["raise", "warn"] = "raise") -> bool: ...
+    def is_acquiring_process(self) -> bool: ...
+    def assert_owned(self) -> None: ...
+    def release(self, *, on_foreign_entries: ForeignEntriesPolicy = "raise") -> bool: ...
     def release_command(self) -> str: ...
+    def __enter__(self) -> Self: ...
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None: ...
 
 class XfLockError(Exception):
+    lock_path: Path
+
+class LockNameError(XfLockError, ValueError):
     lock_path: Path
 
 class LockTimeoutError(XfLockError):
     lock_path: Path
     holder_token: str | None
     holder_state: LockHolderState
+    holder_owner: LockOwner | None
 
 class LockLostError(XfLockError):
     lock_path: Path
@@ -634,8 +655,20 @@ Full per-operation parity and boundaries are tracked in
   `/sbin/mount` for verified local-FS checks, and `/bin/ps` for zombie detection and
   process start time. Each utility starts a process, so a waiting acquire probes the same
   holder at most once per second. libuv routes `fs.fsyncSync` through `fcntl(F_FULLFSYNC)`
-  (~10–40 ms per call) and `fs.lutimesSync` passes explicit client timestamps rather
-  than `UTIME_NOW`.
+  (~10–40 ms per call) and `fs.lutimesSync`/`fs.futimesSync` pass explicit client
+  timestamps rather than `UTIME_NOW`.
+- **POSIX explicit-timestamp `EPERM` boundary in `assertOwned()`/`assertOwnedSync()`:**
+  Because Node’s `fs.futimesSync`/`fs.lutimesSync` pass explicit timestamps rather than
+  `NULL` (`UTIME_NOW`), POSIX restricts the timestamp update to `euid == st_uid` (returning
+  `EPERM` even when `W_OK` is granted, for example on `vfat`/`exfat`, Linux SMB `uid=0`, or
+  NFS `all_squash`). On **verified local POSIX filesystems** (`isVerifiedLocalFilesystem ==
+  true`, such as local `vfat`/`exfat`) where `st.uid !== euid`, `assertOwned()` /
+  `assertOwnedSync()` treats `EPERM` from `futimes`/`lutimes` as this pure-Node limitation
+  and completes the `open`/`fstat`/`lstat` `(dev, ino)` verification. On remote or
+  unverified mounts (such as NFS `all_squash` or Linux SMB `uid=0`), `assertOwned()` /
+  `assertOwnedSync()` fails closed by propagating `EPERM` rather than confirming ownership
+  without a server `SETATTR`; use Python or Rust (which pass `NULL` `UTIME_NOW`) when
+  server-validated ownership checks are needed on UID-squashed remote mounts.
 - **Windows (limited):** Each acquire reads `MachineGuid` once with
   `%SystemRoot%\System32\reg.exe` (`/reg:64`).
   Pure Node cannot call the Win32 handle APIs, so:

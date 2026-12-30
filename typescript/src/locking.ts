@@ -8,8 +8,10 @@
  */
 
 import {
+  FSYNC_UNSUPPORTED_CODES,
   NOFOLLOW_CODES,
   NOFOLLOW_OR_NONREG_CODES,
+  OWNER_LOST_CODES,
   type RuntimeOps,
   type StatInfo,
   WIN_ERROR_DIR_NOT_EMPTY,
@@ -34,6 +36,7 @@ import {
   isNotFoundError,
   isPermissionError,
   isSymlinkOrReparsePoint,
+  isVerifiedLocalFilesystem,
   isWindowsSharingError,
   makeErrnoError,
   mayLookInto,
@@ -44,7 +47,7 @@ import {
   touchDirNofollow,
   touchOwnerFileBestEffort,
 } from "./fs.js";
-import { buildOwnerIdentity, probeOwnerLiveness, probeOwnerLivenessVerdict } from "./liveness.js";
+import { buildOwnerIdentity, probeOwnerLivenessVerdict } from "./liveness.js";
 import {
   CLEAN_ENTRY_RE,
   CROSS_USER_HINT,
@@ -53,6 +56,7 @@ import {
   HELD_DIR_NAME,
   INIT_ENTRY_RE,
   InvalidLockContainerError,
+  type LivenessVerdict,
   type LockHolderState,
   type LockInfo,
   type LockInspection,
@@ -101,10 +105,20 @@ const MAX_PRUNE_EXPIRED_ATTEMPT_MULTIPLIER = 4;
 const MAX_PRUNE_SCAN_MULTIPLIER = 16;
 const MAX_LAST_PRUNE_ENTRIES = 4096;
 const LOCK_DIR_MODE = 0o775;
+const PRIVATE_LOCK_DIR_MODE = 0o700;
 const OWNER_FILE_MODE = 0o664;
+const PRIVATE_OWNER_FILE_MODE = 0o600;
+
+function modesForPrivate(isPrivate: boolean): readonly [number, number] {
+  return isPrivate
+    ? [PRIVATE_LOCK_DIR_MODE, PRIVATE_OWNER_FILE_MODE]
+    : [LOCK_DIR_MODE, OWNER_FILE_MODE];
+}
 /** How often a waiter refreshes its stage, and how often one process prunes the entries of a lock. */
 const SIDECAR_INTERVAL_MS = (SIDECAR_RETENTION_S / 4.0) * 1000.0;
-const SMB_NOT_A_DIR_RECHECK_MS = 2000.0;
+// Default `cifs.ko` `actimeo` is 1 s; heavy SMB contention can hit 2–3 consecutive stale
+// `S_IFREG`/`ENOTDIR` windows (~2.0–3.2 s) before revalidation clears, so wait up to 4 s.
+const SMB_NOT_A_DIR_RECHECK_MS = 4000.0;
 const LOSS_RECHECKS = 2;
 const MACOS_PROBE_INTERVAL_MS = 1000.0;
 const SMB_LEAKED_HANDLE_WAIT_MS = 60_000.0;
@@ -122,13 +136,36 @@ const STICKY_OWNERSHIP_FLAG = Symbol("xflock.stickyOwnership");
 // ---- Public Option Types ----
 
 export interface LockOptions {
-  readonly timeoutMs?: number;
+  /**
+   * Max wait in ms, `0` for try-lock, or `null` to wait indefinitely.
+   *
+   * Async `acquireXflock` / `withXflock` honor `signal` during waits; synchronous
+   * `acquireXflockSync` / `withXflockSync` block the JS thread with `Atomics.wait`, so external
+   * timers and `AbortSignal.timeout()` cannot fire during waits (use the async API for externally
+   * cancellable indefinite waits).
+   */
+  readonly timeoutMs?: number | null;
+  /** Mean contention poll sleep in ms (consider `250`–`1000` for long-wait NFS locks). */
   readonly pollIntervalMs?: number;
   /** Has no effect on a Linux SMB mount, where no lock is reclaimed. */
   readonly reclaimDead?: boolean;
   readonly makeParents?: boolean;
   readonly fsync?: boolean;
+  /**
+   * When `true`, create newly created directories (`0o700`) and protocol files (`0o600`) with
+   * owner-only POSIX modes (masked by `umask`; no-op on Windows). Pre-existing directories are
+   * never `chmod`ed.
+   */
+  readonly private?: boolean;
   readonly signal?: AbortSignal;
+  /**
+   * Optional callback invoked at most once with a `LockInfo` snapshot right before the first
+   * contention sleep (never invoked on immediate acquisition, immediate reclaim, or `timeoutMs: 0`).
+   * Built from the waiter's lightweight contention inspection without extra disk I/O; call
+   * `inspectXflock()` when you need the full invalid-container breakdown (`foreignEntries`,
+   * `recordToken` on unreadable records).
+   */
+  readonly onContention?: (info: LockInfo) => void;
 }
 
 export interface ReleaseOptions {
@@ -630,13 +667,17 @@ function* lstatRegularOrRecheckSmbGen(
   }
 }
 
-function createEmptyExclusiveFile(ops: RuntimeOps, targetPath: string): void {
+function createEmptyExclusiveFile(
+  ops: RuntimeOps,
+  targetPath: string,
+  fileMode: number = OWNER_FILE_MODE,
+): void {
   const flags =
     ops.fs.osConstants.O_WRONLY |
     ops.fs.osConstants.O_CREAT |
     ops.fs.osConstants.O_EXCL |
     ops.fs.osConstants.O_NOFOLLOW;
-  const fd = ops.fs.open(targetPath, flags, OWNER_FILE_MODE);
+  const fd = ops.fs.open(targetPath, flags, fileMode);
   ops.fs.close(fd);
 }
 
@@ -938,8 +979,10 @@ function* ensureContainerDirGen(
   ops: RuntimeOps,
   lockPath: string,
   makeParents: boolean,
+  isPrivate = false,
   deadlineMonoMs = Infinity,
 ): StepGen<void> {
+  const [dirMode, fileMode] = modesForPrivate(isPrivate);
   const parentDir = parentDirPath(lockPath);
   const marker = markerFile(lockPath);
   let lastStale: unknown = null;
@@ -980,7 +1023,7 @@ function* ensureContainerDirGen(
           existing = parentDirPath(existing);
         }
         refuseFuseMount(ops, parentDirPath(existing));
-        ops.fs.mkdir(parentDir, LOCK_DIR_MODE, true);
+        ops.fs.mkdir(parentDir, dirMode, true);
       } else if (!isNotFound) {
         throw err;
       }
@@ -989,9 +1032,9 @@ function* ensureContainerDirGen(
         yield* retryWinPermissionGen(
           ops,
           () => {
-            ops.fs.mkdir(lockPath, LOCK_DIR_MODE);
+            ops.fs.mkdir(lockPath, dirMode);
           },
-          deadlineMonoMs,
+          Math.min(deadlineMonoMs, ops.clock.monotonicMs() + WIN_RETRY_MS),
         );
         createdContainer = true;
       } catch (mkErr) {
@@ -1063,9 +1106,9 @@ function* ensureContainerDirGen(
       yield* retryWinPermissionGen(
         ops,
         () => {
-          createEmptyExclusiveFile(ops, marker);
+          createEmptyExclusiveFile(ops, marker, fileMode);
         },
-        deadlineMonoMs,
+        Math.min(deadlineMonoMs, ops.clock.monotonicMs() + WIN_RETRY_MS),
       );
     } catch (err) {
       if (isMissingError(err) || (isNotDirError(err) && isLinuxSmbFilesystem(ops, lockPath))) {
@@ -1119,7 +1162,7 @@ function* ensureContainerDirGen(
       yield* retryWinPermissionGen(
         ops,
         () => {
-          createEmptyExclusiveFile(ops, initPath);
+          createEmptyExclusiveFile(ops, initPath, fileMode);
         },
         winDl,
       );
@@ -1226,11 +1269,15 @@ function tryRmdirEmptyLock(ops: RuntimeOps, targetPath: string): boolean {
   }
 }
 
-function* probeFsNowGen(ops: RuntimeOps, lockPath: string): StepGen<number> {
+function* probeFsNowGen(
+  ops: RuntimeOps,
+  lockPath: string,
+  fileMode: number = OWNER_FILE_MODE,
+): StepGen<number> {
   const probe = joinChildPath(lockPath, `retire-${newLockToken()}.json`);
   try {
     yield* retryWinPermissionGen(ops, () => {
-      createEmptyExclusiveFile(ops, probe);
+      createEmptyExclusiveFile(ops, probe, fileMode);
     });
     return ops.fs.lstat(probe).mtimeMs / 1000.0;
   } catch (err) {
@@ -1559,6 +1606,7 @@ function* pruneExpiredSidecarsGen(
     readonly nowS?: number | null;
     readonly excludeNames?: ReadonlySet<string>;
     readonly maxEntries?: number | null;
+    readonly fileMode?: number;
   },
 ): StepGen<boolean> {
   // Option 3B / XF-PRN-04: never scan `<lock>/` on Linux SMB.
@@ -1584,6 +1632,7 @@ function* pruneExpiredSidecarsGen(
     maxEntries === null ? null : maxEntries * MAX_PRUNE_EXPIRED_ATTEMPT_MULTIPLIER;
   const maxScanned =
     maxEntries === null ? null : Math.max(1024, maxEntries * MAX_PRUNE_SCAN_MULTIPLIER);
+  const fileMode = options?.fileMode ?? OWNER_FILE_MODE;
 
   let prunedAny = false;
   let prunedCount = 0;
@@ -1621,7 +1670,7 @@ function* pruneExpiredSidecarsGen(
         continue;
       }
       if (est.isDirectory && (mStage !== null || mClean !== null)) {
-        resolvedNow ??= yield* probeFsNowGen(ops, lockPath);
+        resolvedNow ??= yield* probeFsNowGen(ops, lockPath, fileMode);
         if (resolvedNow - est.mtimeMs / 1000.0 <= SIDECAR_RETENTION_S) {
           continue;
         }
@@ -1645,7 +1694,7 @@ function* pruneExpiredSidecarsGen(
           rethrowIfNonFsError(err);
         }
       } else if (mRetire !== null && est.isFile) {
-        resolvedNow ??= yield* probeFsNowGen(ops, lockPath);
+        resolvedNow ??= yield* probeFsNowGen(ops, lockPath, fileMode);
         if (retireReceiptAgeS(ops, est, resolvedNow) <= SIDECAR_RETENTION_S) {
           continue;
         }
@@ -1660,7 +1709,7 @@ function* pruneExpiredSidecarsGen(
           rethrowIfNonFsError(err);
         }
       } else if (mInit !== null && est.isFile && est.size === 0) {
-        resolvedNow ??= yield* probeFsNowGen(ops, lockPath);
+        resolvedNow ??= yield* probeFsNowGen(ops, lockPath, fileMode);
         if (resolvedNow - est.mtimeMs / 1000.0 <= SIDECAR_RETENTION_S) {
           continue;
         }
@@ -1718,8 +1767,9 @@ function* maybePruneExpiredSidecarsGen(ops: RuntimeOps, state: AcquireState): St
   // via `probeFsNowGen` only when candidate entries exist (xf-tsl3). Pure-Node `lutimesSync`
   // writes the local client clock onto `<lock>/held/owner-<tok>.json` during commit, so
   // reading that file's mtime would re-introduce client wall-clock skew.
+  const [, fileMode] = modesForPrivate(state.isPrivate);
   try {
-    return yield* pruneExpiredSidecarsGen(ops, state.path, { nowS: null });
+    return yield* pruneExpiredSidecarsGen(ops, state.path, { nowS: null, fileMode });
   } catch (err) {
     if (rState.lastPruneMono.get(key) === nowMono) {
       rState.lastPruneMono.delete(key);
@@ -1736,9 +1786,11 @@ function* prepareStageDirGen(
   token: string,
   fsync: boolean,
   makeParents: boolean,
+  isPrivate: boolean,
   deadlineMonoMs: number,
   containerVerified: boolean,
 ): StepGen<string> {
+  const [dirMode, fileMode] = modesForPrivate(isPrivate);
   const encoded = serializeOwnerRecord({ token, owner: buildOwnerIdentity(ops) });
   const ownerName = ownerFilename(token);
   const candidate = joinChildPath(lockPath, `stage-${token}`);
@@ -1749,10 +1801,10 @@ function* prepareStageDirGen(
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         if (attempt > 0 || !containerVerified) {
-          yield* ensureContainerDirGen(ops, lockPath, makeParents, deadlineMonoMs);
+          yield* ensureContainerDirGen(ops, lockPath, makeParents, isPrivate, deadlineMonoMs);
         }
         yield* retryWinPermissionGen(ops, () => {
-          ops.fs.mkdir(candidate, LOCK_DIR_MODE);
+          ops.fs.mkdir(candidate, dirMode);
         });
         break;
       } catch (err) {
@@ -1782,7 +1834,7 @@ function* prepareStageDirGen(
       ops.fs.osConstants.O_EXCL |
       ops.fs.osConstants.O_NOFOLLOW;
     try {
-      fd = ops.fs.open(joinChildPath(stageDir, ownerName), flags, OWNER_FILE_MODE);
+      fd = ops.fs.open(joinChildPath(stageDir, ownerName), flags, fileMode);
     } catch (err) {
       if (isNotFoundError(err) || isExistsError(err)) {
         throw new StageVanishedError(err);
@@ -2103,7 +2155,7 @@ function judgeHolderAtTimeout(
 function formatTimeoutMessage(params: {
   readonly ops: RuntimeOps;
   readonly lockPath: string;
-  readonly timeoutMs: number;
+  readonly timeoutMs: number | null;
   readonly insp: LockInspection;
   readonly nowS: number;
   readonly verdict: TimeoutVerdict;
@@ -2112,7 +2164,7 @@ function formatTimeoutMessage(params: {
   readonly stageError: unknown;
 }): string {
   const { ops, lockPath, timeoutMs, insp, nowS, verdict } = params;
-  const timeoutS = timeoutMs / 1000.0;
+  const timeoutText = timeoutMs === null ? "no timeout" : `${timeoutMs / 1000.0}s`;
   let detail: string;
   let action: string;
   const tok = inspectionToken(insp);
@@ -2193,7 +2245,7 @@ function formatTimeoutMessage(params: {
     }
   }
 
-  let message = `could not acquire lock ${lockPath} within ${timeoutS}s (${detail}); ${action}`;
+  let message = `could not acquire lock ${lockPath} within ${timeoutText} (${detail}); ${action}`;
   if (params.lastDenied !== null && params.lastDenied !== undefined) {
     message += `; the last attempt to publish the lock was refused with ${errorMessage(params.lastDenied)}`;
   }
@@ -2591,12 +2643,15 @@ function* reclaimDeadLockGen(
 
 interface AcquireState {
   readonly path: string;
-  readonly timeoutMs: number;
+  readonly timeoutMs: number | null;
   readonly pollIntervalMs: number;
   readonly reclaimDead: boolean;
   readonly makeParents: boolean;
   readonly fsync: boolean;
+  readonly isPrivate: boolean;
+  readonly onContention: ((info: LockInfo) => unknown) | undefined;
   readonly deadlineMonoMs: number;
+  contentionNotified: boolean;
   containerVerified: boolean;
   token: string;
   stageDir: string | null;
@@ -2632,6 +2687,7 @@ function* stageForAcquireGen(
       stageToken,
       state.fsync,
       state.makeParents,
+      state.isPrivate,
       state.deadlineMonoMs,
       verified,
     );
@@ -2704,7 +2760,105 @@ function buildTimeoutError(
     lockPath: state.path,
     holderToken: insp.kind === "valid" ? tok : null,
     holderState: HOLDER_STATES[verdict],
+    holderOwner:
+      insp.kind === "valid" && insp.info !== null ? ownerRecordToPublic(insp.info) : null,
   });
+}
+
+function contentionLockInfo(
+  ops: RuntimeOps,
+  state: AcquireState,
+  insp: LockInspection,
+  livenessVerdict: LivenessVerdict | null,
+): LockInfo {
+  const tok = inspectionToken(insp);
+  if (insp.kind === "valid") {
+    if (insp.info !== null) {
+      const verdict =
+        livenessVerdict ??
+        probeOwnerLivenessVerdict(ops, insp.info.owner, { lockPath: state.path, token: tok });
+      const holderState: LockOwnerLiveness =
+        verdict === "verified" ? "running" : verdict === "dead" ? "dead" : "unknown";
+      return {
+        lockPath: state.path,
+        status: "locked",
+        holderState,
+        invalidReason: null,
+        token: tok,
+        recordToken: tok,
+        owner: ownerRecordToPublic(insp.info),
+        foreignEntries: [],
+        detail: null,
+      };
+    }
+    return {
+      lockPath: state.path,
+      status: "locked",
+      holderState: null,
+      invalidReason: null,
+      token: null,
+      recordToken: tok,
+      owner: null,
+      foreignEntries: [],
+      detail: null,
+    };
+  }
+  if (insp.kind === "unlisted") {
+    return {
+      lockPath: state.path,
+      status: "unlisted",
+      holderState: null,
+      invalidReason: null,
+      token: null,
+      recordToken: null,
+      owner: null,
+      foreignEntries: [],
+      detail: "cannot list lock directory on this mount (XF-INS-05)",
+    };
+  }
+  if (insp.kind === "empty") {
+    return {
+      lockPath: state.path,
+      status: "empty",
+      holderState: null,
+      invalidReason: null,
+      token: null,
+      recordToken: null,
+      owner: null,
+      foreignEntries: [],
+      detail: null,
+    };
+  }
+  if (insp.kind === "unexpected") {
+    const detail = insp.detail || "unexpected lock path state";
+    const invalidReason: LockInvalidReason = detail.startsWith(UNSUPPORTED_FORMAT_DETAIL)
+      ? "unsupported_format"
+      : detail.startsWith("unreadable ")
+        ? "unreadable_record"
+        : "not_a_lock";
+    return {
+      lockPath: state.path,
+      status: "invalid",
+      holderState: null,
+      invalidReason,
+      token: null,
+      recordToken: null,
+      owner: null,
+      foreignEntries: [],
+      detail,
+    };
+  }
+  return {
+    lockPath: state.path,
+    status: "contended",
+    holderState: null,
+    invalidReason: null,
+    token: null,
+    recordToken: null,
+    owner: null,
+    foreignEntries: [],
+    detail: insp.detail || "lock contended concurrently during acquisition",
+  };
 }
 
 function* finishAcquisitionGen(ops: RuntimeOps, state: AcquireState): StepGen<XfLock> {
@@ -2981,13 +3135,17 @@ type ContentionAction = "committed" | "retry_now" | "sleep";
 function* handleContentionGen(
   ops: RuntimeOps,
   state: AcquireState,
-): StepGen<{ readonly action: ContentionAction; readonly insp: LockInspection }> {
+): StepGen<{
+  readonly action: ContentionAction;
+  readonly insp: LockInspection;
+  readonly verdict: LivenessVerdict | null;
+}> {
   const held = heldDir(state.path);
   state.restageRetries = 0;
 
   const insp = yield* inspectAsWaiterGen(ops, state);
   if (yield* isOwnCommittedInspectionGen(ops, state, insp)) {
-    return { action: "committed", insp };
+    return { action: "committed", insp, verdict: null };
   }
 
   if (insp.kind === "not_a_dir") {
@@ -3001,11 +3159,11 @@ function* handleContentionGen(
     }
     if (!state.retriedAfterAbsent) {
       state.retriedAfterAbsent = true;
-      return { action: "retry_now", insp };
+      return { action: "retry_now", insp, verdict: null };
     }
     revalidateParentDir(ops, parentDirPath(state.path));
     dropStaleDirCache(ops, state.path, held);
-    return { action: "sleep", insp };
+    return { action: "sleep", insp, verdict: null };
   }
 
   state.retriedAfterAbsent = false;
@@ -3015,53 +3173,58 @@ function* handleContentionGen(
     if (!removed) {
       state.retriedAfterEmpty = false;
       dropStaleDirCache(ops, state.path, held);
-      return { action: "sleep", insp };
+      return { action: "sleep", insp, verdict: null };
     }
     if (ops.clock.monotonicMs() < state.deadlineMonoMs) {
       if (!state.retriedAfterEmpty) {
         state.retriedAfterEmpty = true;
-        return { action: "retry_now", insp };
+        return { action: "retry_now", insp, verdict: null };
       }
-      return { action: "sleep", insp };
+      return { action: "sleep", insp, verdict: null };
     }
     if (state.postDeadlineEmptyRetries < 1) {
       state.postDeadlineEmptyRetries += 1;
-      return { action: "retry_now", insp };
+      return { action: "retry_now", insp, verdict: null };
     }
-    return { action: "sleep", insp };
+    return { action: "sleep", insp, verdict: null };
   }
 
   state.retriedAfterEmpty = false;
 
   if (insp.kind === "io_error") {
     dropStaleDirCache(ops, state.path, held);
-    return { action: "sleep", insp };
+    return { action: "sleep", insp, verdict: null };
   }
 
   if (insp.kind === "unexpected") {
-    return { action: "sleep", insp };
+    return { action: "sleep", insp, verdict: null };
   }
 
   const owner = inspectionOwner(insp);
   const holderToken = inspectionToken(insp);
+  let verdict: LivenessVerdict | null = null;
   if (
     state.reclaimDead &&
     owner !== null &&
     holderToken !== null &&
-    isHolderProbeDue(ops, state, holderToken) &&
-    probeOwnerLiveness(ops, owner, { lockPath: state.path, token: holderToken }) === false &&
-    (yield* reclaimDeadLockGen(ops, state.path, holderToken, state.deadlineMonoMs))
+    isHolderProbeDue(ops, state, holderToken)
   ) {
-    if (ops.clock.monotonicMs() < state.deadlineMonoMs) {
-      return { action: "retry_now", insp };
-    }
-    if (state.postDeadlineReclaimRetries < 1) {
-      state.postDeadlineReclaimRetries += 1;
-      return { action: "retry_now", insp };
+    verdict = probeOwnerLivenessVerdict(ops, owner, { lockPath: state.path, token: holderToken });
+    if (
+      verdict === "dead" &&
+      (yield* reclaimDeadLockGen(ops, state.path, holderToken, state.deadlineMonoMs))
+    ) {
+      if (ops.clock.monotonicMs() < state.deadlineMonoMs) {
+        return { action: "retry_now", insp, verdict };
+      }
+      if (state.postDeadlineReclaimRetries < 1) {
+        state.postDeadlineReclaimRetries += 1;
+        return { action: "retry_now", insp, verdict };
+      }
     }
   }
 
-  return { action: "sleep", insp };
+  return { action: "sleep", insp, verdict };
 }
 
 function* acquireXflockGen(
@@ -3069,14 +3232,22 @@ function* acquireXflockGen(
   lockPath: string,
   options?: LockOptions,
 ): StepGen<XfLock> {
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+  const timeoutMs = options?.timeoutMs === undefined ? DEFAULT_LOCK_TIMEOUT_MS : options.timeoutMs;
   const pollIntervalMs = options?.pollIntervalMs ?? DEFAULT_LOCK_POLL_INTERVAL_MS;
   const reclaimDead = options?.reclaimDead ?? true;
   const makeParents = options?.makeParents ?? false;
   const fsync = options?.fsync ?? true;
+  const isPrivate = options?.private ?? false;
+  const onContention = options?.onContention;
 
   const validatedPath = validateLockPath(lockPath, () => anchoringCwd(ops));
   validateTiming(timeoutMs, pollIntervalMs);
+  if (onContention !== undefined && typeof onContention !== "function") {
+    throw new TypeError(`onContention must be a function or undefined, got ${typeof onContention}`);
+  }
+  if (isAsyncFunction(onContention)) {
+    throw new TypeError("onContention must be synchronous and does not accept async callbacks");
+  }
 
   const nowMono = ops.clock.monotonicMs();
   const state: AcquireState = {
@@ -3086,7 +3257,10 @@ function* acquireXflockGen(
     reclaimDead,
     makeParents,
     fsync,
-    deadlineMonoMs: nowMono + timeoutMs,
+    isPrivate,
+    onContention,
+    deadlineMonoMs: timeoutMs === null ? Infinity : nowMono + timeoutMs,
+    contentionNotified: false,
     containerVerified: false,
     token: "",
     stageDir: null,
@@ -3108,7 +3282,13 @@ function* acquireXflockGen(
 
   for (;;) {
     try {
-      yield* ensureContainerDirGen(ops, validatedPath, makeParents, state.deadlineMonoMs);
+      yield* ensureContainerDirGen(
+        ops,
+        validatedPath,
+        makeParents,
+        isPrivate,
+        state.deadlineMonoMs,
+      );
       state.containerVerified = true;
       break;
     } catch (err) {
@@ -3171,9 +3351,36 @@ function* acquireXflockGen(
       if (contention.action === "retry_now") {
         continue;
       }
-      const remaining = state.deadlineMonoMs - ops.clock.monotonicMs();
+      let remaining = state.deadlineMonoMs - ops.clock.monotonicMs();
       if (remaining <= 0) {
         throw buildTimeoutError(ops, state, contention.insp);
+      }
+      if (state.onContention !== undefined && !state.contentionNotified) {
+        state.contentionNotified = true;
+        const cbResult = state.onContention(
+          contentionLockInfo(ops, state, contention.insp, contention.verdict),
+        );
+        if (isPromiseLike(cbResult)) {
+          // Suppress unhandledRejection so a rejected async/thenable callback does not crash Node
+          // while rollback runs and this call throws TypeError.
+          try {
+            void (cbResult as PromiseLike<unknown>).then(undefined, () => undefined);
+          } catch {
+            // Hostile custom thenable whose `.then` threw synchronously: still throw TypeError.
+          }
+          throw new TypeError(
+            "onContention must be synchronous and must not return a Promise or thenable",
+          );
+        }
+        throwIfAborted(options?.signal);
+        remaining = state.deadlineMonoMs - ops.clock.monotonicMs();
+        if (remaining <= 0) {
+          const freshInsp = yield* inspectAsWaiterGen(ops, state);
+          if (yield* isOwnCommittedInspectionGen(ops, state, freshInsp)) {
+            return yield* finishAcquisitionGen(ops, state);
+          }
+          throw buildTimeoutError(ops, state, freshInsp);
+        }
       }
       const delayMs = Math.min(state.pollIntervalMs * ops.clock.pollJitter(), remaining);
       yield { sleepMs: Math.max(0, delayMs) };
@@ -3239,6 +3446,261 @@ function createXfLock(lockPath: string, token: string, ops: RuntimeOps): XfLock 
   return lease;
 }
 
+function* runOwnerCheckGen<T>(
+  ops: RuntimeOps,
+  op: () => T,
+  lostLabel: string,
+  dl: number,
+  options?: {
+    readonly allowUnsupported?: () => boolean;
+    readonly allowPermissionSkip?: boolean;
+    readonly allowNonOwnerEperm?: () => boolean;
+  },
+): StepGen<
+  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: string }
+> {
+  try {
+    const value = yield* retryWinPermissionGen(ops, op, dl);
+    return { ok: true, value };
+  } catch (err) {
+    rethrowIfNonFsError(err);
+    const code = getErrnoCode(err) ?? "";
+    if (OWNER_LOST_CODES.has(code)) {
+      return { ok: false, reason: `${lostLabel} (${errorMessage(err)})` };
+    }
+    if (
+      (FSYNC_UNSUPPORTED_CODES.has(code) && options?.allowUnsupported?.() === true) ||
+      (options?.allowPermissionSkip === true && (code === "EACCES" || code === "EPERM")) ||
+      (code === "EPERM" && options?.allowNonOwnerEperm?.() === true)
+    ) {
+      return { ok: true, value: undefined as T };
+    }
+    throw err;
+  }
+}
+
+function isNonOwnerPosixUid(ops: RuntimeOps, st: StatInfo): boolean {
+  if (ops.fs.platform === "win32") {
+    return false;
+  }
+  const euid = ops.fs.getEuid();
+  return euid !== null && st.uid !== euid;
+}
+
+function* lstatOwnerCheckGen(
+  ops: RuntimeOps,
+  targetPath: string,
+  kind: "dir" | "reg",
+  lostLabel: string,
+  dl: number,
+): StepGen<
+  { readonly ok: true; readonly value: StatInfo } | { readonly ok: false; readonly reason: string }
+> {
+  try {
+    const value =
+      ops.fs.platform === "win32"
+        ? yield* retryWinPermissionGen(ops, () => ops.fs.lstat(targetPath), dl)
+        : kind === "dir"
+          ? yield* lstatDirOrRecheckSmbGen(ops, targetPath)
+          : yield* lstatRegularOrRecheckSmbGen(ops, targetPath);
+    return { ok: true, value };
+  } catch (err) {
+    rethrowIfNonFsError(err);
+    const code = getErrnoCode(err) ?? "";
+    if (OWNER_LOST_CODES.has(code)) {
+      return { ok: false, reason: `${lostLabel} (${errorMessage(err)})` };
+    }
+    throw err;
+  }
+}
+
+function* assertOwnerFileLiveGen(
+  ops: RuntimeOps,
+  lockPath: string,
+  ownerName: string,
+): StepGen<string | null> {
+  const held = heldDir(lockPath);
+  const ownerPath = joinChildPath(held, ownerName);
+  const nowS = ops.clock.nowMs() / 1000.0;
+  const dl = ops.clock.monotonicMs() + WIN_DELETE_PENDING_MS;
+  // Evaluate `isVerifiedLocalFilesystem` lazily (memoized once per call) ONLY when timestamp
+  // revalidation fails with an unsupported errno or non-owner EPERM, avoiding macOS `df`/`mount`
+  // subprocess spawns and Linux `/proc/self/mountinfo` reads on the happy path.
+  let verifiedLocalCache: boolean | undefined;
+  const isLocal = (): boolean => {
+    verifiedLocalCache ??= isVerifiedLocalFilesystem(ops, lockPath);
+    return verifiedLocalCache;
+  };
+
+  for (const [dirPath, label] of [
+    [lockPath, "lock container"],
+    [held, "lock held directory"],
+  ] as const) {
+    const res = yield* lstatOwnerCheckGen(ops, dirPath, "dir", `${label} unreachable`, dl);
+    if (!res.ok) {
+      return res.reason;
+    }
+    if (isSymlinkOrReparsePoint(res.value) || !res.value.isDirectory) {
+      return `${label} is not a real directory`;
+    }
+  }
+
+  // Windows (pure Node) and Linux SMB (XF-INS-05: never open `owner-<token>.json` in `held/`).
+  if (ops.fs.platform === "win32" || !mayLookInto(ops, lockPath)) {
+    const ost = yield* lstatOwnerCheckGen(ops, ownerPath, "reg", "owner record unreachable", dl);
+    if (!ost.ok) {
+      return ost.reason;
+    }
+    if (isSymlinkOrReparsePoint(ost.value) || !ost.value.isFile) {
+      return "owner record is not a regular file";
+    }
+    const touched = yield* runOwnerCheckGen(
+      ops,
+      () => {
+        if (ops.fs.platform === "win32") {
+          ops.fs.utimes(ownerPath, nowS, nowS);
+        } else {
+          ops.fs.lutimes(ownerPath, nowS, nowS);
+        }
+      },
+      "owner record vanished",
+      dl,
+      {
+        allowUnsupported: isLocal,
+        allowNonOwnerEperm: () => isNonOwnerPosixUid(ops, ost.value) && isLocal(),
+      },
+    );
+    return touched.ok ? null : touched.reason;
+  }
+
+  // Server-authoritative SETATTR on `<lock>/held` invalidates stale NFSv3/v4 dcache entries.
+  // Skip EACCES/EPERM (e.g. another user took over `<lock>/held` under 0o755, or `<lock>/held`
+  // is read-only) so `open(ownerPath)` still runs and classifies a missing owner file as lost.
+  // Suppress unsupported-utime errors only on verified local filesystems.
+  const heldTouch = yield* runOwnerCheckGen(
+    ops,
+    () => {
+      ops.fs.lutimes(held, nowS, nowS);
+    },
+    "lock held directory vanished",
+    dl,
+    { allowUnsupported: isLocal, allowPermissionSkip: true },
+  );
+  if (!heldTouch.ok) {
+    return heldTouch.reason;
+  }
+
+  let fd = -1;
+  try {
+    const flags =
+      ops.fs.osConstants.O_RDONLY | ops.fs.osConstants.O_NOFOLLOW | ops.fs.osConstants.O_NONBLOCK;
+    try {
+      fd = yield* retryWinPermissionGen(ops, () => ops.fs.open(ownerPath, flags), dl);
+    } catch (err) {
+      rethrowIfNonFsError(err);
+      const code = getErrnoCode(err) ?? "";
+      if (OWNER_LOST_CODES.has(code)) {
+        return `owner record unreachable (${errorMessage(err)})`;
+      }
+      // Distinguish another user's private (0o700) `<lock>/held/` takeover from operational EACCES.
+      if (code === "EACCES") {
+        const hst = yield* lstatOwnerCheckGen(
+          ops,
+          held,
+          "dir",
+          "lock held directory unreachable",
+          dl,
+        );
+        if (!hst.ok) {
+          return hst.reason;
+        }
+        if (
+          !isSymlinkOrReparsePoint(hst.value) &&
+          hst.value.isDirectory &&
+          isNonOwnerPosixUid(ops, hst.value) &&
+          (hst.value.mode & 0o700) !== 0
+        ) {
+          return "lock held directory is owned by another user";
+        }
+      }
+      // macOS/BSD `open(2)` returns EOPNOTSUPP on a Unix domain socket (Linux returns ENXIO).
+      if (code === "EOPNOTSUPP") {
+        const ost = yield* lstatOwnerCheckGen(
+          ops,
+          ownerPath,
+          "reg",
+          "owner record unreachable",
+          dl,
+        );
+        if (!ost.ok) {
+          return ost.reason;
+        }
+        if (isSymlinkOrReparsePoint(ost.value) || !ost.value.isFile) {
+          return "owner record is not a regular file";
+        }
+      }
+      throw err;
+    }
+
+    const fst = yield* runOwnerCheckGen(ops, () => ops.fs.fstat(fd), "owner record vanished", dl);
+    if (!fst.ok) {
+      return fst.reason;
+    }
+    if (!fst.value.isFile) {
+      return "owner record is not a regular file";
+    }
+
+    const touched = yield* runOwnerCheckGen(
+      ops,
+      () => {
+        if (ops.fs.futimes !== undefined) {
+          ops.fs.futimes(fd, nowS, nowS);
+        } else {
+          ops.fs.lutimes(ownerPath, nowS, nowS);
+        }
+      },
+      "owner record vanished on server",
+      dl,
+      {
+        allowUnsupported: isLocal,
+        allowNonOwnerEperm: () => isNonOwnerPosixUid(ops, fst.value) && isLocal(),
+      },
+    );
+    if (!touched.ok) {
+      return touched.reason;
+    }
+
+    const lst = yield* runOwnerCheckGen(
+      ops,
+      () => ops.fs.lstat(ownerPath),
+      "owner record was retired or removed",
+      dl,
+    );
+    if (!lst.ok) {
+      return lst.reason;
+    }
+    if (
+      isSymlinkOrReparsePoint(lst.value) ||
+      !lst.value.isFile ||
+      lst.value.dev !== fst.value.dev ||
+      (lst.value.ino !== undefined &&
+        fst.value.ino !== undefined &&
+        lst.value.ino !== fst.value.ino)
+    ) {
+      return "owner record was replaced or retired";
+    }
+    return null;
+  } finally {
+    if (fd >= 0) {
+      try {
+        ops.fs.close(fd);
+      } catch {
+        // Ignore close error on read-only verification fd.
+      }
+    }
+  }
+}
+
 export class XfLock implements Disposable, AsyncDisposable {
   readonly lockPath: string;
   readonly token: string;
@@ -3257,6 +3719,60 @@ export class XfLock implements Disposable, AsyncDisposable {
   /** `true` once this handle has released its acquisition. */
   get released(): boolean {
     return getXfLockInternals(this).released;
+  }
+
+  /** `true` iff the current process is the process that acquired this handle. */
+  isAcquiringProcess(): boolean {
+    const internal = getXfLockInternals(this);
+    return internal.ops.fs.getPid() === internal.ownerPid;
+  }
+
+  private *assertOwnedGen(internal: XfLockInternals): StepGen<void> {
+    if (!this.isAcquiringProcess()) {
+      throw new LockLostError(
+        `lock ${this.lockPath} is not owned by pid ${internal.ops.fs.getPid()} ` +
+          `(acquired by pid ${internal.ownerPid}; token=${this.token})`,
+        { lockPath: this.lockPath, token: this.token },
+      );
+    }
+    if (internal.released) {
+      throw new LockLostError(
+        `lock ${this.lockPath} was already released by this handle (token=${this.token})`,
+        { lockPath: this.lockPath, token: this.token },
+      );
+    }
+    const reason = yield* assertOwnerFileLiveGen(
+      internal.ops,
+      this.lockPath,
+      ownerFilename(this.token),
+    );
+    if (reason !== null) {
+      throw new LockLostError(
+        `lock ${this.lockPath} is no longer owned by this acquisition ` +
+          `(token=${this.token}): ${reason}`,
+        { lockPath: this.lockPath, token: this.token },
+      );
+    }
+  }
+
+  /**
+   * Verify asynchronously with the server that this process still owns the lock right now
+   * (point-in-time pre-publish ownership check, not a storage-enforced fencing token), throwing
+   * `LockLostError` if lost or replaced.
+   */
+  async assertOwned(): Promise<void> {
+    const internal = getXfLockInternals(this);
+    await runAsync(this.assertOwnedGen(internal), internal.ops);
+  }
+
+  /**
+   * Verify synchronously with the server that this process still owns the lock right now
+   * (point-in-time pre-publish ownership check, not a storage-enforced fencing token), throwing
+   * `LockLostError` if lost or replaced.
+   */
+  assertOwnedSync(): void {
+    const internal = getXfLockInternals(this);
+    runSync(this.assertOwnedGen(internal), internal.ops);
   }
 
   private assertOwningProcess(internal: XfLockInternals): void {

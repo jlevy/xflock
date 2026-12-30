@@ -158,6 +158,12 @@ def test_dead_holder_check_for_linux_smb(tmp_path: Path, monkeypatch: pytest.Mon
         verify_network_fs.main([str(tmp_path), "--sigkill-seconds", "1"])
 
 
+def test_check_two_mount_assert_owned_catches_release_and_rename_retire(tmp_path: Path):
+    verify_network_fs.check_two_mount_assert_owned([tmp_path, tmp_path])
+    with pytest.raises(ValueError, match="at least two mounts"):
+        verify_network_fs.check_two_mount_assert_owned([tmp_path])
+
+
 def test_resolve_driver_cmds_handles_flags_with_equals():
     driver_script = REPO_ROOT / "python" / "tests" / "conformance_driver.py"
     flag_cmd = f"{sys.executable} -W ignore::DeprecationWarning -X utf8=1 {driver_script}"

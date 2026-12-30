@@ -1,7 +1,8 @@
 # `xflock` (Python)
 
 Zero-dependency, cross-platform, `flock`-free advisory directory mutex safe across local
-disks (also in VMs and containers), SMB, FAT/exFAT, and default-option NFSv3/v4.
+disks (also in VMs and containers), Windows and Linux SMB, FAT/exFAT, and default-option
+NFSv3/v4 (macOS SMB `smbfs` is unsupported).
 
 ## Installation
 
@@ -25,16 +26,16 @@ modules):
 
 ```shell
 # Acquire a lock, run a command, and release on exit:
-xflock run -p -w 15 state/index.lock -- ./update-index.sh
+xflock run -p -w 15 state/example.lock -- ./update-state.sh
 
 # Read-only inspection (text or structured xflock-cli/v1 JSON):
-xflock inspect --json state/index.lock
+xflock inspect --json state/example.lock
 
 # Safe ABA-proof operator release by exact token:
-xflock release --token <TOKEN> state/index.lock
+xflock release --token <TOKEN> state/example.lock
 
 # Safe offline cleanup of an idle lock container:
-xflock clean state/index.lock
+xflock clean state/example.lock
 ```
 
 See the [CLI reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-cli.md) for
@@ -50,24 +51,24 @@ from pathlib import Path
 from xflock import acquire_xflock, xflock
 
 # Portable cross-process lock:
-index_path = Path("state/index.json")
-with xflock("state/index.lock", timeout=15.0, make_parents=True) as held:
+counter_path = Path("state/counter.json")
+with xflock("state/example.lock", timeout=15.0, make_parents=True) as held:
     assert not held.released
     try:
-        data = json.loads(index_path.read_text(encoding="utf-8"))
+        data = json.loads(counter_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         data = {"count": 0}
     data["count"] += 1
-    index_path.write_text(json.dumps(data), encoding="utf-8")
+    counter_path.write_text(json.dumps(data), encoding="utf-8")
 
-# Split acquire/release with a bound XfLock handle (Git-style operator-only mode):
-lock = acquire_xflock("state/index.lock", timeout=15.0, reclaim_dead=False)
-try:
-    data = json.loads(index_path.read_text(encoding="utf-8"))
+# Split acquire/release with context-managed XfLock (map LockTimeoutError only on acquire)
+# and a server-validated pre-publish ownership check (`assert_owned()`):
+lock = acquire_xflock("state/example.lock", timeout=15.0, reclaim_dead=False, private=True)
+with lock:
+    data = json.loads(counter_path.read_text(encoding="utf-8"))
     data["count"] += 1
-    index_path.write_text(json.dumps(data), encoding="utf-8")
-finally:
-    lock.release()
+    lock.assert_owned()
+    counter_path.write_text(json.dumps(data), encoding="utf-8")
 ```
 
 ### Inspection, Error Handling, and Safe Lock Names
@@ -112,16 +113,18 @@ and `.`, not starting with `-`, not ending with `.`, and not a Windows device na
 
 Top-level `xflock` exports:
 
-- `xflock(lock_path, *, timeout=30.0, poll_interval=0.05, reclaim_dead=True, make_parents=False, fsync=True, cancel_event=None, on_foreign_entries="raise")`
-- `acquire_xflock(..., cancel_event=None) -> XfLock`
+- `xflock(lock_path, *, timeout=30.0, poll_interval=0.05, reclaim_dead=True, make_parents=False, fsync=True, private=False, on_foreign_entries="raise", cancel_event=None, on_contention=None)`
+  (`timeout=None` waits indefinitely; use `poll_interval` of `0.25`–`1.0` for long-wait NFS locks)
+- `acquire_xflock(..., private=False, cancel_event=None, on_contention=None) -> XfLock`
 - `release_xflock(lock_path, *, token: str) -> bool`
 - `clean_xflock(lock_path) -> bool` (offline removal of an idle `f02` container)
 - `inspect_xflock(lock_path) -> LockInfo` (strictly read-only; never creates containers, modifies timestamps, or reclaims)
 - `is_valid_lock_name(name: str) -> bool`
 - `format_release_command(lock_path, *, token: str) -> str`
-- `XfLock` (`lock_path`, `token`, `released`, `release(on_foreign_entries="raise")`, `release_command()`)
+- `XfLock` (`lock_path`, `token`, `released`, `is_acquiring_process()`, `assert_owned()`, `release(on_foreign_entries="raise")`, `release_command()`, context manager `with lease:`)
 - `XfLockError` (common base class for all protocol exceptions; carries `lock_path`)
-- `LockTimeoutError(XfLockError)` (`lock_path`, `holder_token`, `holder_state`)
+- `LockNameError(XfLockError, ValueError)` (`lock_path`; raised on `XF-NAM-02`/`XF-NAM-04` invalid lock names/paths)
+- `LockTimeoutError(XfLockError)` (`lock_path`, `holder_token`, `holder_state`, `holder_owner`)
 - `LockLostError(XfLockError)` (`lock_path`, `token`)
 - `ForeignEntriesLeftoverError(XfLockError)` (`lock_path`, `token`, `entries`)
 - `LockWrongProcessError(XfLockError)` (`lock_path`, `token`, `owner_pid`, `current_pid`)
@@ -149,13 +152,23 @@ handles both protocol failures and filesystem errors.
   process uses the lock.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
-  (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS
+  (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), macOS SMB (`smbfs`), NFS
   `soft`/`softerr` mounts and `async` exports, and object-store NFS/SMB gateways are
   unsupported. On Linux, acquisition refuses `FUSE_SUPER_MAGIC` mounts (including
   `virtiofs`) with `ENOTSUP` as a best-effort guardrail; other platforms and unsupported
   mount types are not refused automatically. Local block-device disks and named volumes
   inside VMs and containers are supported; see
   [Supported, Planned, and Unsupported Filesystems](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#supported-planned-and-unsupported-filesystems).
+- **Pre-publish ownership checks (`assert_owned()`):** Performs a point-in-time
+  server-validated ownership check (not a storage-enforced fencing token) and fails closed
+  on remote or unverified mounts if timestamp revalidation is unsupported or denied.
+- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls
+  ([#31](https://github.com/jlevy/xflock/issues/31)):** An upstream Linux 7.0+ client bug
+  can stall conflicting mutations on NFSv4.1/v4.2 mounts with default
+  `directory_delegations=Y` for ~90–120 s when a contender is `SIGKILL`ed mid-RPC
+  (`overlaps=0`; does not affect NFSv3, Linux `< 7.0`, non-Linux clients, local disks, or
+  normal exits). Set `nfsv4.directory_delegations=N` before mounting on affected Linux
+  clients.
 - **Linux SMB mounts:** The lock of a crashed holder stays held, and a timeout does not name
   the holder. An operator finds the token and releases the lock with `release_xflock`; see
   [Operator Recovery](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md#operator-recovery).
@@ -176,6 +189,7 @@ specification, and implementation notes, see the
 [xflock repository](https://github.com/jlevy/xflock),
 [CLI reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-cli.md),
 [lock reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-reference.md),
+[design guide](https://github.com/jlevy/xflock/blob/main/docs/xflock-design.md),
 [wire specification](https://github.com/jlevy/xflock/blob/main/docs/xflock-spec.md),
 and [implementation notes](https://github.com/jlevy/xflock/blob/main/docs/xflock-notes.md).
 

@@ -39,6 +39,7 @@ PYTHON_TEST_FILES = (
     "python/tests/test_xflock.py",
     "python/tests/test_tier5_hardening.py",
     "python/tests/test_v03_f02.py",
+    "python/tests/test_v03_ergonomics.py",
 )
 
 # A port is active, and must account for every `native` row, once its manifest exists.

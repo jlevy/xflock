@@ -47,6 +47,7 @@ __all__ = (
     "_WIN_ERROR_INVALID_PARAMETER",
     "_WIN_RETRY_POLL_S",
     "_WIN_RETRY_S",
+    "_assert_owner_file_live",
     "_close",
     "_drop_stale_dir_cache",
     "_fsync_dir_if_supported",
@@ -63,6 +64,7 @@ __all__ = (
     "_lstat_regular_or_recheck_smb",
     "_macos_libc",
     "_may_look_into",
+    "_mkdir_parents",
     "_read_regular_file",
     "_rename_file_exclusive_on_win32",
     "_retry_eintr",
@@ -95,7 +97,9 @@ _NOFOLLOW_OR_NONREG_ERRNOS: frozenset[int] = _NOFOLLOW_ERRNOS | frozenset(
 
 _WIN_RETRY_S = 1.0
 _WIN_RETRY_POLL_S = 0.01
-_SMB_NOT_A_DIR_RECHECK_S = 2.0
+# Default `cifs.ko` `actimeo` is 1 s; heavy SMB contention can hit 2–3 consecutive stale
+# `S_IFREG`/`ENOTDIR` windows (~2.0–3.2 s) before revalidation clears, so wait up to 4 s.
+_SMB_NOT_A_DIR_RECHECK_S = 4.0
 _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 # Strict allow-lists of verified local, non-shared filesystems for earlier-boot reclaim (Rule 6.2).
@@ -111,6 +115,7 @@ _MACOS_STATFS64_FSTYPE_LEN = 16
 
 _WIN_ERROR_DIR_NOT_EMPTY = 145
 _WIN_GENERIC_READ = 0x8000_0000
+_WIN_FILE_WRITE_ATTRIBUTES = 0x0000_0100
 _WIN_DELETE = 0x0001_0000
 _WIN_FILE_SHARE_READ_WRITE = 0x0000_0001 | 0x0000_0002
 _WIN_FILE_SHARE_ALL = 0x0000_0001 | 0x0000_0002 | 0x0000_0004
@@ -129,6 +134,10 @@ _WIN_ERROR_FILE_EXISTS = 80
 _WIN_ERROR_INVALID_PARAMETER = 87
 _WIN_ERROR_DISK_FULL = 112
 _WIN_ERROR_ALREADY_EXISTS = 183
+_WIN_ERROR_DIRECTORY = 267
+_OWNER_LOST_ERRNOS: frozenset[int] = _NOFOLLOW_ERRNOS | frozenset(
+    {errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ESTALE, errno.ENXIO}
+)
 
 log = logging.getLogger(__name__)
 
@@ -273,6 +282,9 @@ def _win_kernel32() -> Any | None:
         k32.CloseHandle.restype = ct.c_int
         k32.FlushFileBuffers.argtypes = [ct.c_void_p]
         k32.FlushFileBuffers.restype = ct.c_int
+        if hasattr(k32, "SetFileTime"):
+            k32.SetFileTime.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_void_p]
+            k32.SetFileTime.restype = ct.c_int
         return k32
     except (OSError, AttributeError, TypeError):
         return None
@@ -796,6 +808,35 @@ def _is_dir(path: Path) -> bool:
         return False
 
 
+def _mkdir_parents(parent: Path, mode: int) -> None:
+    """
+    Create missing directories up to `parent`, applying `mode` atomically to every newly
+    created directory (never `chmod`ing pre-existing ancestors).
+
+    Unlike `Path.mkdir(mode=..., parents=True)` and `os.makedirs(..., mode=...)` (Python 3.7+),
+    which only pass `mode` to the leaf directory and create intermediate parents with `0o777`,
+    this passes `mode` to every newly created component so `private=True` applies `0o700` to
+    every missing parent it creates.
+    """
+    missing: list[Path] = []
+    cur = parent
+    while not _is_dir(cur):
+        missing.append(cur)
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    for directory in reversed(missing):
+        try:
+            _retry_eintr(os.mkdir, directory, mode)
+        except FileExistsError:
+            if not _is_dir(directory):
+                raise NotADirectoryError(
+                    errno.ENOTDIR,
+                    "cannot create parent directory because a non-directory exists",
+                    str(directory),
+                ) from None
+
+
 def _scan_dir_names(path: Path, limit: int | None) -> list[str]:
     """Return at most `limit` entry names of `path`. An interrupted scan starts over."""
 
@@ -964,6 +1005,275 @@ def _touch_owner_file_best_effort(path: Path, owner_name: str) -> bool:
     except OSError as exc:
         return exc.errno not in _RECORD_UNREACHABLE_ERRNOS
     return True
+
+
+def _win_assert_owner_file_live(lock_path: Path, owner_name: str) -> str | None:
+    held = _protocol._held_dir(lock_path)
+    owner_path = held / owner_name
+    deadline = time.monotonic() + 0.05
+    for dir_path, label in ((lock_path, "lock container"), (held, "lock held directory")):
+        try:
+            st = _retry_win_permission(functools.partial(os.lstat, dir_path), deadline=deadline)
+        except (FileNotFoundError, NotADirectoryError):
+            return f"{label} is absent or not a directory"
+        if _is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
+            return f"{label} is not a real directory"
+
+    ct = _import_ctypes()
+    k32 = _win_kernel32()
+    set_last_error = getattr(ct, "set_last_error", None) if ct is not None else None
+    get_last_error = getattr(ct, "get_last_error", None) if ct is not None else None
+    if (
+        ct is not None
+        and k32 is not None
+        and hasattr(k32, "SetFileTime")
+        and set_last_error is not None
+        and get_last_error is not None
+    ):
+        invalid_handle = ct.c_void_p(-1).value
+
+        def _open_and_touch() -> str | None:
+            set_last_error(0)
+            handle = k32.CreateFileW(
+                os.path.abspath(os.fspath(owner_path)),
+                _WIN_FILE_WRITE_ATTRIBUTES,
+                _WIN_FILE_SHARE_ALL,
+                None,
+                _WIN_OPEN_EXISTING,
+                _WIN_FILE_FLAG_OPEN_REPARSE_POINT | _WIN_FILE_FLAG_BACKUP_SEMANTICS,
+                None,
+            )
+            if not handle or handle == invalid_handle:
+                err = int(get_last_error())
+                if err in {
+                    _WIN_ERROR_FILE_NOT_FOUND,
+                    _WIN_ERROR_PATH_NOT_FOUND,
+                    _WIN_ERROR_DIRECTORY,
+                }:
+                    return "owner record is absent"
+                raise _win_error_to_oserror(err, owner_path)
+            try:
+                info = _win_by_handle_file_info_cls()()
+                set_last_error(0)
+                if not k32.GetFileInformationByHandle(handle, ct.byref(info)):
+                    err = int(get_last_error())
+                    if err in {_WIN_ERROR_FILE_NOT_FOUND, _WIN_ERROR_PATH_NOT_FOUND}:
+                        return "owner record vanished"
+                    raise _win_error_to_oserror(err, owner_path)
+                attrs = int(info.dwFileAttributes)
+                if attrs & (_FILE_ATTRIBUTE_REPARSE_POINT | _WIN_FILE_ATTRIBUTE_DIRECTORY):
+                    return "owner record is not a regular file"
+                ticks = time.time_ns() // 100 + 116_444_736_000_000_000
+                ft = (ct.c_uint32 * 2)(ticks & 0xFFFF_FFFF, (ticks >> 32) & 0xFFFF_FFFF)
+                set_last_error(0)
+                if not k32.SetFileTime(handle, None, ct.byref(ft), ct.byref(ft)):
+                    err = int(get_last_error())
+                    if err in {_WIN_ERROR_FILE_NOT_FOUND, _WIN_ERROR_PATH_NOT_FOUND}:
+                        return "owner record vanished"
+                    # Windows does not classify local vs SMB paths via
+                    # `_is_verified_local_filesystem`, so fail closed on SetFileTime errors
+                    # rather than confirming ownership without server validation.
+                    raise _win_error_to_oserror(err, owner_path)
+                return None
+            finally:
+                k32.CloseHandle(handle)
+
+        return _retry_win_permission(_open_and_touch, deadline=deadline)
+
+    try:
+        ost = _retry_win_permission(functools.partial(os.lstat, owner_path), deadline=deadline)
+    except (FileNotFoundError, NotADirectoryError):
+        return "owner record is absent"
+    if _is_symlink_or_reparse_point(ost) or not stat.S_ISREG(ost.st_mode):
+        return "owner record is not a regular file"
+    try:
+        _retry_win_permission(functools.partial(os.utime, owner_path, None), deadline=deadline)
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return "owner record vanished"
+    return None
+
+
+def _assert_owner_file_live(lock_path: Path, owner_name: str) -> str | None:
+    """
+    Server-authoritatively verify that `<lock>/held/<owner_name>` is still a real regular file
+    linked in `<lock>/held/` without blocking on FIFOs or following symlinks.
+
+    Returns `None` when ownership is confirmed, or a short diagnostic reason string when the
+    lock container, `<lock>/held/`, or owner record is missing, replaced, retired, or non-regular.
+    Propagates real operational `OSError`s (such as `EIO`, `EMFILE`, or `EACCES`).
+    """
+    if sys.platform == "win32":
+        return _win_assert_owner_file_live(lock_path, owner_name)
+
+    held = _protocol._held_dir(lock_path)
+    owner_path = held / owner_name
+
+    # Obey XF-INS-05 on Linux SMB: never open `owner-<token>.json` inside `<lock>/held/`.
+    # Use the SMB ENOTDIR recheck helpers so transient `cifs.ko` `actimeo` inode-reuse windows
+    # do not cause false `LockLostError` right after acquire.
+    if not _may_look_into(lock_path):
+        try:
+            cst = _lstat_dir_or_recheck_smb(lock_path)
+            if _is_symlink_or_reparse_point(cst) or not stat.S_ISDIR(cst.st_mode):
+                return "lock container is not a real directory"
+            hst = _lstat_dir_or_recheck_smb(held)
+            if _is_symlink_or_reparse_point(hst) or not stat.S_ISDIR(hst.st_mode):
+                return "lock held directory is not a real directory"
+            ost = _lstat_regular_or_recheck_smb(owner_path)
+            if _is_symlink_or_reparse_point(ost) or not stat.S_ISREG(ost.st_mode):
+                return "owner record is not a regular file"
+        except OSError as exc:
+            if exc.errno in _OWNER_LOST_ERRNOS:
+                return f"owner record unreachable ({exc.strerror or exc})"
+            raise
+        try:
+            if os.utime in os.supports_follow_symlinks:
+                _retry_eintr(os.utime, owner_path, None, follow_symlinks=False)
+            else:
+                _retry_eintr(os.utime, owner_path, None)
+        except OSError as exc:
+            if exc.errno in _OWNER_LOST_ERRNOS:
+                return f"owner record vanished ({exc.strerror or exc})"
+            if exc.errno in _FSYNC_UNSUPPORTED_ERRNOS and _is_verified_local_filesystem(lock_path):
+                return None
+            raise
+        return None
+
+    verified_local_cache: bool | None = None
+
+    def _is_local() -> bool:
+        nonlocal verified_local_cache
+        if verified_local_cache is None:
+            verified_local_cache = _is_verified_local_filesystem(lock_path)
+        return verified_local_cache
+
+    container_fd = -1
+    held_fd = -1
+    owner_fd = -1
+    try:
+        try:
+            container_fd = _retry_eintr(
+                os.open, lock_path, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC
+            )
+        except OSError as exc:
+            if exc.errno in _OWNER_LOST_ERRNOS:
+                return f"lock container unreachable ({exc.strerror or exc})"
+            raise
+        try:
+            held_fd = _retry_eintr(
+                os.open,
+                _protocol._HELD_DIR_NAME,
+                os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC,
+                dir_fd=container_fd,
+            )
+        except OSError as exc:
+            if exc.errno in _OWNER_LOST_ERRNOS:
+                return f"lock held directory unreachable ({exc.strerror or exc})"
+            if exc.errno == errno.EACCES and hasattr(os, "geteuid"):
+                try:
+                    hst = _retry_eintr(os.lstat, _protocol._HELD_DIR_NAME, dir_fd=container_fd)
+                except OSError as stat_exc:
+                    if stat_exc.errno in _OWNER_LOST_ERRNOS:
+                        return f"lock held directory unreachable ({stat_exc.strerror or stat_exc})"
+                else:
+                    if (
+                        not _is_symlink_or_reparse_point(hst)
+                        and stat.S_ISDIR(hst.st_mode)
+                        and hst.st_uid != os.geteuid()
+                        and (hst.st_mode & 0o700) != 0
+                    ):
+                        return "lock held directory is owned by another user"
+            raise
+
+        # Server-authoritative SETATTR on `<lock>/held`: catches a removed/stale `held` dir
+        # (`ESTALE`) and forces NFSv3/v4 clients to fetch fresh post-op dir attributes so a
+        # cross-host rename `owner-<token>.json` -> `retire-<id>.json` invalidates cached dentries.
+        # Ignore EACCES/EPERM here (e.g. another user took over `<lock>/held` under 0o755, or
+        # `<lock>/held` is read-only) so `openat(held_fd, owner_name)` still runs and classifies
+        # a missing owner record as `LockLostError`.
+        try:
+            if os.utime in os.supports_fd:
+                _retry_eintr(os.utime, held_fd, None)
+            elif os.utime in os.supports_follow_symlinks:
+                _retry_eintr(os.utime, held, None, follow_symlinks=False)
+            else:
+                _retry_eintr(os.utime, held, None)
+        except OSError as exc:
+            if exc.errno in _OWNER_LOST_ERRNOS:
+                return f"lock held directory vanished ({exc.strerror or exc})"
+            if exc.errno not in {errno.EACCES, errno.EPERM} and not (
+                exc.errno in _FSYNC_UNSUPPORTED_ERRNOS and _is_local()
+            ):
+                raise
+
+        try:
+            owner_fd = _retry_eintr(
+                os.open,
+                owner_name,
+                os.O_RDONLY | _O_NOFOLLOW | _O_NONBLOCK | _O_CLOEXEC,
+                dir_fd=held_fd,
+            )
+        except OSError as exc:
+            if exc.errno in _OWNER_LOST_ERRNOS:
+                return f"owner record unreachable ({exc.strerror or exc})"
+            # macOS/BSD `open(2)` returns EOPNOTSUPP on a Unix domain socket (Linux returns ENXIO).
+            if exc.errno == errno.EOPNOTSUPP:
+                try:
+                    ost = _retry_eintr(os.lstat, owner_name, dir_fd=held_fd)
+                except OSError as stat_exc:
+                    if stat_exc.errno in _OWNER_LOST_ERRNOS:
+                        return f"owner record unreachable ({stat_exc.strerror or stat_exc})"
+                else:
+                    if _is_symlink_or_reparse_point(ost) or not stat.S_ISREG(ost.st_mode):
+                        return "owner record is not a regular file"
+            raise
+
+        try:
+            fst = _retry_eintr(os.fstat, owner_fd)
+        except OSError as exc:
+            if exc.errno in _OWNER_LOST_ERRNOS:
+                return f"owner record vanished ({exc.strerror or exc})"
+            raise
+        if not stat.S_ISREG(fst.st_mode):
+            return "owner record is not a regular file"
+
+        # Server-authoritative futimens -> NFSv3/v4 SETATTR directly on the open owner fd
+        # (returns ESTALE if unlinked on the server even when client caches still hold it).
+        try:
+            if os.utime in os.supports_fd:
+                _retry_eintr(os.utime, owner_fd, None)
+            elif os.utime in os.supports_follow_symlinks:
+                _retry_eintr(os.utime, owner_name, None, dir_fd=held_fd, follow_symlinks=False)
+            else:
+                _retry_eintr(os.utime, owner_path, None)
+        except OSError as exc:
+            if exc.errno in _OWNER_LOST_ERRNOS:
+                return f"owner record vanished on server ({exc.strerror or exc})"
+            if not (exc.errno in _FSYNC_UNSUPPORTED_ERRNOS and _is_local()):
+                raise
+
+        # Re-verify `<lock>/held/<owner_name>` still links to the exact same inode (catches
+        # rename-to-`retire-*` races where the open inode is still linked elsewhere).
+        try:
+            lst = _retry_eintr(os.lstat, owner_name, dir_fd=held_fd)
+        except OSError as exc:
+            if exc.errno in _OWNER_LOST_ERRNOS:
+                return f"owner record was retired or removed ({exc.strerror or exc})"
+            raise
+        if (
+            _is_symlink_or_reparse_point(lst)
+            or not stat.S_ISREG(lst.st_mode)
+            or (lst.st_dev, lst.st_ino) != (fst.st_dev, fst.st_ino)
+        ):
+            return "owner record was replaced or retired"
+        return None
+    finally:
+        if owner_fd >= 0:
+            _close(owner_fd)
+        if held_fd >= 0:
+            _close(held_fd)
+        if container_fd >= 0:
+            _close(container_fd)
 
 
 def _win_flush_file_buffers(fd: int) -> bool:

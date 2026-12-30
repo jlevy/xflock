@@ -1,6 +1,6 @@
 # Cross-Platform File Locking and Filesystem Concurrency
 
-Last updated: 2026-12-28\
+Last updated: 2026-12-29\
 Human oversight: Joshua Levy ([github.com/jlevy](https://github.com/jlevy),
 [x.com/ojoshe](https://x.com/ojoshe))\
 Model credit: Neon, with review by Fable 5.2 and Astra 6.3
@@ -238,19 +238,19 @@ Here is how `xflock` compares with the major alternatives:
 
 | Feature | `xflock` | `filelock.FileLock` (4.7) | `filelock.SoftFileLock` (4.7) | `filelock.StrictSoftFileLock` (4.7) | `flufl.lock` (10.0) | `proper-lockfile` (4.1) | Git `.lock` | SQLite WAL |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Safe on local Linux, macOS, Windows | ✅ (Py/Rs; TS limited on Win) | ✅ | ✅ | ✅ | ⚠️ (Win unlink) | ✅ | ✅ | ✅ |
-| Safe on default-option NFS (v3/v4) | ✅ (hard; Linux nfsd verified) | ❌ | ❌ | ⚠️ (`noac` only) | ⚠️ (TTL / ABA) | ❌ | ⚠️ (lost reply) | ❌ |
-| Safe on SMB and FAT/exFAT | ⚠️ (Win SMB 3.1.1 full; Linux SMB 3.0 no listing/reclaim; macOS SMB unsupported) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ (needs link) | ❌ | ⚠️ (lost reply on SMB; manual) | ❌ |
-| Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ❌ (15 s TTL) | ❌ (10 s mtime) | ✅ | ✅ |
-| Auto-recovers after local `SIGKILL` / crash | ⚠️ (Py/Rs; not Linux SMB, TS/Win, or container reboots) | ✅ (kernel) | ⚠️ (empty-file gap; local disks only) | ❌ (manual) | ⚠️ (TTL) | ⚠️ (mtime) | ❌ (manual) | ✅ |
-| ABA-safe release and reclaim | ✅ | ⚠️ (unlink race) | ⚠️ (local reclaim; racy release) | ✅ | ❌ | ❌ | ⚠️ (blind unlink; no reclaim) | ✅ |
+| Local disks (Linux, macOS, Windows) | ✅ Py/Rs (all OSes), TS (Linux/macOS)<br>⚠️ TS on Windows (no auto-reclaim) | ✅ | ✅ | ✅ Linux, macOS, Windows (NTFS)<br>❌ No FAT/exFAT (needs hard links) | ✅ Linux, macOS<br>❌ Windows unlink issues; no FAT/exFAT | ✅ Linux, macOS, Windows (NTFS)<br>⚠️ FAT 2 s mtime | ✅ | ✅ |
+| Default-option NFS (v3 / v4) | ✅ Hard mounts (Linux nfsd verified) | ❌ | ❌ | ⚠️ Requires `noac` | ⚠️ TTL / ABA races | ❌ | ⚠️ Lost reply strands lock | ❌ |
+| ABA-safe release and reclaim | ✅ | ⚠️ Unlink race | ✅ Local reclaim<br>❌ Racy POSIX release | ✅ | ❌ | ❌ | ⚠️ Blind unlink on abort (no reclaim) | ✅ |
+| Paused-holder safety (no TTL eviction) | ✅ | ✅ (local) | ✅ (default; no TTL) | ✅ | ❌ (15 s TTL) | ❌ (10 s mtime) | ✅ | ✅ |
+| Automatic local crash recovery | ✅ Local disks, NFS, Win SMB (Py/Rs; TS on Linux/macOS)<br>❌ Manual on Linux SMB, TS on Windows, container reboots | ✅ (kernel) | ⚠️ Local disks only (empty-file gap) | ❌ (manual) | ⚠️ (TTL expiry) | ⚠️ (mtime expiry) | ❌ (manual) | ✅ |
+| SMB network shares | ✅ Windows 3.1.1 (full)<br>⚠️ Linux 3.0 (lock/release; no owner inspect or auto-reclaim)<br>❌ macOS `smbfs` (unsupported) | ❌ | ⚠️ Lock/release only (no auto-reclaim) | ❌ (needs hard links) | ❌ (needs hard links) | ❌ | ⚠️ Manual (lost reply strands lock) | ❌ |
 | Owner record complete at birth | ✅ | ❌ (none) | ❌ (empty gap) | ✅ | ✅ | ❌ (none) | ❌ (empty gap) | N/A |
 | Nothing left when unlocked | ❌ (idle `<lock>/` with `.xflock-f02`; offline `xflock clean`) | ❌ (stays) | ✅ | ❌ (`.filelock/`) | ✅ | ✅ | ✅ | ❌ (DB files) |
-| Detects external lock loss (`LockLostError`) | ✅ (at release; TS/Win race) | ❌ | ❌ | ❌ | ⚠️ (`NotLockedError`, racy) | ⚠️ (callback) | ❌ | ✅ (tx error) |
-| Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms Py/Rs; TS slower on macOS/Win) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ❌ | ❌ | ⚠️ | ✅ |
-| Async, reentrant, or sticky-`/tmp` multi-user | ⚠️ (TS async; POSIX sticky-`/tmp` checked) | ✅ | ✅ | ⚠️ (async/sticky) | ❌ | ⚠️ (async) | ❌ | ❌ |
+| Detects external lock loss (`LockLostError`) | ✅ At release (Py/Rs; TS on Linux/macOS)<br>⚠️ TS on Windows (concurrent-release race) | ❌ | ❌ | ❌ | ⚠️ (`NotLockedError`, racy) | ⚠️ (callback) | ❌ | ✅ (tx error) |
+| High-frequency local ops (~10k+ ops/sec) | ❌ (~1–3 ms Py/Rs; TS slower on macOS/Win) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ❌ | ❌ | ⚠️ | ✅ |
+| Async, reentrant, or sticky-`/tmp` multi-user | ✅ TS async; POSIX sticky-`/tmp` checked<br>❌ Non-reentrant; Py/Rs sync | ✅ | ✅ | ⚠️ (async/sticky) | ❌ | ⚠️ (async) | ❌ | ❌ |
 | Safe on object-store FUSE (`gcsfuse`/`s3fs`) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Source size (LOC) | ~5.8k Py core (5 mod; +1.0k CLI); ~9.1k Rs; ~6.8k TS | ~16.1k (69-file multi-lock pkg) | ~16.1k (69-file multi-lock pkg) | ~16.1k (69-file multi-lock pkg) | ~0.7k (2 files) | ~0.5k (4 files) | ~1.4k C (internal) | C engine (Py stdlib) |
+| Source size (LOC) | ~6.7k Py core (5 mod; +1.0k CLI); ~7.0k Rs; ~7.6k TS | ~16.1k (69-file multi-lock pkg) | ~16.1k (69-file multi-lock pkg) | ~16.1k (69-file multi-lock pkg) | ~0.7k (2 files) | ~0.5k (4 files) | ~1.4k C (internal) | C engine (Py stdlib) |
 | Runtime dependencies | 0 (Rust: OS bindings only) | 0 | 0 | 0 | 2 (`psutil`, `atpublic`) | 3 (npm) | Internal to Git | 0 in Python; crate in Rust |
 | Design | Self-contained `<lock>/` (`.xflock-f02`) with same-dir staged `rename` to `held/owner-<token>.json`; release moves only the token file out before `rmdir(held/)`. | Kernel advisory lock (`flock` / `LockFileEx`) on a dedicated regular file. | `O_CREAT \| O_EXCL` marker file with local `RENAME_EXCHANGE` dead-PID takeover. | Multi-file `os.link` Lamport doorway (Windows `FileRenameInfo`) under `.filelock/claims/`. | `link(2)` claim file with client-clock `utime` TTL lease expiry. | Empty `mkdir` directory refreshed by a periodic `utimes` mtime heartbeat. | `O_CREAT \| O_EXCL` `<target>.lock` committed atomically via `rename`. | Local ACID database using OS byte-range locks (`fcntl` / `LockFileEx`) and WAL shared memory. |
 | Maturity | New (Dec 2026) | ~13 yrs (since 2014) | ~11 yrs base; v4 reclaim ~2 mos | ~5 mos (since Jul 2026) | 16+ yrs (since 2010) | ~12 yrs (inactive since 2021) | 20+ yrs (since 2006) | 16+ yrs (WAL since 2010) |
@@ -265,17 +265,21 @@ and Windows SMB 3.1.1 behavior is live-verified in CI via
 
 **What each row means:**
 
-- **“Safe on local Linux, macOS, Windows”** means mutual exclusion and cleanup hold on
-  ordinary local disks across all three OSes. `xflock` provides full conformance in
-  Python and Rust; pure-Node TypeScript provides mutual exclusion on Windows with
-  documented Win32 boundaries (no automatic dead-owner reclaim and no single-winner
-  concurrent NTFS release; see [`conformance/fs-policy-matrix.md`](../conformance/fs-policy-matrix.md)).
-  `flufl.lock` is **⚠️ (`Win unlink`)** because Windows sharing modes can refuse
-  unlinking a hard-linked claim file opened concurrently by another process.
-- **“Safe on default-option NFS (v3/v4)”** means mutual exclusion and recovery work on
+- **“Local disks (Linux, macOS, Windows)”** means mutual exclusion and cleanup hold on
+  ordinary local disks—including FAT/exFAT removable drives—across all three OSes. `xflock`
+  provides full conformance in Python and Rust across `ext4`, `btrfs`, `xfs`, `tmpfs`,
+  `overlayfs`, APFS, NTFS, and FAT/exFAT; pure-Node TypeScript provides mutual exclusion on
+  Windows with documented Win32 boundaries (no automatic dead-owner reclaim and no
+  single-winner concurrent NTFS release; see
+  [`conformance/fs-policy-matrix.md`](../conformance/fs-policy-matrix.md)).
+  `StrictSoftFileLock` and `flufl.lock` lack FAT/exFAT support (**❌**) because they
+  require POSIX hard links (`link(2)`), and `flufl.lock` also hits Windows sharing-mode
+  unlink failures. `proper-lockfile` is **⚠️** on FAT/exFAT because FAT’s 2-second
+  local-timezone `mtime` granularity breaks its heartbeat lease assumptions.
+- **“Default-option NFS (v3 / v4)”** means mutual exclusion and recovery work on
   ordinary NFS mounts without requiring special client mount options (`noac`,
   `lookupcache=none`) or synchronized clocks:
-  - `xflock` is **✅ (hard; Linux nfsd verified)**: live-verified on default-option `hard`/TCP
+  - `xflock` is **✅ Hard mounts (Linux nfsd verified)**: live-verified on default-option `hard`/TCP
     mounts against `sync`-exported Linux `nfsd` (v3, v4.1, and v4.2; NFSv4.0, cloud NFS
     servers, and macOS NFS clients are planned, and `soft`/`softerr` mounts and `async`
     exports are unsupported; see [Operational Boundaries](#operational-boundaries) for the
@@ -308,38 +312,42 @@ and Windows SMB 3.1.1 behavior is live-verified in CI via
     memory—not `flock`; its non-default `unix-dotfile` VFS uses a bare lock directory)
     is **❌** on NFS/SMB because mutable SQLite databases corrupt or stall over network
     filesystems.
-- **“Safe on SMB and FAT/exFAT”** requires primitives that do not depend on POSIX hard
-  links (`link(2)`), symlinks, or `RENAME_EXCHANGE`. `StrictSoftFileLock` and
-  `flufl.lock` are **❌** because they require atomic hard links; `FileLock` is **❌** due
-  to SMB mandatory-locking and sharing traps; `proper-lockfile` is **❌** because FAT’s
-  2-second local-timezone `mtime` granularity, SMB clock skew on `mtime` heartbeats, and
-  unguarded `rmdir` release break mutual exclusion; `Git .lock` is **⚠️** because lost SMB
-  `CREATE` replies strand `<target>.lock` and recovery is manual; `SoftFileLock` is **⚠️**
-  because POSIX stale recovery is disabled on SMB; and `xflock` is **⚠️** because Windows
-  SMB 3.1.1 is live-verified with full inspection and Python/Rust dead-holder reclaim,
-  Linux SMB 3.0 skips listing `<lock>/` and opening owner files (`XF-INS-05`:
-  `inspect_xflock` returns `"unlisted"`, timeouts name no holder, automatic dead-owner
-  reclaim is disabled while manual release by token works, and external `ls <lock>/` must
-  be avoided during contention), and macOS SMB (`smbfs`) is explicitly unsupported due to
-  Apple `smbfs` kernel lease-break deadlocks
-  ([Unsupported Filesystems](#unsupported-filesystems)).
+- **“SMB network shares”** highlights the SMB-specific support split in one place.
+  `StrictSoftFileLock` and `flufl.lock` are **❌** because they require atomic hard links;
+  `FileLock` is **❌** due to SMB mandatory-locking and sharing traps; `proper-lockfile` is
+  **❌** because SMB clock skew on `mtime` heartbeats and unguarded `rmdir` release break
+  mutual exclusion; `Git .lock` is **⚠️** because lost SMB `CREATE` replies strand
+  `<target>.lock` and recovery is manual; `SoftFileLock` is **⚠️** because POSIX stale
+  recovery is disabled on SMB; and `xflock` varies by OS:
+  - **✅ Windows SMB 3.1.1 (full):** Live-verified in CI with mutual exclusion, read-only
+    inspection, `clean_xflock`, and Python/Rust automatic same-host dead-holder reclaim.
+  - **⚠️ Linux SMB 3.0 (lock/release; no owner inspect or auto-reclaim):** Preserves
+    mutual exclusion, ABA-safe token release, `assert_owned()`, and `clean_xflock()`, but
+    skips listing `<lock>/` and opening owner files (`XF-INS-05`: `inspect_xflock` returns
+    `"unlisted"` without reading unknown owner records, timeouts name no holder, automatic
+    dead-owner reclaim is disabled, and external `ls <lock>/` must be avoided during
+    contention).
+  - **❌ macOS SMB (`smbfs`, unsupported):** Explicitly unsupported due to Apple `smbfs`
+    kernel lease-break deadlocks ([Unsupported Filesystems](#unsupported-filesystems)).
 - **“Safe on object-store FUSE (`gcsfuse`/`s3fs`)”** is **❌** for *every* filesystem
   lock: object-store FUSE mounts lack atomic directory rename and drop kernel locks to
   host-local VFS. Use native conditional writes (`If-None-Match` on S3,
   `ifGenerationMatch` on GCS) or a server database instead.
-- **“Never evicts a paused holder”** distinguishes fail-closed mutexes from timer-based
-  leases. `flufl.lock`, `proper-lockfile`, and `filelock.SoftFileLease` (4.7, which
-  tracks liveness via a daemon `utime` heartbeat and `on_compromise` callback) all evict
-  a live holder paused by `SIGSTOP`, GC, or laptop sleep without a fencing token.
+- **“Paused-holder safety (no TTL eviction)”** distinguishes fail-closed mutexes from
+  timer-based leases. `flufl.lock`, `proper-lockfile`, and `filelock.SoftFileLease` (4.7,
+  which tracks liveness via a daemon `utime` heartbeat and `on_compromise` callback) all
+  evict a live holder paused by `SIGSTOP`, GC, or laptop sleep without a fencing token.
   `SoftFileLock` is safe only when its optional `lifetime=` parameter is unset.
-- **“Auto-recovers after local `SIGKILL` / crash”** and **“ABA-safe release and
-  reclaim”**: `xflock` (Python and Rust) reclaims proven-dead same-host holders (checking
-  host, `machine_id`, `boot_id`, Linux PID and time namespaces, and process start
-  time/ticks—plus earlier boots on verified local filesystems) by moving only
-  `owner-<token>.json`, so a delayed reclaimer can never delete a successor. It does not
-  auto-recover on Linux SMB (`XF-INS-05`), in pure-Node TypeScript on Windows (where every
-  holder is `"unknown"`), or across earlier boots on Linux FAT/exFAT, `overlayfs`,
-  containers or non-initial PID namespaces, WSL2, or NFS.
+- **“Automatic local crash recovery”** and **“ABA-safe release and reclaim”**: `xflock`
+  (Python and Rust across all OSes, and TypeScript on Linux and macOS) automatically
+  reclaims proven-dead same-host holders on local disks, default NFS, and Windows SMB
+  (checking host, `machine_id`, `boot_id`, Linux PID and time namespaces, and process
+  start time/ticks—plus earlier boots on verified local filesystems) by moving only
+  `owner-<token>.json`, so a delayed reclaimer can never delete a successor. It stays
+  fail-closed (manual token release) across hosts, across container/PID-namespace or
+  non-local reboots (Linux FAT/exFAT, `overlayfs`, WSL2, NFS), in pure-Node TypeScript on
+  Windows (where every holder is `"unknown"`), and on Linux SMB (see **SMB network
+  shares** above).
   `SoftFileLock` (4.7) performs local dead-PID reclaim via `RENAME_EXCHANGE`
   on local Linux/macOS and Windows (without `machine_id` or zombie checks, disabled on
   NFS/SMB), uses a racy `lstat`→`unlink` release on POSIX, and never auto-reclaims an empty
@@ -362,12 +370,12 @@ and Windows SMB 3.1.1 behavior is live-verified in CI via
   shared-group `2770` non-sticky directory.
 - **“Source size (LOC) and Runtime dependencies”** measures shipping implementation code
   (excluding test suites).
-  `xflock` ships zero-dependency implementations in Python (~5.8k core LOC across 5
+  `xflock` ships zero-dependency implementations in Python (~6.7k core LOC across 5
   modules, plus ~1.0k CLI LOC across 2 modules—under half of `filelock` 4.7.0’s
   ~16.1k LOC across a 69-file multi-lock package covering kernel, soft, strict,
   read-write, lease, and async locks, and avoiding native C-extension dependencies like
-  `flufl.lock`’s `psutil`) and TypeScript (~6.8k LOC of pure Node.js, including an async
-  API with `AbortSignal`), plus a Rust crate (~9.1k LOC, OS bindings only).
+  `flufl.lock`’s `psutil`) and TypeScript (~7.6k LOC of pure Node.js, including an async
+  API with `AbortSignal`), plus a Rust crate (~7.0k prod LOC, OS bindings only).
 - **“Maturity”** is verified from repository and release history as of December 2026:
   `xflock` itself is brand new (Dec 2026). By comparison, `filelock.FileLock` (~13 yrs,
   Feb 2014), `flufl.lock` (16+ yrs, `2.0` Nov 2010 with earlier Bazaar history), SQLite
@@ -383,8 +391,8 @@ and Windows SMB 3.1.1 behavior is live-verified in CI via
 
 - **`xflock`:** The default for everyday lower-bandwidth cross-process file
   locking (CLIs, developer tools, coding-agent apps) whose paths may span local
-  POSIX/Windows disks (also in VMs and containers), SMB, FAT/exFAT, and default-option
-  NFSv3/v4—giving you ABA-safe same-host reclaim on local disks and NFS (fail-closed across
+  POSIX/Windows disks (also in VMs and containers), Windows and Linux SMB, FAT/exFAT, and
+  default-option NFSv3/v4—giving you ABA-safe same-host reclaim on local disks and NFS (fail-closed across
   hosts and on Linux SMB), a record complete at birth, tighter same-machine scoping,
   `LockLostError`, and zero third-party runtime dependencies (OS bindings only in Rust).
 - **SQLite WAL (or a server transactional database):** First choice for hot local
@@ -670,17 +678,22 @@ firewall:
   Those foreign entries prevent new acquisitions until removed. Foreign entries inside an
   already-initialized `<lock>/` (outside `held/`) are ignored during active locking, but
   cause offline `clean_xflock` / `xflock clean` to refuse with `reason="not_empty"`.
-- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls:** On Linux 7.0
-  (through 7.5-rc1), killing a process with `SIGKILL` during a synchronous NFSv4 `GETATTR`
-  compound that requested a directory delegation (`_nfs4_proc_getattr`) can orphan a
-  directory delegation on `nfsd`, stalling any conflicting mutation inside `<lock>/`
-  (same-directory publish or retire `rename`, `mkdir`, `unlink`) on `NFS4ERR_DELAY` for
-  up to the server lease period plus recall grace (~90 s default, observed up to ~2 min).
-  Mutual exclusion is preserved, but note that in TypeScript’s async API (`withXflock`,
-  `acquireXflock`) synchronous `node:fs` syscalls run on the main thread and therefore
-  block the event loop for the duration of a kernel stall. On affected Linux clients, set
-  `nfsv4.directory_delegations=N` before mounting (tracked in
-  [`#31`](https://github.com/jlevy/xflock/issues/31)).
+- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls
+  ([`#31`](https://github.com/jlevy/xflock/issues/31)):** On Linux 7.0 (through 7.5-rc1),
+  killing a process with `SIGKILL` during a synchronous NFSv4 `GETATTR` compound that
+  requested a directory delegation (`_nfs4_proc_getattr`) can orphan a directory delegation
+  on `nfsd`, stalling any conflicting mutation inside `<lock>/` (same-directory publish or
+  retire `rename`, `mkdir`, `unlink`) on `NFS4ERR_DELAY` for up to the server lease period
+  plus recall grace (~90 s default, observed ~103–119 s). **Scope:** affects Linux 7.0+
+  clients mounting NFSv4.1 or NFSv4.2 with default `nfsv4.directory_delegations=Y` under
+  `SIGKILL` (~0.2% of continuous `SIGKILL` stress rounds: 6 of 2,952 with delegations
+  enabled, 0 of 1,566 disabled); does **not** affect NFSv3, Linux `< 7.0`, non-Linux
+  clients, local disks, SMB, or normal exits. **Mutual exclusion is preserved
+  (`overlaps=0`)**, though in TypeScript’s async API (`withXflock`, `acquireXflock`)
+  synchronous `node:fs` syscalls run on the main thread and block the event loop for the
+  duration of a kernel stall. On affected Linux clients, set
+  `nfsv4.directory_delegations=N` **before mounting** (never toggle at runtime while
+  delegations are held).
 - **Linux SMB mounts:** Locking, waiting, and releasing (including manual release by
   token) work there as elsewhere, but `xflock` never lists `<lock>/` or `<lock>/held/` and
   never opens an owner record inside `<lock>/held/` ([`XF-INS-05`](xflock-spec.md#32-inspection),
@@ -702,10 +715,35 @@ firewall:
   - If a process is killed with `SIGKILL` while reading a lock record, the client can
     leave the file open on the server until the share is unmounted. The next release can
     then wait about 35 s until Samba releases that handle.
-- **Co-tenant metadata visibility:** `owner-<token>.json` is created with mode `0o664`
+- **Co-tenant metadata visibility and private modes (`private=True`):** By default,
+  `<lock>/` and `<lock>/held/` use mode `0o775` and `owner-<token>.json` uses `0o664`
   (umask-masked), readable by anyone who can traverse `<parent>` (`host`, `pid`,
-  `boot_id`, namespaces, and keyed `machine_id` hash—never the raw machine ID). Restrict
-  `<parent>` permissions (`0700` or `2770`) where that disclosure is unacceptable.
+  `boot_id`, namespaces, and keyed `machine_id` hash—never the raw machine ID). Pass
+  `private=True` (Python), `LockOptions::new().private(true)` (Rust), `private: true`
+  (TypeScript), or `xflock run --private` (CLI) to create newly created parent directories
+  (`make_parents=True`), `<lock>/`, `<lock>/held/`, and protocol files atomically at
+  `0o700` / `0o600` on POSIX (no-op on Windows; pre-existing directories are never
+  `chmod`ed).
+- **Pre-publish ownership check (`XfLock.assert_owned()`):** Read-only `inspect_xflock()`
+  does not issue a server revalidation RPC and can show stale client caches on NFSv3/v4.
+  Call `lease.assert_owned()` (`assertOwned()` / `assertOwnedSync()` in TypeScript) right
+  before an atomic publish step (such as `os.replace()`): it checks process and fork
+  identity, handle release state, and `<lock>/held/owner-<token>.json` with
+  `O_NOFOLLOW | O_NONBLOCK` and `S_ISREG` plus a server timestamp revalidation
+  (`futimens` / `SETATTR` on POSIX, `utimensat` without opening the file on Linux SMB per
+  `XF-INS-05`, or Win32 `SetFileTime` on Windows), raising `LockLostError` if ownership
+  was lost or replaced. On non-local or unverified mounts, unsupported timestamp updates
+  (and pure-Node explicit-timestamp `EPERM` on UID-squashed mounts such as NFS
+  `all_squash` or Linux SMB `uid=0`) fail closed by propagating an operational error
+  rather than confirming ownership without server validation. This is a point-in-time
+  server-validated check, not a storage-enforced fencing token: ownership can still change
+  between `assert_owned()` returning and the subsequent publish operation if an operator
+  releases the lock or the process pauses.
+- **Explicit non-goals (`LOCK_SH` and `pass_fds`):** `xflock` is strictly an exclusive
+  mutex scoped to the acquiring process. Shared reader locks (`LOCK_SH` / read-write
+  locks) and child-process file-descriptor lock inheritance (`pass_fds`) are explicit
+  non-goals; keep OS `flock`/`fcntl` or a database for shared-reader workloads, and use
+  `xflock run` when you need a wrapper holding a lock across a child command’s lifetime.
 - **Unsupported filesystems:** See
   [Supported, Planned, and Unsupported Filesystems](#supported-planned-and-unsupported-filesystems)
   above, and
@@ -780,7 +818,15 @@ firewall:
   system utility (`ioreg` on macOS, `reg.exe` on Windows) on every acquire (macOS
   liveness probes also spawn synchronous utilities). Zero-length protocol entries in
   `<lock>/` are pruned after retention expires (off Linux SMB); releases are not flushed.
-- **Timeout semantics:** `timeout` must be finite and non-negative.
+- **Timeout semantics and long-wait NFS polling:** `timeout` accepts any finite
+  non-negative number, or `None` in Python (`LockOptions::no_timeout()` in Rust;
+  `timeoutMs: null` in TypeScript) to wait indefinitely. Python honors `cancel_event` and
+  async TypeScript (`acquireXflock` / `withXflock`) honors `AbortSignal` during indefinite
+  waits; synchronous TypeScript (`acquireXflockSync` / `withXflockSync`) blocks the JS
+  thread with `Atomics.wait`, so external timers and `AbortSignal.timeout()` cannot fire
+  during waits (a synchronous `abort()` inside `onContention` is still checked), and Rust’s
+  `LockOptions::no_timeout()` cannot be cancelled externally (for cancellable long waits in
+  Rust, loop with a finite `timeout` and check an `AtomicBool` or channel between calls).
   It bounds the **contention retry loop**, never a single blocked kernel or unresponsive
   NFS/SMB syscall (such as a hard-mounted NFS server outage in uninterruptible sleep).
   `timeout=0` makes one attempt (plus at most one post-deadline retry after clearing an
@@ -788,9 +834,18 @@ firewall:
   Size `timeout` to longest critical section times peak waiters plus margin (0 for
   try-locks, a few seconds for interactive CLIs, 30 s default for short updates, minutes
   for batch work); there is no queue or fairness.
-- **Branching on `LockTimeoutError.holder_state`:** Surface `str(exc)` (names host, PID,
-  token, and—when not `"running"`—the release call whenever a valid owner record was
-  parsed) and branch on `exc.holder_state`:
+  For long-wait NFS locks (tens of seconds or minutes), raise `poll_interval` from the
+  `0.05 s` (`50 ms`, 20 Hz) default to `0.25–1.0 s` (`250–1000 ms`) to avoid unnecessary
+  NFS metadata RPC traffic.
+- **Contention progress (`on_contention`) and `LockTimeoutError` fields:** Python
+  (`on_contention`) and TypeScript (`onContention`) accept an optional callback invoked at
+  most once with a `LockInfo` snapshot right before the first contention sleep (never on
+  immediate acquisition, immediate dead-owner reclaim, or `timeout=0`), letting
+  interactive CLIs log who holds the lock without extra disk I/O or losing jittered
+  backoff. On timeout, `LockTimeoutError` (`LockError::Timeout` in Rust) exposes
+  `holder_token`, `holder_state`, and structured `holder_owner` (`LockOwner`, `None` on
+  Linux SMB or when no valid record was parsed). Surface `str(exc)` and branch on
+  `exc.holder_state`:
   - `"running"` or `"contended"`: lock is busy; retry with backoff or a longer timeout.
     If the message says that the last attempt to publish the lock was refused, check that
     refusal first, because nobody may hold the lock.
@@ -895,6 +950,93 @@ Two platform caveats apply to read-only inspection:
    `xflock` also logs a warning if another exception hides the release failure.
    Local contenders with `reclaim_dead=True` can also reclaim the lock once that process
    exits, except on a Linux SMB mount.
+
+### Migrating from Legacy 0-Byte `fcntl.flock` Files
+
+When migrating a lock path from a legacy 0-byte `fcntl.flock` regular file onto `xflock`
+(which needs a directory at `<lock_path>`), stop all legacy `flock` writers first—including
+writers on the same host—then clear the idle regular file before calling
+`acquire_xflock()`. Do not blindly unlink the old file: a stray legacy process may still
+hold an `flock` on it, or the path may contain non-empty data.
+Clear an idle 0-byte legacy lock file safely on POSIX by pinning `<parent>` with
+`O_DIRECTORY` (following parent symlinks such as `/tmp` -> `/private/tmp` on macOS and
+`/var/run` -> `/run` on Linux, while applying `O_NOFOLLOW` to `lock_path.name`), opening
+the file with `O_RDWR` (required by Linux NFSv4 for `LOCK_EX`, where `O_RDONLY` fails with
+`EBADF`), taking a non-blocking exclusive `flock`, re-verifying size `0` and matching
+`(st_dev, st_ino)` while holding the `flock`, and unlinking via `dir_fd`:
+
+```python
+import errno, fcntl, os, stat
+from pathlib import Path
+
+def clear_legacy_empty_flock_file(lock_path: Path) -> bool:
+    """Remove an idle 0-byte legacy flock regular file at `lock_path`; return True if removed."""
+    try:
+        parent_fd = os.open(lock_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError:
+        return False
+    try:
+        try:
+            # O_RDWR: Linux NFSv4 requires a writable descriptor for flock(LOCK_EX);
+            # O_RDONLY fails with EBADF on NFSv4.
+            fd = os.open(
+                lock_path.name,
+                os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=parent_fd,
+            )
+        except OSError as exc:
+            # Absent, directory, symlink (ELOOP/EMLINK/EFTYPE), or non-regular node (e.g. socket).
+            if exc.errno in {
+                errno.ENOENT,
+                errno.EISDIR,
+                errno.EPERM,
+                errno.ELOOP,
+                errno.EMLINK,
+                getattr(errno, "EFTYPE", errno.ELOOP),
+                errno.ENXIO,
+                errno.EOPNOTSUPP,
+            }:
+                return False
+            raise
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size != 0:
+                return False
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False  # An active legacy holder still holds the flock.
+            # Re-verify size and inode link identity while holding LOCK_EX.
+            st2 = os.fstat(fd)
+            try:
+                lst = os.lstat(lock_path.name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                return False
+            if (
+                not stat.S_ISREG(lst.st_mode)
+                or st2.st_size != 0
+                or (lst.st_dev, lst.st_ino) != (st2.st_dev, st2.st_ino)
+            ):
+                return False
+            try:
+                os.unlink(lock_path.name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                return False
+            return True
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent_fd)
+```
+
+`clear_legacy_empty_flock_file` is an offline cutover guard against deleting non-empty or
+actively held files, not a live cross-protocol bridge: if a legacy `flock` waiter is
+already blocked in `flock(fd, LOCK_EX)` on the old inode when this helper unlinks and
+closes it, that waiter will wake up on the unlinked inode at the same time a new `xflock`
+holder acquires `<lock_path>/` (standard `fcntl.flock` and `filelock` callers do not
+re-verify path-inode identity after `flock` returns).
+Stop all legacy `flock` writers—on the same host and across hosts on shared mounts—before
+switching a lock path from `flock` to `xflock`.
 
 * * *
 

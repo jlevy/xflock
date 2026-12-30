@@ -70,6 +70,7 @@ describe("the seam between src/ and the operating system", () => {
       "execText",
       "fstat",
       "fsync",
+      "futimes",
       "getCwd",
       "getEuid",
       "getPid",

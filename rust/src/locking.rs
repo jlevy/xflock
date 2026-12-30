@@ -19,19 +19,20 @@ use std::time::Duration;
 
 use crate::fs::{
     self, ClockOps, EintrRetry, ExplainedEio, FsOps, ReadRegularResult, RealClock, RealFs,
-    StatInfo, drop_stale_dir_cache, is_ebusy_error, is_enotdir_error, is_eremoteio_error,
-    is_estale_error, is_linux_smb_transient_error, is_missing_error, is_nofollow_errno,
-    is_nofollow_or_nonreg_errno, is_not_empty_error, is_path_absent_error, is_permission_error,
-    is_space_exhausted_errno, lstat_dir_or_recheck_smb, lstat_dir_or_recheck_smb_mode,
-    lstat_regular_or_recheck_smb_mode, retry_win_permission, revalidate_parent_dir,
-    touch_dir_nofollow, touch_owner_file_best_effort,
+    StatInfo, VerifyOwnerResult, drop_stale_dir_cache, is_ebusy_error, is_enotdir_error,
+    is_eremoteio_error, is_estale_error, is_linux_smb_transient_error, is_missing_error,
+    is_nofollow_errno, is_nofollow_or_nonreg_errno, is_not_empty_error, is_path_absent_error,
+    is_permission_error, is_space_exhausted_errno, lstat_dir_or_recheck_smb,
+    lstat_dir_or_recheck_smb_mode, lstat_regular_or_recheck_smb_mode, retry_win_permission,
+    revalidate_parent_dir, touch_dir_nofollow, touch_owner_file_best_effort,
 };
 use crate::liveness::{ForkSafe, LivenessOps, RealLiveness, ReentrantLock, ReentrantLockGuard};
 use crate::protocol::{
     self, CROSS_USER_HINT, ContainerInvalidReason, HELD_DIR_NAME, InspectionKind, LockError,
     LockHolderState, LockInfo, LockInspection, LockInvalidReason, LockOptions, LockOwnerLiveness,
-    LockStatus, MARKER_FILE_NAME, MAX_INSPECT_FOREIGN_ENTRIES, MAX_OWNER_BYTES, PidIdentityVerdict,
-    PlatformOs, REFERENCE_URL, SIDECAR_RETENTION_S, UNSUPPORTED_FORMAT_DETAIL, WithLockError,
+    LockStatus, MARKER_FILE_NAME, MAX_INSPECT_FOREIGN_ENTRIES, MAX_OWNER_BYTES, OwnerRecord,
+    PidIdentityVerdict, PlatformOs, REFERENCE_URL, SIDECAR_RETENTION_S, UNSUPPORTED_FORMAT_DETAIL,
+    WithLockError,
 };
 
 const MAX_PRUNE_CANDIDATES_PER_ACQUIRE: usize = 64;
@@ -39,7 +40,17 @@ const MAX_PRUNE_EXPIRED_ATTEMPT_MULTIPLIER: usize = 4;
 const MAX_PRUNE_SCAN_MULTIPLIER: usize = 16;
 const MAX_LAST_PRUNE_ENTRIES: usize = 4096;
 const LOCK_DIR_MODE: u32 = 0o775;
+const PRIVATE_LOCK_DIR_MODE: u32 = 0o700;
 const OWNER_FILE_MODE: u32 = 0o664;
+const PRIVATE_OWNER_FILE_MODE: u32 = 0o600;
+
+fn modes_for_private(private: bool) -> (u32, u32) {
+    if private {
+        (PRIVATE_LOCK_DIR_MODE, PRIVATE_OWNER_FILE_MODE)
+    } else {
+        (LOCK_DIR_MODE, OWNER_FILE_MODE)
+    }
+}
 /// How often a waiter refreshes its stage, and how often one process prunes the entries of a lock.
 const SIDECAR_INTERVAL_S: f64 = SIDECAR_RETENTION_S / 4.0;
 const LOSS_RECHECKS: usize = 2;
@@ -215,9 +226,18 @@ impl XfLock {
         }
     }
 
-    fn is_acquiring_process(&self, liveness: &dyn LivenessOps) -> bool {
+    fn is_acquiring_process_with_ops(&self, liveness: &dyn LivenessOps) -> bool {
         liveness.current_pid() == self.owner_pid
             && liveness.current_fork_generation() == self.fork_generation
+    }
+
+    /// Returns `true` iff the current process is the exact process that acquired this handle.
+    ///
+    /// Detects forked children safely even across numeric PID-1 collisions in nested Linux PID
+    /// namespaces.
+    #[must_use]
+    pub fn is_acquiring_process(&self) -> bool {
+        self.is_acquiring_process_with_ops(&RealLiveness)
     }
 
     /// The absolute lock directory path held by this lease.
@@ -233,6 +253,76 @@ impl XfLock {
     /// Returns `true` once this handle has retired its acquisition.
     pub fn is_released(&self) -> bool {
         self.released.load(Ordering::Acquire)
+    }
+
+    /// Verify with the server that this process still owns the lock right now (point-in-time
+    /// pre-publish ownership check, not a storage-enforced fencing token).
+    ///
+    /// Checks process/fork identity, handle release state, and verifies on disk that
+    /// `<lock>/held/owner-<token>.json` is still a regular non-symlink file linked in
+    /// `<lock>/held/`, issuing a server timestamp revalidation (`futimens`/`SETATTR` on POSIX,
+    /// `utimensat` without opening a handle on Linux SMB per `XF-INS-05`, or Win32 `SetFileTime`
+    /// on Windows) so stale client directory caches cannot hide an external release or reclaim.
+    /// Never blocks on planted FIFOs. Ownership can still change after this call returns (for
+    /// example, via operator release or a process pause).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LockError::Lost`] if called from a forked child, after release, or if the
+    /// container, `<lock>/held/`, or owner record is missing, replaced, retired, or non-regular.
+    /// Returns [`LockError::Io`] on operational filesystem failures (`EIO`, `EMFILE`, unsupported
+    /// server timestamp revalidation on non-local mounts, etc.).
+    pub fn assert_owned(&self) -> Result<(), LockError> {
+        self.assert_owned_with_ops(&RealFs, &RealLiveness, &RealClock::new())
+    }
+
+    pub(crate) fn assert_owned_with_ops(
+        &self,
+        fs: &dyn FsOps,
+        liveness: &dyn LivenessOps,
+        clock: &dyn ClockOps,
+    ) -> Result<(), LockError> {
+        if !self.is_acquiring_process_with_ops(liveness) {
+            return Err(LockError::Lost {
+                lock_path: self.lock_path.clone(),
+                token: self.token.clone(),
+                message: format!(
+                    "lock {} is not owned by pid {} (acquired by pid {}; token={})",
+                    self.lock_path.display(),
+                    liveness.current_pid(),
+                    self.owner_pid,
+                    self.token
+                ),
+            });
+        }
+        if self.is_released() {
+            return Err(LockError::Lost {
+                lock_path: self.lock_path.clone(),
+                token: self.token.clone(),
+                message: format!(
+                    "lock {} was already released by this handle (token={})",
+                    self.lock_path.display(),
+                    self.token
+                ),
+            });
+        }
+        let fs: &dyn FsOps = &EintrRetry(fs);
+        let owner_name = protocol::owner_filename(&self.token);
+        match fs.verify_owner_file_live(clock, &self.lock_path, &owner_name) {
+            Ok(VerifyOwnerResult::Owned) => Ok(()),
+            Ok(VerifyOwnerResult::Lost(reason)) => Err(LockError::Lost {
+                lock_path: self.lock_path.clone(),
+                token: self.token.clone(),
+                message: format!(
+                    "lock {} is no longer owned by this acquisition (token={}): {reason}",
+                    self.lock_path.display(),
+                    self.token
+                ),
+            }),
+            Err(err) => {
+                Err(LockError::io(err).with_lock_context(&self.lock_path, Some(&self.token)))
+            }
+        }
     }
 
     /// Release this acquisition if `lock_path` still holds it.
@@ -257,7 +347,7 @@ impl XfLock {
         liveness: &dyn LivenessOps,
         clock: &dyn ClockOps,
     ) -> Result<bool, LockError> {
-        if !self.is_acquiring_process(liveness) {
+        if !self.is_acquiring_process_with_ops(liveness) {
             let cur_pid = liveness.current_pid();
             return Err(LockError::WrongProcess {
                 lock_path: self.lock_path.clone(),
@@ -284,7 +374,7 @@ impl XfLock {
         liveness: &dyn LivenessOps,
         clock: &dyn ClockOps,
     ) -> Result<bool, LockError> {
-        if !self.is_acquiring_process(liveness) {
+        if !self.is_acquiring_process_with_ops(liveness) {
             return Ok(true);
         }
         self.retire_with_ops(true, fs, clock)
@@ -339,7 +429,7 @@ impl Drop for XfLock {
     fn drop(&mut self) {
         if self.drop_armed.swap(false, Ordering::AcqRel)
             && !self.is_released()
-            && self.is_acquiring_process(&RealLiveness)
+            && self.is_acquiring_process_with_ops(&RealLiveness)
         {
             // Never panic inside Drop (panicking during unwind aborts the process).
             let _ = self.release();
@@ -794,10 +884,12 @@ fn inspect_init_entries_or_refresh(
 fn ensure_container_dir(
     lock_path: &Path,
     make_parents: bool,
+    private: bool,
     deadline: f64,
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
 ) -> Result<EnsureOutcome, LockError> {
+    let (dir_mode, file_mode) = modes_for_private(private);
     let parent = lock_path.parent().unwrap_or_else(|| Path::new(""));
     let marker = protocol::marker_file(lock_path);
     let mut last_stale: Option<io::Error> = None;
@@ -845,7 +937,12 @@ fn ensure_container_dir(
                         .ancestors()
                         .find(|dir| fs.stat(dir).is_ok_and(|st| st.is_dir));
                     refuse_fuse_mount(fs, existing.unwrap_or(parent), lock_path)?;
-                    fs.mkdir_all(parent).map_err(|err| {
+                    let mkdir_res = if private {
+                        fs.mkdir_all_mode(parent, dir_mode)
+                    } else {
+                        fs.mkdir_all(parent)
+                    };
+                    mkdir_res.map_err(|err| {
                         if is_enotdir_error(&err) {
                             LockError::not_a_directory(
                                 parent.to_path_buf(),
@@ -859,9 +956,9 @@ fn ensure_container_dir(
                     return Err(orig_err);
                 }
                 refuse_fuse_mount(fs, parent, lock_path)?;
-                match retry_win_permission(fs, clock, Some(deadline), || {
-                    fs.mkdir(lock_path, LOCK_DIR_MODE)
-                }) {
+                let mk_dl = deadline.min(clock.monotonic_s() + fs::WIN_RETRY_S);
+                match retry_win_permission(fs, clock, Some(mk_dl), || fs.mkdir(lock_path, dir_mode))
+                {
                     Ok(()) => {
                         created_container = true;
                     }
@@ -924,8 +1021,9 @@ fn ensure_container_dir(
                 lock_path.display()
             )))));
         }
-        match retry_win_permission(fs, clock, Some(deadline), || {
-            fs.write_exclusive_file(&marker, b"", OWNER_FILE_MODE, false)
+        let marker_dl = deadline.min(clock.monotonic_s() + fs::WIN_RETRY_S);
+        match retry_win_permission(fs, clock, Some(marker_dl), || {
+            fs.write_exclusive_file(&marker, b"", file_mode, false)
         }) {
             Ok(()) => {}
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
@@ -968,7 +1066,7 @@ fn ensure_container_dir(
         let init_path = lock_path.join(format!(".init-{init_tok}"));
         let win_dl = deadline.min(clock.monotonic_s() + fs::WIN_RETRY_S);
         match retry_win_permission(fs, clock, Some(win_dl), || {
-            fs.write_exclusive_file(&init_path, b"", OWNER_FILE_MODE, false)
+            fs.write_exclusive_file(&init_path, b"", file_mode, false)
         }) {
             Ok(()) => {}
             Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
@@ -1072,13 +1170,13 @@ fn try_rmdir_empty_lock(
     }
 }
 
-fn probe_fs_now(lock_path: &Path, fs: &dyn FsOps, clock: &dyn ClockOps) -> f64 {
+fn probe_fs_now(lock_path: &Path, file_mode: u32, fs: &dyn FsOps, clock: &dyn ClockOps) -> f64 {
     let Ok(tok) = new_lock_token(fs, clock) else {
         return clock.wall_time_s();
     };
     let probe = lock_path.join(format!("retire-{tok}.json"));
     let created = retry_win_permission(fs, clock, None, || {
-        fs.write_exclusive_file(&probe, b"", OWNER_FILE_MODE, false)
+        fs.write_exclusive_file(&probe, b"", file_mode, false)
     });
     let now = created.and_then(|()| fs.lstat(&probe));
     let _ = fs.unlink(&probe);
@@ -1354,11 +1452,32 @@ fn prune_verified_init_file(
     retry_win_permission(fs, clock, None, || fs.unlink(&file_path)).is_ok()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn prune_expired_sidecars(
     lock_path: &Path,
     now_s: Option<f64>,
     exclude_names: &HashSet<String>,
     max_entries: Option<usize>,
+    fs: &dyn FsOps,
+    clock: &dyn ClockOps,
+) -> bool {
+    prune_expired_sidecars_with_mode(
+        lock_path,
+        now_s,
+        exclude_names,
+        max_entries,
+        OWNER_FILE_MODE,
+        fs,
+        clock,
+    )
+}
+
+fn prune_expired_sidecars_with_mode(
+    lock_path: &Path,
+    now_s: Option<f64>,
+    exclude_names: &HashSet<String>,
+    max_entries: Option<usize>,
+    file_mode: u32,
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
 ) -> bool {
@@ -1423,7 +1542,8 @@ pub(crate) fn prune_expired_sidecars(
             continue;
         }
         if est.is_dir && (stage_tok.is_some() || clean_tok.is_some()) {
-            let cur_now = *resolved_now.get_or_insert_with(|| probe_fs_now(lock_path, fs, clock));
+            let cur_now =
+                *resolved_now.get_or_insert_with(|| probe_fs_now(lock_path, file_mode, fs, clock));
             if (cur_now - est.mtime_s) <= SIDECAR_RETENTION_S {
                 continue;
             }
@@ -1446,7 +1566,8 @@ pub(crate) fn prune_expired_sidecars(
                 pruned_count += 1;
             }
         } else if retire_tok.is_some() && est.is_file {
-            let cur_now = *resolved_now.get_or_insert_with(|| probe_fs_now(lock_path, fs, clock));
+            let cur_now =
+                *resolved_now.get_or_insert_with(|| probe_fs_now(lock_path, file_mode, fs, clock));
             if retire_receipt_age_s(&est, cur_now, platform) <= SIDECAR_RETENTION_S {
                 continue;
             }
@@ -1456,7 +1577,8 @@ pub(crate) fn prune_expired_sidecars(
                 pruned_count += 1;
             }
         } else if init_tok.is_some() && est.is_file && est.size == 0 {
-            let cur_now = *resolved_now.get_or_insert_with(|| probe_fs_now(lock_path, fs, clock));
+            let cur_now =
+                *resolved_now.get_or_insert_with(|| probe_fs_now(lock_path, file_mode, fs, clock));
             if (cur_now - est.mtime_s) <= SIDECAR_RETENTION_S {
                 continue;
             }
@@ -1498,7 +1620,7 @@ fn maybe_prune_expired_sidecars(
     fs: &dyn FsOps,
     clock: &dyn ClockOps,
 ) -> bool {
-    if state.timeout == 0.0 {
+    if state.timeout == Some(0.0) {
         return false;
     }
     let table = LAST_PRUNE_MONO.get();
@@ -1543,11 +1665,13 @@ fn maybe_prune_expired_sidecars(
             .map(|st| st.mtime_s)
     };
     let empty_excludes = HashSet::new();
-    let res = prune_expired_sidecars(
+    let (_, file_mode) = modes_for_private(state.private);
+    let res = prune_expired_sidecars_with_mode(
         &state.path,
         now_s,
         &empty_excludes,
         Some(MAX_PRUNE_CANDIDATES_PER_ACQUIRE),
+        file_mode,
         fs,
         clock,
     );
@@ -1564,6 +1688,7 @@ enum StageOutcome {
 
 #[expect(
     clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
     reason = "Direct port of Python _prepare_stage_dir staging inputs"
 )]
 fn prepare_stage_dir(
@@ -1571,12 +1696,14 @@ fn prepare_stage_dir(
     token: &str,
     fsync: bool,
     make_parents: bool,
+    private: bool,
     deadline: f64,
     container_verified: bool,
     fs: &dyn FsOps,
     liveness: &dyn LivenessOps,
     clock: &dyn ClockOps,
 ) -> Result<StageOutcome, LockError> {
+    let (dir_mode, file_mode) = modes_for_private(private);
     let owner = liveness.build_owner_identity();
     let encoded = protocol::serialize_owner_record(token, &owner);
     let owner_name = protocol::owner_filename(token);
@@ -1587,11 +1714,11 @@ fn prepare_stage_dir(
         let ensured = if container_verified && attempt == 0 {
             Ok(EnsureOutcome::Ready)
         } else {
-            ensure_container_dir(lock_path, make_parents, deadline, fs, clock)
+            ensure_container_dir(lock_path, make_parents, private, deadline, fs, clock)
         };
         let made = match ensured {
             Ok(EnsureOutcome::Ready) => {
-                retry_win_permission(fs, clock, None, || fs.mkdir(&stage_dir, LOCK_DIR_MODE))
+                retry_win_permission(fs, clock, None, || fs.mkdir(&stage_dir, dir_mode))
                     .map_err(LockError::io)
             }
             Ok(EnsureOutcome::Vanished(err)) => return Ok(StageOutcome::Vanished(err)),
@@ -1623,7 +1750,7 @@ fn prepare_stage_dir(
         let _ = remove_flat_dir(&stage_dir, Some(&owner_name), fs, clock);
     };
     let owner_path = stage_dir.join(&owner_name);
-    if let Err(err) = fs.write_exclusive_file(&owner_path, &encoded, OWNER_FILE_MODE, fsync) {
+    if let Err(err) = fs.write_exclusive_file(&owner_path, &encoded, file_mode, fsync) {
         // Check whether `stage_dir` actually vanished BEFORE `cleanup_stage` removes it!
         // A flush/close FileNotFoundError (e.g., Win32 ERROR_BAD_NETPATH=53 / ERROR_BAD_NET_NAME=67)
         // while `stage_dir` still exists must fail fast as Io rather than spinning as vanished.
@@ -1949,7 +2076,7 @@ fn judge_holder_at_timeout(
 )]
 fn format_timeout_message(
     lock_path: &Path,
-    timeout: f64,
+    timeout: Option<f64>,
     insp: &LockInspection,
     now_s: f64,
     verdict: TimeoutVerdict,
@@ -2076,8 +2203,12 @@ fn format_timeout_message(
         }
     };
 
+    let timeout_text = match timeout {
+        Some(t) => format!("{t}s"),
+        None => String::from("no timeout"),
+    };
     let mut message = format!(
-        "could not acquire lock {} within {timeout}s ({detail}); {action}",
+        "could not acquire lock {} within {timeout_text} ({detail}); {action}",
         lock_path.display()
     );
     if let Some(denied) = last_denied {
@@ -2499,11 +2630,12 @@ fn reclaim_dead_lock(
 )]
 struct AcquireState {
     path: PathBuf,
-    timeout: f64,
+    timeout: Option<f64>,
     poll_interval: f64,
     reclaim_dead: bool,
     make_parents: bool,
     fsync: bool,
+    private: bool,
     deadline: f64,
     container_verified: bool,
     token: String,
@@ -2524,8 +2656,9 @@ struct AcquireState {
 
 impl AcquireState {
     fn new(path: PathBuf, options: &LockOptions, clock: &dyn ClockOps) -> Self {
-        let timeout = options.timeout.as_secs_f64();
+        let timeout = options.timeout.map(|d| d.as_secs_f64());
         let now = clock.monotonic_s();
+        let deadline = timeout.map_or(f64::INFINITY, |t| now + t);
         Self {
             path,
             timeout,
@@ -2533,7 +2666,8 @@ impl AcquireState {
             reclaim_dead: options.reclaim_dead,
             make_parents: options.make_parents,
             fsync: options.fsync,
-            deadline: now + timeout,
+            private: options.private,
+            deadline,
             container_verified: false,
             token: String::new(),
             stage_dir: None,
@@ -2566,6 +2700,7 @@ fn stage_for_acquire(
         &stage_token,
         state.fsync,
         state.make_parents,
+        state.private,
         state.deadline,
         verified,
         fs,
@@ -2656,6 +2791,13 @@ fn build_timeout_error(
             .then(|| insp.token().map(str::to_owned))
             .flatten(),
         holder_state: verdict.holder_state(),
+        holder_owner: (insp.kind == InspectionKind::Valid)
+            .then(|| {
+                insp.record
+                    .as_ref()
+                    .map(|rec| Box::new(OwnerRecord::to_public(rec)))
+            })
+            .flatten(),
         message,
     }
 }
@@ -3095,7 +3237,14 @@ pub(crate) fn acquire_xflock_with_ops(
 
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
     loop {
-        match ensure_container_dir(&path, options.make_parents, guard.state.deadline, fs, clock) {
+        match ensure_container_dir(
+            &path,
+            options.make_parents,
+            options.private,
+            guard.state.deadline,
+            fs,
+            clock,
+        ) {
             Ok(EnsureOutcome::Ready) => {
                 guard.state.container_verified = true;
                 break;

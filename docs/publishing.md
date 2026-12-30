@@ -70,9 +70,9 @@ The workflow has no permissions at the top level (`permissions: {}`; each job na
 ones it needs) and runs with `cache-mode: none`, gating every publish job on verified
 artifacts, 3-way conformance and interop on Linux, and the live network-filesystem suite
 ([`.github/workflows/verify-network-fs.yml`](../.github/workflows/verify-network-fs.yml):
-simultaneous 3-language `XFLOCK_IMPL=mixed` loopback NFSv4.2/4.1/3, SMB 3.0, and local
-disk-format runs, plus Python-specific stale-cache, SMB client anomaly, and
-separate-host QEMU VM checks):
+simultaneous 3-language `XFLOCK_IMPL=mixed` loopback NFSv4.2/4.1/3, Linux SMB 3.0, Windows
+SMB 3.1.1 UNC share, and local disk-format runs, plus Python-specific stale-cache, SMB
+client anomaly, and separate-host QEMU VM checks):
 
 - **Rehearsal mode (`workflow_dispatch`, default `publish=false`):** Read-only full
   rehearsal that runs `verify_release_plan.py`, builds and verifies the Python wheel and
@@ -207,7 +207,8 @@ TypeScript, and GitHub Releases:
 
 5. **Monitor verification gates and approve the `release` environment:**
    Check the triggered run (~5 minutes for `build-and-verify`; ~10–11 minutes for all
-   four `verify-network-fs` jobs including the multi-host QEMU VM lab):
+   five `verify-network-fs` jobs including Windows SMB 3.1.1 and the multi-host QEMU VM
+   lab):
 
    ```shell
    RUN_ID="$(gh run list --repo jlevy/xflock --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
@@ -275,7 +276,7 @@ TypeScript, and GitHub Releases:
 7. **Post-release hygiene:**
    - Confirm zero secrets remain on `release` (`gh api repos/jlevy/xflock/environments/release/secrets`
      returns `total_count: 0`).
-   - Record or update cross-version wire-compatibility fixtures under `conformance/compat/`
+   - Update cross-version wire-compatibility or refusal tests under `conformance/tests/`
      when adding a new wire format or minor release.
    - Close release tracking beads and run `tbd sync`.
 

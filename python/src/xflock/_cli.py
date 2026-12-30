@@ -389,6 +389,11 @@ def _build_run_parser() -> _Exit64ArgumentParser:
         help="Skip pre-commit fsync.",
     )
     parser.add_argument(
+        "--private",
+        action="store_true",
+        help="Create new lock directories/files with owner-only POSIX modes (0700/0600).",
+    )
+    parser.add_argument(
         "-E",
         "--conflict-exit-code",
         default=None,
@@ -621,6 +626,7 @@ def _cmd_run(sub_argv: Sequence[str]) -> int:
                 reclaim_dead=not args.no_reclaim_dead,
                 make_parents=bool(args.make_parents),
                 fsync=not args.no_fsync,
+                private=bool(args.private),
             )
             sig_state.phase = "pre_spawn"
         except _CliInterrupted as exc:

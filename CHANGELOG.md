@@ -8,8 +8,11 @@ TypeScript packages.
 ## [Unreleased]
 
 Self-contained `f02` wire format, fail-fast container validation, offline container cleanup
-(`clean_xflock` / `cleanXflock` / `xflock clean`), and release/cancellation ergonomics
-across Python, Rust, and TypeScript.
+(`clean_xflock` / `cleanXflock` / `xflock clean`), live-verified Windows SMB 3.1.1 support
+(with macOS `smbfs` explicitly unsupported), and ergonomics across Python, Rust, and
+TypeScript (`assert_owned`, `private`, context-managed `XfLock`, `holder_owner` /
+`on_contention`, `LockNameError`, indefinite waits, `on_foreign_entries`, `cancel_event`,
+and `release_command`).
 
 ### Breaking Changes
 
@@ -29,6 +32,58 @@ across Python, Rust, and TypeScript.
     unrelated directory fails fast with `InvalidLockContainerError`
     (`LockError::InvalidContainer` in Rust) carrying `reason="legacy_f01_lock"` (with
     `record_token`) or `reason="not_a_lock"`.
+
+### Operational Trade-Offs vs `v0.2.x` (`f01`)
+
+`f02` introduces zero known correctness regressions and strictly improves throughput,
+parent-directory quiescence, Windows `MAX_PATH` headroom, and read-only `<parent>` support,
+with five deliberate operational trade-offs inherent to the persistent-container layout:
+
+- **Non-rolling cutover and rollback:** `f01` and `f02` cannot share a lock path
+  concurrently; drain `v0.2.x` callers (and remove legacy sibling `.locktmp` directories on
+  Linux SMB) before starting `v0.3.0`, and run `xflock clean` before rolling back to
+  `v0.2.x`.
+- **`test -d <lock>` no longer indicates held state:** Idle `<lock>/` containers stay on
+  disk containing `.xflock-f02` so `<parent>` stays untouched; use `xflock inspect` /
+  `inspect_xflock()` (or `test -d <lock>/held`) to check held state.
+- **Offline cleanup via `clean_xflock()` / `xflock clean`:** Bare `rmdir <lock>` returns
+  `ENOTEMPTY` because `.xflock-f02` stays inside `<lock>/`. If a crash leaves an orphan
+  `stage-*`, `clean_xflock()` refuses with `reason="not_empty"` until one normal
+  acquire-and-release cycle after the 1-hour expiry prunes it.
+- **Sticky-parent multi-user restriction (`XF-PUB-08`):** Containers in POSIX sticky
+  world-writable directories (such as `/tmp`) owned by another non-root UID fail with
+  `PermissionError`; place cross-user locks in a dedicated group-writable non-sticky
+  directory.
+- **One-time init cost, faster steady state:** First creation of a brand-new lock path runs
+  ~15–25 extra initialization syscalls once; steady-state hot-path acquires do zero
+  `listdir`s and match or outperform `f01` (2.1× faster contended Windows NTFS,
+  4.6×–28× faster crowded FAT/exFAT, and ~35×–50× fewer NFSv4 `<parent>` scan RPCs).
+
+### Platform Support
+
+- **Windows SMB 3.1.1 verified in CI:** Live loopback Windows Server 2025 UNC share tests
+  now verify 3-language mutual exclusion and cross-language crash recovery.
+- **macOS SMB (`smbfs`) explicitly unsupported:** Moved from unverified to unsupported
+  after empirical testing showed Apple `smbfs`/Finder caching and `rename(2)` anomalies.
+
+### Known Issues
+
+- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls
+  ([#31](https://github.com/jlevy/xflock/issues/31)):** Pre-existing upstream Linux 7.0+
+  client kernel bug in `_nfs4_proc_getattr()` (present on `v0.2.0`/`f01` and `v0.3.0`/`f02`
+  alike; still unfixed through Linux 7.5-rc1).
+  - **Scope:** Affects Linux 7.0+ clients mounting **NFSv4.1 or NFSv4.2** with default
+    `nfsv4.directory_delegations=Y` when a contending process is killed with `SIGKILL`
+    mid-`GET_DIR_DELEGATION` (observed in ~0.2% of continuous `SIGKILL` stress rounds: 6 of
+    2,952 with delegations enabled, 0 of 1,566 disabled). Does **not** affect NFSv3, Linux
+    kernels before 7.0, non-Linux clients, local disks, SMB, or normal process exits.
+  - **Impact and workaround:** Stalls conflicting mutations inside `<lock>/` on
+    `NFS4ERR_DELAY` for up to the server lease period plus recall grace (~90 s default,
+    observed 103–119 s; blocks the Node.js event loop for synchronous `node:fs` calls in
+    TypeScript). **Mutual exclusion is preserved (`overlaps=0`).** Set
+    `nfsv4.directory_delegations=N` on affected Linux clients **before mounting** (never
+    toggle at runtime while delegations are held). `f02` reduces cross-directory renames
+    from 2 to 1 per cycle and stops mutating `<parent>`.
 
 ### Upgrading from `v0.2.x` to `v0.3.0`
 
@@ -95,8 +150,18 @@ Follow this cutover checklist for any deployment or repository upgrading from `v
    - **Custom offline cleanup scripts:** Replace `rm -rf <lock> .<name>.locktmp` on retired
      lock paths with `xflock clean <lock>` or `clean_xflock(lock_path)` (`cleanXflock` in
      TypeScript), which refuses active, non-empty, unmarked, or legacy `f01` directories.
-   - **Lock-name filters:** `is_valid_lock_name()` / `isValidLockName()` no longer reject
-     names ending in `.locktmp` (for example, `foo.locktmp` is now valid under `XF-NAM-02`).
+   - **Lock-name filters and error hierarchy:** `is_valid_lock_name()` / `isValidLockName()`
+     no longer reject names ending in `.locktmp` (for example, `foo.locktmp` is now valid
+     under `XF-NAM-02`). In Python, `LockNameError` subclasses both `XfLockError` and
+     `ValueError` so existing `except ValueError:` handlers keep working (TypeScript
+     continues to throw `RangeError` for invalid lock names; Rust returns
+     `LockError::InvalidInput`).
+   - **TypeScript `timeoutMs: null` semantics:** Previously, passing `timeoutMs: null` in
+     TypeScript fell through (`options?.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS`) to the 30 s
+     default; it now waits indefinitely. Synchronous `acquireXflockSync` / `withXflockSync`
+     with `timeoutMs: null` block the JS thread with `Atomics.wait`, so external timers and
+     `AbortSignal.timeout()` cannot fire during waits (use async `acquireXflock` /
+     `withXflock` for externally cancellable indefinite waits).
 
 #### Rolling Back to `v0.2.x`
 
@@ -126,7 +191,32 @@ If you need to roll back a deployment from `v0.3.0` (`f02`) to `v0.2.x` (`f01`):
   via `O_CREAT | O_EXCL | O_NOFOLLOW`, inspection skips listing `<lock>/` and
   `<lock>/held/`, and post-commit pruning skips `<lock>/`—performing zero `listdir` calls
   across the entire acquire/inspect/release lifecycle.
-- **Release, cancellation, and recovery-hint ergonomics:**
+- **Release, cancellation, ownership checks, and ergonomics:**
+  - Point-in-time server-validated pre-publish ownership checks via `XfLock.assert_owned()`
+    (`assertOwned()` / `assertOwnedSync()` in TypeScript; not a storage-enforced fencing
+    token) and public `XfLock.is_acquiring_process()` (`isAcquiringProcess()` in
+    TypeScript) across Python, Rust, and TypeScript—checking process/fork identity, release
+    state, non-blocking `O_NOFOLLOW` regular-file status, and server timestamp revalidation
+    (`futimens`/`SETATTR` on POSIX, `utimensat` without opening on Linux SMB per
+    `XF-INS-05`, Win32 `SetFileTime` on Windows; failing closed on remote/unverified mounts
+    if timestamp revalidation is unsupported or denied).
+  - Owner-only POSIX modes via `private=True` (Python), `LockOptions::private(true)`
+    (Rust), `private: true` (TypeScript), and `xflock run --private` (CLI), creating
+    newly created parent directories (`make_parents`), `<lock>/`, `<lock>/held/`, and
+    protocol files atomically at `0o700` / `0o600` without `chmod`ing existing directories.
+  - Context-managed `XfLock` in Python (`with lease:`) matching `xflock()`’s exact
+    release contract for split acquire/release error mapping (TypeScript already supports
+    `using` / `await using` and Rust provides `Drop` / `with_xflock`).
+  - Structured `holder_owner` (`LockOwner`) on `LockTimeoutError` / `LockError::Timeout`
+    (`holderOwner` in TypeScript) across all three languages, plus one-shot
+    `on_contention` / `onContention` callbacks in Python and TypeScript invoked right
+    before the first contention sleep without extra disk I/O.
+  - `LockNameError(XfLockError, ValueError)` in Python for `XF-NAM-02` / `XF-NAM-04`
+    validation failures, caught by both `except XfLockError:` and `except ValueError:`.
+  - Indefinite contention waits via `timeout=None` (Python, honoring `cancel_event`),
+    `LockOptions::no_timeout()` (Rust; loop with a finite timeout for cancellable waits),
+    and `timeoutMs: null` (TypeScript; async API honors `AbortSignal`, while sync API blocks
+    the JS thread via `Atomics.wait`).
   - `on_foreign_entries: Literal["raise", "warn"] = "raise"` on Python `xflock()` and
     `XfLock.release()`; `onForeignEntries` callback on TypeScript `XfLock.release()`,
     `releaseSync()`, `withXflock()`, and `withXflockSync()`.
@@ -148,8 +238,6 @@ If you need to roll back a deployment from `v0.3.0` (`f02`) to `v0.2.x` (`f01`):
   eliminating client/server clock-skew pruning hazards on NFS and Windows SMB.
 - **Linux NFSv4 `EREMOTEIO` retry:** Bounded retry (up to 3 attempts) on transient Linux
   NFSv4 `EREMOTEIO` during retirement even after a slow RPC exceeds the 1 s local retry cap.
-- **Linux SMB `SIGKILL` stress tuning:** Adjusted loopback SMB kill intervals and duration
-  so slow runners reliably collect live holds and kills.
 
 ### Documentation
 
@@ -157,8 +245,10 @@ If you need to roll back a deployment from `v0.3.0` (`f02`) to `v0.2.x` (`f01`):
   first-principles derivation of the protocol from six named physical filesystem constraints
   (`PC1`–`PC6`), walking through seven design forks and the `f02` container layout.
 - **Current `f02` documentation refresh:** Updated `docs/xflock-spec.md`,
-  `docs/xflock-reference.md`, `docs/xflock-cli.md`, `docs/xflock-notes.md`,
-  `docs/network-fs-qa.md`, `conformance/fs-policy-matrix.md`, and package READMEs for `f02`.
+  `docs/xflock-reference.md` (including explicit `LOCK_SH`/`pass_fds` non-goals, NFS
+  `poll_interval` guidance, and a safe legacy 0-byte `fcntl.flock` migration recipe),
+  `docs/xflock-cli.md`, `docs/xflock-notes.md`, `docs/network-fs-qa.md`,
+  `conformance/fs-policy-matrix.md`, and package READMEs for `f02`.
 
 ## [0.2.0] - 2026-12-28
 

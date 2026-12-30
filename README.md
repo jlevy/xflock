@@ -55,11 +55,11 @@ a best-effort guardrail; other platforms and mount types are not refused automat
 
 ## How It Works
 
-For a lock at `state/index.lock`, `xflock` keeps everything inside one self-contained
+For a lock at `state/example.lock`, `xflock` keeps everything inside one self-contained
 container directory on disk (`f02`):
 
 ```text
-state/index.lock/                                    # Persistent container directory (parent stays quiet)
+state/example.lock/                                  # Persistent container directory (parent stays quiet)
 ├── .xflock-f02                                      # Immutable 0-byte layout marker
 ├── held/                                            # Present iff held (absent or empty when unlocked)
 │   └── owner-20261219T143012Z-481920-k8f2x9q1….json # Flat JSON owner record ("xflock": "f02")
@@ -68,22 +68,22 @@ state/index.lock/                                    # Persistent container dire
 └── clean-<id>/                                      # Detach-first pruning of expired stages
 ```
 
-1. **Verify or initialize container:** Verify `index.lock/` and its immutable 0-byte
+1. **Verify or initialize container:** Verify `example.lock/` and its immutable 0-byte
    `.xflock-f02` marker via `lstat` (zero `listdir` on the hot path; one-time
    initialization refuses non-empty unrelated directories and legacy `f01` locks fail-fast
    off Linux SMB).
 2. **Stage and flush:** Write the flat JSON owner record (`host`, `pid`, keyed
    `machine_id`, `boot_id`, namespaces, and process start time) into
-   `index.lock/stage-<token>/owner-<token>.json` and flush it (`fsync=True` by default).
-3. **Publish atomically:** Rename `index.lock/stage-<token>/` onto `index.lock/held/` in
+   `example.lock/stage-<token>/owner-<token>.json` and flush it (`fsync=True` by default).
+3. **Publish atomically:** Rename `example.lock/stage-<token>/` onto `example.lock/held/` in
    one same-directory atomic rename. Renaming onto an existing non-empty directory fails
    atomically on POSIX, Windows, SMB, and NFS, so at most one contender can acquire the
    lock and the lock is born with complete owner metadata.
 4. **Retire by token:** On release or proven-dead local reclaim, move *only*
-   `index.lock/held/owner-<token>.json` into `index.lock/retire-<attempt_id>.json` (or
-   unlink it in place if the disk is full), call `rmdir(index.lock/held)`, and unlink the
+   `example.lock/held/owner-<token>.json` into `example.lock/retire-<attempt_id>.json` (or
+   unlink it in place if the disk is full), call `rmdir(example.lock/held)`, and unlink the
    receipt. Because every retirement names an exact token, a delayed actor can never remove
-   a successor’s live lock. The idle container (`index.lock/.xflock-f02`) stays on disk;
+   a successor’s live lock. The idle container (`example.lock/.xflock-f02`) stays on disk;
    remove it offline when no process uses the lock via `clean_xflock` / `xflock clean`.
 
 All three libraries also provide read-only lock inspection (`inspect_xflock`), safe
@@ -93,10 +93,10 @@ offline container cleanup (`clean_xflock`), and lock-name validation (`is_valid_
 
 | Language | Directory | Status | LOC | Runtime Dependencies |
 | --- | --- | --- | --- | --- |
-| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Full conformance | ~7.0k (~6.0k core + ~1.0k CLI; ~16.7k tests) | 0 (stdlib only) |
-| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Full conformance | ~9.2k (~10.5k tests) | OS bindings only (`libc`, `windows-sys`) |
-| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Full on Linux and macOS; limited on Windows | ~7.0k (~14.8k tests) | 0 (Node.js built-ins only) |
-| Conformance Suite | [conformance/](conformance/) | Active (vectors, scenarios, fault tests, 3-way interop, CLI) | ~6.8k harness (~2.6k tests, ~11.5k JSON) | 0 (stdlib only) |
+| Python (`>=3.11`) | [python/](python/) ([README](python/README.md)) | Full conformance | ~7.7k (~6.7k core + ~1.0k CLI; ~18.0k tests) | 0 (stdlib only) |
+| Rust (`1.85+`, Edition 2024) | [rust/](rust/) ([README](rust/README.md)) | Full conformance | ~7.0k (~7.9k tests) | OS bindings only (`libc`, `windows-sys`) |
+| TypeScript (`Node >=20`) | [typescript/](typescript/) ([README](typescript/README.md)) | Full on Linux and macOS; limited on Windows | ~7.6k (~16.3k tests) | 0 (Node.js built-ins only) |
+| Conformance Suite | [conformance/](conformance/) | Active (vectors, scenarios, fault tests, 3-way interop, CLI) | ~6.8k harness (~2.6k tests, ~12.0k JSON) | 0 (stdlib only) |
 
 All three implementations conform to one normative on-disk wire specification
 ([docs/xflock-spec.md](docs/xflock-spec.md)) and are verified together by the shared
@@ -129,16 +129,16 @@ The standalone `xflock` CLI ships in the Python package (`xflock`, `uvx xflock`,
 
 ```shell
 # Run a shell command under an exclusive lock (creates missing parents with -p):
-uvx xflock run -p state/index.lock -- ./update-index.sh
+uvx xflock run -p state/example.lock -- ./update-state.sh
 
 # Inspect a lock without modifying disk (human-readable or xflock-cli/v1 JSON):
-uvx xflock inspect --json state/index.lock
+uvx xflock inspect --json state/example.lock
 
 # Retire a verified dead lock safely by exact token:
-uvx xflock release --token <TOKEN> state/index.lock
+uvx xflock release --token <TOKEN> state/example.lock
 
 # Remove an idle lock container offline (when no process uses the lock):
-uvx xflock clean state/index.lock
+uvx xflock clean state/example.lock
 ```
 
 See [docs/xflock-cli.md](docs/xflock-cli.md) for exit codes, signal handling, the
@@ -152,14 +152,14 @@ from pathlib import Path
 
 from xflock import xflock
 
-index_path = Path("state/index.json")
-with xflock("state/index.lock", timeout=15.0, make_parents=True):
+counter_path = Path("state/counter.json")
+with xflock("state/example.lock", timeout=15.0, make_parents=True):
     try:
-        data = json.loads(index_path.read_text(encoding="utf-8"))
+        data = json.loads(counter_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         data = {"count": 0}
     data["count"] += 1
-    index_path.write_text(json.dumps(data), encoding="utf-8")
+    counter_path.write_text(json.dumps(data), encoding="utf-8")
 ```
 
 ### Rust
@@ -173,7 +173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .timeout(Duration::from_secs(15))
         .make_parents(true);
 
-    with_xflock("state/index.lock", &opts, |_held| -> std::io::Result<()> {
+    with_xflock("state/example.lock", &opts, |_held| -> std::io::Result<()> {
         // Exclusive critical section.
         Ok(())
     })?;
@@ -186,7 +186,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```ts
 import { withXflock } from "xflock";
 
-await withXflock("state/index.lock", { timeoutMs: 15_000, makeParents: true }, async () => {
+await withXflock("state/example.lock", { timeoutMs: 15_000, makeParents: true }, async () => {
   // Exclusive critical section (also available as withXflockSync, or acquireXflock with `await using`).
 });
 ```
@@ -223,17 +223,23 @@ Remove an idle container offline with `xflock clean <LOCK_PATH>` or `clean_xfloc
   [`proper-lockfile`](https://github.com/moxystudio/node-proper-lockfile), and
   [Git `.lock`](https://github.com/git/git/blob/master/lockfile.c), see the
   [8-alternative comparison](docs/xflock-reference.md#comparison-with-alternative-locking-mechanisms).
+- **Explicit non-goals (`LOCK_SH` and `pass_fds`):** `xflock` is strictly an exclusive
+  mutex scoped to the acquiring process. Shared reader locks (`LOCK_SH` / read-write
+  locks) and child-process file-descriptor lock inheritance (`pass_fds`) are out of scope;
+  keep OS `flock`/`fcntl` or a database for shared-reader locks, and use `xflock run` when
+  a wrapper should hold a lock across a child command’s lifetime. When migrating a path
+  from legacy 0-byte `fcntl.flock` files, see the safe migration recipe in
+  [Migrating from Legacy 0-Byte `fcntl.flock` Files](docs/xflock-reference.md#migrating-from-legacy-0-byte-fcntlflock-files).
 
 | Feature | `xflock` | `filelock.FileLock` | `filelock.SoftFileLock` | `filelock.StrictSoftFileLock` | SQLite WAL |
 | --- | --- | --- | --- | --- | --- |
-| Safe on local Linux, macOS, Windows | ✅ (Py/Rs; TS limited on Win) | ✅ | ✅ | ✅ | ✅ |
-| Safe on default-option NFS (v3/v4) | ✅ (hard; Linux nfsd verified) | ❌ | ❌ | ⚠️ (`noac` only) | ❌ |
-| Safe on SMB and FAT/exFAT | ⚠️ (Win SMB 3.1.1 full; Linux SMB 3.0 no listing/reclaim; macOS SMB unsupported) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ |
-| Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
-| Auto-recovers after local `SIGKILL` / crash | ⚠️ (Py/Rs; not Linux SMB, TS/Win, or container reboots) | ✅ (kernel) | ⚠️ (empty-file gap; local disks only) | ❌ (manual) | ✅ |
-| ABA-safe release and reclaim | ✅ | ⚠️ (unlink race) | ⚠️ (local reclaim; racy release) | ✅ | ✅ |
-| Nothing left when unlocked | ❌ (idle `<lock>/` with `.xflock-f02`; offline `xflock clean`) | ❌ (stays) | ✅ | ❌ (`.filelock/`) | ❌ (DB files) |
-| Hot local throughput (~10k+ ops/sec) | ❌ (~1–3 ms Py/Rs; TS slower on macOS/Win) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ✅ |
+| Local disks (Linux, macOS, Windows) | ✅ Py/Rs (all OSes), TS (Linux/macOS)<br>⚠️ TS on Windows (no auto-reclaim) | ✅ | ✅ | ✅ Linux, macOS, Windows (NTFS)<br>❌ No FAT/exFAT (needs hard links) | ✅ |
+| Default-option NFS (v3 / v4) | ✅ Hard mounts (Linux nfsd verified) | ❌ | ❌ | ⚠️ Requires `noac` | ❌ |
+| ABA-safe release and reclaim | ✅ | ⚠️ Unlink race | ✅ Local reclaim<br>❌ Racy POSIX release | ✅ | ✅ |
+| Paused-holder safety (no TTL eviction) | ✅ | ✅ (local) | ✅ (default; no TTL) | ✅ | ✅ |
+| Automatic local crash recovery | ✅ Local disks, NFS, Win SMB (Py/Rs; TS on Linux/macOS)<br>❌ Manual on Linux SMB, TS on Windows, container reboots | ✅ (kernel) | ⚠️ Local disks only (empty-file gap) | ❌ (manual) | ✅ |
+| SMB network shares | ✅ Windows 3.1.1 (full)<br>⚠️ Linux 3.0 (lock/release; no owner inspect or auto-reclaim)<br>❌ macOS `smbfs` (unsupported) | ❌ | ⚠️ Lock/release only (no auto-reclaim) | ❌ (needs hard links) | ❌ |
+| High-frequency local ops (~10k+ ops/sec) | ❌ (~1–3 ms Py/Rs; TS slower on macOS/Win) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ✅ |
 | Runtime dependencies | 0 (Rust: OS bindings only) | 0 | 0 | 0 | 0 (Python stdlib) |
 
 ## FAQ
@@ -241,7 +247,7 @@ Remove an idle container offline with `xflock clean <LOCK_PATH>` or `clean_xfloc
 ### Is file locking really this complex?
 
 The locking protocol itself is small (stage, atomic directory rename, token-named retire).
-What takes ~6.0k core LOC of Python (plus ~1.0k LOC for the CLI)—under half of
+What takes ~6.7k core LOC of Python (plus ~1.0k LOC for the CLI)—under half of
 [`tox-dev/filelock`](https://github.com/tox-dev/filelock)’s ~16.1k LOC (a 69-file
 multi-lock package covering kernel, soft, strict, read-write, lease, and async locks)—is
 handling real OS and filesystem behavior without cutting safety corners:
@@ -318,18 +324,17 @@ and reclaim target only `owner-<token>.json` by token name.
 
 It is new (first released December 2026), unlike `filelock.FileLock`, `flufl.lock`, or SQLite,
 which have over a decade of production use. To build confidence early, `xflock` pairs a
-normative specification with extensive multi-tier testing (~44.6k LOC of tests across the
+normative specification with extensive multi-tier testing (~44.8k LOC of tests across the
 repository):
 
-- **~1,220 automated unit, integration, and conformance tests** across Python (~639 total:
-  ~410 library and CLI tests plus ~229 repo and release verifier tests), TypeScript
-  (285–286 per OS), Rust (90–103 per OS; 112 across targets, with one test exercising all
-  111 catalog faults), and the conformance harness (199), running on Linux, macOS, and
-  Windows in CI.
+- **~1,280 automated unit, integration, and conformance tests** across Python (~673 total:
+  ~440 library and CLI tests plus ~233 repo and release verifier tests), TypeScript
+  (298 per OS), Rust (103–112 per OS, with one test exercising all 112 catalog faults),
+  and the conformance harness (198), running on Linux, macOS, and Windows in CI.
 - **100% normative spec traceability:** All 46 `XF-*` requirements are mapped to 476
   language-neutral JSON vectors (backed by 147 hand-worked goldens), 40 cross-language
   black-box scenarios executed against packaged artifacts (including explicit legacy `f01`
-  refusal and `clean_xflock`), 14 packaged black-box CLI conformance scenarios, 111
+  refusal and `clean_xflock`), 14 packaged black-box CLI conformance scenarios, 112
   commit-boundary fault injections per language, and seeded 3-way differential fuzzing of
   Layer 0 protocol functions (2,000 cases per run).
 - **Live kernel and multi-host filesystem tests:** CI exercises Python and simultaneous
@@ -342,7 +347,7 @@ repository):
   manual `ext4` `SIGKILL` and power-cut stress). A weekly and pre-release Python multi-host
   QEMU VM lab exercises remote crashes, server restarts, and network partitions.
 
-Each implementation is also compact (~6.0k–9.2k core LOC) enough to inspect directly.
+Each implementation is also compact (~6.7k–7.6k core LOC) enough to inspect directly.
 
 ### Why does `<lock>/` (with `.xflock-f02`) stay behind after release?
 
@@ -351,6 +356,25 @@ and directory-delegation failures across NFS, SMB, macOS, and Windows. Keeping o
 container directory keeps `<parent>` untouched after first use and makes publish a
 same-directory atomic rename; use a fixed set of lock names and remove an idle container
 with `xflock clean <LOCK_PATH>` or `clean_xflock()` only when no process uses the lock.
+
+## Known Issues
+
+- **Linux 7.0+ NFSv4.1/v4.2 `SIGKILL` directory-delegation stalls
+  ([#31](https://github.com/jlevy/xflock/issues/31)):** An upstream Linux 7.0+ client bug
+  in `_nfs4_proc_getattr()` (observed through Linux 7.5-rc1) can orphan a server directory
+  delegation when a contending process is killed with `SIGKILL` mid-`GET_DIR_DELEGATION`,
+  stalling conflicting mutations inside `<lock>/` for up to the server lease period plus
+  recall grace (~90 s default, observed ~103–119 s; blocks the Node.js event loop for
+  synchronous `node:fs` calls in TypeScript). **Scope:** affects Linux 7.0+ NFSv4.1/v4.2
+  clients with default `nfsv4.directory_delegations=Y` under `SIGKILL` (~0.2% of
+  continuous `SIGKILL` stress rounds); does **not** affect NFSv3, Linux `< 7.0`, non-Linux
+  clients, local disks, SMB, or normal exits. **Mutual exclusion is preserved
+  (`overlaps=0`).** Workaround: set `nfsv4.directory_delegations=N` on affected Linux
+  clients **before mounting** (never toggle at runtime while delegations are held).
+
+For full filesystem and platform boundaries (including Linux SMB `XF-INS-05` zero-listing
+rules and pure-Node Windows limits), see
+[Operational Boundaries](docs/xflock-reference.md#operational-boundaries).
 
 ## Documentation
 

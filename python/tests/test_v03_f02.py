@@ -799,11 +799,11 @@ def test_h1_ensure_container_and_contention_recover_from_estale_and_vanished_dir
     real_create = _locking._create_empty_exclusive_file
     seen_init = [0]
 
-    def flaky_init_create(p: Path) -> None:
+    def flaky_init_create(p: Path, **kwargs: Any) -> None:
         if p.name.startswith(".init-") and seen_init[0] == 0:
             seen_init[0] += 1
             raise OSError(errno.ESTALE, "Stale file handle", str(p))
-        real_create(p)
+        real_create(p, **kwargs)
 
     monkeypatch.setattr(_locking, "_create_empty_exclusive_file", flaky_init_create)
     with xflock(init_lock, timeout=1.0, poll_interval=0.005, fsync=False):
@@ -815,11 +815,11 @@ def test_h1_ensure_container_and_contention_recover_from_estale_and_vanished_dir
     smb_lock = tmp_path / "smb_fast_race.lock"
     seen_smb = [0]
 
-    def flaky_smb_create(p: Path) -> None:
+    def flaky_smb_create(p: Path, **kwargs: Any) -> None:
         if p.name == ".xflock-f02" and seen_smb[0] == 0:
             seen_smb[0] += 1
             raise OSError(errno.ENOTDIR, "Not a directory", str(p))
-        real_create(p)
+        real_create(p, **kwargs)
 
     def _no_look(_p: Path) -> bool:
         return False
@@ -1224,8 +1224,8 @@ def test_s11_interrupt_after_stage_mkdir_and_init_create_cleans_up_artifacts(
     lock2.mkdir()
     real_create = _locking._create_empty_exclusive_file
 
-    def interrupt_after_init_create(p: Path) -> None:
-        real_create(p)
+    def interrupt_after_init_create(p: Path, *args: Any, **kwargs: Any) -> None:
+        real_create(p, *args, **kwargs)
         if p.name.startswith(".init-"):
             raise KeyboardInterrupt("signal right after init create")
 

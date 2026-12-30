@@ -294,6 +294,7 @@ def test_locking_is_zero_dependency_stdlib_only() -> None:
         "LockInfo",
         "LockInvalidReason",
         "LockLostError",
+        "LockNameError",
         "LockOwner",
         "LockOwnerLiveness",
         "LockStatus",
@@ -2883,10 +2884,10 @@ def test_readme_read_modify_write_example_preserves_state_on_read_io_error(
     assert "exists()" not in snippet, "README example must use except FileNotFoundError"
 
     monkeypatch.chdir(tmp_path)
-    index_path = tmp_path / "state" / "index.json"
-    index_path.parent.mkdir(parents=True)
+    counter_path = tmp_path / "state" / "counter.json"
+    counter_path.parent.mkdir(parents=True)
     initial_bytes = b'{"count": 41, "preserved": true}'
-    index_path.write_bytes(initial_bytes)
+    counter_path.write_bytes(initial_bytes)
 
     real_read_text = Path.read_text
     for fail_on_read in (1, 2):
@@ -2904,27 +2905,27 @@ def test_readme_read_modify_write_example_preserves_state_on_read_io_error(
                 _reads: list[int] = reads,
                 **kwargs: Any,
             ) -> str:
-                if self.resolve() == index_path.resolve():
+                if self.resolve() == counter_path.resolve():
                     _reads.append(1)
                     if len(_reads) == _nth:
                         raise _err
                 return real_read_text(self, *args, **kwargs)
 
-            index_path.write_bytes(initial_bytes)
+            counter_path.write_bytes(initial_bytes)
             monkeypatch.setattr(Path, "read_text", fail_read)
             with pytest.raises(OSError):
                 exec(compile(snippet, "README.md", "exec"), {})
             monkeypatch.setattr(Path, "read_text", real_read_text)
             assert len(reads) == fail_on_read
             expected = {"count": 41 + fail_on_read - 1, "preserved": True}
-            assert json.loads(index_path.read_text(encoding="utf-8")) == expected
-            assert _entries(index_path.parent) == [index_path]
+            assert json.loads(counter_path.read_text(encoding="utf-8")) == expected
+            assert _entries(counter_path.parent) == [counter_path]
 
     # The whole block, run against existing state, keeps unrelated fields in both halves.
-    index_path.write_bytes(initial_bytes)
+    counter_path.write_bytes(initial_bytes)
     exec(compile(snippet, "README.md", "exec"), {})
-    assert json.loads(index_path.read_text(encoding="utf-8")) == {"count": 43, "preserved": True}
-    assert _entries(index_path.parent) == [index_path]
+    assert json.loads(counter_path.read_text(encoding="utf-8")) == {"count": 43, "preserved": True}
+    assert _entries(counter_path.parent) == [counter_path]
 
 
 def test_locktmp_stays_and_must_be_a_directory(tmp_path: Path) -> None:
@@ -5340,7 +5341,9 @@ def test_public_function_signatures_and_trimmed_exports() -> None:
         "reclaim_dead",
         "make_parents",
         "fsync",
+        "private",
         "cancel_event",
+        "on_contention",
     ]
     expected_xflock_params = [
         "lock_path",
@@ -5349,8 +5352,10 @@ def test_public_function_signatures_and_trimmed_exports() -> None:
         "reclaim_dead",
         "make_parents",
         "fsync",
+        "private",
         "on_foreign_entries",
         "cancel_event",
+        "on_contention",
     ]
     assert list(inspect.signature(acquire_xflock).parameters) == expected_acquire_params
     assert list(inspect.signature(xflock).parameters) == expected_xflock_params
@@ -8256,6 +8261,7 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
         now_s: float | None = None,
         exclude_names: frozenset[str] = ml._EMPTY_NAMES,
         max_entries: int | None = ml._MAX_PRUNE_CANDIDATES_PER_ACQUIRE,
+        file_mode: int = ml._OWNER_FILE_MODE,
     ) -> bool:
         prune_calls[0] += 1
         return real_prune(
@@ -8263,6 +8269,7 @@ def test_q15_prune_throttled_per_interval_skipped_on_timeout_zero_and_avoids_hol
             now_s=now_s,
             exclude_names=exclude_names,
             max_entries=max_entries,
+            file_mode=file_mode,
         )
 
     monkeypatch.setattr(ml, "_prune_expired_sidecars", spy_prune)
@@ -8807,6 +8814,7 @@ def test_linux_smb_locktmp_that_looks_like_a_file_is_rechecked(
         with pytest.raises(LockTimeoutError, match="SMB mount can say so wrongly"):
             acquire_xflock(lock_path, timeout=timeout)
         assert time.monotonic() - began < timeout + 1.0, "the recheck ignored the timeout"
+    assert _fs._SMB_NOT_A_DIR_RECHECK_S == 4.0
     monkeypatch.setattr(_fs, "_SMB_NOT_A_DIR_RECHECK_S", 0.2)
     with pytest.raises(NotADirectoryError, match="lock path"):
         acquire_xflock(lock_path, timeout=5.0)
@@ -10545,7 +10553,7 @@ def test_rollback_unsettled_tokens_skips_inspect_when_lstat_confirms_absent(
         with pytest.raises(LockTimeoutError) as exc_b1:
             acquire_xflock(smb_file_lock, timeout=1.0, fsync=False)
     assert listdir_calls_b1 == 0
-    assert 1.5 <= slept_b1 < 3.0, f"expected single SMB recheck (~2 s), got {slept_b1:.3f}s"
+    assert 3.5 <= slept_b1 < 5.0, f"expected single SMB recheck (~4 s), got {slept_b1:.3f}s"
     assert not any("may still hold" in n for n in getattr(exc_b1.value, "__notes__", []))
     assert smb_file_held.is_file()
     smb_file_held.unlink()

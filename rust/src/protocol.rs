@@ -332,13 +332,18 @@ impl LockInfo {
 
 /// Configuration for [`crate::acquire_xflock`] and [`crate::with_xflock`], built with
 /// [`LockOptions::new`] and the methods named after each option.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Public builder options struct exposing four independent boolean knobs"
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct LockOptions {
-    pub(crate) timeout: Duration,
+    pub(crate) timeout: Option<Duration>,
     pub(crate) poll_interval: Duration,
     pub(crate) reclaim_dead: bool,
     pub(crate) make_parents: bool,
     pub(crate) fsync: bool,
+    pub(crate) private: bool,
 }
 
 impl Default for LockOptions {
@@ -348,26 +353,40 @@ impl Default for LockOptions {
 }
 
 impl LockOptions {
-    /// Create options with the specification defaults (`timeout = 30s`, `poll_interval = 50ms`,
-    /// `reclaim_dead = true`, `make_parents = false`, `fsync = true`).
+    /// Create options with the specification defaults (`timeout = Some(30s)`,
+    /// `poll_interval = 50ms`, `reclaim_dead = true`, `make_parents = false`, `fsync = true`,
+    /// `private = false`).
     pub fn new() -> Self {
         Self {
-            timeout: DEFAULT_LOCK_TIMEOUT,
+            timeout: Some(DEFAULT_LOCK_TIMEOUT),
             poll_interval: DEFAULT_LOCK_POLL_INTERVAL,
             reclaim_dead: true,
             make_parents: false,
             fsync: true,
+            private: false,
         }
     }
 
     /// Maximum duration to wait in the contention loop before returning [`LockError::Timeout`].
     #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// Wait indefinitely in the contention loop until the lock is acquired.
+    ///
+    /// Cannot be cancelled externally while waiting; for cancellable long waits, loop with a
+    /// finite [`Self::timeout`] and check an `AtomicBool` or channel between calls.
+    #[must_use]
+    pub fn no_timeout(mut self) -> Self {
+        self.timeout = None;
         self
     }
 
     /// Mean duration to sleep between contention retries (jittered to `0.5x..=1.5x`).
+    ///
+    /// For long-wait NFS locks, consider `250ms..=1s` to avoid unnecessary metadata RPC load.
     #[must_use]
     pub fn poll_interval(mut self, poll_interval: Duration) -> Self {
         self.poll_interval = poll_interval;
@@ -397,9 +416,22 @@ impl LockOptions {
         self
     }
 
-    /// Validate that `timeout` and `poll_interval` fall within finite non-negative bounds.
+    /// When `true`, create newly created parent directories (`make_parents`), `<lock>/`, and
+    /// `stage-<token>/` (`<lock>/held/`) with mode `0o700`, and newly created protocol files
+    /// (`.xflock-f02`, `.init-<token>`, `owner-<token>.json`) with mode `0o600` on Unix (masked
+    /// by `umask`; ignored on Windows). Pre-existing directories are never `chmod`ed.
+    #[must_use]
+    pub fn private(mut self, private: bool) -> Self {
+        self.private = private;
+        self
+    }
+
+    /// Validate that `timeout` (when set) and `poll_interval` fall within finite non-negative bounds.
     pub fn validate(&self) -> Result<(), LockError> {
-        validate_timing(self.timeout.as_secs_f64(), self.poll_interval.as_secs_f64())
+        validate_timing_opt(
+            self.timeout.map(|d| d.as_secs_f64()),
+            self.poll_interval.as_secs_f64(),
+        )
     }
 }
 
@@ -424,6 +456,9 @@ pub enum LockError {
         holder_token: Option<String>,
         /// Diagnostic classification of the lock path at timeout.
         holder_state: LockHolderState,
+        /// Parsed owner metadata of the valid holder observed at timeout, if any. Always `None`
+        /// on a Linux SMB mount.
+        holder_owner: Option<Box<LockOwner>>,
         /// Human-readable diagnostic message.
         message: String,
     },
@@ -891,11 +926,16 @@ pub(crate) fn marker_file(lock_path: &Path) -> PathBuf {
     lock_path.join(MARKER_FILE_NAME)
 }
 
-pub(crate) fn validate_timing(timeout_s: f64, poll_interval_s: f64) -> Result<(), LockError> {
-    if !timeout_s.is_finite() || timeout_s < 0.0 || timeout_s > MAX_TIMEOUT_SECS {
-        return Err(LockError::invalid_input(format!(
-            "timeout must be a finite non-negative number <= {MAX_TIMEOUT_SECS}, got {timeout_s}"
-        )));
+pub(crate) fn validate_timing_opt(
+    timeout_s: Option<f64>,
+    poll_interval_s: f64,
+) -> Result<(), LockError> {
+    if let Some(t) = timeout_s {
+        if !t.is_finite() || t < 0.0 || t > MAX_TIMEOUT_SECS {
+            return Err(LockError::invalid_input(format!(
+                "timeout must be a finite non-negative number <= {MAX_TIMEOUT_SECS}, got {t}"
+            )));
+        }
     }
     if !poll_interval_s.is_finite() || poll_interval_s < 0.0 || poll_interval_s > MAX_TIMEOUT_SECS {
         return Err(LockError::invalid_input(format!(

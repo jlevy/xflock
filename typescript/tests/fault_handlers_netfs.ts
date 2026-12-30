@@ -498,7 +498,7 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
   },
 
   "smb-cached-non-dir-locktmp": () => {
-    let wrongAnswers = 20;
+    let wrongAnswers = 100;
     const rt = createFaultRuntime({
       linuxSmb: true,
       fsOverrides: (baseFs) => ({
@@ -516,10 +516,10 @@ export const FAULT_HANDLERS_NETFS: Readonly<Record<string, FaultHandler>> = {
       const acquire = (timeoutMs: number): XfLock =>
         acquireXflockSyncWithOps(lockPath, { timeoutMs, fsync: false }, rt.ops);
       const held = acquire(5000);
-      expect(slept()).toBeGreaterThan(400);
+      expect(slept()).toBeGreaterThan(2000);
       wrongAnswers = 20;
       expect(held.releaseSync()).toBe(true);
-      expect(slept()).toBeGreaterThan(800);
+      expect(slept()).toBeGreaterThan(2800);
 
       wrongAnswers = Infinity;
       for (const timeoutMs of [0, 500]) {

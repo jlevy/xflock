@@ -14,11 +14,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use crate::protocol;
-use crate::protocol::{LINUX_FUSE_FS_MAGIC, LINUX_SMB_FS_MAGICS, PlatformOs};
+use crate::protocol::{HELD_DIR_NAME, LINUX_FUSE_FS_MAGIC, LINUX_SMB_FS_MAGICS, PlatformOs};
 
 pub(crate) const WIN_RETRY_S: f64 = 1.0;
 pub(crate) const WIN_RETRY_POLL_S: f64 = 0.01;
-const SMB_NOT_A_DIR_RECHECK_S: f64 = 2.0;
+// Default `cifs.ko` `actimeo` is 1 s; heavy SMB contention can hit 2–3 consecutive stale
+// `S_IFREG`/`ENOTDIR` windows (~2.0–3.2 s) before revalidation clears, so wait up to 4 s.
+const SMB_NOT_A_DIR_RECHECK_S: f64 = 4.0;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const WIN_ERROR_INVALID_FUNCTION: i32 = 1;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -54,6 +56,15 @@ pub(crate) enum ReadRegularResult {
     Invalid,
     /// Target exceeds `max_bytes`.
     Oversized,
+}
+
+/// Outcome of server-authoritative ownership verification for [`crate::XfLock::assert_owned`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum VerifyOwnerResult {
+    /// `<lock>/held/owner-<token>.json` is still a real regular file linked in `<lock>/held/`.
+    Owned,
+    /// Container, `<lock>/held/`, or owner record is missing, replaced, retired, or non-regular.
+    Lost(String),
 }
 
 /// Clock and sleep abstraction enabling deterministic fault-injection tests.
@@ -123,6 +134,10 @@ pub(crate) trait FsOps: Send + Sync {
     fn stat(&self, path: &Path) -> io::Result<StatInfo>;
     fn mkdir(&self, path: &Path, mode: u32) -> io::Result<()>;
     fn mkdir_all(&self, path: &Path) -> io::Result<()>;
+    fn mkdir_all_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        let _ = mode;
+        self.mkdir_all(path)
+    }
     fn rmdir(&self, path: &Path) -> io::Result<()>;
     fn unlink(&self, path: &Path) -> io::Result<()>;
     fn rename(&self, src: &Path, dst: &Path) -> io::Result<()>;
@@ -146,6 +161,14 @@ pub(crate) trait FsOps: Send + Sync {
     fn fsync_dir_if_supported(&self, path: &Path) -> io::Result<bool>;
     fn read_regular_file(&self, path: &Path, max_bytes: usize) -> io::Result<ReadRegularResult>;
     fn utime_now(&self, path: &Path, follow_symlinks: bool) -> io::Result<()>;
+    fn verify_owner_file_live(
+        &self,
+        clock: &dyn ClockOps,
+        lock_path: &Path,
+        owner_name: &str,
+    ) -> io::Result<VerifyOwnerResult> {
+        verify_owner_file_live_no_open(self, clock, lock_path, owner_name)
+    }
     fn is_verified_local_filesystem(&self, path: &Path) -> bool;
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool;
     /// Whether the lock directory `path` may be listed, and a record in it opened. Not on a Linux
@@ -221,6 +244,10 @@ impl FsOps for EintrRetry<'_> {
         retry_eintr(|| self.0.mkdir_all(path))
     }
 
+    fn mkdir_all_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        retry_eintr(|| self.0.mkdir_all_mode(path, mode))
+    }
+
     fn rmdir(&self, path: &Path) -> io::Result<()> {
         retry_eintr(|| self.0.rmdir(path))
     }
@@ -265,6 +292,15 @@ impl FsOps for EintrRetry<'_> {
 
     fn utime_now(&self, path: &Path, follow_symlinks: bool) -> io::Result<()> {
         retry_eintr(|| self.0.utime_now(path, follow_symlinks))
+    }
+
+    fn verify_owner_file_live(
+        &self,
+        clock: &dyn ClockOps,
+        lock_path: &Path,
+        owner_name: &str,
+    ) -> io::Result<VerifyOwnerResult> {
+        retry_eintr(|| self.0.verify_owner_file_live(clock, lock_path, owner_name))
     }
 
     fn is_verified_local_filesystem(&self, path: &Path) -> bool {
@@ -554,6 +590,22 @@ pub(crate) fn is_missing_error(err: &io::Error) -> bool {
     err.kind() == ErrorKind::NotFound || is_estale_error(err)
 }
 
+pub(crate) fn is_owner_lost_errno(err: &io::Error) -> bool {
+    let base = is_missing_error(err) || is_nofollow_or_nonreg_errno(err);
+    #[cfg(unix)]
+    {
+        base || err.raw_os_error() == Some(libc::ENXIO)
+    }
+    #[cfg(windows)]
+    {
+        base || matches!(err.raw_os_error(), Some(2 | 3 | 267))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        base
+    }
+}
+
 #[allow(
     unreachable_patterns,
     reason = "ENOTSUP and EOPNOTSUPP alias on Linux but are distinct on macOS/BSD"
@@ -803,7 +855,11 @@ pub(crate) fn revalidate_parent_dir(fs: &dyn FsOps, parent: &Path) {
     revalidate_parent_dir_with_utime(fs, parent, true);
 }
 
-pub(crate) fn revalidate_parent_dir_with_utime(fs: &dyn FsOps, parent: &Path, allow_utime: bool) {
+pub(crate) fn revalidate_parent_dir_with_utime(
+    fs: &(impl FsOps + ?Sized),
+    parent: &Path,
+    allow_utime: bool,
+) {
     if fs.is_verified_local_filesystem(parent) {
         return;
     }
@@ -836,7 +892,7 @@ pub(crate) fn drop_stale_dir_cache(fs: &dyn FsOps, parent: &Path, children: &[&P
 /// SMB mount must say so for [`SMB_NOT_A_DIR_RECHECK_S`]. If `deadline` comes first, the answer may
 /// still be wrong, and this fails with `EIO` instead.
 pub(crate) fn lstat_dir_or_recheck_smb(
-    fs: &dyn FsOps,
+    fs: &(impl FsOps + ?Sized),
     clock: &dyn ClockOps,
     path: &Path,
     deadline: f64,
@@ -845,7 +901,7 @@ pub(crate) fn lstat_dir_or_recheck_smb(
 }
 
 pub(crate) fn lstat_dir_or_recheck_smb_mode(
-    fs: &dyn FsOps,
+    fs: &(impl FsOps + ?Sized),
     clock: &dyn ClockOps,
     path: &Path,
     deadline: f64,
@@ -884,7 +940,7 @@ pub(crate) fn lstat_dir_or_recheck_smb_mode(
 /// `lstat` of a regular file (or symlink/non-regular returned to caller for refusal), rechecking
 /// transient Linux SMB `ENOTDIR` on the parent path up to [`SMB_NOT_A_DIR_RECHECK_S`].
 pub(crate) fn lstat_regular_or_recheck_smb_mode(
-    fs: &dyn FsOps,
+    fs: &(impl FsOps + ?Sized),
     clock: &dyn ClockOps,
     path: &Path,
     deadline: f64,
@@ -913,6 +969,64 @@ pub(crate) fn lstat_regular_or_recheck_smb_mode(
                 revalidate_parent_dir_with_utime(fs, parent, !read_only);
             }
         }
+    }
+}
+
+/// Zero-open `assert_owned` verification shared by Linux SMB (`XF-INS-05`), mock `FsOps` default
+/// implementations, and non-Unix/non-Windows targets. Uses the SMB `ENOTDIR` recheck helpers so
+/// transient `cifs.ko` `actimeo` inode-reuse windows do not cause false `LockError::Lost`.
+pub(crate) fn verify_owner_file_live_no_open(
+    fs: &(impl FsOps + ?Sized),
+    clock: &dyn ClockOps,
+    lock_path: &Path,
+    owner_name: &str,
+) -> io::Result<VerifyOwnerResult> {
+    let held = lock_path.join(HELD_DIR_NAME);
+    let owner_path = held.join(owner_name);
+    for (dir_path, label) in [
+        (lock_path, "lock container"),
+        (held.as_path(), "lock held directory"),
+    ] {
+        match lstat_dir_or_recheck_smb(fs, clock, dir_path, f64::INFINITY) {
+            Ok(st) if st.is_dir && !st.is_symlink_or_reparse => {}
+            Ok(_) => {
+                return Ok(VerifyOwnerResult::Lost(format!(
+                    "{label} is not a real directory"
+                )));
+            }
+            Err(err) if is_owner_lost_errno(&err) => {
+                return Ok(VerifyOwnerResult::Lost(format!(
+                    "{label} unreachable ({err})"
+                )));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    match lstat_regular_or_recheck_smb_mode(fs, clock, &owner_path, f64::INFINITY, false) {
+        Ok(st) if st.is_file && !st.is_symlink_or_reparse => {}
+        Ok(_) => {
+            return Ok(VerifyOwnerResult::Lost(String::from(
+                "owner record is not a regular file",
+            )));
+        }
+        Err(err) if is_owner_lost_errno(&err) => {
+            return Ok(VerifyOwnerResult::Lost(format!(
+                "owner record unreachable ({err})"
+            )));
+        }
+        Err(err) => return Err(err),
+    }
+    match fs.utime_now(&owner_path, false) {
+        Ok(()) => Ok(VerifyOwnerResult::Owned),
+        Err(err) if is_owner_lost_errno(&err) => Ok(VerifyOwnerResult::Lost(format!(
+            "owner record vanished ({err})"
+        ))),
+        Err(err)
+            if is_fsync_unsupported_errno(&err) && fs.is_verified_local_filesystem(lock_path) =>
+        {
+            Ok(VerifyOwnerResult::Owned)
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -1081,6 +1195,103 @@ fn win_handle_info(
         return Err(io::Error::last_os_error());
     }
     Ok(info)
+}
+
+#[cfg(windows)]
+fn win_set_file_time_now(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    path: &Path,
+) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{FILETIME, GetLastError};
+    use windows_sys::Win32::Storage::FileSystem::SetFileTime;
+
+    let unix_dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    // Windows FILETIME epoch is 1601-01-01 (11_644_473_600 s before 1970-01-01), in 100ns ticks.
+    let ticks: u64 = unix_dur
+        .as_secs()
+        .saturating_add(11_644_473_600)
+        .saturating_mul(10_000_000)
+        .saturating_add(u64::from(unix_dur.subsec_nanos() / 100));
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Splitting u64 FILETIME into low/high u32"
+    )]
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    #[expect(
+        unsafe_code,
+        reason = "Updating file/directory modification timestamp via Win32 SetFileTime"
+    )]
+    // SAFETY: `handle` is open with FILE_WRITE_ATTRIBUTES and `&ft` is a valid FILETIME.
+    let ok = unsafe { SetFileTime(handle, std::ptr::null(), &raw const ft, &raw const ft) };
+    if ok != 0 {
+        Ok(())
+    } else {
+        #[expect(unsafe_code, reason = "Reading GetLastError() after SetFileTime")]
+        // SAFETY: `GetLastError` has no preconditions.
+        let err = unsafe { GetLastError() };
+        Err(win_error_to_io(err, path))
+    }
+}
+
+#[cfg(unix)]
+fn unix_fstat(fd: i32) -> io::Result<libc::stat> {
+    #[expect(
+        unsafe_code,
+        reason = "Zero-initializing POD libc::stat before libc::fstat"
+    )]
+    // SAFETY: `libc::stat` is a POD C struct.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    #[expect(unsafe_code, reason = "Calling libc::fstat on owned open fd")]
+    // SAFETY: `fd` is open and `st` is valid mutable memory.
+    raw_call(|| unsafe { libc::fstat(fd, &raw mut st) })?;
+    Ok(st)
+}
+
+#[cfg(unix)]
+fn unix_fstatat_nofollow(dir_fd: i32, name: &std::ffi::CStr) -> io::Result<libc::stat> {
+    #[expect(unsafe_code, reason = "Zero-initializing POD libc::stat")]
+    // SAFETY: `libc::stat` is a POD C struct.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    #[expect(unsafe_code, reason = "Calling libc::fstatat with AT_SYMLINK_NOFOLLOW")]
+    // SAFETY: `dir_fd` is open, `name` is NUL-terminated, `st` is valid mutable memory.
+    raw_call(|| unsafe {
+        libc::fstatat(
+            dir_fd,
+            name.as_ptr(),
+            &raw mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    })?;
+    Ok(st)
+}
+
+#[cfg(unix)]
+fn unix_futimens_now(
+    fd: i32,
+    ignore_perm: bool,
+    allow_unsupported: impl FnOnce() -> bool,
+) -> io::Result<Option<String>> {
+    #[expect(
+        unsafe_code,
+        reason = "POSIX futimens(fd, NULL) forces server SETATTR on open fd"
+    )]
+    // SAFETY: `fd` is open; NULL timespec sets atime/mtime to server now.
+    match raw_call(|| unsafe { libc::futimens(fd, std::ptr::null()) }) {
+        Ok(_) => Ok(None),
+        Err(err) if is_owner_lost_errno(&err) => Ok(Some(format!("vanished on server ({err})"))),
+        Err(err)
+            if (ignore_perm && matches!(err.raw_os_error(), Some(libc::EACCES | libc::EPERM)))
+                || (is_fsync_unsupported_errno(&err) && allow_unsupported()) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1329,6 +1540,22 @@ impl FsOps for RealFs {
         #[cfg(not(windows))]
         {
             std::fs::create_dir_all(path)
+        }
+    }
+
+    fn mkdir_all_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(mode)
+                .create(path)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = mode;
+            self.mkdir_all(path)
         }
     }
 
@@ -1714,11 +1941,11 @@ impl FsOps for RealFs {
         }
         #[cfg(windows)]
         {
-            use windows_sys::Win32::Foundation::{FILETIME, GetLastError, INVALID_HANDLE_VALUE};
+            use windows_sys::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE};
             use windows_sys::Win32::Storage::FileSystem::{
                 CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
                 FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
-                OPEN_EXISTING, SetFileTime,
+                OPEN_EXISTING,
             };
 
             let path_w = to_win_verbatim_wide(path)?;
@@ -1750,44 +1977,272 @@ impl FsOps for RealFs {
                 return Err(win_error_to_io(err, path));
             }
             let guard = WinHandle { handle };
-            let unix_dur = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default();
-            // Windows FILETIME epoch is 1601-01-01 (11_644_473_600 s before 1970-01-01), in 100ns ticks.
-            let ticks: u64 = unix_dur
-                .as_secs()
-                .saturating_add(11_644_473_600)
-                .saturating_mul(10_000_000)
-                .saturating_add(u64::from(unix_dur.subsec_nanos() / 100));
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "Splitting u64 FILETIME into low/high u32"
-            )]
-            let ft = FILETIME {
-                dwLowDateTime: ticks as u32,
-                dwHighDateTime: (ticks >> 32) as u32,
-            };
-            #[expect(
-                unsafe_code,
-                reason = "Updating file/directory modification timestamp via SetFileTime"
-            )]
-            // SAFETY: `guard.handle` is open with FILE_WRITE_ATTRIBUTES and `&ft` is a valid FILETIME.
-            let ok = unsafe {
-                SetFileTime(guard.handle, std::ptr::null(), &raw const ft, &raw const ft)
-            };
-            if ok != 0 {
-                Ok(())
-            } else {
-                #[expect(unsafe_code, reason = "Reading GetLastError() after SetFileTime")]
-                // SAFETY: `GetLastError` has no preconditions.
-                let err = unsafe { GetLastError() };
-                Err(win_error_to_io(err, path))
-            }
+            win_set_file_time_now(guard.handle, path)
         }
         #[cfg(not(any(unix, windows)))]
         {
             let _ = (path, follow_symlinks);
             Ok(())
+        }
+    }
+
+    fn verify_owner_file_live(
+        &self,
+        clock: &dyn ClockOps,
+        lock_path: &Path,
+        owner_name: &str,
+    ) -> io::Result<VerifyOwnerResult> {
+        #[cfg(unix)]
+        {
+            // Obey XF-INS-05 on Linux SMB: never open `owner-<token>.json` inside `<lock>/held/`.
+            if !self.may_look_into(lock_path) {
+                return verify_owner_file_live_no_open(self, clock, lock_path, owner_name);
+            }
+
+            let lock_cstr = path_to_cstring(lock_path)?;
+            let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            #[expect(
+                unsafe_code,
+                reason = "Opening lock container directory with O_DIRECTORY|O_NOFOLLOW"
+            )]
+            // SAFETY: `lock_cstr` is a valid NUL-terminated C string.
+            let container_fd =
+                match raw_call(|| unsafe { libc::open(lock_cstr.as_ptr(), dir_flags) }) {
+                    Ok(fd) => FdGuard::new(fd),
+                    Err(err) if is_owner_lost_errno(&err) => {
+                        return Ok(VerifyOwnerResult::Lost(format!(
+                            "lock container unreachable ({err})"
+                        )));
+                    }
+                    Err(err) => return Err(err),
+                };
+
+            let c_held =
+                std::ffi::CString::new(HELD_DIR_NAME).expect("HELD_DIR_NAME contains no NUL bytes");
+            #[expect(
+                unsafe_code,
+                reason = "Opening <lock>/held relative to container_fd with O_DIRECTORY|O_NOFOLLOW"
+            )]
+            // SAFETY: `container_fd.fd` is an open directory fd and `c_held` is NUL-terminated.
+            let held_fd = match raw_call(|| unsafe {
+                libc::openat(container_fd.fd, c_held.as_ptr(), dir_flags)
+            }) {
+                Ok(fd) => FdGuard::new(fd),
+                Err(err) if is_owner_lost_errno(&err) => {
+                    return Ok(VerifyOwnerResult::Lost(format!(
+                        "lock held directory unreachable ({err})"
+                    )));
+                }
+                Err(err) if err.raw_os_error() == Some(libc::EACCES) => {
+                    match unix_fstatat_nofollow(container_fd.fd, &c_held) {
+                        Ok(hst) => {
+                            #[expect(
+                                unsafe_code,
+                                reason = "Reading effective UID via libc::geteuid"
+                            )]
+                            // SAFETY: `geteuid` has no preconditions.
+                            let euid = unsafe { libc::geteuid() };
+                            if (hst.st_mode & libc::S_IFMT) == libc::S_IFDIR
+                                && hst.st_uid != euid
+                                && (hst.st_mode & 0o700) != 0
+                            {
+                                return Ok(VerifyOwnerResult::Lost(String::from(
+                                    "lock held directory is owned by another user",
+                                )));
+                            }
+                        }
+                        Err(stat_err) if is_owner_lost_errno(&stat_err) => {
+                            return Ok(VerifyOwnerResult::Lost(format!(
+                                "lock held directory unreachable ({stat_err})"
+                            )));
+                        }
+                        Err(_) => {}
+                    }
+                    return Err(err);
+                }
+                Err(err) => return Err(err),
+            };
+
+            // Server-authoritative SETATTR on `<lock>/held`; ignore EACCES/EPERM so
+            // `openat(held_fd, owner_name)` still classifies multi-user takeovers as Lost.
+            // Suppress unsupported-utime errors only on verified local filesystems (evaluated
+            // lazily on error so the happy path avoids reading `/proc/self/mountinfo`).
+            let mut verified_local: Option<bool> = None;
+            let mut is_local = || {
+                *verified_local.get_or_insert_with(|| self.is_verified_local_filesystem(lock_path))
+            };
+            if let Some(reason) = unix_futimens_now(held_fd.fd, true, &mut is_local)? {
+                return Ok(VerifyOwnerResult::Lost(format!(
+                    "lock held directory {reason}"
+                )));
+            }
+
+            let c_owner = std::ffi::CString::new(owner_name)
+                .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "owner_name contains NUL"))?;
+            let owner_flags =
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+            #[expect(
+                unsafe_code,
+                reason = "Non-blocking O_NOFOLLOW openat prevents FIFO hangs and symlink following"
+            )]
+            // SAFETY: `held_fd.fd` is an open directory fd and `c_owner` is NUL-terminated.
+            let owner_fd = match raw_call(|| unsafe {
+                libc::openat(held_fd.fd, c_owner.as_ptr(), owner_flags)
+            }) {
+                Ok(fd) => FdGuard::new(fd),
+                Err(err) if is_owner_lost_errno(&err) => {
+                    return Ok(VerifyOwnerResult::Lost(format!(
+                        "owner record unreachable ({err})"
+                    )));
+                }
+                Err(err) if err.raw_os_error() == Some(libc::EOPNOTSUPP) => {
+                    // macOS/BSD `open(2)` returns EOPNOTSUPP on a Unix domain socket (Linux returns ENXIO).
+                    match unix_fstatat_nofollow(held_fd.fd, &c_owner) {
+                        Ok(ost) if (ost.st_mode & libc::S_IFMT) != libc::S_IFREG => {
+                            return Ok(VerifyOwnerResult::Lost(String::from(
+                                "owner record is not a regular file",
+                            )));
+                        }
+                        Err(stat_err) if is_owner_lost_errno(&stat_err) => {
+                            return Ok(VerifyOwnerResult::Lost(format!(
+                                "owner record unreachable ({stat_err})"
+                            )));
+                        }
+                        _ => return Err(err),
+                    }
+                }
+                Err(err) => return Err(err),
+            };
+
+            let fst = match unix_fstat(owner_fd.fd) {
+                Ok(st) => st,
+                Err(err) if is_owner_lost_errno(&err) => {
+                    return Ok(VerifyOwnerResult::Lost(format!(
+                        "owner record vanished ({err})"
+                    )));
+                }
+                Err(err) => return Err(err),
+            };
+            if (fst.st_mode & libc::S_IFMT) != libc::S_IFREG {
+                return Ok(VerifyOwnerResult::Lost(String::from(
+                    "owner record is not a regular file",
+                )));
+            }
+            if let Some(reason) = unix_futimens_now(owner_fd.fd, false, &mut is_local)? {
+                return Ok(VerifyOwnerResult::Lost(format!("owner record {reason}")));
+            }
+            let lst = match unix_fstatat_nofollow(held_fd.fd, &c_owner) {
+                Ok(st) => st,
+                Err(err) if is_owner_lost_errno(&err) => {
+                    return Ok(VerifyOwnerResult::Lost(format!(
+                        "owner record was retired or removed ({err})"
+                    )));
+                }
+                Err(err) => return Err(err),
+            };
+            if (lst.st_mode & libc::S_IFMT) != libc::S_IFREG
+                || (lst.st_dev, lst.st_ino) != (fst.st_dev, fst.st_ino)
+            {
+                return Ok(VerifyOwnerResult::Lost(String::from(
+                    "owner record was replaced or retired",
+                )));
+            }
+            Ok(VerifyOwnerResult::Owned)
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE};
+            use windows_sys::Win32::Storage::FileSystem::{
+                CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+                FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING,
+            };
+
+            let deadline = clock.monotonic_s() + 0.05;
+            let held = lock_path.join(HELD_DIR_NAME);
+            for (dir_path, label) in [
+                (lock_path, "lock container"),
+                (held.as_path(), "lock held directory"),
+            ] {
+                match retry_win_permission(self, clock, Some(deadline), || self.lstat(dir_path)) {
+                    Ok(st) if st.is_dir && !st.is_symlink_or_reparse => {}
+                    Ok(_) => {
+                        return Ok(VerifyOwnerResult::Lost(format!(
+                            "{label} is not a real directory"
+                        )));
+                    }
+                    Err(err) if is_owner_lost_errno(&err) => {
+                        return Ok(VerifyOwnerResult::Lost(format!(
+                            "{label} unreachable ({err})"
+                        )));
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+
+            let owner_path = held.join(owner_name);
+            let owner_w = to_win_verbatim_wide(&owner_path)?;
+            retry_win_permission(self, clock, Some(deadline), || {
+                #[expect(
+                    unsafe_code,
+                    reason = "Opening owner file with FILE_WRITE_ATTRIBUTES | FILE_FLAG_OPEN_REPARSE_POINT"
+                )]
+                // SAFETY: `owner_w` is a valid NUL-terminated UTF-16 string.
+                let handle = unsafe {
+                    CreateFileW(
+                        owner_w.as_ptr(),
+                        FILE_WRITE_ATTRIBUTES,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        std::ptr::null(),
+                        OPEN_EXISTING,
+                        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                    #[expect(unsafe_code, reason = "Reading GetLastError() after CreateFileW")]
+                    // SAFETY: `GetLastError` has no preconditions.
+                    let err = win_error_to_io(unsafe { GetLastError() }, &owner_path);
+                    if is_owner_lost_errno(&err) {
+                        return Ok(VerifyOwnerResult::Lost(String::from(
+                            "owner record is absent",
+                        )));
+                    }
+                    return Err(err);
+                }
+                let guard = WinHandle { handle };
+                let info = match win_handle_info(guard.handle) {
+                    Ok(info) => info,
+                    Err(err) if is_owner_lost_errno(&err) => {
+                        return Ok(VerifyOwnerResult::Lost(String::from(
+                            "owner record vanished",
+                        )));
+                    }
+                    Err(err) => return Err(err),
+                };
+                if (info.dwFileAttributes
+                    & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+                    != 0
+                {
+                    return Ok(VerifyOwnerResult::Lost(String::from(
+                        "owner record is not a regular file",
+                    )));
+                }
+                match win_set_file_time_now(guard.handle, &owner_path) {
+                    Ok(()) => Ok(VerifyOwnerResult::Owned),
+                    Err(err) if is_owner_lost_errno(&err) => Ok(VerifyOwnerResult::Lost(
+                        String::from("owner record vanished"),
+                    )),
+                    // Windows does not classify local vs SMB paths via
+                    // `is_verified_local_filesystem`, so fail closed on SetFileTime errors
+                    // rather than confirming ownership without server validation.
+                    Err(err) => Err(err),
+                }
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            verify_owner_file_live_no_open(self, clock, lock_path, owner_name)
         }
     }
 
@@ -2178,6 +2633,37 @@ mod tests {
             linux_mount_kind_with(smb_held, |_| Ok(stale_file), smb_statfs),
             LinuxMountKind::LinuxSmb
         );
+        // Initial lstat EIO with confirmed SMB parent -> LinuxSmb; with direct statfs -> Other.
+        assert_eq!(
+            linux_mount_kind_with(smb_held, |_| Err(io::Error::other("EIO")), smb_statfs),
+            LinuxMountKind::LinuxSmb
+        );
+        assert_eq!(
+            linux_mount_kind_with(
+                mount_point,
+                |_| Err(io::Error::other("EIO")),
+                |_| Some(0xEF53)
+            ),
+            LinuxMountKind::Other
+        );
+        // Vanished child between lstat and statfs on non-SMB parent -> falls back to parent Other.
+        let calls = std::cell::Cell::new(0usize);
+        assert_eq!(
+            linux_mount_kind_with(
+                mount_point,
+                |_| {
+                    let n = calls.get();
+                    calls.set(n + 1);
+                    if n == 0 {
+                        Ok(dir_stat)
+                    } else {
+                        Err(io::Error::from(ErrorKind::NotFound))
+                    }
+                },
+                statfs
+            ),
+            LinuxMountKind::Other
+        );
         // Confirmed SMB magic -> LinuxSmb.
         assert_eq!(
             linux_mount_kind_with(mount_point, |_| Ok(dir_stat), |_| Some(0xFE53_4D42)),
@@ -2413,5 +2899,159 @@ mod tests {
         fs.rename_file_for_retire(&f, &retired).unwrap();
         assert!(!f.exists());
         assert!(retired.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_verify_owner_file_live_and_no_open_edges() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let fs = RealFs;
+        let clock = RealClock::new();
+        let owner_name = "owner-20261229T000000Z-000000-testtoken123456.json";
+
+        // Missing container, regular file container, and symlink container -> Lost.
+        let missing = dir.path().join("missing.lock");
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &missing, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &missing, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+
+        let reg = dir.path().join("reg.lock");
+        std::fs::write(&reg, b"x").unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &reg, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &reg, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+
+        let target = dir.path().join("target_dir");
+        std::fs::create_dir(&target).unwrap();
+        let sym = dir.path().join("sym.lock");
+        symlink(&target, &sym).unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &sym, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &sym, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+
+        // Real container with missing held, file held, symlink held, and 0o000 held (same UID -> EACCES).
+        let lock = dir.path().join("c.lock");
+        std::fs::create_dir(&lock).unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &lock, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+
+        let held = lock.join(HELD_DIR_NAME);
+        std::fs::write(&held, b"not a dir").unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &lock, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        std::fs::remove_file(&held).unwrap();
+
+        symlink(&target, &held).unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &lock, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        std::fs::remove_file(&held).unwrap();
+
+        std::fs::create_dir(&held).unwrap();
+        // Owner directory instead of regular file -> Lost.
+        let owner_path = held.join(owner_name);
+        std::fs::create_dir(&owner_path).unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &lock, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        std::fs::remove_dir(&owner_path).unwrap();
+
+        // Real regular owner file -> Owned.
+        std::fs::write(&owner_path, b"{}").unwrap();
+        assert_eq!(
+            fs.verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Owned
+        );
+        assert_eq!(
+            verify_owner_file_live_no_open(&fs, &clock, &lock, owner_name).unwrap(),
+            VerifyOwnerResult::Owned
+        );
+
+        // Unreadable/unsearchable `held` owned by our own UID -> propagates PermissionDenied (not Lost).
+        #[expect(
+            unsafe_code,
+            reason = "Skip root-only 0o000 EACCES assertion when running as root"
+        )]
+        // SAFETY: `geteuid` has no preconditions.
+        let is_root = unsafe { libc::geteuid() == 0 };
+        if !is_root {
+            std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let err = fs
+                .verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+            std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            // Unreadable container itself -> propagates PermissionDenied.
+            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let err_c = fs
+                .verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap_err();
+            assert_eq!(err_c.kind(), ErrorKind::PermissionDenied);
+            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        // Direct Unix syscall error branches (EBADF on closed/invalid fd).
+        assert!(unix_fstat(-1).is_err());
+        let c_owner = std::ffi::CString::new(owner_name).unwrap();
+        assert!(unix_fstatat_nofollow(-1, &c_owner).is_err());
+        assert!(unix_futimens_now(-1, false, || false).is_err());
+
+        // Missing owner record inside existing `held` -> Lost for both open and no-open paths.
+        std::fs::remove_file(&owner_path).unwrap();
+        assert!(matches!(
+            fs.verify_owner_file_live(&clock, &lock, owner_name)
+                .unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
+        assert!(matches!(
+            verify_owner_file_live_no_open(&fs, &clock, &lock, owner_name).unwrap(),
+            VerifyOwnerResult::Lost(_)
+        ));
     }
 }

@@ -35,6 +35,7 @@ __all__ = (
     "LockInfo",
     "LockInvalidReason",
     "LockLostError",
+    "LockNameError",
     "LockOwner",
     "LockOwnerLiveness",
     "LockStatus",
@@ -299,6 +300,23 @@ class XfLockError(Exception):
         return rebuild, self.args, self.__dict__
 
 
+class LockNameError(XfLockError, ValueError):  # pyright: ignore[reportUnsafeMultipleInheritance]
+    """
+    Raised when a lock path or final lock filename fails `XF-NAM-02` / `XF-NAM-04`
+    validation (invalid characters, leading `-`, trailing `.`, length > 128, Windows
+    device name such as `NUL`, or unsupported drive-relative / device Windows path).
+
+    Inherits from both `XfLockError` and `ValueError` (cooperatively calling
+    `super().__init__(message)` -> `ValueError.__init__(message)`) so callers using
+    either `except XfLockError:` or `except ValueError:` catch invalid lock names
+    uniformly.
+
+    Attributes:
+        lock_path: Best-effort `Path` constructed from the rejected raw input string
+            (unvalidated and not anchored).
+    """
+
+
 class LockTimeoutError(XfLockError):
     """
     Raised when a lock cannot be acquired within the requested timeout.
@@ -315,6 +333,8 @@ class LockTimeoutError(XfLockError):
             `"invalid"`, so callers can choose between retrying and escalating without
             parsing the message. Inspection I/O errors (`EMFILE`, `EIO`, `EACCES`, etc.)
             report `"unknown"`, never `"invalid"`.
+        holder_owner: Parsed `LockOwner` snapshot of the valid holder observed at timeout,
+            or `None` when no valid owner record was observed (including on Linux SMB).
     """
 
     def __init__(
@@ -324,10 +344,12 @@ class LockTimeoutError(XfLockError):
         lock_path: Path,
         holder_token: str | None = None,
         holder_state: LockHolderState = "unknown",
+        holder_owner: LockOwner | None = None,
     ):
         super().__init__(message, lock_path=lock_path)
         self.holder_token: str | None = holder_token
         self.holder_state: LockHolderState = holder_state
+        self.holder_owner: LockOwner | None = holder_owner
 
     def __reduce__(self) -> tuple[object, ...]:
         rebuild = functools.partial(
@@ -335,6 +357,7 @@ class LockTimeoutError(XfLockError):
             lock_path=self.lock_path,
             holder_token=self.holder_token,
             holder_state=self.holder_state,
+            holder_owner=self.holder_owner,
         )
         return rebuild, self.args, self.__dict__
 
@@ -608,7 +631,9 @@ def format_release_command(lock_path: str | os.PathLike[str], *, token: str) -> 
     shell concerns).
 
     Raises:
-        ValueError: If `lock_path` or `token` fails validation.
+        LockNameError: If `lock_path` fails `XF-NAM-02` or `XF-NAM-04`
+            (subclass of both `XfLockError` and `ValueError`).
+        ValueError: If `token` fails validation.
     """
     anchored = _validate_lock_path(lock_path)
     if not _is_valid_token(token):
@@ -737,11 +762,12 @@ def _win_split_root(path: str) -> tuple[str, str, str]:
     return drive, root, path[len(drive + root) :]
 
 
-def _invalid_lock_name(raw: str) -> ValueError:
-    return ValueError(
+def _invalid_lock_name(raw: str) -> LockNameError:
+    return LockNameError(
         f"invalid lock path name: {raw!r} (the final component must be 1 to 128 ASCII letters, "
         f"digits, '_', '-' or '.', not start with '-', not end with '.', and not "
-        f"be a Windows device name such as NUL)"
+        f"be a Windows device name such as NUL)",
+        lock_path=Path(raw),
     )
 
 
@@ -763,17 +789,19 @@ def _anchor_lock_path(raw: str, *, cwd: Callable[[], str], win: bool) -> str:
     if bool(drive) != bool(root):
         # Such a path depends on the current drive, or on a working directory that Windows keeps
         # for each drive.
-        raise ValueError(
+        raise LockNameError(
             f"unsupported lock path: {raw!r} (it is relative to a drive: pass an absolute path "
-            f"with a drive, or a path relative to the working directory)"
+            f"with a drive, or a path relative to the working directory)",
+            lock_path=Path(raw),
         )
     if not drive:
         base = cwd().replace("/", "\\").rstrip("\\")
         text = base + "\\" + re.sub(r"^(\.\\+)+", "", rest)
     if not _WIN_PATH_RE.fullmatch(text):
-        raise ValueError(
+        raise LockNameError(
             f"unsupported lock path: {text!r} (it names a device, or has a ':' that does not follow "
-            f"a drive letter from A to Z)"
+            f"a drive letter from A to Z)",
+            lock_path=Path(text),
         )
     return text
 
@@ -792,15 +820,15 @@ def _validate_lock_path(lock_path: str | os.PathLike[str]) -> Path:
     return path
 
 
-def _validate_timing(timeout: float, poll_interval: float) -> None:
-    if (
+def _validate_timing(timeout: float | None, poll_interval: float) -> None:
+    if timeout is not None and (
         isinstance(timeout, bool)
         or not math.isfinite(timeout)
         or timeout < 0
         or timeout > threading.TIMEOUT_MAX
     ):
         raise ValueError(
-            f"timeout must be a finite non-negative number <= {threading.TIMEOUT_MAX}, "
+            f"timeout must be None or a finite non-negative number <= {threading.TIMEOUT_MAX}, "
             f"got {timeout!r}"
         )
     if (
