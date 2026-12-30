@@ -219,6 +219,7 @@ def test_driver_mode_overlap_invariants_and_broken_lock(tmp_path: Path):
     assert inv.error is None
     assert inv.foreign_sibling_retired is True
     assert inv.operator_release_ok is True
+    assert inv.offline_clean_ok is True
 
 
 @pytest.mark.skipif(os.name == "nt", reason="SIGKILL stress requires POSIX")

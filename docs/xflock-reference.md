@@ -322,11 +322,12 @@ and Windows SMB 3.1.1 behavior is live-verified in CI via
   - **✅ Windows SMB 3.1.1 (full):** Live-verified in CI with mutual exclusion, read-only
     inspection, `clean_xflock`, and Python/Rust automatic same-host dead-holder reclaim.
   - **⚠️ Linux SMB 3.0 (lock/release; no owner inspect or auto-reclaim):** Preserves
-    mutual exclusion, ABA-safe token release, `assert_owned()`, and `clean_xflock()`, but
-    skips listing `<lock>/` and opening owner files (`XF-INS-05`: `inspect_xflock` returns
-    `"unlisted"` without reading unknown owner records, timeouts name no holder, automatic
-    dead-owner reclaim is disabled, and external `ls <lock>/` must be avoided during
-    contention).
+    mutual exclusion, ABA-safe token release, `assert_owned()`, and offline
+    `clean_xflock()` (which lists `<lock>/`, so run it only after all contenders have
+    stopped), but skips listing `<lock>/` and opening owner files during active use
+    (`XF-INS-05`: `inspect_xflock` returns `"unlisted"` without reading unknown owner
+    records, timeouts name no holder, automatic dead-owner reclaim is disabled, and
+    external `ls <lock>/` must be avoided during contention).
   - **❌ macOS SMB (`smbfs`, unsupported):** Explicitly unsupported due to Apple `smbfs`
     kernel lease-break deadlocks ([Unsupported Filesystems](#unsupported-filesystems)).
 - **“Safe on object-store FUSE (`gcsfuse`/`s3fs`)”** is **❌** for *every* filesystem

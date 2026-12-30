@@ -3,16 +3,18 @@ title: v0.3.0 f02 Container Format, Safe Cleanup, and Cross-OS SMB Verification
 description: Implementation plan for the v0.3.0 breaking cutover to the self-contained f02 (.xflock-f02) directory lock layout across Python, Rust, TypeScript, CLI, conformance, and Windows/macOS SMB QA.
 author: Joshua Levy (github.com/jlevy) with LLM assistance
 date: 2026-12-28
-status: active
+status: done
 ---
 # Feature: v0.3.0 `f02` Container Format, Safe Cleanup, and Cross-OS SMB Verification
 
-**Date:** 2026-12-28 (last updated 2026-12-28)
+**Date:** 2026-12-28 (last updated 2026-12-30)
 
 **Author:** Joshua Levy (with LLM assistance)
 
-**Status:** Approved — ready for implementation (supersedes the exploratory container stack
-in PRs #30, #33, and #34)
+**Status:** Done (Phases 1–3 implemented, independently reviewed, CI-verified across Linux,
+macOS, Windows, NFS, SMB, and separate-VM multi-host runs, merged via Stack #42 PRs #37,
+#39, #40, #41, and #43, and released in `v0.3.0` via PR #44 / commit `05b7240` on
+2026-12-30; macOS `smbfs` was live-tested and explicitly marked unsupported)
 
 ## Overview
 
