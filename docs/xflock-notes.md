@@ -260,8 +260,16 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     overlaps), `SIGKILL` stress in which the harness releases the lock of each killed
     holder by its token (`0` overlaps), SMB client-bug probes (`smb_client_bugs.py`,
     Python), and invariants.
-  - **SMB 3.0 with `noserverino`** (synthetic client-side inode numbers): overlap oracle
-    (`0` overlaps), the same `SIGKILL` stress (`0` overlaps), and invariants.
+  - **Linux SMB 3.0 with `noserverino`** (synthetic client-side inode numbers): overlap
+    oracle (`0` overlaps), the same `SIGKILL` stress (`0` overlaps), and invariants.
+  - **Windows SMB 3.1.1** (`devtools/netfs/smb_windows.ps1` on `windows-2025` against
+    `LanmanServer` over dual loopback UNC endpoints `\\127.0.0.1\xflocktest` and
+    `\\localhost\xflocktest`, asserting negotiated SMB 3.x dialects): broken-lock negative
+    probe, overlap oracle (`0` overlaps), Q3 non-local / Q5 foreign-sibling / operator
+    release invariants, abrupt `TerminateProcess` crash recovery (verifying Python and
+    cross-language Rust automatic dead-holder reclaim and pure-Node TypeScript fail-closed
+    `"unknown"` per `XF-LIV-06`), and offline `clean_xflock` in both Python-only and
+    3-language `XFLOCK_IMPL=mixed` runs.
 - **Local disk formats (`verify-network-fs.yml`, `devtools/netfs/loopback.sh disks`):**
   btrfs, xfs, vfat, exfat, tmpfs, and overlayfs on Linux each pass the overlap oracle
   and `SIGKILL` stress with `0` overlaps in both Python-only and 3-language
@@ -298,11 +306,13 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
     `fsync=True`, no zero-byte or partial owner record in 80 locks; with `fsync=False`,
     all 40 locks cut 2.5 s after acquisition kept a zero-byte owner record.
 - **Outside single-host CI:** Independent multi-host cloud and LAN mounts (such as AWS
-  EFS, GCP Filestore, Azure Files, or multi-machine SMB servers) and non-Linux SMB
-  clients (macOS/Windows clients writing AppleDouble `._*` sidecars on xattr-less
-  shares) cannot be exercised on a single loopback runner; those environments rely on
-  the protocol invariants in [`xflock-spec.md`](xflock-spec.md), fault-injection coverage, and external multi-host
-  verification runs.
+  EFS, GCP Filestore, Azure Files, or multi-machine SMB servers) cannot be exercised on a
+  single loopback runner; those environments rely on the protocol invariants in
+  [`xflock-spec.md`](xflock-spec.md), fault-injection coverage, and external multi-host
+  verification runs. macOS SMB (`smbfs`) was tested in loopback CI on macOS 26.7.3 against
+  default Samba 4.25.3 (SMB 3.1.1) and is explicitly unsupported because Apple’s `smbfs`
+  kernel client deadlocks in permanent uninterruptible `U`-state sleep under concurrent
+  multi-session lock contention.
 
 ### Public Python API Surface (`xflock`)
 

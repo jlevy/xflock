@@ -240,7 +240,7 @@ Here is how `xflock` compares with the major alternatives:
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Safe on local Linux, macOS, Windows | ✅ (Py/Rs; TS limited on Win) | ✅ | ✅ | ✅ | ⚠️ (Win unlink) | ✅ | ✅ | ✅ |
 | Safe on default-option NFS (v3/v4) | ✅ (hard; Linux nfsd verified) | ❌ | ❌ | ⚠️ (`noac` only) | ⚠️ (TTL / ABA) | ❌ | ⚠️ (lost reply) | ❌ |
-| Safe on SMB and FAT/exFAT | ⚠️ (Linux SMB: no listing/auto-reclaim; Win/macOS SMB unverified) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ (needs link) | ❌ | ⚠️ (lost reply on SMB; manual) | ❌ |
+| Safe on SMB and FAT/exFAT | ⚠️ (Win SMB 3.1.1 full; Linux SMB 3.0 no listing/reclaim; macOS SMB unsupported) | ❌ | ⚠️ (no break) | ❌ (needs link) | ❌ (needs link) | ❌ | ⚠️ (lost reply on SMB; manual) | ❌ |
 | Never evicts a paused (`SIGSTOP`/sleep) holder | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ❌ (15 s TTL) | ❌ (10 s mtime) | ✅ | ✅ |
 | Auto-recovers after local `SIGKILL` / crash | ⚠️ (Py/Rs; not Linux SMB, TS/Win, or container reboots) | ✅ (kernel) | ⚠️ (empty-file gap; local disks only) | ❌ (manual) | ⚠️ (TTL) | ⚠️ (mtime) | ❌ (manual) | ✅ |
 | ABA-safe release and reclaim | ✅ | ⚠️ (unlink race) | ⚠️ (local reclaim; racy release) | ✅ | ❌ | ❌ | ⚠️ (blind unlink; no reclaim) | ✅ |
@@ -258,8 +258,9 @@ Here is how `xflock` compares with the major alternatives:
 
 *(Verified firsthand against `tox-dev/filelock` v4.7.0 `4e5a605`, `flufl.lock` 10.0.0
 `12d06149`, `node-proper-lockfile` v4.1.2 `9f8c303c`, Mercurial 7.2, and Git
-`lockfile.c` `dec13ab6`; default-option Linux NFSv4.2, NFSv4.1, NFSv3, and Linux SMB 3.0
-behavior is live-verified in CI via `.github/workflows/verify-network-fs.yml`—see
+`lockfile.c` `dec13ab6`; default-option Linux NFSv4.2, NFSv4.1, NFSv3, Linux SMB 3.0,
+and Windows SMB 3.1.1 behavior is live-verified in CI via
+`.github/workflows/verify-network-fs.yml`—see
 [Verification Boundary](xflock-notes.md#verification-boundary).)*
 
 **What each row means:**
@@ -314,12 +315,14 @@ behavior is live-verified in CI via `.github/workflows/verify-network-fs.yml`—
   2-second local-timezone `mtime` granularity, SMB clock skew on `mtime` heartbeats, and
   unguarded `rmdir` release break mutual exclusion; `Git .lock` is **⚠️** because lost SMB
   `CREATE` replies strand `<target>.lock` and recovery is manual; `SoftFileLock` is **⚠️**
-  because POSIX stale recovery is disabled on SMB; and `xflock` is **⚠️** because on Linux
-  SMB it skips listing `<lock>/` and opening owner files (`XF-INS-05`: `inspect_xflock`
-  returns `"unlisted"`, timeouts name no holder, automatic dead-owner reclaim is disabled
-  while manual release by token works, and external `ls <lock>/` must be avoided during
-  contention) and Windows and macOS SMB clients and servers are not yet live-verified
-  ([Operational Boundaries](#operational-boundaries)).
+  because POSIX stale recovery is disabled on SMB; and `xflock` is **⚠️** because Windows
+  SMB 3.1.1 is live-verified with full inspection and Python/Rust dead-holder reclaim,
+  Linux SMB 3.0 skips listing `<lock>/` and opening owner files (`XF-INS-05`:
+  `inspect_xflock` returns `"unlisted"`, timeouts name no holder, automatic dead-owner
+  reclaim is disabled while manual release by token works, and external `ls <lock>/` must
+  be avoided during contention), and macOS SMB (`smbfs`) is explicitly unsupported due to
+  Apple `smbfs` kernel lease-break deadlocks
+  ([Unsupported Filesystems](#unsupported-filesystems)).
 - **“Safe on object-store FUSE (`gcsfuse`/`s3fs`)”** is **❌** for *every* filesystem
   lock: object-store FUSE mounts lack atomic directory rename and drop kernel locks to
   host-local VFS. Use native conditional writes (`If-None-Match` on S3,
@@ -456,7 +459,7 @@ Because retirement empties `<lock>/held/` before `rmdir(<lock>/held/)`, an **emp
 directory at `<lock>/held/` is an explicit unlocked or in-transition state.
 On POSIX, the next acquirer’s `rename(<lock>/stage-<token>/, <lock>/held/)` atomically
 replaces an empty `<lock>/held/` (on Linux SMB, `cifs_rename2()` removes it and retries);
-on Windows NTFS and macOS SMB (where renaming onto an existing empty directory fails), an
+on Windows NTFS (where renaming onto an existing empty directory fails), an
 acquirer observing an empty `<lock>/held/` verifies it is not a symlink or Windows
 junction/reparse point, calls `rmdir(<lock>/held/)`, and retries `rename`.
 Non-empty unrelated directories remain protected: off Linux SMB, pointing `xflock` at an
@@ -534,10 +537,15 @@ with no special-case protocol code, options, or guarantees.
   (excluded from `XF-LIV-02` earlier-boot reclaim).
 - **Default-option `hard` NFSv3, NFSv4.1, and NFSv4.2 over TCP:** Live-verified on Linux
   `nfsd` with default attribute and directory caching (`noac` is not required).
-- **Default-option SMB 3.0:** Live-verified on Linux `cifs.ko` against Samba (with and
-  without `serverino`), subject to the Linux SMB inspection limit (`XF-INS-05`: no
+- **Default-option Linux SMB 3.0:** Live-verified on Linux `cifs.ko` against Samba (with
+  and without `serverino`), subject to the Linux SMB inspection limit (`XF-INS-05`: no
   automatic dead-owner reclaim on Linux SMB mounts; see
   [Operational Boundaries](#operational-boundaries)).
+- **Windows SMB 3.1.1:** Live-verified on Windows Server 2025 over dual loopback UNC
+  endpoints (`\\127.0.0.1` and `\\localhost`) across Python, Rust, and TypeScript, with
+  full read-only inspection, `clean_xflock`, and automatic same-host dead-owner reclaim in
+  Python and Rust (pure-Node TypeScript fails closed as `"unknown"` on Windows per
+  `XF-LIV-06`).
 
 #### Planned (Not Yet Verified)
 
@@ -547,12 +555,21 @@ with no special-case protocol code, options, or guarantees.
   documentation.
 - **Additional NFS targets:** NFSv4.0, non-Linux NFS servers (AWS EFS, GCP Filestore,
   NetApp ONTAP, NFS-Ganesha), and macOS as an NFS client.
-- **Additional SMB targets and Linux SMB reclaim:** Windows SMB servers and clients, macOS
-  as an SMB client, and automatic dead-owner reclaim on Linux SMB mounts.
+- **Additional SMB targets and Linux SMB reclaim:** Multi-host LAN and cloud SMB servers
+  (such as Azure Files SMB) and automatic dead-owner reclaim on Linux SMB mounts.
 
 #### Unsupported Filesystems
 
 All filesystem classes below are out of scope for `xflock`:
+
+- **macOS SMB (`smbfs`) mounts:** Live testing on macOS 26.7.3 (Darwin 25.6.0) against
+  default Samba 4.25.3 (SMB 3.1.1) with two independent `mount_smbfs -o forcenewsession`
+  client sessions reliably deadlocks Apple’s `smbfs` kernel client into permanent
+  uninterruptible `U`-state sleep within 1 second under concurrent lock contention (leaving
+  processes unkillable even by `SIGKILL` and stalling peer sessions for Samba’s 35 s
+  `SMB2_OPLOCK_BREAK_TIMEOUT` with `STATUS_SHARING_VIOLATION` / `EBUSY`), even with zero
+  directory listing and `F_NOCACHE` on opened files. Per `xflock`’s reliability policy,
+  macOS SMB is unsupported and carries no special-case protocol workarounds.
 
 - **FUSE mounts (all types):** Object-store FUSE (`gcsfuse`, `s3fs`, `rclone mount`),
   SFTP FUSE (`sshfs`), `fuse-overlayfs`, `bindfs`, `mergerfs`, `gocryptfs`, `encfs`,
@@ -592,10 +609,10 @@ firewall:
   `fuse-overlayfs`, and `virtiofs`—even when an existing `<lock>/.xflock-f02` sits on a
   FUSE mount point. Inspection and release intentionally skip this check so operators can
   always inspect and recover locks.
-- **Not refused automatically:** macOS FUSE mounts (`macfuse`, `osxfuse`, `FUSE-T`),
-  Windows user-mode filesystems (WinFsp, Dokan), `overlayfs` layered over a FUSE mount,
-  `9p`, NFS `soft`/`softerr` mounts, and object-store NFS/SMB gateways are not refused at
-  runtime.
+- **Not refused automatically:** macOS SMB (`smbfs`), macOS FUSE mounts (`macfuse`,
+  `osxfuse`, `FUSE-T`), Windows user-mode filesystems (WinFsp, Dokan), `overlayfs` layered
+  over a FUSE mount, `9p`, NFS `soft`/`softerr` mounts, and object-store NFS/SMB gateways
+  are not refused at runtime.
 
 ### Operational Boundaries
 

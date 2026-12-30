@@ -255,12 +255,26 @@ def test_all_workflows_pin_every_action_to_full_commit_sha():
 
 
 def _check_one_image_and_node_version(*workflow_texts: str) -> None:
-    """The rehearsal, the release and the network checks before it must run on the same ones."""
+    """The rehearsal, the release and the network checks before it must run on pinned images."""
     text = "\n".join(map(_without_comment_lines, workflow_texts))
     runners = set(re.findall(r"^\s+runs-on:\s*(.+)$", text, re.MULTILINE))
-    assert len(runners) == 1 and re.fullmatch(r"ubuntu-\d\d\.\d\d", min(runners)), (
-        f"every job of a release must run on one explicit Ubuntu image, got {sorted(runners)}"
+    assert runners, "workflows must declare runs-on"
+    ubuntu_runners = {r for r in runners if r.startswith("ubuntu-")}
+    macos_runners = {r for r in runners if r.startswith("macos-")}
+    windows_runners = {r for r in runners if r.startswith("windows-")}
+    other_runners = runners - ubuntu_runners - macos_runners - windows_runners
+    assert not other_runners, f"unexpected runner families: {sorted(other_runners)}"
+    assert len(ubuntu_runners) == 1 and re.fullmatch(r"ubuntu-\d\d\.\d\d", min(ubuntu_runners)), (
+        f"every Linux job of a release must run on one explicit Ubuntu image, got {sorted(ubuntu_runners)}"
     )
+    if macos_runners:
+        assert len(macos_runners) == 1 and re.fullmatch(r"macos-\d+", min(macos_runners)), (
+            f"macOS network jobs must run on one explicit macOS image, got {sorted(macos_runners)}"
+        )
+    if windows_runners:
+        assert len(windows_runners) == 1 and re.fullmatch(r"windows-\d{4}", min(windows_runners)), (
+            f"Windows network jobs must run on one explicit Windows image, got {sorted(windows_runners)}"
+        )
     node_versions = set(re.findall(r"^\s+node-version:\s*(.+)$", text, re.MULTILINE))
     assert len(node_versions) == 1 and re.fullmatch(r'"\d+\.\d+\.\d+"', min(node_versions)), (
         f"a release must use one exact Node.js version, got {sorted(node_versions)}"
@@ -580,6 +594,7 @@ def test_release_workflow_check_requires_the_hash_of_every_file(job_id: str, new
     ("old", "new"),
     [
         ("    runs-on: ubuntu-26.04", "    runs-on: ubuntu-24.04"),
+        ("    runs-on: windows-2025", "    runs-on: windows-latest"),
         ('node-version: "24.24.0"', 'node-version: "24"'),
     ],
 )
@@ -621,19 +636,26 @@ def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_
         )
 
     netfs_jobs = _parse_workflow_jobs(netfs_text)
-    assert set(netfs_jobs) == {"nfs-loopback", "smb-loopback", "disk-formats", "multi-host"}
+    assert set(netfs_jobs) == {
+        "nfs-loopback",
+        "smb-loopback",
+        "smb-windows-loopback",
+        "disk-formats",
+        "multi-host",
+    }
     for job_id, block in netfs_jobs.items():
         assert "timeout-minutes:" in block, f"{job_id!r} must declare timeout-minutes"
         assert "persist-credentials: false" in block, (
             f"{job_id!r} must checkout with persist-credentials: false"
         )
-    for loopback_job_id, kind in (
-        ("nfs-loopback", "nfs"),
-        ("smb-loopback", "smb"),
-        ("disk-formats", "disks"),
+    for loopback_job_id, expected_cmd in (
+        ("nfs-loopback", "devtools/netfs/loopback.sh nfs"),
+        ("smb-loopback", "devtools/netfs/loopback.sh smb"),
+        ("smb-windows-loopback", "devtools/netfs/smb_windows.ps1"),
+        ("disk-formats", "devtools/netfs/loopback.sh disks"),
     ):
         block = netfs_jobs[loopback_job_id]
-        assert f"devtools/netfs/loopback.sh {kind}" in block
+        assert expected_cmd in block
         assert "XFLOCK_IMPL: mixed" in block, (
             f"{loopback_job_id!r} must exercise 3-language XFLOCK_IMPL: mixed loopback tests"
         )
@@ -647,6 +669,30 @@ def test_workflows_and_makefile_keep_uv_toml_single_source_of_truth_and_aligned_
     assert "uv build --clear --no-build-isolation --offline --python" in makefile_text
     assert "--locked --no-sync" not in makefile_text
     assert "--no-sync --locked" not in makefile_text
+
+    # Windows SMB loopback harness safety guards (A1 & A11).
+    win_smb = (REPO_ROOT / "devtools" / "netfs" / "smb_windows.ps1").read_text(encoding="utf-8")
+    assert '$MarkerFileName = ".xflock-smb-test-share"' in win_smb
+    assert "Test-Path -LiteralPath $MarkerPath -PathType Leaf" in win_smb
+    assert '$_.Path -ieq $ShareDir -or $_.Path -ilike "$sharePrefix*"' in win_smb
+    assert "$existing.Path -ine $ShareDir" in win_smb
+    assert "Refusing to overwrite pre-existing SMB share" in win_smb
+    assert "Refusing to overwrite pre-existing directory" in win_smb
+    assert "New-Item -ItemType Directory -Path $ShareDir -Force" not in win_smb
+    assert "Smb-Down -OnlyCreated" in win_smb
+    assert 'foreach ($expectedServer in @("127.0.0.1", "localhost"))' in win_smb
+    assert '$_.Dialect -eq "3.1.1"' in win_smb
+    # Smb-Up must never invoke Smb-Down directly.
+    smb_up_match = re.search(r"function Smb-Up \{(.*?)\n\}", win_smb, re.DOTALL)
+    assert smb_up_match is not None
+    assert "Smb-Down" not in smb_up_match.group(1)
+    # Smb-Down must verify share path and marker ownership BEFORE closing open SMB handles.
+    smb_down_match = re.search(r"function Smb-Down \{(.*?)\n\}", win_smb, re.DOTALL)
+    assert smb_down_match is not None
+    smb_down_body = smb_down_match.group(1)
+    close_idx = smb_down_body.index("Close-SmbOpenFile")
+    assert smb_down_body.index("$existing.Path -ine $ShareDir") < close_idx
+    assert smb_down_body.index("Test-Path -LiteralPath $MarkerPath -PathType Leaf") < close_idx
 
 
 @pytest.mark.parametrize("readme_path", [README_PATH, PYTHON_README_PATH])

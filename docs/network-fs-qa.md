@@ -13,6 +13,7 @@ For what the lock guarantees, see the [lock reference](xflock-reference.md) and
 | --- | --- | --- |
 | `devtools/verify_network_fs.py DIR` | One host, any mounted directory (`--impl python\|rust\|ts\|mixed`) | Python and the mounted drive (plus explicit driver paths for `rust`, `ts`, or `mixed`) |
 | `devtools/netfs/loopback.sh nfs` or `smb` | Real kernel NFS or SMB, one host, separate client caches (`XFLOCK_IMPL=python\|rust\|ts\|mixed` for overlap, `SIGKILL`, and invariants; stale-cache and SMB client-bug probes run Python) | Linux with sudo and NFS or CIFS support |
+| `devtools/netfs/smb_windows.ps1` | Real SMB 3.1.1 loopback UNC share on Windows (`New-SmbShare` + `\\127.0.0.1` / `\\localhost`, overlap oracle, invariants, abrupt `TerminateProcess` crash recovery; `XFLOCK_IMPL=python\|rust\|ts\|mixed`) | Windows with Administrator privileges |
 | `devtools/netfs/loopback.sh disks` | btrfs, xfs, vfat, exfat, tmpfs, and overlayfs on this machine (`XFLOCK_IMPL=python\|rust\|ts\|mixed`) | Linux with sudo |
 | `devtools/netfs/stale_cache_fuzz.py A B` | Python-specific stale-cache fuzzer (one process at a time on two mounts with crash-point hooks); part of `loopback.sh nfs` | Two mounts with separate caches |
 | `devtools/netfs/multihost_lab.py run all` | Separate machines (Python implementation and independent TCP witness): remote holders, crashes, reboots, clones, server restarts, partitions | Linux with root and QEMU |
@@ -106,6 +107,18 @@ devtools/netfs/loopback.sh nfs
 devtools/netfs/loopback.sh smb
 devtools/netfs/loopback.sh disks
 ```
+
+On Windows (elevated PowerShell; temporary SMB 3.1.1 loopback share via `New-SmbShare` and
+UNC endpoints `\\127.0.0.1\xflocktest` and `\\localhost\xflocktest`):
+
+```powershell
+pwsh -File devtools/netfs/smb_windows.ps1
+$env:XFLOCK_IMPL = "mixed"; pwsh -File devtools/netfs/smb_windows.ps1
+```
+
+macOS SMB (`smbfs`) is explicitly unsupported because Apple’s `smbfs` kernel client enters
+uninterruptible `U`-state deadlocks under concurrent multi-session SMB 3.1.1 locking (see
+[Unsupported Filesystems](xflock-reference.md#unsupported-filesystems)).
 
 Each command sets up its server and mounts, tests them, and cleans up.
 The NFS command makes its second mount from another network namespace and under another
@@ -348,6 +361,13 @@ XFLOCK_IMPL=mixed devtools/netfs/loopback.sh smb
 XFLOCK_IMPL=mixed devtools/netfs/loopback.sh disks
 sudo python3 devtools/netfs/multihost_lab.py build
 sudo python3 devtools/netfs/multihost_lab.py run all
+```
+
+And on Windows (elevated PowerShell):
+
+```powershell
+pwsh -File devtools/netfs/smb_windows.ps1
+$env:XFLOCK_IMPL = "mixed"; pwsh -File devtools/netfs/smb_windows.ps1
 ```
 
 `release.yml` runs the same checks and does not publish if one fails.
