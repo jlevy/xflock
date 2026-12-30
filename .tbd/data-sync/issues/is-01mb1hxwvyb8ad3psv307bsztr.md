@@ -5,14 +5,14 @@ title: "Linux SMB: acquire fails with NotADirectoryError when held/ briefly look
 kind: bug
 status: open
 priority: 1
-version: 11
+version: 12
 labels:
   - pr-40
   - correctness
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T18:45:15.262Z
-updated_at: 2026-12-30T06:11:25.563Z
+updated_at: 2026-12-30T06:12:29.840Z
 closed_at: null
 close_reason: null
 resolution: null
@@ -75,3 +75,5 @@ The failure rate was about 1 in 33 stress runs, so a few green jobs show little:
 With the 4 s limit: 8 clean stress runs so far (one SMB job each at 18ffae5d2 and 05a4b5f53, 4 runs per job). About 100 are needed. Cause still not known, no detail added to the error yet.
 
 With the 4 s limit: 24 clean stress runs by f71190d94 (6 SMB jobs on #43). Cause still not known.
+
+2026-12-30: stack 42 was merged to main (5d1f7dce2) with this open. It no longer blocks a merge; settle it before the v0.3.0 release, or list it as a known issue.
