@@ -233,12 +233,12 @@ Remove an idle container offline with `xflock clean <LOCK_PATH>` or `clean_xfloc
 
 | Feature | `xflock` | `filelock.FileLock` | `filelock.SoftFileLock` | `filelock.StrictSoftFileLock` | SQLite WAL |
 | --- | --- | --- | --- | --- | --- |
-| Local disks (Linux, macOS, Windows) | ✅ (Py/Rs; TS limited on Win) | ✅ | ✅ | ⚠️ (needs hard links; no FAT/exFAT) | ✅ |
-| Default-option NFS (v3 / v4) | ✅ (hard; Linux nfsd verified) | ❌ | ❌ | ⚠️ (`noac` only) | ❌ |
-| ABA-safe release and reclaim | ✅ | ⚠️ (unlink race) | ⚠️ (local reclaim; racy POSIX release) | ✅ | ✅ |
-| Paused-holder safety (no TTL eviction) | ✅ | ✅ (local) | ✅ (no TTL) | ✅ | ✅ |
-| Automatic local crash recovery | ⚠️ (Py/Rs local and NFS; manual on TS/Win, container reboots; see SMB) | ✅ (kernel) | ⚠️ (empty-file gap; local only) | ❌ (manual) | ✅ |
-| SMB network shares | ⚠️ (Win 3.1.1 full; Linux 3.0 mutual exclusion and token release only, no inspect/auto-reclaim; macOS unsupported) | ❌ | ⚠️ (no auto-reclaim) | ❌ (needs hard links) | ❌ |
+| Local disks (Linux, macOS, Windows) | ✅ Py/Rs (all OSes), TS (Linux/macOS)<br>⚠️ TS on Windows (no auto-reclaim) | ✅ | ✅ | ✅ Linux, macOS, Windows (NTFS)<br>❌ No FAT/exFAT (needs hard links) | ✅ |
+| Default-option NFS (v3 / v4) | ✅ Hard mounts (Linux nfsd verified) | ❌ | ❌ | ⚠️ Requires `noac` | ❌ |
+| ABA-safe release and reclaim | ✅ | ⚠️ Unlink race | ✅ Local reclaim<br>❌ Racy POSIX release | ✅ | ✅ |
+| Paused-holder safety (no TTL eviction) | ✅ | ✅ (local) | ✅ (default; no TTL) | ✅ | ✅ |
+| Automatic local crash recovery | ✅ Local disks, NFS, Win SMB (Py/Rs; TS on Linux/macOS)<br>❌ Manual on Linux SMB, TS on Windows, container reboots | ✅ (kernel) | ⚠️ Local disks only (empty-file gap) | ❌ (manual) | ✅ |
+| SMB network shares | ✅ Windows 3.1.1 (full)<br>⚠️ Linux 3.0 (lock/release; no owner inspect or auto-reclaim)<br>❌ macOS `smbfs` (unsupported) | ❌ | ⚠️ Lock/release only (no auto-reclaim) | ❌ (needs hard links) | ❌ |
 | High-frequency local ops (~10k+ ops/sec) | ❌ (~1–3 ms Py/Rs; TS slower on macOS/Win) | ✅ (~0.03 ms) | ⚠️ (~0.5–2 ms) | ❌ (30+ syscalls) | ✅ |
 | Runtime dependencies | 0 (Rust: OS bindings only) | 0 | 0 | 0 | 0 (Python stdlib) |
 
