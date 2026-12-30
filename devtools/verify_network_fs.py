@@ -344,6 +344,7 @@ class InvariantResult:
     operator_release_ok: bool
     median_fsync_true_ms: float
     median_fsync_false_ms: float
+    offline_clean_ok: bool = False
     error: str | None = None
 
 
@@ -1324,6 +1325,7 @@ def run_invariant_checks(
         any_local = False
         all_foreign_retired = True
         all_op_ok = True
+        all_clean_ok = True
         fsync_true_samples: list[float] = []
         fsync_false_samples: list[float] = []
 
@@ -1392,6 +1394,27 @@ def run_invariant_checks(
             fsync_true_samples.append(_measure_driver_cycle_ms(drv, drv_lock, fsync=True))
             fsync_false_samples.append(_measure_driver_cycle_ms(drv, drv_lock, fsync=False))
 
+            # Offline container cleanup after all contenders have stopped.
+            rc_cln1, cln1_res = _run_driver_once(drv, ["clean", "--lock", str(drv_lock)])
+            rc_cln2, cln2_res = _run_driver_once(drv, ["clean", "--lock", str(drv_lock)])
+            clean_ok = (
+                rc_cln1 == 0
+                and bool(cln1_res.get("ok"))
+                and cln1_res.get("cleaned") is True
+                and not drv_lock.exists()
+                and rc_cln2 == 0
+                and bool(cln2_res.get("ok"))
+                and cln2_res.get("cleaned") is False
+            )
+            if not clean_ok and drv_error is None:
+                drv_error = (
+                    f"Offline clean on driver[{drv_idx}] failed: "
+                    f"first={cln1_res}, second={cln2_res}, exists={drv_lock.exists()}"
+                )
+            if drv_lock.exists():
+                shutil.rmtree(drv_lock, ignore_errors=True)
+            all_clean_ok = all_clean_ok and clean_ok
+
         return InvariantResult(
             mount=str(mount),
             is_verified_local_fs=any_local,
@@ -1400,6 +1423,7 @@ def run_invariant_checks(
             operator_release_ok=all_op_ok,
             median_fsync_true_ms=round(statistics.median(fsync_true_samples), 2),
             median_fsync_false_ms=round(statistics.median(fsync_false_samples), 2),
+            offline_clean_ok=all_clean_ok,
             error=drv_error,
         )
 
@@ -1454,6 +1478,24 @@ def run_invariant_checks(
     fsync_true_ms = _measure_cycle_ms(probe_lock, fsync=True)
     fsync_false_ms = _measure_cycle_ms(probe_lock, fsync=False)
 
+    # Offline container cleanup after all contenders have stopped.
+    clean_ok = False
+    try:
+        cleaned_first = xflock.clean_xflock(probe_lock)
+        cleaned_second = xflock.clean_xflock(probe_lock)
+        clean_ok = cleaned_first is True and not probe_lock.exists() and cleaned_second is False
+        if not clean_ok and error is None:
+            error = (
+                f"Offline clean_xflock failed: first={cleaned_first}, "
+                f"second={cleaned_second}, exists={probe_lock.exists()}"
+            )
+    except Exception as exc:  # noqa: BLE001
+        if error is None:
+            error = f"Offline clean_xflock raised {type(exc).__name__}: {exc}"
+    finally:
+        if probe_lock.exists():
+            shutil.rmtree(probe_lock, ignore_errors=True)
+
     return InvariantResult(
         mount=str(mount),
         is_verified_local_fs=is_local,
@@ -1462,6 +1504,7 @@ def run_invariant_checks(
         operator_release_ok=op_ok,
         median_fsync_true_ms=fsync_true_ms,
         median_fsync_false_ms=fsync_false_ms,
+        offline_clean_ok=clean_ok,
         error=error,
     )
 
@@ -1624,12 +1667,14 @@ def main(argv: list[str] | None = None) -> int:
             invariants.error is None
             and invariants.foreign_sibling_retired
             and invariants.operator_release_ok
+            and invariants.offline_clean_ok
         )
         print(
             f"invariants: {'PASS' if inv_ok else 'FAIL'} "
             f"local_fs={invariants.is_verified_local_fs} "
             f"q5_foreign={invariants.foreign_sibling_retired} "
             f"op_release={invariants.operator_release_ok} "
+            f"offline_clean={invariants.offline_clean_ok} "
             f"fsync_true_ms={invariants.median_fsync_true_ms} "
             f"fsync_false_ms={invariants.median_fsync_false_ms}"
             + (f" error={invariants.error}" if invariants.error else "")
