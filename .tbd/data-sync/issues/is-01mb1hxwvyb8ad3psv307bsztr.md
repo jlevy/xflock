@@ -5,14 +5,14 @@ title: "Linux SMB: acquire fails with NotADirectoryError when held/ briefly look
 kind: bug
 status: open
 priority: 1
-version: 9
+version: 10
 labels:
   - pr-40
   - correctness
 dependencies: []
 parent_id: is-01mb1611gqn419ngvz0fh78bfx
 created_at: 2026-12-29T18:45:15.262Z
-updated_at: 2026-12-29T23:31:50.195Z
+updated_at: 2026-12-30T05:32:43.808Z
 closed_at: null
 close_reason: null
 resolution: null
@@ -73,3 +73,5 @@ More on case 1, from Linux v7.0 fs/smb/client/inode.c: cifs_dentry_needs_reval r
 The failure rate was about 1 in 33 stress runs, so a few green jobs show little: it takes about 100 clean stress runs (25 SMB jobs) to be reasonably sure. The change is on #43, but the code belongs to #40, so #40 and #41 still have the 2 s limit.
 
 With the 4 s limit: 8 clean stress runs so far (one SMB job each at 18ffae5d2 and 05a4b5f53, 4 runs per job). About 100 are needed. Cause still not known, no detail added to the error yet.
+
+With the 4 s limit: 20 clean stress runs by 657e9a267 (5 SMB jobs on #43). Cause still not known.
