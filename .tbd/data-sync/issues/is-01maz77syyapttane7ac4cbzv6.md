@@ -5,8 +5,8 @@ title: "Implement Issue #36 ergonomics (on_foreign_entries, cancel_event/LockCan
 kind: feature
 status: closed
 priority: 1
-version: 3
-spec_path: docs/project/specs/active/plan-2026-12-28-v03-f02-container-format.md
+version: 5
+spec_path: docs/project/specs/done/plan-2026-12-28-v03-f02-container-format.md
 delegate: antigravity-d1e04d4b@spud10.local
 labels: []
 dependencies: []
@@ -15,7 +15,7 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-28T20:59:56.749Z
-updated_at: 2026-12-29T02:19:32.718Z
+updated_at: 2026-12-30T15:02:51.335Z
 started_at: 2026-12-28T21:03:45.377Z
 closed_at: 2026-12-29T02:19:32.718Z
 close_reason: "Implemented f02 container format, Issue #36 ergonomics, and backlog bugfixes across Python, Rust, and TypeScript with 100% passing unit, fault, coverage, and 3-way packaged conformance/interop suites."

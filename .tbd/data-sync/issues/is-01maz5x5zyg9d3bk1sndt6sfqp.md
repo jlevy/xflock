@@ -5,8 +5,8 @@ title: Implement f02, InvalidLockContainerError, clean_xflock, xflock clean CLI,
 kind: task
 status: closed
 priority: 1
-version: 4
-spec_path: docs/project/specs/active/plan-2026-12-28-v03-f02-container-format.md
+version: 6
+spec_path: docs/project/specs/done/plan-2026-12-28-v03-f02-container-format.md
 delegate: antigravity-d1e04d4b@spud10.local
 labels: []
 dependencies:
@@ -17,7 +17,7 @@ hold: null
 hold_until: null
 review: null
 created_at: 2026-12-28T20:36:40.061Z
-updated_at: 2026-12-28T21:29:42.579Z
+updated_at: 2026-12-30T15:02:50.153Z
 started_at: 2026-12-28T20:46:11.131Z
 closed_at: 2026-12-28T21:29:42.579Z
 close_reason: "Implemented f02 container format, Option 3B Linux SMB, clean_xflock/CLI, Issue #36 Python ergonomics, xf-72ji, and xf-t0vl with full passing Python test suite"
