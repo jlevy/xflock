@@ -57,9 +57,10 @@ xflock/
 │   ├── src/                 # 4-layer DAG: protocol.ts -> fs.ts -> liveness.ts -> locking.ts
 │   ├── tests/
 │   └── scripts/
-├── docs/                    # Normative spec, CLI reference, design reference, implementation notes, QA guides
+├── docs/                    # Normative spec, CLI reference, design docs, implementation notes, QA guides
 │   ├── xflock-cli.md
 │   ├── xflock-reference.md
+│   ├── xflock-design.md
 │   ├── xflock-spec.md
 │   ├── xflock-notes.md
 │   ├── network-fs-qa.md

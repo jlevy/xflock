@@ -2,8 +2,10 @@
 
 > **Non-Normative:** Living supplemental implementation notes, verification records,
 > and per-language port traps. Normative wire behavior lives solely in
-> [`xflock-spec.md`](xflock-spec.md), and design rationale, operational boundaries, and
-> operator recovery live in [`xflock-reference.md`](xflock-reference.md).
+> [`xflock-spec.md`](xflock-spec.md); lock selection, operational boundaries, and
+> operator recovery live in [`xflock-reference.md`](xflock-reference.md); and the
+> first-principles walkthrough of protocol design forks and layout alternatives lives in
+> [`xflock-design.md`](xflock-design.md).
 
 ## CPython Reference Implementation Notes (`xflock.locking`)
 
@@ -200,6 +202,9 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
   deleted by hand, empty-`<lock>` races, Linux SMB
   `EIO`/`ENOTDIR`, NFS close-time flush errors,
   post-commit interrupts).
+  `test_cli.py`, `test_v02_ergonomics.py`, and the 13-scenario packaged black-box CLI
+  conformance suite (`conformance/cli/run_cli_conformance.py`) also run on Linux, macOS,
+  and Windows in `ci.yml`.
   Time namespaces are tested with synthetic values only.
 - **Live-executed network-filesystem CI (`verify-network-fs.yml`):** Runs on PRs
   touching lock or harness files, on a weekly schedule, and as a pre-release gate in
@@ -276,9 +281,9 @@ entry: in CI, NTFS on `windows-latest` opened `x.lock::$INDEX_ALLOCATION` as the
 
 ### Public Python API Surface (`xflock`)
 
-- **Top-level `xflock` exports (17 symbols):** `xflock`, `acquire_xflock`,
-  `release_xflock`, `inspect_xflock`, `is_valid_lock_name`, `XfLock`, `XfLockError`,
-  `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError`,
+- **Top-level `xflock` exports (18 symbols):** `__version__`, `xflock`,
+  `acquire_xflock`, `release_xflock`, `inspect_xflock`, `is_valid_lock_name`, `XfLock`,
+  `XfLockError`, `LockTimeoutError`, `LockLostError`, `ForeignEntriesLeftoverError`,
   `LockWrongProcessError`, `LockInfo`, `LockOwner`, `LockHolderState`, `LockStatus`,
   `LockOwnerLiveness`, `LockInvalidReason`.
 - **`xflock.locking` module constants:**

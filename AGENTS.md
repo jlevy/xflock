@@ -109,9 +109,11 @@ which says when to stop and review, and which cases deserve code.
 
 `xflock` is a symmetric multi-language repository (`python/`, `rust/`, `typescript/`)
 implementing one language-neutral, `flock`-free atomic directory mutex specification
-([docs/xflock-spec.md](docs/xflock-spec.md)), accompanied by design rationale and
-operational boundaries ([docs/xflock-reference.md](docs/xflock-reference.md)) and
-living implementation notes ([docs/xflock-notes.md](docs/xflock-notes.md)).
+([docs/xflock-spec.md](docs/xflock-spec.md)), accompanied by lock-selection guidance and
+operational boundaries ([docs/xflock-reference.md](docs/xflock-reference.md)),
+first-principles protocol and layout design analysis
+([docs/xflock-design.md](docs/xflock-design.md)), and living implementation notes
+([docs/xflock-notes.md](docs/xflock-notes.md)).
 See [docs/development.md](docs/development.md#repository-layout) for the layout and
 roadmap.
 

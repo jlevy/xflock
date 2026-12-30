@@ -1,10 +1,17 @@
 # xflock Wire and Interoperability Specification
 
+Last updated: 2026-12-28\
+Human oversight: Joshua Levy ([github.com/jlevy](https://github.com/jlevy),
+[x.com/ojoshe](https://x.com/ojoshe))\
+Model credit: Neon, with review by Fable 5.2 and Astra 6.3
+
 This document is the language-neutral wire and interoperability specification for
 `xflock`. Independent implementations in Python, Rust, TypeScript, Go, or other
 languages that conform to this specification interoperate safely on shared lock paths.
-For design rationale, operational boundaries, and operator recovery, see
-[`xflock-reference.md`](xflock-reference.md); for non-normative CPython, Rust, and
+For lock selection, operational boundaries, and operator recovery, see
+[`xflock-reference.md`](xflock-reference.md); for the first-principles walkthrough of
+protocol design forks and layout alternatives, see
+[`xflock-design.md`](xflock-design.md); and for non-normative CPython, Rust, and
 TypeScript implementation notes and the verification boundary, see
 [`xflock-notes.md`](xflock-notes.md).
 
