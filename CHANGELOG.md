@@ -7,6 +7,8 @@ TypeScript packages.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 Self-contained `f02` wire format, fail-fast container validation, offline container cleanup
 (`clean_xflock` / `cleanXflock` / `xflock clean`), live-verified Windows SMB 3.1.1 support
 (with macOS `smbfs` explicitly unsupported), and ergonomics across Python, Rust, and
@@ -64,7 +66,9 @@ with five deliberate operational trade-offs inherent to the persistent-container
 - **Windows SMB 3.1.1 verified in CI:** Live loopback Windows Server 2025 UNC share tests
   now verify 3-language mutual exclusion and cross-language crash recovery.
 - **macOS SMB (`smbfs`) explicitly unsupported:** Moved from unverified to unsupported
-  after empirical testing showed Apple `smbfs`/Finder caching and `rename(2)` anomalies.
+  after live loopback testing on macOS 26.7.3 against Samba 4.25.3 showed Apple’s `smbfs`
+  kernel client deadlocking in permanent uninterruptible `U`-state sleep under concurrent
+  multi-session lock contention.
 
 ### Known Issues
 
@@ -238,6 +242,9 @@ If you need to roll back a deployment from `v0.3.0` (`f02`) to `v0.2.x` (`f01`):
   eliminating client/server clock-skew pruning hazards on NFS and Windows SMB.
 - **Linux NFSv4 `EREMOTEIO` retry:** Bounded retry (up to 3 attempts) on transient Linux
   NFSv4 `EREMOTEIO` during retirement even after a slow RPC exceeds the 1 s local retry cap.
+- **Linux 7.0 `cifs.ko` transient `ENOTDIR` recheck window:** Raised
+  `SMB_NOT_A_DIR_RECHECK_S` from `2.0 s` to `4.0 s` across Python, Rust, and TypeScript to
+  cover back-to-back `cifs.ko` `bogus file nlink value 0` cache-refresh intervals.
 
 ### Documentation
 
