@@ -55,11 +55,11 @@ a best-effort guardrail; other platforms and mount types are not refused automat
 
 ## How It Works
 
-For a lock at `state/index.lock`, `xflock` keeps everything inside one self-contained
+For a lock at `state/example.lock`, `xflock` keeps everything inside one self-contained
 container directory on disk (`f02`):
 
 ```text
-state/index.lock/                                    # Persistent container directory (parent stays quiet)
+state/example.lock/                                  # Persistent container directory (parent stays quiet)
 ├── .xflock-f02                                      # Immutable 0-byte layout marker
 ├── held/                                            # Present iff held (absent or empty when unlocked)
 │   └── owner-20261219T143012Z-481920-k8f2x9q1….json # Flat JSON owner record ("xflock": "f02")
@@ -68,22 +68,22 @@ state/index.lock/                                    # Persistent container dire
 └── clean-<id>/                                      # Detach-first pruning of expired stages
 ```
 
-1. **Verify or initialize container:** Verify `index.lock/` and its immutable 0-byte
+1. **Verify or initialize container:** Verify `example.lock/` and its immutable 0-byte
    `.xflock-f02` marker via `lstat` (zero `listdir` on the hot path; one-time
    initialization refuses non-empty unrelated directories and legacy `f01` locks fail-fast
    off Linux SMB).
 2. **Stage and flush:** Write the flat JSON owner record (`host`, `pid`, keyed
    `machine_id`, `boot_id`, namespaces, and process start time) into
-   `index.lock/stage-<token>/owner-<token>.json` and flush it (`fsync=True` by default).
-3. **Publish atomically:** Rename `index.lock/stage-<token>/` onto `index.lock/held/` in
+   `example.lock/stage-<token>/owner-<token>.json` and flush it (`fsync=True` by default).
+3. **Publish atomically:** Rename `example.lock/stage-<token>/` onto `example.lock/held/` in
    one same-directory atomic rename. Renaming onto an existing non-empty directory fails
    atomically on POSIX, Windows, SMB, and NFS, so at most one contender can acquire the
    lock and the lock is born with complete owner metadata.
 4. **Retire by token:** On release or proven-dead local reclaim, move *only*
-   `index.lock/held/owner-<token>.json` into `index.lock/retire-<attempt_id>.json` (or
-   unlink it in place if the disk is full), call `rmdir(index.lock/held)`, and unlink the
+   `example.lock/held/owner-<token>.json` into `example.lock/retire-<attempt_id>.json` (or
+   unlink it in place if the disk is full), call `rmdir(example.lock/held)`, and unlink the
    receipt. Because every retirement names an exact token, a delayed actor can never remove
-   a successor’s live lock. The idle container (`index.lock/.xflock-f02`) stays on disk;
+   a successor’s live lock. The idle container (`example.lock/.xflock-f02`) stays on disk;
    remove it offline when no process uses the lock via `clean_xflock` / `xflock clean`.
 
 All three libraries also provide read-only lock inspection (`inspect_xflock`), safe
@@ -129,16 +129,16 @@ The standalone `xflock` CLI ships in the Python package (`xflock`, `uvx xflock`,
 
 ```shell
 # Run a shell command under an exclusive lock (creates missing parents with -p):
-uvx xflock run -p state/index.lock -- ./update-index.sh
+uvx xflock run -p state/example.lock -- ./update-state.sh
 
 # Inspect a lock without modifying disk (human-readable or xflock-cli/v1 JSON):
-uvx xflock inspect --json state/index.lock
+uvx xflock inspect --json state/example.lock
 
 # Retire a verified dead lock safely by exact token:
-uvx xflock release --token <TOKEN> state/index.lock
+uvx xflock release --token <TOKEN> state/example.lock
 
 # Remove an idle lock container offline (when no process uses the lock):
-uvx xflock clean state/index.lock
+uvx xflock clean state/example.lock
 ```
 
 See [docs/xflock-cli.md](docs/xflock-cli.md) for exit codes, signal handling, the
@@ -152,14 +152,14 @@ from pathlib import Path
 
 from xflock import xflock
 
-index_path = Path("state/index.json")
-with xflock("state/index.lock", timeout=15.0, make_parents=True):
+counter_path = Path("state/counter.json")
+with xflock("state/example.lock", timeout=15.0, make_parents=True):
     try:
-        data = json.loads(index_path.read_text(encoding="utf-8"))
+        data = json.loads(counter_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         data = {"count": 0}
     data["count"] += 1
-    index_path.write_text(json.dumps(data), encoding="utf-8")
+    counter_path.write_text(json.dumps(data), encoding="utf-8")
 ```
 
 ### Rust
@@ -173,7 +173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .timeout(Duration::from_secs(15))
         .make_parents(true);
 
-    with_xflock("state/index.lock", &opts, |_held| -> std::io::Result<()> {
+    with_xflock("state/example.lock", &opts, |_held| -> std::io::Result<()> {
         // Exclusive critical section.
         Ok(())
     })?;
@@ -186,7 +186,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```ts
 import { withXflock } from "xflock";
 
-await withXflock("state/index.lock", { timeoutMs: 15_000, makeParents: true }, async () => {
+await withXflock("state/example.lock", { timeoutMs: 15_000, makeParents: true }, async () => {
   // Exclusive critical section (also available as withXflockSync, or acquireXflock with `await using`).
 });
 ```

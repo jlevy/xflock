@@ -31,40 +31,40 @@ import {
 } from "xflock";
 
 // Check a lock filename before use:
-if (!isValidLockName("index.lock")) {
+if (!isValidLockName("example.lock")) {
   throw new Error("invalid lock name");
 }
 
 // Async scoped lock (recommended for event-loop applications; supports AbortSignal):
 await withXflock(
-  "state/index.lock",
+  "state/example.lock",
   { timeoutMs: 15_000, makeParents: true },
   async (held) => {
     if (held.released) {
       throw new Error("lock already released");
     }
-    const info = await inspectXflock("state/index.lock");
+    const info = await inspectXflock("state/example.lock");
     if (info.status !== "locked") {
       throw new Error(`unexpected lock status: ${info.status}`);
     }
-    const raw = fs.existsSync("state/index.json")
-      ? fs.readFileSync("state/index.json", "utf8")
+    const raw = fs.existsSync("state/counter.json")
+      ? fs.readFileSync("state/counter.json", "utf8")
       : '{"count":0}';
     const data = JSON.parse(raw) as { count: number };
     data.count += 1;
-    fs.writeFileSync("state/index.json", JSON.stringify(data), "utf8");
+    fs.writeFileSync("state/counter.json", JSON.stringify(data), "utf8");
   },
 );
 
 // Synchronous scoped lock:
-withXflockSync("state/index.lock", { timeoutMs: 15_000 }, () => {
+withXflockSync("state/example.lock", { timeoutMs: 15_000 }, () => {
   // Exclusive critical section.
 });
 
 // Split acquire/release with a bound XfLock handle (supports AbortSignal and Disposable):
 const controller = new AbortController();
 try {
-  const lock = await acquireXflock("state/index.lock", {
+  const lock = await acquireXflock("state/example.lock", {
     timeoutMs: 15_000,
     reclaimDead: false,
     signal: controller.signal,

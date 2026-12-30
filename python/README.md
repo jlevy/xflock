@@ -26,16 +26,16 @@ modules):
 
 ```shell
 # Acquire a lock, run a command, and release on exit:
-xflock run -p -w 15 state/index.lock -- ./update-index.sh
+xflock run -p -w 15 state/example.lock -- ./update-state.sh
 
 # Read-only inspection (text or structured xflock-cli/v1 JSON):
-xflock inspect --json state/index.lock
+xflock inspect --json state/example.lock
 
 # Safe ABA-proof operator release by exact token:
-xflock release --token <TOKEN> state/index.lock
+xflock release --token <TOKEN> state/example.lock
 
 # Safe offline cleanup of an idle lock container:
-xflock clean state/index.lock
+xflock clean state/example.lock
 ```
 
 See the [CLI reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-cli.md) for
@@ -51,24 +51,24 @@ from pathlib import Path
 from xflock import acquire_xflock, xflock
 
 # Portable cross-process lock:
-index_path = Path("state/index.json")
-with xflock("state/index.lock", timeout=15.0, make_parents=True) as held:
+counter_path = Path("state/counter.json")
+with xflock("state/example.lock", timeout=15.0, make_parents=True) as held:
     assert not held.released
     try:
-        data = json.loads(index_path.read_text(encoding="utf-8"))
+        data = json.loads(counter_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         data = {"count": 0}
     data["count"] += 1
-    index_path.write_text(json.dumps(data), encoding="utf-8")
+    counter_path.write_text(json.dumps(data), encoding="utf-8")
 
 # Split acquire/release with context-managed XfLock (map LockTimeoutError only on acquire)
 # and a server-validated pre-publish ownership check (`assert_owned()`):
-lock = acquire_xflock("state/index.lock", timeout=15.0, reclaim_dead=False, private=True)
+lock = acquire_xflock("state/example.lock", timeout=15.0, reclaim_dead=False, private=True)
 with lock:
-    data = json.loads(index_path.read_text(encoding="utf-8"))
+    data = json.loads(counter_path.read_text(encoding="utf-8"))
     data["count"] += 1
     lock.assert_owned()
-    index_path.write_text(json.dumps(data), encoding="utf-8")
+    counter_path.write_text(json.dumps(data), encoding="utf-8")
 ```
 
 ### Inspection, Error Handling, and Safe Lock Names

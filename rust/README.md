@@ -29,15 +29,15 @@ use xflock::{
 };
 
 fn example() -> Result<(), Box<dyn std::error::Error>> {
-    assert!(is_valid_lock_name("index.lock"));
+    assert!(is_valid_lock_name("example.lock"));
     let opts = LockOptions::new()
         .timeout(Duration::from_secs(15))
         .make_parents(true);
 
     // Scoped critical section with automatic release and lock-loss detection:
-    with_xflock("state/index.lock", &opts, |held| -> std::io::Result<()> {
+    with_xflock("state/example.lock", &opts, |held| -> std::io::Result<()> {
         assert!(!held.is_released());
-        let info = inspect_xflock("state/index.lock").unwrap();
+        let info = inspect_xflock("state/example.lock").unwrap();
         assert_eq!(info.status, LockStatus::Locked);
         Ok(())
     })?;
@@ -46,7 +46,7 @@ fn example() -> Result<(), Box<dyn std::error::Error>> {
     let operator_opts = LockOptions::new()
         .timeout(Duration::from_secs(15))
         .reclaim_dead(false);
-    let lock = acquire_xflock("state/index.lock", &operator_opts)?;
+    let lock = acquire_xflock("state/example.lock", &operator_opts)?;
     let released = lock.release()?;
     assert!(released);
     Ok(())

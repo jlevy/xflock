@@ -131,7 +131,7 @@ Exit `0`:
 {
   "schema": "xflock-cli/v1",
   "command": "inspect",
-  "lock_path": "/abs/path/state/index.lock",
+  "lock_path": "/abs/path/state/example.lock",
   "status": "locked",
   "holder_state": "running",
   "invalid_reason": null,
@@ -163,7 +163,7 @@ Exit `74` (non-directory/symlink or operational OS error): `"status"` is `null` 
 {
   "schema": "xflock-cli/v1",
   "command": "release",
-  "lock_path": "/abs/path/state/index.lock",
+  "lock_path": "/abs/path/state/example.lock",
   "token": "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n",
   "released": true,
   "foreign_entries": [],
@@ -183,7 +183,7 @@ Exit `74` (non-directory/symlink or operational OS error): `"status"` is `null` 
 {
   "schema": "xflock-cli/v1",
   "command": "clean",
-  "lock_path": "/abs/path/state/index.lock",
+  "lock_path": "/abs/path/state/example.lock",
   "cleaned": true,
   "invalid_reason": null,
   "entries": [],
