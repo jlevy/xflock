@@ -2884,10 +2884,10 @@ def test_readme_read_modify_write_example_preserves_state_on_read_io_error(
     assert "exists()" not in snippet, "README example must use except FileNotFoundError"
 
     monkeypatch.chdir(tmp_path)
-    index_path = tmp_path / "state" / "index.json"
-    index_path.parent.mkdir(parents=True)
+    counter_path = tmp_path / "state" / "counter.json"
+    counter_path.parent.mkdir(parents=True)
     initial_bytes = b'{"count": 41, "preserved": true}'
-    index_path.write_bytes(initial_bytes)
+    counter_path.write_bytes(initial_bytes)
 
     real_read_text = Path.read_text
     for fail_on_read in (1, 2):
@@ -2905,27 +2905,27 @@ def test_readme_read_modify_write_example_preserves_state_on_read_io_error(
                 _reads: list[int] = reads,
                 **kwargs: Any,
             ) -> str:
-                if self.resolve() == index_path.resolve():
+                if self.resolve() == counter_path.resolve():
                     _reads.append(1)
                     if len(_reads) == _nth:
                         raise _err
                 return real_read_text(self, *args, **kwargs)
 
-            index_path.write_bytes(initial_bytes)
+            counter_path.write_bytes(initial_bytes)
             monkeypatch.setattr(Path, "read_text", fail_read)
             with pytest.raises(OSError):
                 exec(compile(snippet, "README.md", "exec"), {})
             monkeypatch.setattr(Path, "read_text", real_read_text)
             assert len(reads) == fail_on_read
             expected = {"count": 41 + fail_on_read - 1, "preserved": True}
-            assert json.loads(index_path.read_text(encoding="utf-8")) == expected
-            assert _entries(index_path.parent) == [index_path]
+            assert json.loads(counter_path.read_text(encoding="utf-8")) == expected
+            assert _entries(counter_path.parent) == [counter_path]
 
     # The whole block, run against existing state, keeps unrelated fields in both halves.
-    index_path.write_bytes(initial_bytes)
+    counter_path.write_bytes(initial_bytes)
     exec(compile(snippet, "README.md", "exec"), {})
-    assert json.loads(index_path.read_text(encoding="utf-8")) == {"count": 43, "preserved": True}
-    assert _entries(index_path.parent) == [index_path]
+    assert json.loads(counter_path.read_text(encoding="utf-8")) == {"count": 43, "preserved": True}
+    assert _entries(counter_path.parent) == [counter_path]
 
 
 def test_locktmp_stays_and_must_be_a_directory(tmp_path: Path) -> None:
