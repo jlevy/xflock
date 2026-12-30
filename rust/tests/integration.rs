@@ -12,8 +12,8 @@ use std::thread;
 use std::time::Duration;
 
 use xflock::{
-    LockError, LockHolderState, LockOptions, WithLockError, acquire_xflock, release_xflock,
-    with_xflock,
+    ContainerInvalidReason, LockError, LockHolderState, LockOptions, WithLockError, acquire_xflock,
+    clean_xflock, release_xflock, with_xflock,
 };
 
 #[test]
@@ -26,39 +26,49 @@ fn test_public_api_lifecycle_and_drop_panic_safety() {
     let lease = acquire_xflock(&lock, &opts).unwrap();
     assert_eq!(lease.lock_path(), lock);
     assert!(!lease.is_released());
-    assert!(lock.join(format!("owner-{}.json", lease.token())).is_file());
+    assert!(lock.join(".xflock-f02").is_file());
+    assert!(
+        lock.join("held")
+            .join(format!("owner-{}.json", lease.token()))
+            .is_file()
+    );
     assert!(lease.release().unwrap());
     assert!(lease.is_released());
     assert!(!lease.release().unwrap());
-    assert!(!lock.exists());
+    assert!(lock.is_dir());
+    assert!(lock.join(".xflock-f02").is_file());
+    assert!(!lock.join("held").exists());
 
     // RAII Drop releases automatically when handle goes out of scope.
     {
         let _scoped = acquire_xflock(&lock, &opts).unwrap();
-        assert!(lock.is_dir());
+        assert!(lock.join("held").is_dir());
     }
-    assert!(!lock.exists());
+    assert!(!lock.join("held").exists());
 
     // Panic inside `with_xflock` unwinds cleanly, releases the lock, and never double-panics.
     let panic_res = catch_unwind(AssertUnwindSafe(|| {
         let _: Result<(), WithLockError<()>> = with_xflock(&lock, &opts, |lk| {
-            assert!(lk.lock_path().is_dir());
+            assert!(lk.lock_path().join("held").is_dir());
             panic!("intentional critical-section panic");
         });
     }));
     assert!(panic_res.is_err());
     assert!(
-        !lock.exists(),
+        !lock.join("held").exists(),
         "Drop must release lock cleanly during panic unwind"
     );
 
-    // Lock is immediately acquirable after panic unwind.
+    // Lock is immediately acquirable after panic unwind, and offline clean removes the container.
     let after = acquire_xflock(&lock, &opts).unwrap();
     assert!(after.release().unwrap());
+    assert!(clean_xflock(&lock).unwrap());
+    assert!(!lock.exists());
+    assert!(!clean_xflock(&lock).unwrap());
 }
 
 #[test]
-fn test_dotfile_lock_end_to_end_and_sidecar() {
+fn test_dotfile_lock_end_to_end_and_container() {
     let dir = tempfile::tempdir().unwrap();
     let opts = LockOptions::new()
         .timeout(Duration::from_secs(1))
@@ -66,14 +76,14 @@ fn test_dotfile_lock_end_to_end_and_sidecar() {
     let now = LockOptions::new().timeout(Duration::ZERO).fsync(false);
 
     let dot_lock = dir.path().join(".app.lock");
-    let dot_sidecar = dir.path().join(".app.lock.locktmp");
     let held = acquire_xflock(&dot_lock, &opts).unwrap();
+    assert!(dot_lock.join(".xflock-f02").is_file());
     assert!(
         dot_lock
+            .join("held")
             .join(format!("owner-{}.json", held.token()))
             .is_file()
     );
-    assert!(dot_sidecar.is_dir());
     match acquire_xflock(&dot_lock, &now) {
         Err(LockError::Timeout {
             holder_state,
@@ -86,9 +96,13 @@ fn test_dotfile_lock_end_to_end_and_sidecar() {
         other => panic!("expected Timeout(Running), got {other:?}"),
     }
     assert!(held.release().unwrap());
-    assert!(!dot_lock.exists());
-    assert!(dot_sidecar.is_dir());
-    assert!(fs::read_dir(&dot_sidecar).unwrap().next().is_none());
+    assert!(dot_lock.is_dir());
+    assert!(!dot_lock.join("held").exists());
+    let entries: Vec<String> = fs::read_dir(&dot_lock)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec![String::from(".xflock-f02")]);
 
     for valid in [
         ".xflock",
@@ -97,20 +111,19 @@ fn test_dotfile_lock_end_to_end_and_sidecar() {
         ".con.lock",
         "..a",
         ".a-b_c",
+        ".locktmp",
+        "foo.locktmp",
     ] {
         let p = dir.path().join(valid);
         let res: Result<(), WithLockError<()>> = with_xflock(&p, &opts, |lk| {
-            assert!(lk.lock_path().is_dir());
+            assert!(lk.lock_path().join("held").is_dir());
             Ok(())
         });
         res.unwrap();
+        assert!(p.join(".xflock-f02").is_file());
+        assert!(!p.join("held").exists());
+        assert!(clean_xflock(&p).unwrap());
         assert!(!p.exists());
-        let expected_sidecar = if valid.starts_with('.') {
-            format!("{valid}.locktmp")
-        } else {
-            format!(".{valid}.locktmp")
-        };
-        assert!(dir.path().join(expected_sidecar).is_dir());
     }
 
     for invalid in [
@@ -118,12 +131,6 @@ fn test_dotfile_lock_end_to_end_and_sidecar() {
         "..",
         "...",
         ".foo.",
-        ".locktmp",
-        ".LOCKTMP",
-        ".foo.locktmp",
-        ".foo.LOCKTMP",
-        "foo.locktmp",
-        "foo.LockTmp",
         "-app.lock",
         "NUL.lock",
         "COM1.lock",
@@ -149,7 +156,7 @@ fn test_public_error_taxonomy() {
         Err(LockError::InvalidInput { .. })
     ));
     assert!(matches!(
-        acquire_xflock(dir.path().join(".foo.locktmp"), &opts),
+        acquire_xflock(dir.path().join("-bad.lock"), &opts),
         Err(LockError::InvalidInput { .. })
     ));
     assert!(matches!(
@@ -171,9 +178,40 @@ fn test_public_error_taxonomy() {
         Err(LockError::NotADirectory { .. })
     ));
 
+    // Legacy f01 lock directory is refused fail-fast with InvalidContainer(LegacyF01Lock).
+    let legacy = dir.path().join("legacy.lock");
+    fs::create_dir(&legacy).unwrap();
+    let legacy_tok = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n";
+    fs::write(legacy.join(format!("owner-{legacy_tok}.json")), b"{}").unwrap();
+    match acquire_xflock(&legacy, &opts) {
+        Err(LockError::InvalidContainer {
+            reason,
+            record_token,
+            ..
+        }) => {
+            assert_eq!(reason, ContainerInvalidReason::LegacyF01Lock);
+            assert_eq!(record_token.as_deref(), Some(legacy_tok));
+        }
+        other => panic!("expected InvalidContainer(LegacyF01Lock), got {other:?}"),
+    }
+    assert!(matches!(
+        clean_xflock(&legacy),
+        Err(LockError::InvalidContainer {
+            reason: ContainerInvalidReason::LegacyF01Lock,
+            ..
+        })
+    ));
+
     // Timeout while self-held reports Running + holder_token.
     let live_lock = dir.path().join("live.lock");
     let held = acquire_xflock(&live_lock, &opts).unwrap();
+    assert!(matches!(
+        clean_xflock(&live_lock),
+        Err(LockError::InvalidContainer {
+            reason: ContainerInvalidReason::NotEmpty,
+            ..
+        })
+    ));
     match acquire_xflock(&live_lock, &opts) {
         Err(LockError::Timeout {
             holder_state,
@@ -224,7 +262,7 @@ fn test_public_error_taxonomy() {
     // A leftover entry blocks the path, but the lock and its handle are released.
     let blocked = dir.path().join("blocked.lock");
     let held = acquire_xflock(&blocked, &opts).unwrap();
-    fs::write(blocked.join("not-ours"), b"").unwrap();
+    fs::write(blocked.join("held").join("not-ours"), b"").unwrap();
     match held.release() {
         Err(LockError::ForeignEntriesLeftover {
             lock_path, entries, ..
@@ -320,6 +358,8 @@ fn test_threaded_and_multiprocess_mutual_exclusion_counter_oracle() {
         .parse()
         .unwrap();
     assert_eq!(final_val, threads * iters + procs * 10);
+    assert!(!lock_path.join("held").exists());
+    assert!(clean_xflock(lock_path.as_ref()).unwrap());
     assert!(!lock_path.exists());
 }
 
@@ -363,7 +403,7 @@ fn test_relative_lock_path_anchored_across_chdir() {
     // Change working directory while holding the lock; release must still target dir_a/rel.lock!
     std::env::set_current_dir(dir_b.path()).unwrap();
     assert!(lease.release().unwrap());
-    assert!(!dir_a.path().join("rel.lock").exists());
+    assert!(!dir_a.path().join("rel.lock").join("held").exists());
     assert!(!dir_b.path().join("rel.lock").exists());
 
     std::env::set_current_dir(orig_cwd).unwrap();
@@ -384,7 +424,11 @@ fn test_parent_directory_name_that_is_not_utf8() {
     let opts = LockOptions::new().timeout(Duration::ZERO).fsync(false);
     let held = acquire_xflock(&lock, &opts).unwrap();
     assert_eq!(held.lock_path(), lock);
-    assert!(lock.join(format!("owner-{}.json", held.token())).is_file());
+    assert!(
+        lock.join("held")
+            .join(format!("owner-{}.json", held.token()))
+            .is_file()
+    );
     assert!(matches!(
         acquire_xflock(&lock, &opts),
         Err(LockError::Timeout {
@@ -393,7 +437,7 @@ fn test_parent_directory_name_that_is_not_utf8() {
         })
     ));
     assert!(held.release().unwrap());
-    fs::remove_dir(parent.join(".x.lock.locktmp")).unwrap();
+    assert!(clean_xflock(&lock).unwrap());
     assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
@@ -437,9 +481,13 @@ fn test_forked_child_never_releases_parents_lock() {
     assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
     assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
     // Parent's lock is still intact and parent releases it cleanly!
-    assert!(lock.join(format!("owner-{}.json", lease.token())).is_file());
+    assert!(
+        lock.join("held")
+            .join(format!("owner-{}.json", lease.token()))
+            .is_file()
+    );
     assert!(lease.release().unwrap());
-    assert!(!lock.exists());
+    assert!(!lock.join("held").exists());
 }
 
 #[cfg(unix)]
@@ -483,7 +531,7 @@ fn test_child_forked_during_another_threads_release_can_release() {
     // SAFETY: Waiting on valid child PID.
     assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
     assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
-    assert!(!shared_lock.exists());
+    assert!(!shared_lock.join("held").exists());
 }
 
 #[cfg(unix)]
@@ -522,7 +570,7 @@ fn test_serialize_in_process_release_resets_after_native_c_fork() {
     // SAFETY: Waiting on valid child PID.
     assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
     assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
-    assert!(!lock.exists());
+    assert!(!lock.join("held").exists());
 }
 
 #[cfg(target_os = "linux")]
@@ -577,9 +625,13 @@ fn test_fork_real_nested_pidns_pid1_collision() {
         assert_eq!(unsafe { libc::waitpid(pid, &raw mut status, 0) }, pid);
         assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
         // Parent PID 1's owner record must still be intact and releasable by parent.
-        assert!(lock.join(format!("owner-{}.json", lease.token())).is_file());
+        assert!(
+            lock.join("held")
+                .join(format!("owner-{}.json", lease.token()))
+                .is_file()
+        );
         assert!(lease.release().unwrap());
-        assert!(!lock.exists());
+        assert!(!lock.join("held").exists());
         return;
     }
 
@@ -630,7 +682,7 @@ fn test_fork_real_nested_pidns_pid1_collision() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
-    assert!(!lock.exists());
+    assert!(!lock.join("held").exists());
 }
 
 #[cfg(windows)]
@@ -647,7 +699,7 @@ fn test_windows_native_ntfs_junction_and_long_path() {
         .timeout(Duration::from_secs(2))
         .fsync(false);
 
-    // 1. Native NTFS directory junction (`cmd /C mklink /J`) at `<lock>` and at `.<name>.locktmp`.
+    // 1. Native NTFS directory junction (`cmd /C mklink /J`) at `<lock>` and at `<lock>/held`.
     let target_dir = dir.path().join("junction_target");
     fs::create_dir(&target_dir).unwrap();
     let sentinel = target_dir.join("keep.txt");
@@ -686,30 +738,31 @@ fn test_windows_native_ntfs_junction_and_long_path() {
     );
     assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
 
-    let lock_with_junction_tmp = dir.path().join("jtmp.lock");
-    let junction_tmp = dir.path().join(".jtmp.lock.locktmp");
-    let mk_tmp = std::process::Command::new("cmd")
+    let lock_with_junction_held = dir.path().join("jheld.lock");
+    fs::create_dir(&lock_with_junction_held).unwrap();
+    fs::write(lock_with_junction_held.join(".xflock-f02"), b"").unwrap();
+    let junction_held = lock_with_junction_held.join("held");
+    let mk_held = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
-        .arg(&junction_tmp)
+        .arg(&junction_held)
         .arg(&target_dir)
         .output()
         .unwrap();
     assert!(
-        mk_tmp.status.success(),
-        "mklink /J for locktmp failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&mk_tmp.stdout),
-        String::from_utf8_lossy(&mk_tmp.stderr),
+        mk_held.status.success(),
+        "mklink /J for held failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&mk_held.stdout),
+        String::from_utf8_lossy(&mk_held.stderr),
     );
     assert!(matches!(
-        acquire_xflock(&lock_with_junction_tmp, &zero_opts),
+        acquire_xflock(&lock_with_junction_held, &zero_opts),
         Err(LockError::NotADirectory { .. })
     ));
     assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
-    assert!(!lock_with_junction_tmp.exists());
 
     // Remove junctions cleanly before proceeding (removes reparse point only, not target).
     fs::remove_dir(&junction_lock).unwrap();
-    fs::remove_dir(&junction_tmp).unwrap();
+    fs::remove_dir(&junction_held).unwrap();
     assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
 
     // 2. `\\?\` verbatim lock path strictly exceeding Windows MAX_PATH (260 chars).
@@ -741,6 +794,7 @@ fn test_windows_native_ntfs_junction_and_long_path() {
     let lease = acquire_xflock(&long_lock, &opts).unwrap();
     assert!(
         long_lock
+            .join("held")
             .join(format!("owner-{}.json", lease.token()))
             .is_file()
     );
@@ -756,14 +810,16 @@ fn test_windows_native_ntfs_junction_and_long_path() {
         other => panic!("expected Timeout(Running) on long path, got {other:?}"),
     }
     assert!(lease.release().unwrap());
-    assert!(!long_lock.exists());
+    assert!(!long_lock.join("held").exists());
 
     let scoped: Result<u32, WithLockError<std::io::Error>> =
         with_xflock(&long_lock, &opts, |held| {
-            assert!(held.lock_path().is_dir());
+            assert!(held.lock_path().join("held").is_dir());
             Ok(7)
         });
     assert_eq!(scoped.unwrap(), 7);
+    assert!(!long_lock.join("held").exists());
+    assert!(clean_xflock(&long_lock).unwrap());
     assert!(!long_lock.exists());
 
     // Remove the >260-char tree via verbatim path so `tempfile::TempDir` drop succeeds cleanly.
@@ -784,7 +840,11 @@ fn test_windows_long_path_without_a_prefix() {
 
     let opts = LockOptions::new().timeout(Duration::ZERO).fsync(false);
     let lease = acquire_xflock(&lock, &opts).unwrap();
-    assert!(lock.join(format!("owner-{}.json", lease.token())).is_file());
+    assert!(
+        lock.join("held")
+            .join(format!("owner-{}.json", lease.token()))
+            .is_file()
+    );
     assert!(matches!(
         acquire_xflock(&lock, &opts),
         Err(LockError::Timeout {
@@ -793,6 +853,6 @@ fn test_windows_long_path_without_a_prefix() {
         })
     ));
     assert!(lease.release().unwrap());
-    fs::remove_dir(parent.join(".plain_long.lock.locktmp")).unwrap();
+    assert!(clean_xflock(&lock).unwrap());
     assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
 }

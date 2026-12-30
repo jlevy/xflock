@@ -22,17 +22,19 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import xflock
 
 STEPS = ["cycle", "cycle", "live", "live", "die", "die", "die-acquiring", "die-releasing", "look"]
+CRASH_STEPS = frozenset({"die", "die-acquiring", "die-releasing"})
+INJECTED_CRASH_EXIT_CODE = 42
 TIMEOUT_S = 8.0
 
 
 def look(directory: Path) -> None:
     """Fill this mount's cache: attributes, listings, and owner records."""
-    for path in (directory, directory / ".x.locktmp", directory / "x"):
+    for path in (directory, directory / "x", directory / "x" / "held"):
         with contextlib.suppress(OSError):
             os.lstat(path)
             for name in os.listdir(path):
@@ -41,7 +43,7 @@ def look(directory: Path) -> None:
 
 
 def die(*_args: object, **_kwargs: object) -> NoReturn:
-    os._exit(0)
+    os._exit(INJECTED_CRASH_EXIT_CODE)
 
 
 def lock_step(step: str, directory: Path, mounts: list[Path]) -> str | None:
@@ -56,7 +58,7 @@ def lock_step(step: str, directory: Path, mounts: list[Path]) -> str | None:
         if step == "die-releasing":
             os.unlink = die  # The first unlink follows the rename that gives up the lock.
         return None if held.release() else "release() returned False"
-    except (OSError, RuntimeError) as exc:
+    except Exception as exc:
         return f"{type(exc).__name__}: {exc}"
 
 
@@ -64,17 +66,46 @@ def run_in_child(step: str, directory: Path, mounts: list[Path]) -> str | None:
     reader, writer = os.pipe()
     pid = os.fork()
     if pid == 0:
+        exit_code = 0
         try:
+            os.close(reader)
             if step == "die-acquiring":
-                os.rename = die
-            os.write(writer, (lock_step(step, directory, mounts) or "").encode())
+                real_rename: Any = os.rename
+
+                def die_on_publish_rename(src: Any, dst: Any, **kwargs: Any) -> None:
+                    if os.path.basename(os.fsdecode(dst)) == "held":
+                        die()
+                    real_rename(src, dst, **kwargs)
+
+                os.rename = die_on_publish_rename
+            problem = lock_step(step, directory, mounts)
+            payload = "OK" if problem is None else f"FAIL:{problem}"
+            os.write(writer, payload.encode("utf-8"))
+        except BaseException as exc:
+            exit_code = 1
+            with contextlib.suppress(OSError):
+                os.write(writer, f"FAIL:{type(exc).__name__}: {exc}".encode())
         finally:
-            os._exit(0)
+            with contextlib.suppress(OSError):
+                os.close(writer)
+            os._exit(exit_code)
     os.close(writer)
-    with os.fdopen(reader) as result:
-        problem = result.read()
-    os.waitpid(pid, 0)
-    return problem or None
+    with os.fdopen(reader, encoding="utf-8", errors="replace") as result:
+        raw = result.read()
+    _, status = os.waitpid(pid, 0)
+    exited = os.WIFEXITED(status)
+    code = os.WEXITSTATUS(status) if exited else None
+    if raw.startswith("FAIL:"):
+        return raw.removeprefix("FAIL:")
+    if step in CRASH_STEPS:
+        if code == INJECTED_CRASH_EXIT_CODE and not raw:
+            return None
+        if raw == "OK":
+            return f"step {step!r} completed without triggering injected crash"
+        return f"child failed unexpectedly during {step!r} (status={status}, output={raw!r})"
+    if code == 0 and raw == "OK":
+        return None
+    return f"child failed unexpectedly during {step!r} (status={status}, output={raw!r})"
 
 
 def main() -> int:

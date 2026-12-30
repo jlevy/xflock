@@ -398,7 +398,7 @@ def network_partition(lab: Lab) -> None:
 
 
 def stale_directory(lab: Lab) -> None:
-    """The sidecar of an unused lock is replaced through another mount; this one has it cached."""
+    """The container of an unused lock is replaced through another mount; this one has it cached."""
     second = "/mnt/nfs4b"
     lab.sh(
         "c1",
@@ -407,12 +407,12 @@ def stale_directory(lab: Lab) -> None:
     )
 
     name = f"stale-{uuid.uuid4().hex[:8]}"
-    cached, other = f"{NFS4}/{name}/.x.locktmp", f"{second}/{name}/.x.locktmp"
+    cached, other = f"{NFS4}/{name}/x", f"{second}/{name}/x"
     lab.sh(
         "c1",
-        f"mkdir -p {cached}; "
+        f"mkdir -p {cached} && : > {cached}/.xflock-f02; "
         f"for i in 1 2 3 4 5 6; do ls -la {NFS4}/{name} {cached}; stat {cached}; sleep 0.1; "
-        f"done > /dev/null; rmdir {other}; mkdir -p {other}/stage-other",
+        f"done > /dev/null; rm -rf {other}; mkdir -p {other}/stage-other && : > {other}/.xflock-f02",
     )
     got = lab.attempt("c1", f"{NFS4}/{name}/x")
     check("acquire recovers", got["result"] == "acquired", got)

@@ -228,14 +228,10 @@ def test_language_with_another_lock_name_rule_is_reported(
         assert "name" in {case["family"] for case in found}, pattern
 
     real_valid = proto._is_valid_lock_name
-    lock_name_re = re.compile(f"{first}{rest}{{0,127}}{no_final_dot}")
     device_re = re.compile(r"(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\Z)")
 
-    def allows_locktmp(raw: str) -> bool:
-        return lock_name_re.fullmatch(raw) is not None and device_re.match(raw) is None
-
-    def case_sensitive_locktmp(raw: str) -> bool:
-        return allows_locktmp(raw) and not raw.endswith(".locktmp")
+    def rejects_locktmp(raw: str) -> bool:
+        return real_valid(raw) and not raw.lower().endswith(".locktmp")
 
     def rejects_bare_locktmp(raw: str) -> bool:
         return real_valid(raw) and not raw.endswith("locktmp")
@@ -244,8 +240,7 @@ def test_language_with_another_lock_name_rule_is_reported(
         return real_valid(raw) and device_re.match(raw.lstrip(".")) is None
 
     for wrong in (
-        allows_locktmp,
-        case_sensitive_locktmp,
+        rejects_locktmp,
         rejects_bare_locktmp,
         rejects_leading_dot_device,
     ):
@@ -380,7 +375,7 @@ def test_the_default_run_reports_a_bound_that_is_off_by_one(
         }
 
     # Format tag grammar and current format number divergences are caught in the default run.
-    found = _diverging_cases(monkeypatch, "_RECORD_FORMAT_NUM", 2, count)
+    found = _diverging_cases(monkeypatch, "_RECORD_FORMAT_NUM", 3, count)
     assert "owner_json" in {case["family"] for case in found}
     for bad_re in (
         r"f(0[0-9]|[1-9][0-9]{1,3})",  # accepts f00

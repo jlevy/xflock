@@ -618,8 +618,9 @@ closing the flaws of Candidates 7D and 7E:
       during initialization—so a local attacker cannot bypass it by pre-creating
       `/tmp/victim.lock/.xflock-f02`.
    4. Verify `lstat(<lock>/.xflock-f02)` (rechecking transient Linux SMB `ENOTDIR`) is a
-      regular non-symlink file. If `.xflock-f02` exists as a symlink, directory, or FIFO,
-      fail fast with `not_a_lock` rather than entering initialization. Otherwise, the
+      0-byte regular non-symlink file. If `.xflock-f02` exists as a symlink, directory,
+      FIFO, or non-empty file, fail fast with `not_a_lock` rather than entering
+      initialization. Otherwise, the
       container identity and layout version are verified identically across Linux, macOS,
       Windows, NFS, and all SMB clients (`PC5`). Because `.xflock-f02` is an immutable
       0-byte dotfile, it cannot tear or corrupt, and on POSIX an idle `ls job.lock/`
@@ -637,15 +638,18 @@ closing the flaws of Candidates 7D and 7E:
       sticky-directory ownership check.
    2. **Linux SMB fast-init (`XF-INS-05`):** On a Linux SMB mount, skip `listdir(<lock>/)`
       completely—both during initialization and during holder-only pruning
-      (`XF-PRN-04`)—and create `<lock>/.xflock-f02` directly via
-      `open(O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o664)` and `close` (reconciling
-      `EEXIST` with `lstat` verifying a regular non-symlink file). This keeps `XF-INS-05`
-      unconditional on Linux SMB at the explicit trade-off that non-empty `app_data/`
-      refusal and incompatible-format fail-fast detection are skipped on Linux SMB.
+      (`XF-PRN-04`)—check for legacy `f01` sibling `.<name>.locktmp` (and `<name>.locktmp`
+      for dotfile names) directories via `lstat` only (ignoring any `.locktmp` directory
+      carrying a valid 0-byte `.xflock-f02` marker), and create `<lock>/.xflock-f02`
+      directly via `open(O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o664)` and `close`
+      (reconciling `EEXIST` with `lstat` verifying a 0-byte regular non-symlink file). This
+      keeps `XF-INS-05` unconditional on Linux SMB while still catching legacy `f01`
+      sibling `.locktmp` directories; only non-empty `app_data/` refusal (and an `f01` lock
+      whose sibling `.locktmp` was removed) cannot be detected without listing `<lock>/`.
       **All other filesystems (local disks, NFS, macOS and Windows SMB):** List
       `<lock>/`:
       - If `.xflock-f02` is present (a peer finished initialization), verify via `lstat`
-        that it is a regular non-symlink file and enter the fast path.
+        that it is a 0-byte regular non-symlink file and enter the fast path.
       - If `owner-<token>.json` is present (`f01` places `owner-*.json` inside `<lock>/`
         and `retire-*.json` in `.<name>.locktmp/`), fail fast with
         `InvalidLockContainerError` (`reason="legacy_f01_lock"`, extracting `record_token`
@@ -663,7 +667,7 @@ closing the flaws of Candidates 7D and 7E:
    4. Re-list `<lock>/` once:
       - Check for `.xflock-f02` *first*. If a racing `f02` peer finished Step 2.5 and
         already created `stage-*` or `held/` alongside `.xflock-f02`, verify
-        `.xflock-f02` is a regular non-symlink file, unlink own `.init-<token>`
+        `.xflock-f02` is a 0-byte regular non-symlink file, unlink own `.init-<token>`
         (suppressing `ENOENT` if Rule 5 pruned it after a long pause), and enter the fast
         path.
       - Otherwise, apply the same check as Step 2.2: every entry must be a 0-byte regular
@@ -764,7 +768,7 @@ closing the flaws of Candidates 7D and 7E:
    container is an explicit **offline** operator action—safe only when no contenders use
    `<LOCK_PATH>`, just like deleting `.<name>.locktmp/` by hand in `f01`. `xflock clean`
    verifies via `lstat` that `<lock>` is a real non-symlink directory, `.xflock-f02` is a
-   regular non-symlink file, and **`.xflock-f02` is the sole entry** in `<lock>/`
+   0-byte regular non-symlink file, and **`.xflock-f02` is the sole entry** in `<lock>/`
    (refusing if `held/`, any staging entry, *or* any benign foreign file such as
    `.DS_Store` is present—otherwise unlinking `.xflock-f02` before `rmdir` fails with
    `ENOTEMPTY` would break a working container into `not_a_lock`). It is *not* race-safe

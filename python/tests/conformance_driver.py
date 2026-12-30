@@ -25,12 +25,14 @@ from typing import Any
 import xflock
 from xflock import (
     ForeignEntriesLeftoverError,
+    InvalidLockContainerError,
     LockLostError,
     LockTimeoutError,
     LockWrongProcessError,
     XfLock,
     XfLockError,
     acquire_xflock,
+    clean_xflock,
     inspect_xflock,
     is_valid_lock_name,
     release_xflock,
@@ -75,6 +77,8 @@ def _error_kind(exc: BaseException) -> str:
         return "lost"
     if isinstance(exc, ForeignEntriesLeftoverError):
         return "foreign_entries_leftover"
+    if isinstance(exc, InvalidLockContainerError):
+        return "invalid_container"
     if isinstance(exc, LockWrongProcessError):
         return "wrong_process"
     if isinstance(exc, _BodyError):
@@ -105,6 +109,10 @@ def _error_payload(exc: BaseException) -> dict[str, Any]:
     }
     if isinstance(exc, ForeignEntriesLeftoverError):
         payload["token"] = exc.token
+        payload["foreign_entries"] = list(exc.entries)
+    elif isinstance(exc, InvalidLockContainerError):
+        payload["invalid_reason"] = exc.reason
+        payload["record_token"] = exc.record_token
         payload["foreign_entries"] = list(exc.entries)
     return payload
 
@@ -145,17 +153,17 @@ def _cmd_identity(args: argparse.Namespace) -> int:
     probe_lock = target_dir / f"xflock-id-{probe_id}.lock"
     lease = acquire_xflock(probe_lock, timeout=5.0, fsync=False)
     try:
-        owner_file = probe_lock / f"owner-{lease.token}.json"
+        owner_file = probe_lock / "held" / f"owner-{lease.token}.json"
         record: dict[str, Any] = json.loads(owner_file.read_text(encoding="utf-8"))
         owner: dict[str, Any] = record
     finally:
         lease.release()
+        clean_xflock(probe_lock)
 
     # Determine `is_verified_local_fs` purely behaviorally using ONLY public
     # `acquire_xflock(reclaim_dead=True)` against a synthetic earlier-boot lock. On a Linux SMB
     # mount, nobody looks at the holder, and the state is "contended".
     synth_lock = target_dir / f"xflock-localprobe-{probe_id}.lock"
-    synth_locktmp = target_dir / f".{synth_lock.name}.locktmp"
     # Year-2000 UTC timestamp is >120 s before any current machine's boot time.
     synth_token = f"20000101T000000Z-000000-{_random_base36(64)}"
     own_boot = str(owner.get("boot_id") or "").lower()
@@ -172,7 +180,9 @@ def _cmd_identity(args: argparse.Namespace) -> int:
     is_verified_local_fs = False
     try:
         synth_lock.mkdir()
-        (synth_lock / f"owner-{synth_token}.json").write_text(
+        (synth_lock / ".xflock-f02").write_bytes(b"")
+        (synth_lock / "held").mkdir()
+        (synth_lock / "held" / f"owner-{synth_token}.json").write_text(
             json.dumps(synth_record), encoding="utf-8"
         )
         try:
@@ -189,8 +199,6 @@ def _cmd_identity(args: argparse.Namespace) -> int:
     finally:
         if synth_lock.exists():
             shutil.rmtree(synth_lock, ignore_errors=True)
-        if synth_locktmp.exists():
-            shutil.rmtree(synth_locktmp, ignore_errors=True)
 
     _emit({"owner": owner, "is_verified_local_fs": is_verified_local_fs})
     return 0
@@ -335,6 +343,16 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_clean(args: argparse.Namespace) -> int:
+    try:
+        cleaned = clean_xflock(args.lock)
+        _emit({"ok": True, "cleaned": cleaned})
+        return 0
+    except (XfLockError, ValueError, OSError) as exc:
+        _emit(_error_payload(exc))
+        return 1
+
+
 def _cmd_validate_name(args: argparse.Namespace) -> int:
     _emit({"ok": True, "valid": is_valid_lock_name(args.name)})
     return 0
@@ -376,14 +394,14 @@ def _run_with_lock_body(
         extra["early_release"] = lk.release()
         return
     if mode == "unlink-owner":
-        (lk.lock_path / f"owner-{lk.token}.json").unlink()
+        (lk.lock_path / "held" / f"owner-{lk.token}.json").unlink()
         return
     if mode == "corrupt-owner":
-        (lk.lock_path / f"owner-{lk.token}.json").write_text("{corrupt", encoding="utf-8")
+        (lk.lock_path / "held" / f"owner-{lk.token}.json").write_text("{corrupt", encoding="utf-8")
         return
     if mode.startswith("add-foreign:"):
         foreign_name = mode.split(":", 1)[1]
-        (lk.lock_path / foreign_name).write_bytes(b"junk")
+        (lk.lock_path / "held" / foreign_name).write_bytes(b"junk")
         return
     raise ValueError(f"unknown --body mode: {mode!r}")
 
@@ -490,6 +508,10 @@ def build_parser() -> argparse.ArgumentParser:
     insp = subparsers.add_parser("inspect", help="Read-only lock inspection.")
     insp.add_argument("--lock", required=True)
     insp.set_defaults(func=_cmd_inspect)
+
+    cln = subparsers.add_parser("clean", help="Offline removal of an unused f02 lock container.")
+    cln.add_argument("--lock", required=True)
+    cln.set_defaults(func=_cmd_clean)
 
     vname = subparsers.add_parser("validate-name", help="Validate a single lock filename.")
     vname.add_argument("--name", required=True)

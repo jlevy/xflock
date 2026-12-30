@@ -1,23 +1,31 @@
-//! Integration tests for v0.2 ergonomics, single-dot sidecars, and read-only lock inspection.
+//! Integration tests for ergonomics, self-contained `f02` containers, and read-only lock inspection.
 
 use std::fs;
 use std::path::Path;
 
 use xflock::{
-    LockError, LockInvalidReason, LockOptions, LockOwnerLiveness, LockStatus, acquire_xflock,
-    inspect_xflock, is_valid_lock_name, release_xflock, with_xflock,
+    ContainerInvalidReason, LockError, LockInvalidReason, LockOptions, LockOwnerLiveness,
+    LockStatus, acquire_xflock, clean_xflock, inspect_xflock, is_valid_lock_name, release_xflock,
+    with_xflock,
 };
 
 const SAMPLE_TOKEN: &str = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n";
 const SAMPLE_TOKEN_2: &str = "20261219T143013Z-481920-k8f2x9q1m0v7c3b5p4m";
 
-fn write_owner_json(lock_dir: &Path, token: &str, body: &str) {
+fn make_f02_container(lock_dir: &Path) {
     fs::create_dir_all(lock_dir).expect("mkdir");
-    fs::write(lock_dir.join(format!("owner-{token}.json")), body).expect("write owner");
+    fs::write(lock_dir.join(".xflock-f02"), b"").expect("write marker");
+}
+
+fn write_owner_json(lock_dir: &Path, token: &str, body: &str) {
+    make_f02_container(lock_dir);
+    let held = lock_dir.join("held");
+    fs::create_dir_all(&held).expect("mkdir held");
+    fs::write(held.join(format!("owner-{token}.json")), body).expect("write owner");
 }
 
 #[test]
-fn test_is_valid_lock_name_and_single_dot_sidecars() {
+fn test_is_valid_lock_name_and_f02_containers() {
     for good in [
         "index.lock",
         ".xflock",
@@ -25,6 +33,9 @@ fn test_is_valid_lock_name_and_single_dot_sidecars() {
         "_job.lock",
         "..job.lock",
         "COM0.lock",
+        "foo.locktmp",
+        "foo.LOCKTMP",
+        ".locktmp",
     ] {
         assert!(is_valid_lock_name(good), "{good} should be valid");
     }
@@ -32,9 +43,6 @@ fn test_is_valid_lock_name_and_single_dot_sidecars() {
         "",
         "-bad.lock",
         "trailing.",
-        "foo.locktmp",
-        "foo.LOCKTMP",
-        ".locktmp",
         "CON",
         "nul.lock",
         "dir/app.lock",
@@ -46,25 +54,29 @@ fn test_is_valid_lock_name_and_single_dot_sidecars() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let opts = LockOptions::new().fsync(false);
-    for (name, expected_sidecar) in [
-        ("settings.lock", ".settings.lock.locktmp"),
-        (".settings.lock", ".settings.lock.locktmp"),
-        (".xflock", ".xflock.locktmp"),
-        ("_job.lock", "._job.lock.locktmp"),
-        ("..job.lock", "..job.lock.locktmp"),
+    for name in [
+        "settings.lock",
+        ".settings.lock",
+        ".xflock",
+        "_job.lock",
+        "..job.lock",
+        "foo.locktmp",
     ] {
         let lp = dir.path().join(name);
         let res: Result<(), xflock::WithLockError<()>> = with_xflock(&lp, &opts, |_| Ok(()));
         res.expect("acquire/release");
-        assert!(dir.path().join(expected_sidecar).is_dir(), "{name}");
+        assert!(lp.join(".xflock-f02").is_file(), "{name}");
+        assert!(!lp.join("held").exists(), "{name}");
     }
 
-    // Holding `settings.lock` and `.settings.lock` simultaneously shares `.settings.lock.locktmp/` safely.
+    // Holding `settings.lock` and `.settings.lock` simultaneously uses isolated containers.
     let plain = acquire_xflock(dir.path().join("settings.lock"), &opts).expect("acquire plain");
     let dot = acquire_xflock(dir.path().join(".settings.lock"), &opts).expect("acquire dot");
     assert_ne!(plain.token(), dot.token());
     assert!(dot.release().expect("release dot"));
     assert!(plain.release().expect("release plain"));
+    assert!(clean_xflock(dir.path().join("settings.lock")).expect("clean plain"));
+    assert!(clean_xflock(dir.path().join(".settings.lock")).expect("clean dot"));
 }
 
 #[test]
@@ -72,7 +84,7 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
     let dir = tempfile::tempdir().expect("tempdir");
     let opts = LockOptions::new().fsync(false);
 
-    // 1. Unlocked (parent exists vs parent missing)
+    // 1. Unlocked (parent exists vs parent missing vs idle f02 container)
     let absent = dir.path().join("absent.lock");
     let info = inspect_xflock(&absent).expect("inspect absent");
     assert_eq!(info.status, LockStatus::Unlocked);
@@ -90,9 +102,10 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
         Some("parent directory does not exist")
     );
 
-    // 2. Empty directory
+    // 2. Empty held directory inside f02 container
     let empty = dir.path().join("empty.lock");
-    fs::create_dir(&empty).expect("mkdir empty");
+    make_f02_container(&empty);
+    fs::create_dir(empty.join("held")).expect("mkdir empty held");
     let info_e = inspect_xflock(&empty).expect("inspect empty");
     assert_eq!(info_e.status, LockStatus::Empty);
 
@@ -106,9 +119,13 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
     assert_eq!(info_h.token(), Some(lease.token()));
     assert_eq!(info_h.record_token.as_deref(), Some(lease.token()));
     let owner = info_h.owner.as_ref().expect("owner");
-    assert_eq!(owner.format, "f01");
+    assert_eq!(owner.format, "f02");
     assert_eq!(owner.pid, std::process::id());
     assert!(lease.release().expect("release"));
+    assert_eq!(
+        inspect_xflock(&held_path).expect("inspect idle").status,
+        LockStatus::Unlocked
+    );
 
     // 4. Held lock with host=null (unknown)
     let null_host = dir.path().join("null_host.lock");
@@ -116,7 +133,7 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
         &null_host,
         SAMPLE_TOKEN,
         &format!(
-            r#"{{"xflock":"f01","token":"{SAMPLE_TOKEN}","host":null,"pid":4242,"machine_id":null,"boot_id":null,"pidns":null,"timens":null,"start":null}}"#
+            r#"{{"xflock":"f02","token":"{SAMPLE_TOKEN}","host":null,"pid":4242,"machine_id":null,"boot_id":null,"pidns":null,"timens":null,"start":null}}"#
         ),
     );
     let null_host_info = inspect_xflock(&null_host).expect("inspect null host");
@@ -130,7 +147,7 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
     // 5. invalid: foreign_entries alongside valid owner
     let dirty = dir.path().join("dirty.lock");
     let lease_d = acquire_xflock(&dirty, &opts).expect("acquire dirty");
-    fs::write(dirty.join(".DS_Store"), "junk").expect("write junk");
+    fs::write(dirty.join("held").join(".DS_Store"), "junk").expect("write junk");
     let info_d = inspect_xflock(&dirty).expect("inspect dirty");
     assert_eq!(info_d.status, LockStatus::Invalid);
     assert_eq!(
@@ -140,7 +157,7 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
     assert_eq!(info_d.holder_state, Some(LockOwnerLiveness::Running));
     assert_eq!(info_d.token(), Some(lease_d.token()));
     assert_eq!(info_d.foreign_entries, vec![String::from(".DS_Store")]);
-    fs::remove_file(dirty.join(".DS_Store")).expect("rm junk");
+    fs::remove_file(dirty.join("held").join(".DS_Store")).expect("rm junk");
     assert!(lease_d.release().expect("release dirty"));
 
     // 6. invalid: unreadable_record (0-byte regular file exposes record_token and recovers)
@@ -157,34 +174,63 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
     assert!(
         release_xflock(&zero, info_z.record_token.as_deref().expect("tok")).expect("recover zero")
     );
-    assert!(!zero.exists());
+    assert!(!zero.join("held").exists());
+    assert!(zero.join(".xflock-f02").is_file());
 
-    // 7. invalid: unsupported_format (f02 regular file)
-    let f02 = dir.path().join("f02.lock");
+    // 7. invalid: unsupported_format (f03 future regular file & f01 record inside f02 container)
+    let f03 = dir.path().join("f03.lock");
     write_owner_json(
-        &f02,
+        &f03,
         SAMPLE_TOKEN,
-        &format!(r#"{{"xflock":"f02","token":"{SAMPLE_TOKEN}"}}"#),
+        &format!(r#"{{"xflock":"f03","token":"{SAMPLE_TOKEN}"}}"#),
     );
-    let info_f02 = inspect_xflock(&f02).expect("inspect f02");
-    assert_eq!(info_f02.status, LockStatus::Invalid);
+    let info_f03 = inspect_xflock(&f03).expect("inspect f03");
+    assert_eq!(info_f03.status, LockStatus::Invalid);
     assert_eq!(
-        info_f02.invalid_reason,
+        info_f03.invalid_reason,
         Some(LockInvalidReason::UnsupportedFormat)
     );
-    assert_eq!(info_f02.record_token.as_deref(), Some(SAMPLE_TOKEN));
+    assert_eq!(info_f03.record_token.as_deref(), Some(SAMPLE_TOKEN));
     assert!(
-        info_f02
+        info_f03
             .detail
             .as_deref()
-            .is_some_and(|d| d.starts_with("unsupported lock format: f02"))
+            .is_some_and(|d| d.starts_with("unsupported lock format: f03"))
     );
+
+    let legacy_rec = dir.path().join("f01_rec.lock");
+    write_owner_json(
+        &legacy_rec,
+        SAMPLE_TOKEN,
+        &format!(
+            r#"{{"xflock":"f01","token":"{SAMPLE_TOKEN}","host":"r","pid":42,"machine_id":null,"boot_id":null,"pidns":null,"timens":null,"start":null}}"#
+        ),
+    );
+    let info_f01_rec = inspect_xflock(&legacy_rec).expect("inspect f01 rec");
+    assert_eq!(info_f01_rec.status, LockStatus::Invalid);
+    assert_eq!(
+        info_f01_rec.invalid_reason,
+        Some(LockInvalidReason::UnsupportedFormat)
+    );
+
+    // 7b. invalid: legacy_f01_lock (owner-*.json at root without .xflock-f02)
+    let legacy_dir = dir.path().join("legacy_f01.lock");
+    fs::create_dir(&legacy_dir).expect("mkdir legacy");
+    fs::write(legacy_dir.join(format!("owner-{SAMPLE_TOKEN}.json")), "{}").expect("write legacy");
+    let info_leg = inspect_xflock(&legacy_dir).expect("inspect legacy");
+    assert_eq!(info_leg.status, LockStatus::Invalid);
+    assert_eq!(
+        info_leg.invalid_reason,
+        Some(LockInvalidReason::LegacyF01Lock)
+    );
+    assert_eq!(info_leg.record_token.as_deref(), Some(SAMPLE_TOKEN));
+    assert_eq!(info_leg.foreign_entries, Vec::<String>::new());
 
     // 8. invalid: multiple_owners
     let multi = dir.path().join("multi.lock");
     write_owner_json(&multi, SAMPLE_TOKEN, "");
     write_owner_json(&multi, SAMPLE_TOKEN_2, "");
-    fs::write(multi.join("stray.txt"), "x").expect("write stray");
+    fs::write(multi.join("held").join("stray.txt"), "x").expect("write stray");
     let info_m = inspect_xflock(&multi).expect("inspect multi");
     assert_eq!(info_m.status, LockStatus::Invalid);
     assert_eq!(
@@ -196,9 +242,10 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
 
     // 9. invalid: not_a_lock + 64-entry cap + Unicode scalar sort
     let notlock = dir.path().join("notlock.lock");
-    fs::create_dir(&notlock).expect("mkdir notlock");
+    make_f02_container(&notlock);
+    fs::create_dir(notlock.join("held")).expect("mkdir notlock held");
     for i in 0..70 {
-        fs::write(notlock.join(format!("item-{i:03}")), "").expect("write item");
+        fs::write(notlock.join("held").join(format!("item-{i:03}")), "").expect("write item");
     }
     let info_nl = inspect_xflock(&notlock).expect("inspect notlock");
     assert_eq!(info_nl.status, LockStatus::Invalid);
@@ -211,10 +258,32 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
             .is_some_and(|d| d.contains("showing 64 of 70"))
     );
 
+    let unmarked = dir.path().join("unmarked.lock");
+    fs::create_dir(&unmarked).expect("mkdir unmarked");
+    fs::write(unmarked.join("README.md"), "user data").expect("write readme");
+    let info_unmarked = inspect_xflock(&unmarked).expect("inspect unmarked");
+    assert_eq!(info_unmarked.status, LockStatus::Invalid);
+    assert_eq!(
+        info_unmarked.invalid_reason,
+        Some(LockInvalidReason::NotALock)
+    );
+    assert_eq!(
+        info_unmarked.foreign_entries,
+        vec![String::from("README.md")]
+    );
+    assert!(matches!(
+        acquire_xflock(&unmarked, &opts),
+        Err(LockError::InvalidContainer {
+            reason: ContainerInvalidReason::NotALock,
+            ..
+        })
+    ));
+
     let sort_dir = dir.path().join("sort.lock");
-    fs::create_dir(&sort_dir).expect("mkdir sort");
-    fs::write(sort_dir.join("\u{10000}"), "").expect("write astral");
-    fs::write(sort_dir.join("\u{e000}"), "").expect("write bmp");
+    make_f02_container(&sort_dir);
+    fs::create_dir(sort_dir.join("held")).expect("mkdir sort held");
+    fs::write(sort_dir.join("held").join("\u{10000}"), "").expect("write astral");
+    fs::write(sort_dir.join("held").join("\u{e000}"), "").expect("write bmp");
     let info_s = inspect_xflock(&sort_dir).expect("inspect sort");
     assert_eq!(
         info_s.foreign_entries,
@@ -240,7 +309,7 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
         &mismatch,
         tok_m1,
         &format!(
-            "{{\"xflock\":\"f01\",\"token\":\"{tok_m2}\",\"host\":\"r\",\"pid\":42,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}}\n"
+            "{{\"xflock\":\"f02\",\"token\":\"{tok_m2}\",\"host\":\"r\",\"pid\":42,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}}\n"
         ),
     );
     let info_mis = inspect_xflock(&mismatch).expect("inspect mismatch");
@@ -275,20 +344,26 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
         assert!(matches!(sym_err, LockError::NotADirectory { .. }));
         assert_eq!(sym_err.lock_path(), Some(sym_lock.as_path()));
 
-        // Symlink owner file inside lock dir yields unreadable_record with record_token=None.
+        // Symlink owner file inside held dir yields unreadable_record with record_token=None.
         let sym_owner_dir = dir.path().join("sym_owner.lock");
-        fs::create_dir(&sym_owner_dir).expect("mkdir sym_owner");
+        make_f02_container(&sym_owner_dir);
+        fs::create_dir(sym_owner_dir.join("held")).expect("mkdir sym_owner held");
         let tok_sym = "20261219T143012Z-481920-symown00000001";
         let decoy = dir.path().join("decoy.json");
         fs::write(
             &decoy,
             format!(
-                "{{\"xflock\":\"f01\",\"token\":\"{tok_sym}\",\"host\":\"r\",\"pid\":42,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}}\n"
+                "{{\"xflock\":\"f02\",\"token\":\"{tok_sym}\",\"host\":\"r\",\"pid\":42,\"machine_id\":null,\"boot_id\":null,\"pidns\":null,\"timens\":null,\"start\":null}}\n"
             ),
         )
         .expect("write decoy");
-        symlink(&decoy, sym_owner_dir.join(format!("owner-{tok_sym}.json")))
-            .expect("symlink owner");
+        symlink(
+            &decoy,
+            sym_owner_dir
+                .join("held")
+                .join(format!("owner-{tok_sym}.json")),
+        )
+        .expect("symlink owner");
         let info_sym = inspect_xflock(&sym_owner_dir).expect("inspect sym_owner");
         assert_eq!(info_sym.status, LockStatus::Invalid);
         assert_eq!(
@@ -302,8 +377,15 @@ fn test_inspect_xflock_all_states_and_invalid_reasons() {
             use std::ffi::OsStr;
             use std::os::unix::ffi::OsStrExt;
             let raw_dir = dir.path().join("raw_bytes.lock");
-            fs::create_dir(&raw_dir).expect("mkdir raw_bytes");
-            fs::write(raw_dir.join(OsStr::from_bytes(b"bad_\xff_name")), b"").expect("write raw");
+            make_f02_container(&raw_dir);
+            fs::create_dir(raw_dir.join("held")).expect("mkdir raw_bytes held");
+            fs::write(
+                raw_dir
+                    .join("held")
+                    .join(OsStr::from_bytes(b"bad_\xff_name")),
+                b"",
+            )
+            .expect("write raw");
             let info_raw = inspect_xflock(&raw_dir).expect("inspect raw_bytes");
             assert_eq!(
                 info_raw.foreign_entries,

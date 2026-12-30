@@ -32,6 +32,9 @@ xflock inspect --json state/index.lock
 
 # Safe ABA-proof operator release by exact token:
 xflock release --token <TOKEN> state/index.lock
+
+# Safe offline cleanup of an idle lock container:
+xflock clean state/index.lock
 ```
 
 See the [CLI reference](https://github.com/jlevy/xflock/blob/main/docs/xflock-cli.md) for
@@ -102,30 +105,36 @@ except (XfLockError, OSError) as exc:
 ```
 
 The last component of a lock path is its name: up to 128 ASCII letters, digits, `_`, `-`,
-and `.`, not starting with `-`, not ending with `.` or `.locktmp`, and not a Windows device
-name such as `NUL`. Check candidate names with `is_valid_lock_name()`.
+and `.`, not starting with `-`, not ending with `.`, and not a Windows device name such as
+`NUL`. Check candidate names with `is_valid_lock_name()`.
 
 ## Public API
 
 Top-level `xflock` exports:
 
-- `xflock(lock_path, *, timeout=30.0, poll_interval=0.05, reclaim_dead=True, make_parents=False, fsync=True)`
-- `acquire_xflock(...) -> XfLock`
+- `xflock(lock_path, *, timeout=30.0, poll_interval=0.05, reclaim_dead=True, make_parents=False, fsync=True, cancel_event=None, on_foreign_entries="raise")`
+- `acquire_xflock(..., cancel_event=None) -> XfLock`
 - `release_xflock(lock_path, *, token: str) -> bool`
-- `inspect_xflock(lock_path) -> LockInfo` (strictly read-only; never creates sidecars, modifies timestamps, or reclaims)
+- `clean_xflock(lock_path) -> bool` (offline removal of an idle `f02` container)
+- `inspect_xflock(lock_path) -> LockInfo` (strictly read-only; never creates containers, modifies timestamps, or reclaims)
 - `is_valid_lock_name(name: str) -> bool`
-- `XfLock` (`lock_path`, `token`, `released`, `release()`)
+- `format_release_command(lock_path, *, token: str) -> str`
+- `XfLock` (`lock_path`, `token`, `released`, `release(on_foreign_entries="raise")`, `release_command()`)
 - `XfLockError` (common base class for all protocol exceptions; carries `lock_path`)
 - `LockTimeoutError(XfLockError)` (`lock_path`, `holder_token`, `holder_state`)
 - `LockLostError(XfLockError)` (`lock_path`, `token`)
 - `ForeignEntriesLeftoverError(XfLockError)` (`lock_path`, `token`, `entries`)
 - `LockWrongProcessError(XfLockError)` (`lock_path`, `token`, `owner_pid`, `current_pid`)
-- `LockInfo` (`lock_path`, `status`, `holder_state`, `invalid_reason`, `owner`, `token`, `record_token`, `foreign_entries`, `detail`)
+- `InvalidLockContainerError(XfLockError)` (`lock_path`, `reason`, `record_token`, `entries`)
+- `LockCancelledError(XfLockError)` (`lock_path`)
+- `LockInfo` (`lock_path`, `status`, `holder_state`, `invalid_reason`, `owner`, `token`, `record_token`, `foreign_entries`, `detail`, `release_command()`)
 - `LockOwner` (`format`, `token`, `host`, `pid`, `machine_id`, `boot_id`, `pidns`, `timens`, `start`)
+- `ForeignEntriesPolicy` (`Literal["raise", "warn"]`)
 - `LockHolderState` (`Literal["running", "contended", "unknown", "dead", "invalid"]`)
 - `LockStatus` (`Literal["unlocked", "empty", "locked", "unlisted", "contended", "invalid"]`)
 - `LockOwnerLiveness` (`Literal["running", "dead", "unknown"]`)
-- `LockInvalidReason` (`Literal["foreign_entries", "unsupported_format", "unreadable_record", "multiple_owners", "not_a_lock"]`)
+- `LockInvalidReason` (`Literal["foreign_entries", "unsupported_format", "unreadable_record", "multiple_owners", "not_a_lock", "legacy_f01_lock"]`)
+- `LockContainerInvalidReason` (`Literal["legacy_f01_lock", "not_a_lock", "not_empty"]`)
 
 All protocol exceptions inherit directly from `XfLockError(Exception)` rather than
 `RuntimeError` or `OSError`; catch `(XfLockError, OSError)` in teardown or retry code that
@@ -133,11 +142,11 @@ handles both protocol failures and filesystem errors.
 
 ## Known Limits
 
-- **One hidden directory stays:** `.<name>.locktmp/` (or `<name>.locktmp/` when `<name>`
-  already starts with `.`, such as `.settings.lock`) stays, empty, next to an unlocked
-  lock. Use a fixed set of distinct lock names (avoid confusingly similar names in the
-  same directory, such as `foo.lock` and `.foo.lock` at once, which share
-  `.foo.lock.locktmp/`), not a new one for each job.
+- **Idle container stays on disk:** `<lock>/` (containing the immutable 0-byte
+  `.xflock-f02` marker) stays on disk when unlocked so the parent directory stays quiet
+  after first use. Use a fixed set of distinct lock names rather than a new name per job,
+  and remove an idle container offline with `clean_xflock()` or `xflock clean` when no
+  process uses the lock.
 - **Unsupported filesystems:** FUSE mounts (`gcsfuse`, `s3fs`, `sshfs`, `fuse-overlayfs`,
   macOS and Windows FUSE), closed or unverified host-to-VM/container folder shares
   (including `virtiofs`), `9p` (`v9fs`, including WSL2 `/mnt/c`), NFS

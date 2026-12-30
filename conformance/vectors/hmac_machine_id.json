@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generator": "devtools/generate_vectors.py",
-  "source_commit": "xflock f01",
+  "source_commit": "xflock f02",
   "domain": "hmac_machine_id",
   "description": "Normative HMAC-SHA256 machine_id derivation and Linux/macOS/Windows platform identifier normalization.",
   "hmac_message": "xflock machine_id",

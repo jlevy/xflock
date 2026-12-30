@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "spec_version": "xflock f01",
+  "spec_version": "xflock f02",
   "description": "Declarative Tier 3 commit-boundary and OS-boundary fault catalog covering the fault-injection tests in python/tests/test_xflock.py.",
   "faults": [
     {
@@ -340,7 +340,7 @@
       "id": "contender-waits-for-another-users-lock",
       "category": "posix_compat",
       "spec_ids": ["XF-LAY-04", "XF-PUB-02"],
-      "syscall_boundary": "rename(stage, lock) -> EPERM",
+      "syscall_boundary": "rename(stage, held) -> EPERM",
       "injected_fault": "In a sticky directory, the commit rename onto the lock of another user is refused with EPERM until that user releases.",
       "expected_outcome": "The contender waits and acquires the lock after the release.",
       "python_test": "test_contender_waits_for_another_users_lock"
@@ -1001,6 +1001,15 @@
       "injected_fault": "Failed acquire has unsettled_tokens=[T1] while: (a) non-SMB <lock> is a foreign/corrupt directory containing only junk.txt; (b) Linux SMB <lock> is a regular file after the acquire deadline expires (and separately a transient cached non-dir hiding T1); (c) non-SMB <lock> is held by a healthy successor owner-T2.json.",
       "expected_outcome": "(a) Rollback confirms absence via lstat without listing <lock> and attaches no false 'may still hold' note; (b) Linux SMB regular file settles once as not_a_dir without a 6-second stall or false note, while a transient cached non-dir still resolves and rolls back T1; (c) Rollback does zero listdir and zero open of owner-T2.json.",
       "python_test": "test_rollback_unsettled_tokens_skips_inspect_when_lstat_confirms_absent"
+    },
+    {
+      "id": "sticky-parent-foreign-owner-refused",
+      "category": "posix_compat",
+      "spec_ids": ["XF-PUB-08"],
+      "syscall_boundary": "stat(<parent>) / lstat(<lock>) / geteuid() during container verification",
+      "injected_fault": "Lock container inside a POSIX sticky world-writable parent (resolved through symlinks like /tmp -> /private/tmp) is owned by a UID differing from both geteuid() and stat(<parent>).st_uid.",
+      "expected_outcome": "Acquire fails fast with plain PermissionError (EACCES, without the cross-user hint) before writing any file inside <lock>/.",
+      "python_test": "test_sticky_parent_ownership_check_follows_symlinked_parent"
     }
   ]
 }

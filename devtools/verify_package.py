@@ -202,6 +202,9 @@ def smoke_test_wheel(wheel_path: Path, expected_version: str) -> None:
             "    assert not held.released\n"
             "    out.write_text('packaged-ok', encoding='utf-8')\n"
             "assert held.released\n"
+            "assert lock_path.is_dir() and not (lock_path / 'held').exists()\n"
+            "assert sorted(p.name for p in lock_path.iterdir()) == ['.xflock-f02']\n"
+            "assert xflock.clean_xflock(lock_path) is True\n"
             "assert not lock_path.exists()\n"
             "assert out.read_text(encoding='utf-8') == 'packaged-ok'\n"
         )
@@ -263,6 +266,17 @@ def smoke_test_wheel(wheel_path: Path, expected_version: str) -> None:
             insp_data = json.loads(insp_res.stdout)
             if insp_data.get("status") != "unlocked":
                 raise ValueError(f"CLI {cli_argv} inspect output mismatch: {insp_res.stdout!r}")
+            clean_res = subprocess.run(
+                [*cli_argv, "clean", "--json", "cli-smoke.lock"],
+                cwd=tmp_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            clean_data = json.loads(clean_res.stdout)
+            if clean_data.get("cleaned") is not True or (tmp_dir / "cli-smoke.lock").exists():
+                raise ValueError(f"CLI {cli_argv} clean output mismatch: {clean_res.stdout!r}")
 
 
 def main() -> int:

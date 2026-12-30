@@ -153,7 +153,7 @@
     },
     "test_locktmp_stays_and_must_be_a_directory": {
       "covered_by": [
-        "scenario:locktmp-stays-and-symlink-refusal"
+        "scenario:container-stays-and-marker-refusal"
       ]
     },
     "test_forked_child_never_releases_parents_lock": {
@@ -714,7 +714,7 @@
         "scenario:release-handles-appledouble-sibling"
       ]
     },
-    "test_foreign_sibling_with_dead_holder_and_locktmp_sidecar": {
+    "test_foreign_sibling_with_dead_holder_and_container_sibling": {
       "covered_by": [
         "scenario:release-retires-owner-with-foreign-siblings",
         "scenario:pruner-preserves-foreign-and-live-locks"
@@ -733,7 +733,7 @@
     "test_windows_native_ntfs_junction_and_verbatim_long_path": {
       "native": {
         "typescript": [
-          "typescript/tests/paths.test.ts::refuses a junction as the lock and as its .locktmp directory",
+          "typescript/tests/paths.test.ts::refuses a junction as the lock and as its held directory",
           "typescript/tests/paths.test.ts::locks a path of more than 260 characters with and without a prefix"
         ],
         "rust": [
@@ -750,6 +750,258 @@
           "rust/tests/integration.rs::test_windows_long_path_without_a_prefix"
         ]
       }
+    },
+    "test_symlink_to_valid_f02_container_refused_everywhere": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::enforces XF-PUB-08 sticky-parent ownership, xf-72ji attempt_id, xf-tsl3 mtime anchor, and xf-t0vl EREMOTEIO",
+          "typescript/tests/v02_ergonomics.test.ts::enforces sticky-parent ownership, symlink refusal in releaseXflock, and SMB unmarked inspect"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_container_init_races_anomalies_and_clean_edges"
+        ]
+      }
+    },
+    "test_preexisting_f02_container_on_linux_fuse_refused": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::enforces read-only non-mutation, XF-INS-05 Linux SMB unlisted, and ESTALE churn"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_container_init_races_anomalies_and_clean_edges"
+        ]
+      }
+    },
+    "test_app_data_dir_with_held_subdir_untouched_and_zero_writes": {
+      "covered_by": [
+        "scenario:refuse-symlink-file-and-foreign-dir"
+      ],
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::covers f02 container init races, marker/held anomalies, SMB marker rechecks, init pruning, and cleanXflock edges"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_container_init_races_anomalies_and_clean_edges"
+        ]
+      }
+    },
+    "test_concurrent_init_races_vanishing_peer_and_completed_marker": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::covers f02 container init races, marker/held anomalies, SMB marker rechecks, init pruning, and cleanXflock edges"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_container_init_races_anomalies_and_clean_edges"
+        ]
+      }
+    },
+    "test_precreated_container_works_under_readonly_parent": {
+      "covered_by": [
+        "scenario:container-stays-and-marker-refusal"
+      ]
+    },
+    "test_linux_smb_option_3b_never_lists_container_or_held": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::enforces read-only non-mutation, XF-INS-05 Linux SMB unlisted, and ESTALE churn",
+          "typescript/tests/v02_ergonomics.test.ts::enforces sticky-parent ownership, symlink refusal in releaseXflock, and SMB unmarked inspect"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_linux_smb_option_3b_zero_listdir_across_lifecycle"
+        ]
+      }
+    },
+    "test_clean_xflock_semantics_and_never_unlinks_marker_when_not_empty": {
+      "covered_by": [
+        "scenario:container-stays-and-marker-refusal"
+      ],
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::cleanXflock removes empty f02 containers and refuses legacy, unmarked, or non-empty dirs"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_clean_xflock_refuses_non_empty_and_legacy_f01_and_cleans_idle"
+        ]
+      }
+    },
+    "test_release_succeeds_without_marker_and_locktmp_name_is_valid": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::validates XF-NAM-02 lock names including .locktmp names and runtime non-string guard",
+          "typescript/tests/v02_ergonomics.test.ts::keeps f02 locks self-contained inside <lock>/ with .xflock-f02 and no external sidecar"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_release_succeeds_even_if_marker_removed"
+        ]
+      }
+    },
+    "test_hot_path_acquire_verifies_container_only_once": {
+      "excluded": "Python internal call-count check on _ensure_container_dir; Rust and TypeScript mirror the container_verified flag in prepare_stage_dir / prepareStageDirGen."
+    },
+    "test_f01_legacy_lock_and_f01_record_inside_f02_are_refused": {
+      "covered_by": [
+        "scenario:refuse-symlink-file-and-foreign-dir"
+      ],
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::inspects all LockStatus and LockInvalidReason states identically in async and sync modes"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_inspect_xflock_churn_estale_and_owner_edge_cases"
+        ]
+      }
+    },
+    "test_xf_72ji_persisted_retire_attempt_id_reconciles_on_retry": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::enforces XF-PUB-08 sticky-parent ownership, xf-72ji attempt_id, xf-tsl3 mtime anchor, and xf-t0vl EREMOTEIO"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_persisted_retire_attempt_id_recovers_after_lost_reply_retry"
+        ]
+      }
+    },
+    "test_xf_t0vl_linux_nfsv4_eremoteio_retries_past_local_1s_cap": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::enforces XF-PUB-08 sticky-parent ownership, xf-72ji attempt_id, xf-tsl3 mtime anchor, and xf-t0vl EREMOTEIO"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_linux_nfsv4_eremoteio_retries_retire_rename_past_local_cap"
+        ]
+      }
+    },
+    "test_on_foreign_entries_policy_release_and_context_manager": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::supports onForeignEntries callback on release, releaseSync, withXflock, and withXflockSync"
+        ],
+        "rust": {
+          "excluded": "Rust returns Result<bool, LockError> directly so callers match LockError::ForeignEntriesLeftover without a policy parameter."
+        }
+      }
+    },
+    "test_cancel_event_and_lock_cancelled_error": {
+      "native": {
+        "typescript": [
+          "typescript/tests/async_and_properties.test.ts::mid-contention abort cleans up stageDir, preserves holder, and handles 20 concurrent waiters"
+        ],
+        "rust": {
+          "excluded": "Rust acquire_xflock uses LockOptions::timeout rather than a cancel_event parameter."
+        }
+      }
+    },
+    "test_format_release_command_and_handle_and_info_helpers": {
+      "excluded": "Python-only CLI command formatting helpers (format_release_command, XfLock.release_command, LockInfo.release_command); Rust and TypeScript do not ship a CLI."
+    },
+    "test_h1_ensure_container_and_contention_recover_from_estale_and_vanished_dir": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::covers f02 container init races, marker/held anomalies, SMB marker rechecks, init pruning, and cleanXflock edges"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::h1_estale_and_m1_windows_prune_anchor_recover_cleanly"
+        ]
+      }
+    },
+    "test_m1_windows_maybe_prune_passes_now_s_none": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::enforces XF-PUB-08 sticky-parent ownership, xf-72ji attempt_id, xf-tsl3 mtime anchor, and xf-t0vl EREMOTEIO"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::h1_estale_and_m1_windows_prune_anchor_recover_cleanly"
+        ]
+      }
+    },
+    "test_l1_linux_smb_symlink_statfs_guard": {
+      "native": {
+        "typescript": [
+          "typescript/tests/xflock.test.ts::avoids symlink statfs fallback in isLinuxSmbFilesystem (L1)"
+        ],
+        "rust": [
+          "rust/src/fs.rs::linux_mount_kind_never_falls_back_to_parent_on_existing_path"
+        ]
+      }
+    },
+    "test_l7_windows_batch_hint_uses_windows_double_quoting": {
+      "excluded": "Python CLI Windows batch-file execution hint; Rust and TypeScript do not ship the xflock CLI."
+    },
+    "test_a2_linux_mount_kind_never_falls_back_to_parent_on_existing_path": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::covers A2/A3 mount-kind gating, S1 SMB legacy sidecars, A10 marker size, S2 clean race, S6 legacy release, and S8 2nd-listdir race"
+        ],
+        "rust": [
+          "rust/src/fs.rs::linux_mount_kind_never_falls_back_to_parent_on_existing_path"
+        ]
+      }
+    },
+    "test_a3_unknown_linux_mount_gates_init_on_container_creation": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::covers A2/A3 mount-kind gating, S1 SMB legacy sidecars, A10 marker size, S2 clean race, S6 legacy release, and S8 2nd-listdir race"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_review_fixes_a3_s1_a10_s2_s6_and_second_listdir_race"
+        ]
+      }
+    },
+    "test_s1_linux_smb_fast_init_checks_legacy_f01_sidecars_and_allows_f02_locktmp": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::covers A2/A3 mount-kind gating, S1 SMB legacy sidecars, A10 marker size, S2 clean race, S6 legacy release, and S8 2nd-listdir race"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_review_fixes_a3_s1_a10_s2_s6_and_second_listdir_race"
+        ]
+      }
+    },
+    "test_a10_nonempty_marker_file_refused_everywhere_and_preserved_by_clean": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::covers A2/A3 mount-kind gating, S1 SMB legacy sidecars, A10 marker size, S2 clean race, S6 legacy release, and S8 2nd-listdir race"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_review_fixes_a3_s1_a10_s2_s6_and_second_listdir_race"
+        ]
+      }
+    },
+    "test_s2_clean_xflock_restores_marker_and_maps_enotempty_on_rmdir_race": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::covers A2/A3 mount-kind gating, S1 SMB legacy sidecars, A10 marker size, S2 clean race, S6 legacy release, and S8 2nd-listdir race"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_review_fixes_a3_s1_a10_s2_s6_and_second_listdir_race"
+        ]
+      }
+    },
+    "test_s6_release_xflock_detects_legacy_f01_lock_instead_of_returning_false": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::covers A2/A3 mount-kind gating, S1 SMB legacy sidecars, A10 marker size, S2 clean race, S6 legacy release, and S8 2nd-listdir race"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_review_fixes_a3_s1_a10_s2_s6_and_second_listdir_race"
+        ]
+      }
+    },
+    "test_s8_second_listdir_init_race_unlinks_init_file_and_fails_fast": {
+      "native": {
+        "typescript": [
+          "typescript/tests/v02_ergonomics.test.ts::covers A2/A3 mount-kind gating, S1 SMB legacy sidecars, A10 marker size, S2 clean race, S6 legacy release, and S8 2nd-listdir race"
+        ],
+        "rust": [
+          "rust/src/locking/fault_tests.rs::f02_review_fixes_a3_s1_a10_s2_s6_and_second_listdir_race"
+        ]
+      }
+    },
+    "test_s11_interrupt_after_stage_mkdir_and_init_create_cleans_up_artifacts": {
+      "excluded": "Python KeyboardInterrupt / signal-between-bytecodes cleanup window; Rust RAII guards and TypeScript try/finally clean up synchronously."
+    },
+    "test_a7_cancel_event_during_post_commit_pruning_rolls_back_lock": {
+      "excluded": "Python cooperative threading.Event cancellation during post-commit pruning; TypeScript AbortSignal interrupts only at async sleeps and Rust has no cancel_event."
     }
   }
 }

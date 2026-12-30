@@ -21,7 +21,7 @@ from devtools import check_test_mapping  # noqa: E402
 
 LEDGER = "conformance/test-mapping/test-mapping.json"
 CATALOG = "conformance/faults/catalog.json"
-PY_TESTS, PY_MORE_TESTS = check_test_mapping.PYTHON_TEST_FILES
+PY_TESTS, PY_MORE_TESTS, *PY_EXTRA_TESTS = check_test_mapping.PYTHON_TEST_FILES
 RUST_TESTS = "rust/tests/lock.rs"
 RUST_FAULTS = "rust/src/locking/fault_tests.rs"
 TS_TESTS = "typescript/tests/lock.test.ts"
@@ -56,6 +56,7 @@ def test_layer1(): _hold_twice("a.lock")
 def test_python_only(tmp_path): ...
 """,
     PY_MORE_TESTS: "def test_more(tmp_path): ...\n",
+    **dict.fromkeys(PY_EXTRA_TESTS, ""),
     RUST_TESTS: "#[test]\n#[cfg(unix)]\n#[should_panic]\nfn holds_twice() {}\n",
     RUST_FAULTS: """
 type FaultHandler = fn(&str);

@@ -7,13 +7,13 @@
 //! Independent `xflock` implementations in Python, Rust, and TypeScript interoperate safely
 //! on local disks (including inside VMs and containers), SMB, FAT/exFAT, and default-option
 //! NFSv3/v4 lock directories. FUSE mounts (including `virtiofs` host-folder shares and
-//! rootless container `fuse-overlayfs`) are unsupported in `v0.1` and refused on Linux.
+//! rootless container `fuse-overlayfs`) are unsupported and refused on Linux.
 //!
 //! # Quick Start
 //!
 //! ```rust
 //! use std::time::Duration;
-//! use xflock::{LockOptions, with_xflock};
+//! use xflock::{LockOptions, clean_xflock, with_xflock};
 //!
 //! let dir = tempfile::tempdir().expect("tempdir");
 //! let lock_path = dir.path().join("resource.lock");
@@ -25,14 +25,19 @@
 //!         Ok(42)
 //!     });
 //! assert_eq!(result.expect("lock acquired"), 42);
+//! assert!(!lock_path.join("held").exists());
+//! assert!(clean_xflock(&lock_path).expect("clean idle container"));
 //! assert!(!lock_path.exists());
 //! ```
 //!
 //! # When a Release Fails
 //!
 //! [`XfLock::release`] can be called again after an error: the handle still holds the lock.
-//! The one exception is [`LockError::ForeignEntriesLeftover`]. [`with_xflock`] makes one
-//! attempt and returns the error, whose [`LockError::lock_path`] and [`LockError::token`] are
+//! The one exception is [`LockError::ForeignEntriesLeftover`], which signals partial success
+//! (ownership was retired cleanly and the handle is marked released, but unexpected files inside
+//! `<lock>/held` prevented removing that directory). Callers that want to warn and continue can
+//! match `Err(LockError::ForeignEntriesLeftover { entries, .. })` directly. [`with_xflock`] makes
+//! one attempt and returns the error, whose [`LockError::lock_path`] and [`LockError::token`] are
 //! the arguments for [`release_xflock`]. Dropping a handle that still holds its lock is a
 //! best-effort release that reports nothing: use [`XfLock::release`] or [`with_xflock`] when
 //! the result matters.
@@ -42,9 +47,11 @@ mod liveness;
 mod locking;
 mod protocol;
 
-pub use locking::{XfLock, acquire_xflock, inspect_xflock, release_xflock, with_xflock};
+pub use locking::{
+    XfLock, acquire_xflock, clean_xflock, inspect_xflock, release_xflock, with_xflock,
+};
 pub use protocol::{
-    DEFAULT_LOCK_POLL_INTERVAL, DEFAULT_LOCK_TIMEOUT, LOCK_OWNER_FILE_PREFIX, LockError,
-    LockHolderState, LockInfo, LockInvalidReason, LockOptions, LockOwner, LockOwnerLiveness,
-    LockStatus, WithLockError, is_valid_lock_name,
+    ContainerInvalidReason, DEFAULT_LOCK_POLL_INTERVAL, DEFAULT_LOCK_TIMEOUT,
+    LOCK_OWNER_FILE_PREFIX, LockError, LockHolderState, LockInfo, LockInvalidReason, LockOptions,
+    LockOwner, LockOwnerLiveness, LockStatus, WithLockError, is_valid_lock_name,
 };

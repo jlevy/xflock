@@ -21,11 +21,12 @@ pub const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default interval to sleep between contention retries (`50ms`).
 pub const DEFAULT_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Filename prefix of the token-named owner record `<lock>/owner-<token>.json`.
+/// Filename prefix of the token-named owner record `<lock>/held/owner-<token>.json`.
 pub const LOCK_OWNER_FILE_PREFIX: &str = "owner-";
 
 pub(crate) const SIDECAR_RETENTION_S: f64 = 3600.0;
-pub(crate) const LOCKTMP_SUFFIX: &str = ".locktmp";
+pub(crate) const MARKER_FILE_NAME: &str = ".xflock-f02";
+pub(crate) const HELD_DIR_NAME: &str = "held";
 pub(crate) const UNSUPPORTED_FORMAT_DETAIL: &str = "unsupported lock format";
 pub(crate) const MAX_OWNER_BYTES: usize = 4096;
 pub(crate) const MAX_INSPECT_FOREIGN_ENTRIES: usize = 64;
@@ -205,14 +206,18 @@ impl fmt::Display for LockOwnerLiveness {
 pub enum LockInvalidReason {
     /// A sole valid owner record sits alongside foreign non-owner entries (`XF-INS-02`).
     ForeignEntries,
-    /// A sole regular owner record uses a newer format tag (`f02+`); upgrade instead of deleting.
+    /// A sole regular owner record uses an unsupported format tag (for example `f01` or `f03+`).
     UnsupportedFormat,
     /// A sole owner entry is 0-byte, truncated, corrupt, oversized, or non-regular.
     UnreadableRecord,
-    /// Two or more `owner-*.json` entries exist inside `<lock>/`.
+    /// Two or more `owner-*.json` entries exist inside `<lock>/held`.
     MultipleOwners,
-    /// One or more non-owner entries exist with no `owner-*.json` entry.
+    /// `<lock>` has no `.xflock-f02` marker with unexpected entries, `.xflock-f02` or `held` is
+    /// non-regular/non-directory, or `<lock>/held` contains non-owner entries with no owner record.
     NotALock,
+    /// `<lock>` is an existing legacy `xflock` `f01` lock directory (`owner-*.json` at root without
+    /// `.xflock-f02`).
+    LegacyF01Lock,
 }
 
 impl LockInvalidReason {
@@ -225,6 +230,7 @@ impl LockInvalidReason {
             Self::UnreadableRecord => "unreadable_record",
             Self::MultipleOwners => "multiple_owners",
             Self::NotALock => "not_a_lock",
+            Self::LegacyF01Lock => "legacy_f01_lock",
         }
     }
 }
@@ -235,11 +241,44 @@ impl fmt::Display for LockInvalidReason {
     }
 }
 
+/// Machine-readable cause when [`LockError::InvalidContainer`] is returned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
+pub enum ContainerInvalidReason {
+    /// `<lock>/` is an existing legacy `xflock` `f01` lock directory (`owner-*.json` at root
+    /// without `.xflock-f02`).
+    LegacyF01Lock,
+    /// `<lock>/` is a non-empty directory without `.xflock-f02`, or `.xflock-f02` is not a regular
+    /// non-symlink file.
+    NotALock,
+    /// `<lock>/` is an `f02` container that still contains entries besides `.xflock-f02` (refused
+    /// by [`crate::clean_xflock`]).
+    NotEmpty,
+}
+
+impl ContainerInvalidReason {
+    /// Wire-standard lowercase label for this container invalid reason.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LegacyF01Lock => "legacy_f01_lock",
+            Self::NotALock => "not_a_lock",
+            Self::NotEmpty => "not_empty",
+        }
+    }
+}
+
+impl fmt::Display for ContainerInvalidReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Parsed owner record snapshot returned inside [`LockInfo::owner`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct LockOwner {
-    /// Format tag of the record (for example `"f01"`).
+    /// Format tag of the record (for example `"f02"`).
     pub format: String,
     /// Acquisition token matching the filename `owner-<token>.json`.
     pub token: String,
@@ -273,8 +312,9 @@ pub struct LockInfo {
     pub invalid_reason: Option<LockInvalidReason>,
     /// Parsed owner metadata when a sole valid record exists (including `ForeignEntries` dirty locks).
     pub owner: Option<LockOwner>,
-    /// Filename token when `<lock>/` contains a sole regular `owner-<token>.json` (even if
-    /// unreadable or newer format `f02+`), otherwise `None`.
+    /// Filename token when `<lock>/held/` (or a legacy `f01` `<lock>/`) contains a sole regular
+    /// `owner-<token>.json` (even if unreadable or an unsupported format such as `f01` or `f03+`),
+    /// otherwise `None`.
     pub record_token: Option<String>,
     /// Sorted non-owner entry names (Unicode scalar order, capped at 64).
     pub foreign_entries: Vec<String>,
@@ -411,7 +451,7 @@ pub enum LockError {
         /// Human-readable diagnostic message.
         message: String,
     },
-    /// Lock path or `.<name>.locktmp` is a symlink, reparse point, or non-directory, or
+    /// Lock container `<lock>` or `<lock>/held` is a symlink, reparse point, or non-directory, or
     /// `make_parents` could not create a parent directory below something that is not one.
     #[non_exhaustive]
     NotADirectory {
@@ -440,12 +480,12 @@ pub enum LockError {
         message: String,
     },
     /// The owner record was retired, so the lock and its handle are released, but entries that
-    /// xflock did not create prevented removing the `<lock>` directory.
+    /// xflock did not create prevented removing the `<lock>/held` directory.
     ///
     /// The lock path stays blocked for the next acquirer until someone removes those entries.
     #[non_exhaustive]
     ForeignEntriesLeftover {
-        /// Lock directory where foreign entries remain.
+        /// Lock container path whose `<lock>/held` directory still contains foreign entries.
         lock_path: PathBuf,
         /// Token of the acquisition that was released.
         token: String,
@@ -454,6 +494,22 @@ pub enum LockError {
         /// Underlying `rmdir` I/O error.
         source: io::Error,
         /// Human-readable diagnostic message listing leftover entries.
+        message: String,
+    },
+    /// `<lock>` is a legacy `f01` lock directory, a non-lock directory without `.xflock-f02`,
+    /// has a non-regular `.xflock-f02`, or is non-empty when passed to [`crate::clean_xflock`].
+    #[non_exhaustive]
+    InvalidContainer {
+        /// Anchored absolute lock path.
+        lock_path: PathBuf,
+        /// Machine-readable reason why the container was refused.
+        reason: ContainerInvalidReason,
+        /// Legacy `f01` owner token when `reason == ContainerInvalidReason::LegacyF01Lock` and
+        /// exactly one `owner-<token>.json` entry exists at root, otherwise `None`.
+        record_token: Option<String>,
+        /// Sorted unexpected entry names (Unicode scalar order, capped at 64).
+        entries: Vec<String>,
+        /// Human-readable diagnostic message.
         message: String,
     },
     /// Operational filesystem or OS I/O error.
@@ -523,7 +579,8 @@ impl LockError {
             Self::Timeout { lock_path, .. }
             | Self::Lost { lock_path, .. }
             | Self::WrongProcess { lock_path, .. }
-            | Self::ForeignEntriesLeftover { lock_path, .. } => Some(lock_path),
+            | Self::ForeignEntriesLeftover { lock_path, .. }
+            | Self::InvalidContainer { lock_path, .. } => Some(lock_path),
             Self::Io { lock_path, .. } | Self::NotADirectory { lock_path, .. } => {
                 lock_path.as_deref()
             }
@@ -539,7 +596,10 @@ impl LockError {
             | Self::WrongProcess { token, .. }
             | Self::ForeignEntriesLeftover { token, .. } => Some(token),
             Self::Io { token, .. } | Self::NotADirectory { token, .. } => token.as_deref(),
-            Self::Timeout { .. } | Self::InvalidInput { .. } | Self::ParentNotFound { .. } => None,
+            Self::Timeout { .. }
+            | Self::InvalidContainer { .. }
+            | Self::InvalidInput { .. }
+            | Self::ParentNotFound { .. } => None,
         }
     }
 }
@@ -552,7 +612,8 @@ impl fmt::Display for LockError {
             | Self::InvalidInput { message }
             | Self::ParentNotFound { message, .. }
             | Self::WrongProcess { message, .. }
-            | Self::ForeignEntriesLeftover { message, .. } => f.write_str(message),
+            | Self::ForeignEntriesLeftover { message, .. }
+            | Self::InvalidContainer { message, .. } => f.write_str(message),
             Self::Io {
                 message,
                 lock_path,
@@ -588,7 +649,8 @@ impl Error for LockError {
             | Self::InvalidInput { .. }
             | Self::ParentNotFound { .. }
             | Self::NotADirectory { .. }
-            | Self::WrongProcess { .. } => None,
+            | Self::WrongProcess { .. }
+            | Self::InvalidContainer { .. } => None,
         }
     }
 }
@@ -821,17 +883,12 @@ pub(crate) fn owner_filename(token: &str) -> String {
     format!("{LOCK_OWNER_FILE_PREFIX}{token}.json")
 }
 
-pub(crate) fn locktmp_dir(lock_path: &Path) -> PathBuf {
-    let parent = lock_path.parent().unwrap_or_else(|| Path::new(""));
-    let name = lock_path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let sidecar = if name.starts_with('.') {
-        format!("{name}{LOCKTMP_SUFFIX}")
-    } else {
-        format!(".{name}{LOCKTMP_SUFFIX}")
-    };
-    parent.join(sidecar)
+pub(crate) fn held_dir(lock_path: &Path) -> PathBuf {
+    lock_path.join(HELD_DIR_NAME)
+}
+
+pub(crate) fn marker_file(lock_path: &Path) -> PathBuf {
+    lock_path.join(MARKER_FILE_NAME)
 }
 
 pub(crate) fn validate_timing(timeout_s: f64, poll_interval_s: f64) -> Result<(), LockError> {
@@ -898,6 +955,11 @@ pub(crate) fn match_retire_entry(filename: &str) -> Option<&str> {
 
 pub(crate) fn match_clean_entry(filename: &str) -> Option<&str> {
     let token = filename.strip_prefix("clean-")?;
+    is_valid_token(token).then_some(token)
+}
+
+pub(crate) fn match_init_entry(filename: &str) -> Option<&str> {
+    let token = filename.strip_prefix(".init-")?;
     is_valid_token(token).then_some(token)
 }
 
@@ -1047,9 +1109,9 @@ pub(crate) const fn is_forbidden_text_codepoint(cp: u32) -> bool {
 /// Return whether `name` is a valid final lock filename component under `XF-NAM-02`.
 ///
 /// Validates a single filename component (not a path; `/` and `\` return `false`): 1 to 128 ASCII
-/// letters, digits, `.`, `_`, or `-`, not starting with `-`, not ending with `.` or `.locktmp`
-/// (any ASCII case), and whose stem before the first `.` is not a Windows device name (`CON`,
-/// `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
+/// letters, digits, `.`, `_`, or `-`, not starting with `-`, not ending with `.`, and whose stem
+/// before the first `.` is not a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`,
+/// `LPT1`–`LPT9`).
 #[must_use]
 pub fn is_valid_lock_name(name: &str) -> bool {
     let raw = name;
@@ -1065,7 +1127,6 @@ pub fn is_valid_lock_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         && !raw.starts_with('-')
         && !raw.ends_with('.')
-        && !raw.to_ascii_lowercase().ends_with(LOCKTMP_SUFFIX)
         && !is_windows_device
 }
 
@@ -1143,7 +1204,7 @@ pub(crate) fn validate_lock_path(lock_path: &Path) -> Result<PathBuf, LockError>
         return Err(LockError::invalid_input(format!(
             "invalid lock path name: {} (the path must not contain a NUL character, and its final \
              component must be 1 to 128 ASCII letters, digits, '_', '-' or '.', not start with \
-             '-', not end with '.' or '.locktmp', and not be a Windows device name such as NUL)",
+             '-', not end with '.', and not be a Windows device name such as NUL)",
             escape_diagnostic_str(&lock_path.to_string_lossy(), MAX_DIAGNOSTIC_PATH_CHARS)
         )));
     };
@@ -1207,8 +1268,9 @@ pub(crate) fn escape_diagnostic_str(raw: &str, max_chars: usize) -> String {
 
 // ---- Owner Record: a Flat JSON Object, Then One Check per Field ----
 
-const RECORD_FORMAT: &str = "f01";
-const RECORD_FORMAT_NUM: u16 = 1;
+const RECORD_FORMAT: &str = "f02";
+const RECORD_FORMAT_NUM: u16 = 2;
+const MIN_RECORD_FORMAT_NUM: u16 = 2;
 const MAX_RECORD_INT: u64 = (1 << 53) - 1;
 
 /// Parse a canonical `xflock` format identifier (`^f(0[1-9]|[1-9][0-9]{1,3})$`) into `1..=9999`.
@@ -1362,8 +1424,8 @@ fn record_text_ok(key: &str, value: &str) -> bool {
     }
 }
 
-/// Read an owner record. Anything that is not a record of this version or an older one is
-/// unreadable, so the lock counts as held.
+/// Read an owner record. Only `f02` records (`MIN_RECORD_FORMAT_NUM..=RECORD_FORMAT_NUM`) are
+/// accepted; older (`f01`) and newer (`f03+`) canonical tags return `unsupported lock format`.
 pub(crate) fn parse_owner_record_with_detail(
     raw: &[u8],
     filename: &str,
@@ -1374,7 +1436,7 @@ pub(crate) fn parse_owner_record_with_detail(
     };
     match rec.get("xflock") {
         Some(FlatValue::Str(raw_format)) => match parse_record_format(raw_format) {
-            Some(ver) if ver > RECORD_FORMAT_NUM => {
+            Some(ver) if !(MIN_RECORD_FORMAT_NUM..=RECORD_FORMAT_NUM).contains(&ver) => {
                 Err(format!("{UNSUPPORTED_FORMAT_DETAIL}: {raw_format}"))
             }
             Some(_) => record_from(&rec, raw_format)
@@ -2144,6 +2206,7 @@ mod tests {
                 ("stage", match_stage_entry(filename)),
                 ("retire", match_retire_entry(filename)),
                 ("clean", match_clean_entry(filename)),
+                ("init", match_init_entry(filename)),
             ] {
                 if let Some(t) = tok {
                     assert!(
@@ -2177,17 +2240,6 @@ mod tests {
             assert_eq!(
                 is_valid_lock_name(inp),
                 case["expected"]["valid"].as_bool().unwrap(),
-                "{cid}"
-            );
-        }
-
-        for case in doc["sidecar_dir_cases"].as_array().unwrap() {
-            let cid = case["id"].as_str().unwrap();
-            let inp = case["input"].as_str().unwrap();
-            let actual = locktmp_dir(&Path::new("d").join(inp));
-            assert_eq!(
-                actual.file_name().unwrap().to_str().unwrap(),
-                case["expected"]["sidecar_name"].as_str().unwrap(),
                 "{cid}"
             );
         }
@@ -2249,12 +2301,7 @@ mod tests {
             .collect();
         assert_eq!(
             BTreeSet::from_iter(lists),
-            BTreeSet::from([
-                "lock_name_cases",
-                "lock_path_cases",
-                "sidecar_dir_cases",
-                "win_lock_path_cases",
-            ])
+            BTreeSet::from(["lock_name_cases", "lock_path_cases", "win_lock_path_cases",])
         );
     }
 
@@ -2766,6 +2813,12 @@ mod tests {
             "..a",
             ".a-b_c",
             "locktmp",
+            ".locktmp",
+            ".LOCKTMP",
+            ".foo.locktmp",
+            ".foo.LOCKTMP",
+            "foo.locktmp",
+            "foo.LockTmp",
             ".app.locktmp.bak",
         ] {
             assert!(
@@ -2778,12 +2831,6 @@ mod tests {
             "..",
             "...",
             ".foo.",
-            ".locktmp",
-            ".LOCKTMP",
-            ".foo.locktmp",
-            ".foo.LOCKTMP",
-            "foo.locktmp",
-            "foo.LockTmp",
             "-app.lock",
             "NUL.lock",
             "COM1.lock",
@@ -2794,12 +2841,12 @@ mod tests {
             );
         }
         assert_eq!(
-            locktmp_dir(Path::new("/tmp/.app.lock")),
-            PathBuf::from("/tmp/.app.lock.locktmp")
+            held_dir(Path::new("/tmp/.app.lock")),
+            PathBuf::from("/tmp/.app.lock/held")
         );
         assert_eq!(
-            locktmp_dir(Path::new("/tmp/..a")),
-            PathBuf::from("/tmp/..a.locktmp")
+            marker_file(Path::new("/tmp/.app.lock")),
+            PathBuf::from("/tmp/.app.lock/.xflock-f02")
         );
     }
 
@@ -2874,17 +2921,8 @@ mod tests {
             "name" => {
                 let raw = inp["raw"].as_str().expect("name.raw");
                 let valid = is_valid_lock_name(raw);
-                let sidecar = valid.then(|| {
-                    locktmp_dir(&Path::new("d").join(raw))
-                        .file_name()
-                        .expect("valid lock name has sidecar file_name")
-                        .to_str()
-                        .expect("valid lock name is ASCII")
-                        .to_owned()
-                });
                 serde_json::json!({
                     "valid_lock_name": valid,
-                    "sidecar": sidecar,
                 })
             }
             "file_name" => {
@@ -2894,6 +2932,7 @@ mod tests {
                     "stage": match_stage_entry(raw),
                     "retire": match_retire_entry(raw),
                     "clean": match_clean_entry(raw),
+                    "init": match_init_entry(raw),
                 })
             }
             "serialize" => {
@@ -3126,9 +3165,9 @@ mod tests {
                 // Built-in deterministic Layer 0 smoke batch (zero silent skip).
                 let tok = "20261219T143012Z-481920-k8f2x9q1m0v7c3b5p4n";
                 let valid_rec = format!(
-                    "{{\"start\":null, \"timens\":null,\"pidns\":\"pid:[4026531836]\",\"boot_id\":null,\"machine_id\":null,\"pid\":42,\"host\":null,\"token\":\"{tok}\",\"xflock\":\"f01\"}}"
+                    "{{\"start\":null, \"timens\":null,\"pidns\":\"pid:[4026531836]\",\"boot_id\":null,\"machine_id\":null,\"pid\":42,\"host\":null,\"token\":\"{tok}\",\"xflock\":\"f02\"}}"
                 );
-                let v2_rec = String::from("{\"xflock\":\"f02\"}");
+                let v3_rec = String::from("{\"xflock\":\"f03\"}");
                 let smoke_cases: Vec<(Value, Value)> = vec![
                     // 1-3: token
                     (
@@ -3146,23 +3185,23 @@ mod tests {
                     // 4-7: name
                     (
                         serde_json::json!({"id":"s04","family":"name","input":{"raw":"app.lock"}}),
-                        serde_json::json!({"valid_lock_name":true,"sidecar":".app.lock.locktmp"}),
+                        serde_json::json!({"valid_lock_name":true}),
                     ),
                     (
                         serde_json::json!({"id":"s04b","family":"name","input":{"raw":".app.lock"}}),
-                        serde_json::json!({"valid_lock_name":true,"sidecar":".app.lock.locktmp"}),
+                        serde_json::json!({"valid_lock_name":true}),
                     ),
                     (
                         serde_json::json!({"id":"s05","family":"name","input":{"raw":"con.lock"}}),
-                        serde_json::json!({"valid_lock_name":false,"sidecar":Value::Null}),
+                        serde_json::json!({"valid_lock_name":false}),
                     ),
                     (
                         serde_json::json!({"id":"s06","family":"name","input":{"raw":"my index.lock"}}),
-                        serde_json::json!({"valid_lock_name":false,"sidecar":Value::Null}),
+                        serde_json::json!({"valid_lock_name":false}),
                     ),
                     (
                         serde_json::json!({"id":"s07","family":"name","input":{"raw":""}}),
-                        serde_json::json!({"valid_lock_name":false,"sidecar":Value::Null}),
+                        serde_json::json!({"valid_lock_name":false}),
                     ),
                     // 8-9: owner_json
                     (
@@ -3171,7 +3210,7 @@ mod tests {
                             "valid":true,
                             "unsupported_format":false,
                             "record":{
-                                "xflock":"f01",
+                                "xflock":"f02",
                                 "token":tok,
                                 "host":Value::Null,
                                 "pid":42,
@@ -3184,7 +3223,7 @@ mod tests {
                         }),
                     ),
                     (
-                        serde_json::json!({"id":"s09","family":"owner_json","input":{"raw_hex":encode_hex(v2_rec.as_bytes()),"filename_token":tok}}),
+                        serde_json::json!({"id":"s09","family":"owner_json","input":{"raw_hex":encode_hex(v3_rec.as_bytes()),"filename_token":tok}}),
                         serde_json::json!({"valid":false,"unsupported_format":true}),
                     ),
                     // 10-12: hmac
@@ -3245,7 +3284,7 @@ mod tests {
                     // 21-27: file names, record text, mounts, local file systems, boot ID
                     (
                         serde_json::json!({"id":"s21","family":"file_name","input":{"raw":format!("retire-{tok}.json")}}),
-                        serde_json::json!({"owner":Value::Null,"stage":Value::Null,"retire":tok,"clean":Value::Null}),
+                        serde_json::json!({"owner":Value::Null,"stage":Value::Null,"retire":tok,"clean":Value::Null,"init":Value::Null}),
                     ),
                     (
                         serde_json::json!({
@@ -3256,7 +3295,7 @@ mod tests {
                             }
                         }),
                         serde_json::json!({"written":format!(
-                            "{{\"xflock\":\"f01\",\"token\":\"{tok}\",\"host\":\"worker-01\",\"pid\":42,\"machine_id\":null,\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":null,\"timens\":null,\"start\":987654}}\n"
+                            "{{\"xflock\":\"f02\",\"token\":\"{tok}\",\"host\":\"worker-01\",\"pid\":42,\"machine_id\":null,\"boot_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"pidns\":null,\"timens\":null,\"start\":987654}}\n"
                         )}),
                     ),
                     (

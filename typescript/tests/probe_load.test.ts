@@ -7,14 +7,14 @@ import { describe, expect, it, vi } from "vitest";
 import { buildOwnerIdentity } from "../src/liveness.js";
 import { LockTimeoutError, type XfLock } from "../src/index.js";
 import { acquireXflockSyncWithOps, acquireXflockWithOps } from "../src/locking.js";
-import { ownerFilename } from "../src/protocol.js";
+import { heldDir, ownerFilename } from "../src/protocol.js";
 import {
   type FaultRuntime,
   type FaultRuntimeConfig,
   TEST_MACHINE_ID_HASH,
   createFaultRuntime,
   createVirtualClock,
-  writeOwnerFile,
+  plantLock,
 } from "./fault_helpers.js";
 
 interface Subprocess {
@@ -64,7 +64,7 @@ describe("macOS: probes of the holder while waiting", () => {
     });
     const lockPath = path.join(rt.rootDir, "x.lock");
     const publish = (pid: number): string =>
-      writeOwnerFile(lockPath, {
+      plantLock(lockPath, {
         owner: { ...buildOwnerIdentity(rt.ops), pid, start: 1000 },
       });
     publish(HOLDER);
@@ -112,7 +112,7 @@ describe("macOS: probes of the holder while waiting", () => {
             await rt.clock.sleepAsync(ms, signal);
             if (!replaced && rt.clock.sleeps.length === 5) {
               replaced = true;
-              fs.rmSync(lockPath, { recursive: true });
+              fs.rmSync(heldDir(lockPath), { recursive: true, force: true });
               publish(SUCCESSOR);
               started.length = 0;
             }
@@ -155,7 +155,7 @@ describe("macOS: probes of the holder while waiting", () => {
           ops,
         );
         expect(rt.clock.monotonicMs() - start).toBe(acquiredAtMs);
-        expect(fs.readdirSync(lockPath)).toEqual([ownerFilename(held.token)]);
+        expect(fs.readdirSync(heldDir(lockPath))).toEqual([ownerFilename(held.token)]);
         expect(held.releaseSync()).toBe(true);
       } finally {
         rt.cleanup();
@@ -237,7 +237,7 @@ describe("Windows: runs of reg.exe", () => {
       const lockPath = path.join(rt.rootDir, "x.lock");
       const recorded = (): unknown => {
         const held = acquireXflockSyncWithOps(lockPath, { timeoutMs: 0, fsync: false }, rt.ops);
-        const file = path.join(lockPath, ownerFilename(held.token));
+        const file = path.join(heldDir(lockPath), ownerFilename(held.token));
         const record = JSON.parse(fs.readFileSync(file, "utf8")) as {
           machine_id: unknown;
         };

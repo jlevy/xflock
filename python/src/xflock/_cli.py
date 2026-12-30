@@ -1,5 +1,6 @@
 """
-Zero-dependency standalone CLI for `xflock` (`xflock run`, `xflock inspect`, `xflock release`).
+Zero-dependency standalone CLI for `xflock` (`xflock run`, `xflock inspect`, `xflock release`,
+`xflock clean`).
 
 Layer 4 module sitting strictly above `xflock.locking` (Layer 3) and `xflock._protocol`
 (Layer 0). Uses Python stdlib only.
@@ -213,7 +214,10 @@ def _format_lock_age(token: str, *, now_utc: float | None = None) -> str:
 
 
 def _quote_for_hint(raw: str) -> str:
-    return shlex.quote(_escape_text(raw))
+    escaped = _escape_text(raw)
+    if os.name == "nt":
+        return _protocol._quote_windows_cli_arg(escaped)
+    return shlex.quote(escaped)
 
 
 def _format_foreign_list(entries: Sequence[str]) -> str:
@@ -330,6 +334,8 @@ def _classify_spawn_error(cmd: Sequence[str], lock_path: str, exc: OSError) -> t
 
 
 def _error_kind_for_io(exc: BaseException) -> str:
+    if isinstance(exc, _locking.InvalidLockContainerError):
+        return "invalid_container"
     if isinstance(exc, NotADirectoryError):
         return "not_a_directory"
     return "io_error"
@@ -441,6 +447,23 @@ def _build_release_parser() -> _Exit64ArgumentParser:
     return parser
 
 
+def _build_clean_parser() -> _Exit64ArgumentParser:
+    parser = _Exit64ArgumentParser(
+        prog="xflock clean",
+        usage="xflock clean [--json] [--] <LOCK_PATH>",
+        description="Offline removal of an idle xflock f02 container directory.",
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit structured xflock-cli/v1 JSON to stdout.",
+    )
+    parser.add_argument("lock_path", metavar="LOCK_PATH", help="Target lock directory path.")
+    return parser
+
+
 def _root_help_text() -> str:
     return (
         "usage: xflock [--version | -V] [--help | -h] <command> ...\n"
@@ -451,6 +474,7 @@ def _root_help_text() -> str:
         "  run       Acquire a lock, run a command, and release on exit\n"
         "  inspect   Read-only inspection of a lock path\n"
         "  release   ABA-safe operator release of a lock by exact token\n"
+        "  clean     Offline removal of an idle f02 lock container\n"
         "\n"
         "Run `xflock <command> --help` for command options.\n"
     )
@@ -470,16 +494,19 @@ def _release_after_run(
     except _locking.ForeignEntriesLeftoverError as exc:
         _write_stderr(
             f"xflock: lock released, but foreign entries remain in "
-            f"{_escape_text(str(exc.lock_path))}: {_format_foreign_list(exc.entries)}\n",
+            f"{_escape_text(str(_protocol._held_dir(exc.lock_path)))}: "
+            f"{_format_foreign_list(exc.entries)}\n",
             quiet=quiet,
         )
         return EXIT_FOREIGN_ENTRIES
     except (OSError, _locking.XfLockError) as exc:
+        cmd_hint = _escape_text(
+            _protocol.format_release_command(lease.lock_path, token=lease.token)
+        )
         _write_stderr(
             f"xflock: failed to release lock {_escape_text(str(lease.lock_path))} "
             f"(token={lease.token}): {_escape_text(str(exc))}; "
-            f"recover with: xflock release {_quote_for_hint(str(lease.lock_path))} "
-            f"--token {lease.token}\n",
+            f"recover with: {cmd_hint}\n",
             quiet=quiet,
         )
         return EXIT_IO
@@ -682,26 +709,32 @@ def _owner_to_cli_json(owner: _locking.LockOwner) -> dict[str, Any]:
 
 
 def _inspect_hint(info: _locking.LockInfo) -> str | None:
-    quoted = _quote_for_hint(str(info.lock_path))
-    if info.status == "locked" and info.holder_state == "dead" and info.token is not None:
-        return (
-            f"holder appears dead; after confirming, release with: "
-            f"xflock release {quoted} --token {info.token}"
-        )
+    rel_cmd = info.release_command()
+    escaped_cmd = _escape_text(rel_cmd) if rel_cmd is not None else None
+    if info.status == "locked" and info.holder_state == "dead" and escaped_cmd is not None:
+        return f"holder appears dead; after confirming, release with: {escaped_cmd}"
     if info.status == "unlisted":
         return "inspect on the server or after stopping waiters (XF-INS-05)"
     if info.status == "invalid":
-        if info.invalid_reason == "unsupported_format":
-            return "a newer xflock format holds this lock; upgrade xflock instead of removing it"
-        if info.invalid_reason == "unreadable_record" and info.record_token is not None:
+        if info.invalid_reason == "legacy_f01_lock":
             return (
-                f"confirm no holder is active, then retire the damaged record with: "
-                f"xflock release {quoted} --token {info.record_token}"
+                "legacy xflock f01 lock detected (v0.1/v0.2); stop all f01 callers, release or "
+                "clear the f01 lock, and upgrade those callers to xflock f02"
             )
-        if info.invalid_reason == "foreign_entries" and info.token is not None:
+        if info.invalid_reason == "unsupported_format":
+            if info.detail is not None and info.detail.startswith("unsupported lock format: f01"):
+                return (
+                    "legacy xflock f01 record detected; stop f01 callers and upgrade to xflock f02"
+                )
+            return "a newer xflock format holds this lock; upgrade xflock instead of removing it"
+        if info.invalid_reason == "unreadable_record" and escaped_cmd is not None:
             return (
-                f"if the holder is gone, release with `xflock release {quoted} "
-                f"--token {info.token}` and then remove the listed foreign entries"
+                f"confirm no holder is active, then retire the damaged record with: {escaped_cmd}"
+            )
+        if info.invalid_reason == "foreign_entries" and escaped_cmd is not None:
+            return (
+                f"if the holder is gone, release with `{escaped_cmd}` "
+                f"and then remove the listed foreign entries"
             )
     return None
 
@@ -828,7 +861,8 @@ def _cmd_release(sub_argv: Sequence[str]) -> int:
             return EXIT_FOREIGN_ENTRIES if err_rc is None else err_rc
         _write_stderr(
             f"xflock: lock released, but foreign entries remain in "
-            f"{_escape_text(str(exc.lock_path))}: {_format_foreign_list(exc.entries)}\n"
+            f"{_escape_text(str(_protocol._held_dir(exc.lock_path)))}: "
+            f"{_format_foreign_list(exc.entries)}\n"
         )
         return EXIT_FOREIGN_ENTRIES
     except (OSError, _locking.XfLockError) as exc:
@@ -872,12 +906,73 @@ def _cmd_release(sub_argv: Sequence[str]) -> int:
     return EXIT_NOT_HELD
 
 
+def _cmd_clean(sub_argv: Sequence[str]) -> int:
+    parser = _build_clean_parser()
+    args = parser.parse_intermixed_args(list(sub_argv))
+    as_json = bool(args.as_json)
+
+    try:
+        anchored = _protocol._validate_lock_path(args.lock_path)
+    except ValueError as exc:
+        raise _CliUsageError(str(exc)) from exc
+
+    try:
+        cleaned = _locking.clean_xflock(anchored)
+    except ValueError as exc:
+        raise _CliUsageError(str(exc)) from exc
+    except (OSError, _locking.XfLockError) as exc:
+        if as_json:
+            err_payload: dict[str, Any] = {
+                "schema": SCHEMA_VERSION,
+                "command": "clean",
+                "lock_path": _display_path(anchored),
+                "cleaned": None,
+                "invalid_reason": (
+                    exc.reason if isinstance(exc, _locking.InvalidLockContainerError) else None
+                ),
+                "entries": (
+                    list(exc.entries) if isinstance(exc, _locking.InvalidLockContainerError) else []
+                ),
+                "error": {
+                    "kind": _error_kind_for_io(exc),
+                    "message": _protocol._sanitize_display_name(str(exc)),
+                },
+            }
+            _write_stdout(json.dumps(err_payload, indent=2, ensure_ascii=True) + "\n")
+            return EXIT_IO
+        _write_stderr(f"xflock: {_escape_text(str(exc))}\n")
+        return EXIT_IO
+
+    if as_json:
+        ok_payload: dict[str, Any] = {
+            "schema": SCHEMA_VERSION,
+            "command": "clean",
+            "lock_path": _display_path(anchored),
+            "cleaned": cleaned,
+            "invalid_reason": None,
+            "entries": [],
+            "error": None,
+        }
+        err_rc = _write_stdout(json.dumps(ok_payload, indent=2, ensure_ascii=True) + "\n")
+        if err_rc is not None:
+            return err_rc
+        return EXIT_OK if cleaned else EXIT_NOT_HELD
+
+    if cleaned:
+        err_rc = _write_stdout(f"cleaned {_escape_text(str(anchored))}\n")
+        return EXIT_OK if err_rc is None else err_rc
+    _write_stderr(f"xflock: lock container not found at {_escape_text(str(anchored))}\n")
+    return EXIT_NOT_HELD
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for `xflock` console script and `python -P -m xflock`."""
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     try:
         if not raw_argv:
-            raise _CliUsageError("missing subcommand (expected one of: run, inspect, release)")
+            raise _CliUsageError(
+                "missing subcommand (expected one of: run, inspect, release, clean)"
+            )
         first = raw_argv[0]
         if first in ("-h", "--help"):
             err_rc = _write_stdout(_root_help_text())
@@ -895,8 +990,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_inspect(rest)
         if first == "release":
             return _cmd_release(rest)
+        if first == "clean":
+            return _cmd_clean(rest)
         raise _CliUsageError(
-            f"unknown subcommand {first!r} (expected one of: run, inspect, release)"
+            f"unknown subcommand {first!r} (expected one of: run, inspect, release, clean)"
         )
     except _CliUsageError as exc:
         _write_stderr(f"xflock: usage error: {_escape_text(str(exc))}\n")

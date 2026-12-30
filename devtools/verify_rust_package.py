@@ -233,8 +233,25 @@ def verify_unpacked_crate(crate_path: Path, expected_version: str) -> None:
         acq_doc = cast("dict[str, Any]", json.loads(acq_res.stdout.strip().splitlines()[-1]))
         if acq_doc.get("ok") is not True or acq_doc.get("released") is not True:
             raise ValueError(f"Packaged driver acquire smoke test failed: {acq_doc!r}")
+        if (smoke_lock / "held").exists():
+            raise ValueError(f"Smoke lock held dir remained after release: {smoke_lock}")
+        if sorted(p.name for p in smoke_lock.iterdir()) != [".xflock-f02"]:
+            raise ValueError(
+                f"Unexpected idle f02 container contents: {list(smoke_lock.iterdir())}"
+            )
+        clean_res = subprocess.run(
+            [str(driver_bin), "clean", "--lock", str(smoke_lock)],
+            cwd=tmp_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        clean_doc = cast("dict[str, Any]", json.loads(clean_res.stdout.strip().splitlines()[-1]))
+        if clean_doc.get("ok") is not True or clean_doc.get("cleaned") is not True:
+            raise ValueError(f"Packaged driver clean smoke test failed: {clean_doc!r}")
         if smoke_lock.exists():
-            raise ValueError(f"Smoke lock was not cleaned up after release: {smoke_lock}")
+            raise ValueError(f"Smoke lock container remained after clean: {smoke_lock}")
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -71,6 +71,7 @@ describe("the seam between src/ and the operating system", () => {
       "fstat",
       "fsync",
       "getCwd",
+      "getEuid",
       "getPid",
       "hostname",
       "kill0",

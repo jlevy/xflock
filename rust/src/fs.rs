@@ -42,6 +42,7 @@ pub(crate) struct StatInfo {
     pub mtime_s: f64,
     pub ctime_s: f64,
     pub mode: u32,
+    pub uid: u32,
 }
 
 /// Outcome of a bounded non-blocking regular-file read.
@@ -154,6 +155,11 @@ pub(crate) trait FsOps: Send + Sync {
     fn is_linux_fuse_mount(&self, dir: &Path) -> bool;
     /// Whether this user may create and rename entries in the directory `path` (POSIX `access`).
     fn may_write_dir(&self, path: &Path) -> bool;
+    /// Effective POSIX UID of the current process (used for sticky-parent check `XF-PUB-08`), or
+    /// `None` on platforms without POSIX UIDs.
+    fn current_euid(&self) -> Option<u32> {
+        None
+    }
     fn realpath(&self, path: &Path) -> PathBuf;
     fn fill_random_bytes(&self, buf: &mut [u8]) -> io::Result<()>;
 }
@@ -281,6 +287,10 @@ impl FsOps for EintrRetry<'_> {
         self.0.may_write_dir(path)
     }
 
+    fn current_euid(&self) -> Option<u32> {
+        self.0.current_euid()
+    }
+
     fn realpath(&self, path: &Path) -> PathBuf {
         self.0.realpath(path)
     }
@@ -378,6 +388,41 @@ impl std::error::Error for SyntheticPosixEinval {}
 fn has_synthetic_error<E: std::error::Error + 'static>(err: &io::Error) -> bool {
     err.get_ref()
         .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<E>)
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct SyntheticEremoteio;
+
+#[cfg(test)]
+impl std::fmt::Display for SyntheticEremoteio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EREMOTEIO")
+    }
+}
+
+#[cfg(test)]
+impl std::error::Error for SyntheticEremoteio {}
+
+pub(crate) fn is_eremoteio_error(err: &io::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    let os_match = err.raw_os_error() == Some(libc::EREMOTEIO);
+    #[cfg(not(target_os = "linux"))]
+    let os_match = {
+        let _ = err;
+        false
+    };
+    #[cfg(test)]
+    {
+        os_match
+            || err.get_ref().is_some_and(
+                <dyn std::error::Error + Send + Sync + 'static>::is::<SyntheticEremoteio>,
+            )
+    }
+    #[cfg(not(test))]
+    {
+        os_match
+    }
 }
 
 pub(crate) fn is_estale_error(err: &io::Error) -> bool {
@@ -555,7 +600,7 @@ pub(crate) fn is_linux_smb_transient_error(fs: &dyn FsOps, err: &io::Error, path
 // ---- Windows `\\?\` Verbatim Long-Path Normalization ----
 
 /// Normalize an absolute Windows path to a `\\?\` (or `\\?\UNC\`) verbatim path so deep
-/// `.<name>.locktmp/stage-<token>/owner-<token>.json` paths never hit legacy `MAX_PATH` (260).
+/// `<lock>/stage-<token>/owner-<token>.json` paths never hit legacy `MAX_PATH` (260).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn normalize_win_verbatim_str(raw: &str) -> String {
     let normalized = raw.replace('/', "\\");
@@ -765,6 +810,10 @@ pub(crate) fn revalidate_parent_dir_with_utime(fs: &dyn FsOps, parent: &Path, al
     if allow_utime && fs.platform_os() == PlatformOs::Linux {
         let _ = fs.utime_now(parent, true);
     }
+    // Never list a directory on Linux SMB or when `statfs` cannot verify the mount (XF-INS-05).
+    if !fs.may_look_into(parent) {
+        return;
+    }
     let _ = fs.listdir(parent);
 }
 
@@ -829,6 +878,41 @@ pub(crate) fn lstat_dir_or_recheck_smb_mode(
             path.parent().unwrap_or_else(|| Path::new("")),
             !read_only,
         );
+    }
+}
+
+/// `lstat` of a regular file (or symlink/non-regular returned to caller for refusal), rechecking
+/// transient Linux SMB `ENOTDIR` on the parent path up to [`SMB_NOT_A_DIR_RECHECK_S`].
+pub(crate) fn lstat_regular_or_recheck_smb_mode(
+    fs: &dyn FsOps,
+    clock: &dyn ClockOps,
+    path: &Path,
+    deadline: f64,
+    read_only: bool,
+) -> io::Result<StatInfo> {
+    let give_up = clock.monotonic_s() + SMB_NOT_A_DIR_RECHECK_S;
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    loop {
+        match fs.lstat(path) {
+            Ok(st) => return Ok(st),
+            Err(err) if !is_enotdir_error(&err) => return Err(err),
+            Err(err) => {
+                let remaining = give_up.min(deadline) - clock.monotonic_s();
+                if !fs.is_linux_smb_filesystem(parent) || (remaining <= 0.0 && give_up <= deadline)
+                {
+                    return Err(err);
+                }
+                if remaining <= 0.0 {
+                    return Err(io::Error::other(ExplainedEio(format!(
+                        "not a directory while checking {}, but an SMB mount can say so wrongly \
+                         for up to {SMB_NOT_A_DIR_RECHECK_S} s, and the timeout ended first",
+                        path.display()
+                    ))));
+                }
+                sleep_positive_secs(clock, (5.0 * WIN_RETRY_POLL_S).min(remaining));
+                revalidate_parent_dir_with_utime(fs, parent, !read_only);
+            }
+        }
     }
 }
 
@@ -936,6 +1020,7 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         mtime_s,
         ctime_s,
         mode: meta.mode(),
+        uid: meta.uid(),
     }
 }
 
@@ -965,6 +1050,7 @@ fn metadata_to_stat_info(meta: &std::fs::Metadata) -> StatInfo {
         mtime_s,
         ctime_s,
         mode: 0,
+        uid: 0,
     }
 }
 
@@ -995,6 +1081,30 @@ fn win_handle_info(
         return Err(io::Error::last_os_error());
     }
     Ok(info)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_statfs(path: &Path) -> Option<(u32, [u8; 16])> {
+    let c_path = path_to_cstring(path).ok()?;
+    let mut st: libc::statfs = {
+        #[expect(
+            unsafe_code,
+            reason = "Zero-initializing C struct statfs before libc::statfs"
+        )]
+        // SAFETY: `libc::statfs` is a POD C struct.
+        unsafe {
+            std::mem::zeroed()
+        }
+    };
+    #[expect(
+        unsafe_code,
+        reason = "Querying macOS statfs(2) MNT_LOCAL flag and fstype"
+    )]
+    // SAFETY: `c_path` is valid NUL-terminated path and `st` is valid mutable `libc::statfs`.
+    raw_call(|| unsafe { libc::statfs(c_path.as_ptr(), &raw mut st) }).ok()?;
+    #[expect(clippy::cast_sign_loss, reason = "C char array bytes converted to u8")]
+    let fstype_bytes: [u8; 16] = std::array::from_fn(|i| st.f_fstypename[i] as u8);
+    Some((st.f_flags, fstype_bytes))
 }
 
 #[cfg(target_os = "linux")]
@@ -1050,6 +1160,52 @@ fn linux_mount_fstype_at(mountinfo: &Path, path: &Path) -> Option<String> {
     let raw = std::fs::read(mountinfo).ok()?;
     let text = String::from_utf8_lossy(&raw);
     protocol::parse_linux_mountinfo_fstype(&text, &mount_id)
+}
+
+#[cfg(any(test, target_os = "linux"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LinuxMountKind {
+    Other,
+    LinuxSmb,
+    Unknown,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn linux_mount_kind_with(
+    path: &Path,
+    lstat_fn: impl Fn(&Path) -> io::Result<StatInfo>,
+    statfs_fn: impl Fn(&Path) -> Option<u64>,
+) -> LinuxMountKind {
+    let parent_magic = || path.parent().and_then(&statfs_fn);
+    let magic = match lstat_fn(path) {
+        Ok(st) if st.is_symlink_or_reparse => parent_magic(),
+        Err(err) if err.kind() == ErrorKind::NotFound || is_enotdir_error(&err) => parent_magic(),
+        Ok(_) => match statfs_fn(path) {
+            Some(m) => Some(m),
+            None => match parent_magic() {
+                Some(m) if LINUX_SMB_FS_MAGICS.contains(&m) => return LinuxMountKind::LinuxSmb,
+                other => match lstat_fn(path) {
+                    // Fall back to a non-SMB parent ONLY if `path` vanished after the first lstat.
+                    Err(err) if err.kind() == ErrorKind::NotFound || is_enotdir_error(&err) => {
+                        other
+                    }
+                    _ => return LinuxMountKind::Unknown,
+                },
+            },
+        },
+        Err(_) => match statfs_fn(path) {
+            Some(m) => Some(m),
+            None => match parent_magic() {
+                Some(m) if LINUX_SMB_FS_MAGICS.contains(&m) => return LinuxMountKind::LinuxSmb,
+                _ => return LinuxMountKind::Unknown,
+            },
+        },
+    };
+    match magic {
+        None => LinuxMountKind::Unknown,
+        Some(m) if LINUX_SMB_FS_MAGICS.contains(&m) => LinuxMountKind::LinuxSmb,
+        Some(_) => LinuxMountKind::Other,
+    }
 }
 
 /// Whether both `statfs` and `mountinfo` name a local file system.
@@ -1642,30 +1798,8 @@ impl FsOps for RealFs {
         }
         #[cfg(target_os = "macos")]
         {
-            let Ok(c_path) = path_to_cstring(path) else {
-                return false;
-            };
-            let mut st: libc::statfs = {
-                #[expect(
-                    unsafe_code,
-                    reason = "Zero-initializing C struct statfs before libc::statfs"
-                )]
-                // SAFETY: `libc::statfs` is a POD C struct.
-                unsafe {
-                    std::mem::zeroed()
-                }
-            };
-            #[expect(
-                unsafe_code,
-                reason = "Querying macOS statfs(2) MNT_LOCAL flag and fstype"
-            )]
-            // SAFETY: `c_path` is valid NUL-terminated path and `st` is valid mutable `libc::statfs`.
-            if raw_call(|| unsafe { libc::statfs(c_path.as_ptr(), &raw mut st) }).is_err() {
-                return false;
-            }
-            #[expect(clippy::cast_sign_loss, reason = "C char array bytes converted to u8")]
-            let fstype_bytes: [u8; 16] = std::array::from_fn(|i| st.f_fstypename[i] as u8);
-            protocol::is_macos_local_fs(st.f_flags, &fstype_bytes)
+            macos_statfs(path)
+                .is_some_and(|(flags, fstype)| protocol::is_macos_local_fs(flags, &fstype))
         }
         // Windows has no boot ID and so no earlier-boot reclaim, and `revalidate_parent_dir` may
         // list a local directory there.
@@ -1679,11 +1813,8 @@ impl FsOps for RealFs {
     fn is_linux_smb_filesystem(&self, path: &Path) -> bool {
         #[cfg(target_os = "linux")]
         {
-            let magic = path
-                .parent()
-                .and_then(linux_statfs_magic)
-                .or_else(|| linux_statfs_magic(path));
-            magic.is_some_and(|m| LINUX_SMB_FS_MAGICS.contains(&m))
+            linux_mount_kind_with(path, |p| self.lstat(p), linux_statfs_magic)
+                == LinuxMountKind::LinuxSmb
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -1695,11 +1826,8 @@ impl FsOps for RealFs {
     fn may_look_into(&self, path: &Path) -> bool {
         #[cfg(target_os = "linux")]
         {
-            let magic = path
-                .parent()
-                .and_then(linux_statfs_magic)
-                .or_else(|| linux_statfs_magic(path));
-            magic.is_some_and(|m| !LINUX_SMB_FS_MAGICS.contains(&m))
+            linux_mount_kind_with(path, |p| self.lstat(p), linux_statfs_magic)
+                == LinuxMountKind::Other
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -1743,6 +1871,22 @@ impl FsOps for RealFs {
         {
             let _ = path;
             true
+        }
+    }
+
+    fn current_euid(&self) -> Option<u32> {
+        #[cfg(unix)]
+        {
+            #[expect(
+                unsafe_code,
+                reason = "Reading effective UID for POSIX sticky-parent ownership check (XF-PUB-08)"
+            )]
+            // SAFETY: `libc::geteuid` has no preconditions.
+            Some(unsafe { libc::geteuid() })
+        }
+        #[cfg(not(unix))]
+        {
+            None
         }
     }
 
@@ -1957,6 +2101,88 @@ mod tests {
         let unknown = dir.path().join("gone").join("x.lock");
         assert!(!RealFs.may_look_into(&unknown));
         assert!(!RealFs.is_linux_smb_filesystem(&unknown));
+    }
+
+    /// A2: an existing path whose `statfs` fails (e.g., an SMB mount point while reconnecting)
+    /// must classify as `Unknown` rather than falling back to its local parent's `statfs`.
+    #[test]
+    fn linux_mount_kind_never_falls_back_to_parent_on_existing_path() {
+        let parent = Path::new("/mnt");
+        let mount_point = Path::new("/mnt/smb_share");
+        let absent = Path::new("/mnt/absent.lock");
+        let symlink = Path::new("/mnt/link.lock");
+        let dir_stat = StatInfo {
+            is_dir: true,
+            is_file: false,
+            is_symlink_or_reparse: false,
+            size: 0,
+            mtime_s: 0.0,
+            ctime_s: 0.0,
+            mode: 0o40755,
+            uid: 0,
+        };
+        let link_stat = StatInfo {
+            is_dir: false,
+            is_symlink_or_reparse: true,
+            ..dir_stat
+        };
+        let statfs = |p: &Path| -> Option<u64> {
+            if p == parent {
+                Some(0xEF53) // ext4
+            } else {
+                None
+            }
+        };
+        // Existing mount point whose statfs fails -> Unknown (never parent ext4).
+        assert_eq!(
+            linux_mount_kind_with(mount_point, |_| Ok(dir_stat), statfs),
+            LinuxMountKind::Unknown
+        );
+        // Non-ENOENT lstat error (EIO) -> Unknown.
+        assert_eq!(
+            linux_mount_kind_with(mount_point, |_| Err(io::Error::other("EIO")), statfs),
+            LinuxMountKind::Unknown
+        );
+        // Absent child -> falls back to parent ext4 -> Other.
+        assert_eq!(
+            linux_mount_kind_with(
+                absent,
+                |_| Err(io::Error::from(ErrorKind::NotFound)),
+                statfs
+            ),
+            LinuxMountKind::Other
+        );
+        // Symlink -> queries parent, never follows symlink target.
+        assert_eq!(
+            linux_mount_kind_with(symlink, |_| Ok(link_stat), statfs),
+            LinuxMountKind::Other
+        );
+        // Live Linux SMB cifs.ko stale-dcache race: `lstat(held)` hits stale cached attributes
+        // while `statfs(held)` fails (ENOENT/ESTALE/EIO), and parent `<lock>` is confirmed SMB2 ->
+        // must still classify as LinuxSmb so SMB ENOTDIR recheck continues.
+        let smb_lock = Path::new("/mnt/smb_share/job.lock");
+        let smb_held = Path::new("/mnt/smb_share/job.lock/held");
+        let stale_file = StatInfo {
+            is_dir: false,
+            is_file: true,
+            ..dir_stat
+        };
+        let smb_statfs = |p: &Path| -> Option<u64> {
+            if p == smb_lock {
+                Some(0xFE53_4D42) // SMB2_SUPER_MAGIC
+            } else {
+                None
+            }
+        };
+        assert_eq!(
+            linux_mount_kind_with(smb_held, |_| Ok(stale_file), smb_statfs),
+            LinuxMountKind::LinuxSmb
+        );
+        // Confirmed SMB magic -> LinuxSmb.
+        assert_eq!(
+            linux_mount_kind_with(mount_point, |_| Ok(dir_stat), |_| Some(0xFE53_4D42)),
+            LinuxMountKind::LinuxSmb
+        );
     }
 
     #[test]

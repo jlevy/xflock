@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
+
+import xflock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -352,3 +356,43 @@ def test_loopback_script_syntax_and_impl_validation():
         )
         assert usage.returncode == 2
         assert "XFLOCK_IMPL" in usage.stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="stale_cache_fuzz uses POSIX os.fork")
+def test_stale_cache_fuzz_catches_xflock_errors_and_targets_held_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Negative controls (A5): XfLockError failures are reported, and die-acquiring hits `held`."""
+    fuzz_path = REPO_ROOT / "devtools" / "netfs" / "stale_cache_fuzz.py"
+    spec = importlib.util.spec_from_file_location("stale_cache_fuzz_under_test", fuzz_path)
+    assert spec is not None and spec.loader is not None
+    fuzz: Any = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fuzz)
+
+    # 1. Foreign non-empty directory -> InvalidLockContainerError is caught and reported.
+    d_foreign = tmp_path / "case_foreign"
+    (d_foreign / "x").mkdir(parents=True)
+    (d_foreign / "x" / "notes.txt").write_text("user data", encoding="utf-8")
+    err_foreign = fuzz.run_in_child("cycle", d_foreign, [tmp_path, tmp_path])
+    assert err_foreign is not None
+    assert "InvalidLockContainerError" in err_foreign
+
+    # 2. Live held lock -> LockTimeoutError is caught and reported (not silently swallowed).
+    d_held = tmp_path / "case_held"
+    d_held.mkdir()
+    monkeypatch.setattr(fuzz, "TIMEOUT_S", 0.05)
+    lease = xflock.acquire_xflock(d_held / "x", timeout=1.0, fsync=False)
+    try:
+        err_held = fuzz.run_in_child("cycle", d_held, [tmp_path, tmp_path])
+    finally:
+        assert lease.release() is True
+    assert err_held is not None
+    assert "LockTimeoutError" in err_held
+
+    # 3. `die-acquiring` on a fresh container lets `.init-* -> .xflock-f02` succeed and crashes
+    #    at the `held` publish rename with INJECTED_CRASH_EXIT_CODE.
+    d_fresh = tmp_path / "case_fresh"
+    d_fresh.mkdir()
+    assert fuzz.run_in_child("die-acquiring", d_fresh, [tmp_path, tmp_path]) is None
+    assert (d_fresh / "x" / ".xflock-f02").is_file()
+    assert not (d_fresh / "x" / "held").exists()

@@ -16,8 +16,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 use xflock::{
-    LockError, LockHolderState, LockOptions, WithLockError, XfLock, acquire_xflock, inspect_xflock,
-    is_valid_lock_name, release_xflock, with_xflock,
+    LockError, LockHolderState, LockOptions, WithLockError, XfLock, acquire_xflock, clean_xflock,
+    inspect_xflock, is_valid_lock_name, release_xflock, with_xflock,
 };
 
 const BASE36_CHARS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
@@ -88,6 +88,7 @@ fn error_kind(err: &LockError) -> &'static str {
         LockError::Timeout { .. } => "timeout",
         LockError::Lost { .. } => "lost",
         LockError::ForeignEntriesLeftover { .. } => "foreign_entries_leftover",
+        LockError::InvalidContainer { .. } => "invalid_container",
         LockError::WrongProcess { .. } => "wrong_process",
         LockError::InvalidInput { .. } => "invalid_input",
         LockError::ParentNotFound { .. } => "parent_not_found",
@@ -122,6 +123,17 @@ fn error_payload(err: &LockError) -> Map<String, Value> {
     }
     if let LockError::ForeignEntriesLeftover { token, entries, .. } = err {
         map.insert(String::from("token"), json!(token));
+        map.insert(String::from("foreign_entries"), json!(entries));
+    }
+    if let LockError::InvalidContainer {
+        reason,
+        record_token,
+        entries,
+        ..
+    } = err
+    {
+        map.insert(String::from("invalid_reason"), json!(reason.as_str()));
+        map.insert(String::from("record_token"), json!(record_token));
         map.insert(String::from("foreign_entries"), json!(entries));
     }
     map
@@ -302,7 +314,9 @@ fn cmd_identity(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let owner_file = probe_lock.join(format!("owner-{}.json", lease.token()));
+    let owner_file = probe_lock
+        .join("held")
+        .join(format!("owner-{}.json", lease.token()));
     let raw = match fs::read_to_string(&owner_file) {
         Ok(s) => s,
         Err(e) => {
@@ -312,15 +326,13 @@ fn cmd_identity(args: &[String]) -> ExitCode {
         }
     };
     let _ = lease.release();
+    let _ = clean_xflock(&probe_lock);
     let record: Value = serde_json::from_str(&raw).expect("valid owner JSON");
     let owner = record;
 
     // Behavioral local-FS probe using ONLY public acquire_xflock(reclaim_dead=true).
     let synth_lock = target_dir.join(format!("xflock-localprobe-{probe_id}.lock"));
-    let synth_locktmp = target_dir.join(format!(
-        ".{}.locktmp",
-        synth_lock.file_name().unwrap().to_string_lossy()
-    ));
+    let synth_held = synth_lock.join("held");
     let synth_token = format!("20000101T000000Z-000000-{}", random_base36(8));
     let own_boot = owner["boot_id"].as_str().unwrap_or("").to_ascii_lowercase();
     let synth_boot = if own_boot == "00000000-0000-4000-8000-000000000001" {
@@ -335,8 +347,11 @@ fn cmd_identity(args: &[String]) -> ExitCode {
     synth_record["start"] = Value::Null;
 
     let mut is_verified_local_fs = false;
-    if fs::create_dir(&synth_lock).is_ok() {
-        let synth_owner = synth_lock.join(format!("owner-{synth_token}.json"));
+    if fs::create_dir(&synth_lock).is_ok()
+        && fs::write(synth_lock.join(".xflock-f02"), b"").is_ok()
+        && fs::create_dir(&synth_held).is_ok()
+    {
+        let synth_owner = synth_held.join(format!("owner-{synth_token}.json"));
         if fs::write(&synth_owner, serde_json::to_string(&synth_record).unwrap()).is_ok() {
             let probe_opts = LockOptions::new()
                 .timeout(Duration::ZERO)
@@ -356,7 +371,6 @@ fn cmd_identity(args: &[String]) -> ExitCode {
                 }
                 Err(other) => {
                     let _ = fs::remove_dir_all(&synth_lock);
-                    let _ = fs::remove_dir_all(&synth_locktmp);
                     emit(&json!({
                         "ok": false,
                         "error_kind": "io_error",
@@ -368,7 +382,6 @@ fn cmd_identity(args: &[String]) -> ExitCode {
         }
     }
     let _ = fs::remove_dir_all(&synth_lock);
-    let _ = fs::remove_dir_all(&synth_locktmp);
 
     emit(&json!({
         "owner": owner,
@@ -637,6 +650,37 @@ fn cmd_inspect(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_clean(args: &[String]) -> ExitCode {
+    let mut lock: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--lock" {
+            i += 1;
+            if let Some(p) = args.get(i) {
+                lock = Some(PathBuf::from(p));
+            }
+        }
+        i += 1;
+    }
+    let Some(lock_path) = lock else {
+        emit(&Value::Object(failure_payload(
+            "invalid_input",
+            "missing --lock",
+        )));
+        return ExitCode::FAILURE;
+    };
+    match clean_xflock(&lock_path) {
+        Ok(cleaned) => {
+            emit(&json!({ "ok": true, "cleaned": cleaned }));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            emit(&Value::Object(error_payload(&e)));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn cmd_validate_name(args: &[String]) -> ExitCode {
     let mut name: Option<String> = None;
     let mut i = 0;
@@ -720,18 +764,24 @@ fn run_with_lock_body(
             Ok(())
         }
         "unlink-owner" => {
-            let owner_path = lk.lock_path().join(format!("owner-{}.json", lk.token()));
+            let owner_path = lk
+                .lock_path()
+                .join("held")
+                .join(format!("owner-{}.json", lk.token()));
             fs::remove_file(owner_path).map_err(|e| BodyError(e.to_string()))?;
             Ok(())
         }
         "corrupt-owner" => {
-            let owner_path = lk.lock_path().join(format!("owner-{}.json", lk.token()));
+            let owner_path = lk
+                .lock_path()
+                .join("held")
+                .join(format!("owner-{}.json", lk.token()));
             fs::write(owner_path, "{corrupt").map_err(|e| BodyError(e.to_string()))?;
             Ok(())
         }
         other if other.starts_with("add-foreign:") => {
             let foreign_name = &other["add-foreign:".len()..];
-            fs::write(lk.lock_path().join(foreign_name), b"junk")
+            fs::write(lk.lock_path().join("held").join(foreign_name), b"junk")
                 .map_err(|e| BodyError(e.to_string()))?;
             Ok(())
         }
@@ -839,6 +889,7 @@ fn main() -> ExitCode {
         "hold" => cmd_hold(rest),
         "release" => cmd_release(rest),
         "inspect" => cmd_inspect(rest),
+        "clean" => cmd_clean(rest),
         "validate-name" => cmd_validate_name(rest),
         "with-lock" => cmd_with_lock(rest),
         "broken-hold" => cmd_broken_hold(),

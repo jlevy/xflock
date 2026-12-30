@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   CLEAN_ENTRY_RE,
+  INIT_ENTRY_RE,
   MACHINE_ID_HEX_CHARS,
   MACHINE_ID_HMAC_MESSAGE,
   OWNER_FILE_RE,
@@ -23,7 +24,6 @@ import {
   isMacosLocalFs,
   isValidLockName,
   isValidToken,
-  locktmpDir,
   mountinfoCoversPath,
   normalizeBootId,
   normalizeLinuxMachineId,
@@ -68,7 +68,7 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       const doc = loadVectorFile(filename);
       expect(doc.schema_version).toBe(1);
       expect(doc.generator).toBe("devtools/generate_vectors.py");
-      expect(doc.source_commit).toBe("xflock f01");
+      expect(doc.source_commit).toBe("xflock f02");
       let fileCases = 0;
       for (const value of Object.values(doc)) {
         if (Array.isArray(value)) {
@@ -120,6 +120,7 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       ["stage", STAGE_ENTRY_RE],
       ["retire", RETIRE_ENTRY_RE],
       ["clean", CLEAN_ENTRY_RE],
+      ["init", INIT_ENTRY_RE],
     ];
     const filenameCases = doc.filename_cases as FilenameCase[];
     for (const fc of filenameCases) {
@@ -144,11 +145,6 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
       input: string;
       expected: { valid: boolean };
     }
-    interface SidecarDirCase {
-      id: string;
-      input: string;
-      expected: { sidecar_name: string };
-    }
     interface WinLockPathCase {
       id: string;
       input: string;
@@ -161,18 +157,11 @@ describe("Tier 1 Conformance Vectors (conformance/vectors/*.json)", () => {
     expect(families.sort(), "a new family needs a loop below").toEqual([
       "lock_name_cases",
       "lock_path_cases",
-      "sidecar_dir_cases",
       "win_lock_path_cases",
     ]);
 
     for (const lc of doc.lock_name_cases as SimpleValidCase[]) {
       expect(isValidLockName(lc.input), lc.id).toBe(lc.expected.valid);
-    }
-
-    for (const sc of doc.sidecar_dir_cases as SidecarDirCase[]) {
-      expect(path.posix.basename(locktmpDir(`d/${sc.input}`, false)), sc.id).toBe(
-        sc.expected.sidecar_name,
-      );
     }
 
     for (const pc of doc.lock_path_cases as SimpleValidCase[]) {

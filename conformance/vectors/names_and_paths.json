@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "generator": "devtools/generate_vectors.py",
-  "source_commit": "xflock f01",
+  "source_commit": "xflock f02",
   "domain": "names_and_paths",
-  "description": "Lock name rules that are the same on every system, sidecar names, and raw path validation.",
+  "description": "Lock name rules that are the same on every system and raw path validation.",
   "lock_name_cases": [
     {
       "id": "name-valid-typical",
@@ -141,6 +141,66 @@
         "XF-NAM-02"
       ],
       "input": ".app.locktmp.bak",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-locktmp-bare",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": ".locktmp",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-locktmp-bare-upper",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": ".LOCKTMP",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-locktmp-leading-dot",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": ".foo.locktmp",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-locktmp-leading-dot-upper",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": ".foo.LOCKTMP",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-locktmp-suffix",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "foo.locktmp",
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "id": "name-valid-locktmp-mixed-case",
+      "spec_ids": [
+        "XF-NAM-02"
+      ],
+      "input": "foo.LockTmp",
       "expected": {
         "valid": true
       }
@@ -296,66 +356,6 @@
       }
     },
     {
-      "id": "name-invalid-locktmp-bare",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": ".locktmp",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-bare-upper",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": ".LOCKTMP",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-leading-dot",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": ".foo.locktmp",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-leading-dot-upper",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": ".foo.LOCKTMP",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-suffix",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "foo.locktmp",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
-      "id": "name-invalid-locktmp-mixed-case",
-      "spec_ids": [
-        "XF-NAM-02"
-      ],
-      "input": "foo.LockTmp",
-      "expected": {
-        "valid": false
-      }
-    },
-    {
       "id": "name-invalid-leading-hyphen",
       "spec_ids": [
         "XF-NAM-02"
@@ -403,88 +403,6 @@
       "input": "com1.lock",
       "expected": {
         "valid": false
-      }
-    }
-  ],
-  "sidecar_dir_cases": [
-    {
-      "id": "sidecar-ordinary",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": "index.lock",
-      "expected": {
-        "sidecar_name": ".index.lock.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-leading-underscore",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": "_job.lock",
-      "expected": {
-        "sidecar_name": "._job.lock.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-dotfile",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": ".settings.lock",
-      "expected": {
-        "sidecar_name": ".settings.lock.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-dotfile-short",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": ".xflock",
-      "expected": {
-        "sidecar_name": ".xflock.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-dotfile-device",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": ".NUL",
-      "expected": {
-        "sidecar_name": ".NUL.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-double-dot",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": "..job.lock",
-      "expected": {
-        "sidecar_name": "..job.lock.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-max-128-ordinary",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "expected": {
-        "sidecar_name": ".xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.locktmp"
-      }
-    },
-    {
-      "id": "sidecar-max-128-dotfile",
-      "spec_ids": [
-        "XF-LAY-02"
-      ],
-      "input": ".xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "expected": {
-        "sidecar_name": ".xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.locktmp"
       }
     }
   ],
@@ -643,25 +561,25 @@
       }
     },
     {
-      "id": "path-invalid-locktmp-tail",
+      "id": "path-valid-locktmp-tail",
       "spec_ids": [
         "XF-NAM-02",
         "XF-NAM-04"
       ],
-      "input": "/tmp/.app.lock.locktmp",
+      "input": "nested/.app.lock.locktmp",
       "expected": {
-        "valid": false
+        "valid": true
       }
     },
     {
-      "id": "path-invalid-locktmp-upper-tail",
+      "id": "path-valid-locktmp-upper-tail",
       "spec_ids": [
         "XF-NAM-02",
         "XF-NAM-04"
       ],
-      "input": "/tmp/foo.LOCKTMP",
+      "input": "nested/foo.LOCKTMP",
       "expected": {
-        "valid": false
+        "valid": true
       }
     },
     {
@@ -1260,7 +1178,7 @@
       }
     },
     {
-      "id": "win-path-invalid-locktmp-tail",
+      "id": "win-path-absolute-locktmp-tail",
       "spec_ids": [
         "XF-NAM-04"
       ],
@@ -1268,12 +1186,12 @@
       "cwd": "C:\\work",
       "cwd_independent": true,
       "expected": {
-        "valid": false,
-        "reason": "no_lock_name"
+        "valid": true,
+        "anchored": "C:\\dir\\.app.lock.locktmp"
       }
     },
     {
-      "id": "win-path-invalid-locktmp-mixed-tail",
+      "id": "win-path-absolute-locktmp-mixed-tail",
       "spec_ids": [
         "XF-NAM-04"
       ],
@@ -1281,8 +1199,8 @@
       "cwd": "C:\\work",
       "cwd_independent": true,
       "expected": {
-        "valid": false,
-        "reason": "no_lock_name"
+        "valid": true,
+        "anchored": "C:\\dir\\foo.LockTmp"
       }
     },
     {

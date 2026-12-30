@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   CLEAN_ENTRY_RE,
+  INIT_ENTRY_RE,
   type LocalLivenessScope,
   OWNER_FILE_RE,
   type OwnerIdentity,
@@ -21,7 +22,6 @@ import {
   isMacosLocalFs,
   isValidLockName,
   isValidToken,
-  locktmpDir,
   mountinfoCoversPath,
   normalizeBootId,
   normalizeLinuxMachineId,
@@ -115,7 +115,6 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
       const valid = isValidLockName(raw);
       return {
         valid_lock_name: valid,
-        sidecar: valid ? path.posix.basename(locktmpDir(`d/${raw}`, false)) : null,
       };
     }
 
@@ -126,6 +125,7 @@ export function evaluateCase(c: DiffFuzzCase): Record<string, unknown> {
         stage: STAGE_ENTRY_RE.exec(raw)?.[1] ?? null,
         retire: RETIRE_ENTRY_RE.exec(raw)?.[1] ?? null,
         clean: CLEAN_ENTRY_RE.exec(raw)?.[1] ?? null,
+        init: INIT_ENTRY_RE.exec(raw)?.[1] ?? null,
       };
     }
 

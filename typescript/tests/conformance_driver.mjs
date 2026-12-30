@@ -67,6 +67,9 @@ function errorKind(err, api) {
   if (err instanceof api.ForeignEntriesLeftoverError) {
     return "foreign_entries_leftover";
   }
+  if (err instanceof api.InvalidLockContainerError) {
+    return "invalid_container";
+  }
   if (err instanceof api.LockWrongProcessError) {
     return "wrong_process";
   }
@@ -104,6 +107,11 @@ function errorPayload(err, api) {
   };
   if (err instanceof api.ForeignEntriesLeftoverError) {
     payload.token = err.token;
+    payload.foreign_entries = [...err.entries];
+  }
+  if (err instanceof api.InvalidLockContainerError) {
+    payload.invalid_reason = err.reason;
+    payload.record_token = err.recordToken;
     payload.foreign_entries = [...err.entries];
   }
   return payload;
@@ -208,16 +216,16 @@ async function cmdIdentity(api, opts) {
   const lease = await api.acquireXflock(probeLock, { timeoutMs: 5000, fsync: false });
   let owner;
   try {
-    const ownerFile = path.join(probeLock, `owner-${lease.token}.json`);
+    const ownerFile = path.join(probeLock, "held", `owner-${lease.token}.json`);
     const record = JSON.parse(fs.readFileSync(ownerFile, "utf8"));
     owner = record;
   } finally {
     await lease.release();
+    fs.rmSync(probeLock, { recursive: true, force: true });
   }
 
   // Behavioral probe for `is_verified_local_fs` using ONLY public `acquireXflock`.
   const synthLock = path.join(targetDir, `xflock-localprobe-${probeId}.lock`);
-  const synthLocktmp = path.join(targetDir, `.${path.basename(synthLock)}.locktmp`);
   const synthToken = `20000101T000000Z-000000-${randomBase36(8)}`;
   const ownBoot = String(owner.boot_id ?? "").toLowerCase();
   let synthBoot = randomUUID();
@@ -234,9 +242,10 @@ async function cmdIdentity(api, opts) {
 
   let isVerifiedLocalFs;
   try {
-    fs.mkdirSync(synthLock);
+    fs.mkdirSync(path.join(synthLock, "held"), { recursive: true });
+    fs.writeFileSync(path.join(synthLock, ".xflock-f02"), "");
     fs.writeFileSync(
-      path.join(synthLock, `owner-${synthToken}.json`),
+      path.join(synthLock, "held", `owner-${synthToken}.json`),
       JSON.stringify(synthRecord),
       "utf8",
     );
@@ -264,7 +273,6 @@ async function cmdIdentity(api, opts) {
     }
   } finally {
     fs.rmSync(synthLock, { recursive: true, force: true });
-    fs.rmSync(synthLocktmp, { recursive: true, force: true });
   }
 
   emit({ owner, is_verified_local_fs: isVerifiedLocalFs });
@@ -380,6 +388,17 @@ async function cmdRelease(api, opts) {
   }
 }
 
+async function cmdClean(api, opts) {
+  try {
+    const cleaned = await api.cleanXflock(opts.lock);
+    emit({ ok: true, cleaned });
+    return 0;
+  } catch (err) {
+    emit(errorPayload(err, api));
+    return 1;
+  }
+}
+
 async function cmdInspect(api, opts) {
   try {
     const info = await api.inspectXflock(opts.lock);
@@ -477,16 +496,16 @@ async function runWithLockBody(api, lk, body, cmd, extra) {
     return;
   }
   if (mode === "unlink-owner") {
-    fs.unlinkSync(path.join(lk.lockPath, `owner-${lk.token}.json`));
+    fs.unlinkSync(path.join(lk.lockPath, "held", `owner-${lk.token}.json`));
     return;
   }
   if (mode === "corrupt-owner") {
-    fs.writeFileSync(path.join(lk.lockPath, `owner-${lk.token}.json`), "{corrupt", "utf8");
+    fs.writeFileSync(path.join(lk.lockPath, "held", `owner-${lk.token}.json`), "{corrupt", "utf8");
     return;
   }
   if (mode.startsWith("add-foreign:")) {
     const foreignName = mode.slice("add-foreign:".length);
-    fs.writeFileSync(path.join(lk.lockPath, foreignName), Buffer.from("junk"));
+    fs.writeFileSync(path.join(lk.lockPath, "held", foreignName), Buffer.from("junk"));
     return;
   }
   throw new RangeError(`unknown --body mode: ${mode}`);
@@ -561,6 +580,8 @@ async function main() {
       return await cmdHold(api, opts);
     case "release":
       return await cmdRelease(api, opts);
+    case "clean":
+      return await cmdClean(api, opts);
     case "inspect":
       return await cmdInspect(api, opts);
     case "validate-name":

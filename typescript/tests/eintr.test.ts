@@ -5,7 +5,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type FsOps, createDefaultFsOps, makeErrnoError, withEintrRetry } from "../src/fs.js";
-import { LockTimeoutError, acquireXflockSync } from "../src/index.js";
+import { LockTimeoutError, acquireXflockSync, cleanXflockSync } from "../src/index.js";
+import { MARKER_FILE_NAME, heldDir } from "../src/protocol.js";
 import { createFaultRuntime, entriesOf } from "./fault_helpers.js";
 
 type AnyCall = (...args: unknown[]) => unknown;
@@ -78,6 +79,7 @@ describe("interrupted system calls (EINTR)", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-eintr-"));
     try {
       const lockPath = path.join(tmpDir, "x.lock");
+      const heldPath = heldDir(lockPath);
       const real = {
         open: fs.openSync,
         read: fs.readSync,
@@ -104,10 +106,13 @@ describe("interrupted system calls (EINTR)", () => {
         return real.read(...args);
       });
       vi.spyOn(fs, "renameSync").mockImplementation((src, dst) => {
-        const step = String(dst) === lockPath ? "publish" : "retire";
-        seen[step] += 1;
-        if (seen[step] === 1) {
-          throw interrupted();
+        const step =
+          String(dst) === heldPath ? "publish" : String(dst).includes("retire-") ? "retire" : null;
+        if (step !== null) {
+          seen[step] += 1;
+          if (seen[step] === 1) {
+            throw interrupted();
+          }
         }
         real.rename(src, dst);
       });
@@ -127,6 +132,8 @@ describe("interrupted system calls (EINTR)", () => {
       expect(seen.ownerRead).toBeGreaterThan(1);
       expect(seen.close).toBeGreaterThan(0);
       expect(lockFds.size).toBe(0);
+      expect(entriesOf(lockPath)).toEqual([MARKER_FILE_NAME]);
+      expect(cleanXflockSync(lockPath)).toBe(true);
       expect(entriesOf(tmpDir)).toEqual([]);
     } finally {
       vi.restoreAllMocks();

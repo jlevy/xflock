@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type LockOptions, type XfLock, acquireXflock, acquireXflockSync } from "../src/index.js";
-import { ownerFilename } from "../src/protocol.js";
+import { heldDir, ownerFilename } from "../src/protocol.js";
 
 describe("the fsync option", () => {
   afterEach(() => {
@@ -22,18 +22,19 @@ describe("the fsync option", () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "xflock-fsync-"));
       try {
         const lockPath = path.join(root, "x.lock");
+        const heldPath = heldDir(lockPath);
         const synced: { readonly ino: bigint; readonly published: boolean }[] = [];
         const realFsync = fs.fsyncSync;
         vi.spyOn(fs, "fsyncSync").mockImplementation((fd) => {
           const { ino } = fs.fstatSync(fd, { bigint: true });
-          synced.push({ ino, published: fs.existsSync(lockPath) });
+          synced.push({ ino, published: fs.existsSync(heldPath) });
           realFsync(fd);
         });
 
         // `true` is the default.
         for (const options of [{ timeoutMs: 0, fsync: true }, { timeoutMs: 0 }]) {
           const held = await fn(lockPath, options);
-          const ownerFile = path.join(lockPath, ownerFilename(held.token));
+          const ownerFile = path.join(heldPath, ownerFilename(held.token));
           const { ino } = fs.statSync(ownerFile, { bigint: true });
           expect(synced).toContainEqual({ ino, published: false });
           expect(held.releaseSync()).toBe(true);

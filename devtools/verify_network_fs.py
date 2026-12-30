@@ -475,6 +475,16 @@ def _driver_overlap_worker(
     return intervals, None
 
 
+def _overlap_worker_entry(
+    args: tuple[str, int, float, float, float, bool, bool],
+    result_path_str: str,
+) -> None:
+    intervals, err = _overlap_worker(args)
+    Path(result_path_str).write_text(
+        json.dumps({"intervals": intervals, "error": err}), encoding="utf-8"
+    )
+
+
 def run_overlap_oracle(
     mounts: list[Path],
     *,
@@ -501,19 +511,57 @@ def run_overlap_oracle(
     lock_paths = [str(mounts[i % len(mounts)] / lock_name) for i in range(processes)]
 
     results: list[tuple[list[tuple[float, float]], str | None]]
+    timed_out = False
     if resolved_drivers is None:
         worker_args = [
             (lp, holds, hold_seconds, gap_max_seconds, acquire_timeout, fsync, broken_lock)
             for lp in lock_paths
         ]
         ctx = multiprocessing.get_context("spawn")
-        with ctx.Pool(processes=processes) as pool:
-            pending = pool.map_async(_overlap_worker, worker_args)
-            try:
-                results = pending.get(timeout=time_limit)
-            except multiprocessing.TimeoutError:
+        with tempfile.TemporaryDirectory(prefix="xflock-oracle-") as res_tmp:
+            res_dir = Path(res_tmp)
+            res_paths = [res_dir / f"worker-{i}.json" for i in range(processes)]
+            # Daemon workers are terminated if the parent exits abnormally; timed-out workers are
+            # explicitly SIGKILLed below (and CI job timeout-minutes bounds unkillable D-state).
+            procs = [
+                ctx.Process(
+                    target=_overlap_worker_entry,
+                    args=(arg, str(rpath)),
+                    daemon=True,
+                )
+                for arg, rpath in zip(worker_args, res_paths, strict=True)
+            ]
+            for proc in procs:
+                proc.start()
+            deadline = time.monotonic() + time_limit
+            for proc in procs:
+                remaining = max(0.0, deadline - time.monotonic())
+                proc.join(timeout=remaining)
+            alive = [proc for proc in procs if proc.is_alive()]
+            if alive:
+                timed_out = True
                 # A worker can block in the kernel, where the lock timeout cannot reach it.
+                for proc in alive:
+                    if proc.pid is not None:
+                        info = _describe_blocked_worker(proc.pid)
+                        if info:
+                            print(info, flush=True)
+                        _kill_process_tree(proc.pid)
+                for proc in alive:
+                    proc.join(timeout=1.0)
                 results = [([], f"workers did not finish within {time_limit:g} s")]
+            else:
+                results = []
+                for idx, (proc, rpath) in enumerate(zip(procs, res_paths, strict=True)):
+                    if rpath.is_file():
+                        data = json.loads(rpath.read_text(encoding="utf-8"))
+                        intervals = [(float(a), float(b)) for a, b in data["intervals"]]
+                        err = data["error"]
+                        results.append((intervals, str(err) if err is not None else None))
+                    else:
+                        results.append(
+                            ([], f"worker {idx} exited with code {proc.exitcode} without output")
+                        )
     else:
         stop_event = threading.Event()
         active_procs: list[subprocess.Popen[str]] = []
@@ -539,6 +587,7 @@ def run_overlap_oracle(
             ]
             _done, not_done = concurrent.futures.wait(futs, timeout=time_limit)
             if not_done:
+                timed_out = True
                 stop_event.set()
                 with active_lock:
                     for proc in list(active_procs):
@@ -556,13 +605,11 @@ def run_overlap_oracle(
     completed = sum(len(intervals) for intervals in per_worker)
     overlaps = count_overlaps(per_worker)
 
-    # Best-effort cleanup of any leftover lock dir or locktmp on failure.
-    locktmp = mounts[0] / f".{lock_name}.locktmp"
-    if locktmp.exists():
-        shutil.rmtree(locktmp, ignore_errors=True)
-    leftover = mounts[0] / lock_name
-    if leftover.exists():
-        shutil.rmtree(leftover, ignore_errors=True)
+    # Best-effort cleanup of any leftover lock container unless workers wedged in the kernel.
+    if not timed_out:
+        leftover = mounts[0] / lock_name
+        if leftover.exists():
+            shutil.rmtree(leftover, ignore_errors=True)
 
     return OverlapResult(
         mounts=[str(m) for m in mounts],
@@ -739,8 +786,8 @@ def _describe_stall(
     lines += [f"    last {call}" for call in trace[-12:]]
     for mount in mounts:
         lines.append(
-            f"  {mount}: lock={listing(mount / lock_name)} "
-            f"locktmp={listing(mount / f'.{lock_name}.locktmp')}"
+            f"  {mount}: container={listing(mount / lock_name)} "
+            f"held={listing(mount / lock_name / 'held')}"
         )
     return "\n".join(lines)
 
@@ -797,7 +844,17 @@ def _driver_sigkill_worker(
 
 
 def _describe_blocked_worker(pid: int) -> str:
-    """List a worker and its driver with the kernel function that each one waits in (Linux)."""
+    """List a worker and its driver with the kernel function that each one waits in."""
+    if sys.platform == "darwin":
+        res = subprocess.run(
+            ["ps", "-o", "pid,ppid,stat,wchan,command", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return "\n".join(
+            f"  blocked {ln.strip()}" for ln in res.stdout.splitlines()[1:] if ln.strip()
+        )
     lines: list[str] = []
     for stat in sorted(Path("/proc").glob("[0-9]*/stat")):
         with contextlib.suppress(OSError, IndexError, ValueError):
@@ -821,8 +878,11 @@ def _kill_process_tree(pid: int) -> None:
             pass
         except PermissionError:
             pass
-    with contextlib.suppress(ProcessLookupError):
-        os.kill(pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+        return
+    with contextlib.suppress(OSError):
+        os.kill(pid, signal.SIGTERM)
 
 
 def _release_by_token(lock_path: Path, token: str, driver: tuple[str, ...] | None) -> None:
@@ -839,7 +899,7 @@ def _find_dead_holder(lock_on_server: Path) -> str | None:
     """The token of the lock if its holder ran on this machine and has exited."""
     try:
         # Up to Python 3.12, `glob()` itself raises if the lock is released while it starts.
-        for record in lock_on_server.glob("owner-*.json"):
+        for record in (lock_on_server / "held").glob("owner-*.json"):
             try:
                 os.kill(json.loads(record.read_text(encoding="utf-8"))["pid"], 0)
             except ProcessLookupError:
@@ -1074,10 +1134,7 @@ def run_sigkill_stress(
         finally:
             recovery_ms = max(recovery_ms, (time.monotonic() - recovery_start) * 1000.0)
 
-    # Clean up locktmp directory left over from killed stagers/retirers.
-    locktmp = mounts[0] / f".{lock_name}.locktmp"
-    if locktmp.exists():
-        shutil.rmtree(locktmp, ignore_errors=True)
+    # Clean up lock container left over from killed stagers/retirers.
     leftover = mounts[0] / lock_name
     if leftover.exists():
         shutil.rmtree(leftover, ignore_errors=True)
@@ -1194,9 +1251,9 @@ def run_invariant_checks(
             )
             try:
                 tok = str(ev["token"])
-                (drv_lock / ".DS_Store").write_bytes(b"junk")
+                (drv_lock / "held" / ".DS_Store").write_bytes(b"junk")
                 rel = _release_driver_hold(proc)
-                owner_file = drv_lock / f"owner-{tok}.json"
+                owner_file = drv_lock / "held" / f"owner-{tok}.json"
                 foreign_retired = not owner_file.exists() and bool(rel.get("released", False))
                 if not foreign_retired and drv_error is None:
                     drv_error = (
@@ -1260,17 +1317,17 @@ def run_invariant_checks(
     if expect_non_local and is_local:
         error = f"Q3 violation: expected non-local filesystem for {mount}, got local=True"
 
-    # Q5: Foreign sibling inside <lock>/ must NOT block owner-<token>.json retirement.
+    # Q5: Foreign sibling inside <lock>/held/ must NOT block owner-<token>.json retirement.
     foreign_retired = False
     handle = xflock.acquire_xflock(probe_lock, timeout=10.0)
-    foreign_file = probe_lock / ".DS_Store"
+    foreign_file = probe_lock / "held" / ".DS_Store"
     foreign_file.write_bytes(b"junk")
     try:
         try:
             handle.release()
         except (xflock.ForeignEntriesLeftoverError, OSError):
             pass
-        owner_file = probe_lock / f"owner-{handle.token}.json"
+        owner_file = probe_lock / "held" / f"owner-{handle.token}.json"
         foreign_retired = not owner_file.exists() and handle.released
         if not foreign_retired and error is None:
             error = "Q5 violation: foreign sibling prevented owner-<token>.json retirement"
@@ -1351,6 +1408,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="The directory of the mounts on the SMB server, for the SIGKILL stress on Linux SMB.",
     )
+    parser.add_argument(
+        "--time-limit",
+        type=float,
+        default=300.0,
+        help="Wall-clock timeout in seconds for the overlap oracle.",
+    )
     parser.add_argument("--json-out", type=Path, default=None, help="Optional JSON summary file.")
     args = parser.parse_args(argv)
 
@@ -1391,7 +1454,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0 if ok else 1
 
-        on_smb = _fs._is_linux_smb_filesystem(mounts[0] / "x")
+        on_smb = not _fs._may_look_into(mounts[0] / "x")
         if on_smb and args.sigkill_seconds > 0 and args.server_dir is None:
             parser.error(
                 "on a Linux SMB mount, pass --server-dir or --sigkill-seconds 0: the SIGKILL "
@@ -1405,6 +1468,7 @@ def main(argv: list[str] | None = None) -> int:
             mounts,
             processes=args.processes,
             holds=args.holds,
+            time_limit=args.time_limit,
             impl=args.impl,
             driver_cmds=args.driver_cmd,
         )
@@ -1416,8 +1480,23 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"overlap-oracle: {'PASS' if oracle_ok else 'FAIL'} "
             f"holds={oracle.completed_holds}/{oracle.expected_holds} overlaps={oracle.overlaps}"
-            + (f" error={oracle.error}" if oracle.error else "")
+            + (f" error={oracle.error}" if oracle.error else ""),
+            flush=True,
         )
+        if not oracle_ok:
+            summary_fail: dict[str, Any] = {
+                "impl": args.impl,
+                "mounts": mount_info,
+                "overlap_oracle": asdict(oracle),
+                "invariants": None,
+                "sigkill_stress": None,
+                "passed": False,
+            }
+            if args.json_out is not None:
+                args.json_out.write_text(
+                    json.dumps(summary_fail, indent=2) + "\n", encoding="utf-8"
+                )
+            return 1
 
         invariants = run_invariant_checks(
             mounts[0],
@@ -1449,9 +1528,12 @@ def main(argv: list[str] | None = None) -> int:
         sigkill: SigkillResult | None = None
         sigkill_ok = True
         if args.sigkill_seconds > 0 and os.name != "nt":
+            kill_min, kill_max = (0.3, 0.9) if on_smb else (0.06, 0.18)
             sigkill = run_sigkill_stress(
                 mounts,
                 duration_seconds=args.sigkill_seconds,
+                kill_interval_min=kill_min,
+                kill_interval_max=kill_max,
                 stall_seconds=_SMB_LEAKED_HANDLE_STALL_S if on_smb else 0.0,
                 server_dir=args.server_dir if on_smb else None,
                 impl=args.impl,

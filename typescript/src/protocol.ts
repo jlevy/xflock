@@ -17,10 +17,12 @@ export const SIDECAR_RETENTION_S = 3600.0;
 export const MAX_OWNER_BYTES = 4096;
 export const MAX_INSPECT_FOREIGN_ENTRIES = 64;
 
-export const RECORD_FORMAT = "f01";
-const RECORD_FORMAT_NUM = 1;
+export const RECORD_FORMAT = "f02";
+const RECORD_FORMAT_NUM = 2;
+const MIN_RECORD_FORMAT_NUM = 2;
 const RECORD_FORMAT_RE = /^f(0[1-9]|[1-9][0-9]{1,3})$/;
-const LOCKTMP_SUFFIX = ".locktmp";
+export const MARKER_FILE_NAME = ".xflock-f02";
+export const HELD_DIR_NAME = "held";
 export const UNSUPPORTED_FORMAT_DETAIL = "unsupported lock format";
 export const CROSS_USER_HINT =
   "every process sharing a lock must run as the same user, or share a group with " +
@@ -64,6 +66,7 @@ export const OWNER_FILE_RE = new RegExp(`^owner-(${GENERATED_TOKEN_PAT})\\.json$
 export const STAGE_ENTRY_RE = new RegExp(`^stage-(${GENERATED_TOKEN_PAT})$`);
 export const RETIRE_ENTRY_RE = new RegExp(`^retire-(${GENERATED_TOKEN_PAT})\\.json$`);
 export const CLEAN_ENTRY_RE = new RegExp(`^clean-(${GENERATED_TOKEN_PAT})$`);
+export const INIT_ENTRY_RE = new RegExp(`^\\.init-(${GENERATED_TOKEN_PAT})$`);
 
 const GENERIC_HOST_NAMES: ReadonlySet<string> = new Set([
   "localhost",
@@ -131,7 +134,13 @@ export type LockHolderState = "running" | "contended" | "unknown" | "dead" | "in
 export type LockStatus = "unlocked" | "empty" | "locked" | "unlisted" | "contended" | "invalid";
 export type LockOwnerLiveness = "running" | "dead" | "unknown";
 export type LockInvalidReason =
-  "foreign_entries" | "unsupported_format" | "unreadable_record" | "multiple_owners" | "not_a_lock";
+  | "foreign_entries"
+  | "unsupported_format"
+  | "unreadable_record"
+  | "multiple_owners"
+  | "not_a_lock"
+  | "legacy_f01_lock";
+export type ContainerInvalidReason = "legacy_f01_lock" | "not_a_lock" | "not_empty";
 
 export interface OwnerIdentity {
   readonly host: string | null;
@@ -319,6 +328,39 @@ export class LockLostError extends XfLockError {
 }
 
 /**
+ * Raised when an existing directory at `<lock>` is not a valid `f02` lock container
+ * (`"legacy_f01_lock"` or `"not_a_lock"`), or when `cleanXflock` refuses a non-empty container
+ * (`"not_empty"`).
+ */
+export class InvalidLockContainerError extends XfLockError {
+  override readonly name = "InvalidLockContainerError";
+  readonly reason: ContainerInvalidReason;
+  readonly recordToken: string | null;
+  readonly entries: readonly string[];
+
+  constructor(
+    message: string,
+    options: {
+      readonly lockPath: string;
+      readonly reason: ContainerInvalidReason;
+      readonly recordToken?: string | null;
+      readonly entries?: readonly string[];
+      readonly cause?: unknown;
+    },
+  ) {
+    super(
+      message,
+      options.cause !== undefined
+        ? { lockPath: options.lockPath, cause: options.cause }
+        : { lockPath: options.lockPath },
+    );
+    this.reason = options.reason;
+    this.recordToken = options.recordToken ?? null;
+    this.entries = options.entries ?? [];
+  }
+}
+
+/**
  * Raised when `XfLock.release()` or `XfLock.releaseSync()` is called from a process other than
  * the acquiring process.
  */
@@ -459,10 +501,12 @@ export function ownerFilename(token: string): string {
   return `${LOCK_OWNER_FILE_PREFIX}${token}.json`;
 }
 
-export function locktmpDir(lockPath: string, win: boolean = HOST_WIN): string {
-  const [parent, base] = splitParentAndBase(lockPath, win);
-  const sidecar = base.startsWith(".") ? `${base}${LOCKTMP_SUFFIX}` : `.${base}${LOCKTMP_SUFFIX}`;
-  return joinChildPath(parent, sidecar, win);
+export function heldDir(lockPath: string, win: boolean = HOST_WIN): string {
+  return joinChildPath(lockPath, HELD_DIR_NAME, win);
+}
+
+export function markerFile(lockPath: string, win: boolean = HOST_WIN): string {
+  return joinChildPath(lockPath, MARKER_FILE_NAME, win);
 }
 
 export function newLockToken(): string {
@@ -564,11 +608,7 @@ export function isValidLockName(raw: string): boolean {
   if (typeof raw !== "string") {
     return false;
   }
-  return (
-    LOCK_NAME_RE.test(raw) &&
-    !WINDOWS_DEVICE_RE.test(raw) &&
-    !raw.toLowerCase().endsWith(LOCKTMP_SUFFIX)
-  );
+  return LOCK_NAME_RE.test(raw) && !WINDOWS_DEVICE_RE.test(raw);
 }
 
 /**
@@ -604,8 +644,8 @@ export function validateLockPath(
   if (!isValidLockName(baseName)) {
     throw new RangeError(
       `invalid lock path name: ${reprString(lockPath)} (the final component must be 1 to 128 ` +
-        `ASCII letters, digits, '_', '-' or '.', not start with '-', not end with '.' or ` +
-        `'.locktmp', and not be a Windows device name such as NUL)`,
+        `ASCII letters, digits, '_', '-' or '.', not start with '-', not end with '.', ` +
+        `and not be a Windows device name such as NUL)`,
     );
   }
   if (win && (drive === "") !== (root === "")) {
@@ -700,7 +740,7 @@ export function parseOwnerRecordWithDetail(
   if (ver === null) {
     return unreadable;
   }
-  if (ver > RECORD_FORMAT_NUM) {
+  if (ver < MIN_RECORD_FORMAT_NUM || ver > RECORD_FORMAT_NUM) {
     return { info: null, detail: `${UNSUPPORTED_FORMAT_DETAIL}: ${rawFormat}` };
   }
   const token = rec.get("token");

@@ -95,7 +95,8 @@ def test_cli_linux_fuse_enotsup_on_run_and_skipped_on_inspect_and_release(
         out_rel = capsys.readouterr()
         assert rc_rel == cli.EXIT_OK
         assert json.loads(out_rel.out)["released"] is True
-        assert not lock_path.exists()
+        assert not (lock_path / "held").exists()
+        assert (lock_path / ".xflock-f02").is_file()
     finally:
         monkeypatch.undo()
 
@@ -541,7 +542,7 @@ def test_cli_inspect_dead_and_contended_text_hints(
         holder_state="dead",
         invalid_reason=None,
         owner=xflock.LockOwner(
-            format="f01",
+            format="f02",
             token=tok,
             host="box",
             pid=99999,
@@ -586,3 +587,63 @@ def test_cli_inspect_dead_and_contended_text_hints(
     data_c = json.loads(capsys.readouterr().out)
     assert rc_c == cli.EXIT_OK
     assert data_c["status"] == "contended"
+
+
+def test_cli_clean_subcommand_and_invalid_container_envelopes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lock_path = tmp_path / "cleanable.lock"
+
+    # Absent container -> exit 1 (EXIT_NOT_HELD), cleaned=False.
+    rc = cli.main(["clean", "--json", str(lock_path)])
+    data = json.loads(capsys.readouterr().out)
+    assert rc == cli.EXIT_NOT_HELD
+    assert data["command"] == "clean"
+    assert data["cleaned"] is False
+    assert data["error"] is None
+
+    # Held container -> exit 74, invalid_container (reason=not_empty), container stays intact.
+    lease = xflock.acquire_xflock(lock_path, fsync=False)
+    try:
+        rc = cli.main(["clean", "--json", str(lock_path)])
+        data = json.loads(capsys.readouterr().out)
+        assert rc == cli.EXIT_IO
+        assert data["cleaned"] is None
+        assert data["invalid_reason"] == "not_empty"
+        assert data["entries"] == ["held"]
+        assert data["error"]["kind"] == "invalid_container"
+        assert (lock_path / ".xflock-f02").is_file()
+    finally:
+        lease.release()
+
+    # Idle container -> exit 0, cleaned=True, container removed.
+    rc = cli.main(["clean", "--json", str(lock_path)])
+    data = json.loads(capsys.readouterr().out)
+    assert rc == cli.EXIT_OK
+    assert data["cleaned"] is True
+    assert not lock_path.exists()
+
+    # Legacy f01 lock directory -> invalid_container on clean and run, legacy_f01_lock on inspect.
+    f01_lock = tmp_path / "legacy.lock"
+    f01_lock.mkdir()
+    tok = _protocol._new_lock_token()
+    (f01_lock / f"owner-{tok}.json").write_text('{"xflock":"f01"}\n', encoding="utf-8")
+
+    rc_i = cli.main(["inspect", "--json", str(f01_lock)])
+    data_i = json.loads(capsys.readouterr().out)
+    assert rc_i == cli.EXIT_OK
+    assert data_i["status"] == "invalid"
+    assert data_i["invalid_reason"] == "legacy_f01_lock"
+    assert data_i["record_token"] == tok
+
+    rc_cl = cli.main(["clean", "--json", str(f01_lock)])
+    data_cl = json.loads(capsys.readouterr().out)
+    assert rc_cl == cli.EXIT_IO
+    assert data_cl["error"]["kind"] == "invalid_container"
+    assert (f01_lock / f"owner-{tok}.json").is_file()
+
+    rc_run = cli.main(["run", str(f01_lock), "--", sys.executable, "-c", "pass"])
+    out_run = capsys.readouterr()
+    assert rc_run == cli.EXIT_IO
+    assert "f01" in out_run.err
+    assert not (f01_lock / ".xflock-f02").exists()

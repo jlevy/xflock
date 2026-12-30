@@ -58,7 +58,9 @@ __all__ = (
     "_is_linux_smb_transient_error",
     "_is_symlink_or_reparse_point",
     "_is_verified_local_filesystem",
+    "_linux_mount_kind",
     "_lstat_dir_or_recheck_smb",
+    "_lstat_regular_or_recheck_smb",
     "_macos_libc",
     "_may_look_into",
     "_read_regular_file",
@@ -540,6 +542,29 @@ def _decode_linux_statfs_type(
     return int.from_bytes(raw[:width], byteorder) & 0xFFFFFFFF
 
 
+_linux_statfs_cache: tuple[object, Any] | None = None
+
+
+def _linux_statfs_fn(ct: Any) -> Any | None:
+    """Return cached libc `statfs`/`statfs64` callable for `ct`, avoiding per-call `CDLL(None)`."""
+    global _linux_statfs_cache
+    cached = _linux_statfs_cache
+    if cached is not None and cached[0] is ct:
+        return cached[1]
+    libc = ct.CDLL(None, use_errno=True)
+    statfs_fn = (
+        getattr(libc, "statfs64", None)
+        if ct.sizeof(ct.c_void_p) == 4
+        else getattr(libc, "statfs", None)
+    ) or getattr(libc, "statfs", None)
+    if statfs_fn is None:
+        return None
+    statfs_fn.argtypes = [ct.c_char_p, ct.c_void_p]
+    statfs_fn.restype = ct.c_int
+    _linux_statfs_cache = (ct, statfs_fn)
+    return statfs_fn
+
+
 def _linux_statfs_magic(path: Path) -> int | None:
     """Return Linux `struct statfs.f_type` magic for `path`, or `None` if unavailable."""
     if not sys.platform.startswith("linux"):
@@ -548,16 +573,9 @@ def _linux_statfs_magic(path: Path) -> int | None:
     if ct is None:
         return None
     try:
-        libc = ct.CDLL(None, use_errno=True)
-        statfs_fn = (
-            getattr(libc, "statfs64", None)
-            if ct.sizeof(ct.c_void_p) == 4
-            else getattr(libc, "statfs", None)
-        ) or getattr(libc, "statfs", None)
+        statfs_fn = _linux_statfs_fn(ct)
         if statfs_fn is None:
             return None
-        statfs_fn.argtypes = [ct.c_char_p, ct.c_void_p]
-        statfs_fn.restype = ct.c_int
         # Far larger than the 120-byte Linux struct: a test that fakes `sys.platform` on macOS gets
         # the 2168-byte macOS struct here, which must not overflow the buffer.
         buf = ct.create_string_buffer(4096)
@@ -574,30 +592,95 @@ def _linux_statfs_magic(path: Path) -> int | None:
         return None
 
 
-def _is_linux_smb_filesystem(path: Path) -> bool:
-    """Return `True` iff `path`'s parent directory (or `path`) resides on a Linux CIFS/SMB mount."""
+def _macos_statfs(path: Path) -> tuple[int, bytes] | None:
+    """Return macOS `struct statfs` `(f_flags, f_fstypename)` for `path`, or `None`."""
+    if sys.platform != "darwin":
+        return None
+    ct = _import_ctypes()
+    if ct is None:
+        return None
+    libc = _macos_libc()
+    if libc is None:
+        return None
+    try:
+        # Prefer 64-bit-inode statfs (`statfs$INODE64` on x86_64, `statfs64`/`statfs` on arm64).
+        statfs_fn = (
+            getattr(libc, "statfs$INODE64", None)
+            or getattr(libc, "statfs64", None)
+            or getattr(libc, "statfs", None)
+        )
+        if statfs_fn is None:
+            return None
+        statfs_fn.argtypes = [ct.c_char_p, ct.c_void_p]
+        statfs_fn.restype = ct.c_int
+        buf = ct.create_string_buffer(_MACOS_STATFS64_SIZE)
+        while statfs_fn(os.fsencode(path), buf) != 0:
+            if ct.get_errno() != errno.EINTR:
+                return None
+        f_flags = struct.unpack_from("@I", buf, _MACOS_STATFS64_FLAGS_OFFSET)[0]
+        raw_fstype = buf.raw[
+            _MACOS_STATFS64_FSTYPE_OFFSET : _MACOS_STATFS64_FSTYPE_OFFSET
+            + _MACOS_STATFS64_FSTYPE_LEN
+        ]
+        return f_flags, raw_fstype
+    except (OSError, AttributeError, ValueError, struct.error):
+        return None
+
+
+def _linux_mount_kind(path: Path) -> Literal["other", "linux_smb", "unknown"]:
+    """
+    Classify `path`'s Linux filesystem without following a symlink at `path` and without letting
+    a non-SMB `path.parent` override a failed `statfs(path)` on an existing path (for example,
+    an SMB mount point whose `statfs` fails while reconnecting remains `"unknown"`, never
+    inheriting a local parent's `"other"`). If `path.parent` is itself confirmed Linux SMB, a
+    failed `statfs(path)` (e.g. a stale-cached `held` child under `cifs.ko`) stays `"linux_smb"`.
+    """
     if not sys.platform.startswith("linux"):
-        return False
-    # Check `path.parent` first: avoids a failing syscall when `path` is absent and never follows
-    # a local symlink at `path` that points onto a remote SMB share.
-    magic = _linux_statfs_magic(path.parent)
-    if magic is None:
+        return "other"
+    try:
+        st = _retry_eintr(os.lstat, path)
+    except (FileNotFoundError, NotADirectoryError):
+        magic = _linux_statfs_magic(path.parent)
+    except OSError:
         magic = _linux_statfs_magic(path)
-    return magic in _LINUX_SMB_FS_MAGICS
+        if magic is None:
+            parent_magic = _linux_statfs_magic(path.parent)
+            return "linux_smb" if parent_magic in _LINUX_SMB_FS_MAGICS else "unknown"
+    else:
+        if _is_symlink_or_reparse_point(st):
+            magic = _linux_statfs_magic(path.parent)
+        else:
+            magic = _linux_statfs_magic(path)
+            if magic is None:
+                parent_magic = _linux_statfs_magic(path.parent)
+                if parent_magic in _LINUX_SMB_FS_MAGICS:
+                    return "linux_smb"
+                # Only fall back to a non-SMB parent if `path` vanished between lstat and statfs.
+                try:
+                    _retry_eintr(os.lstat, path)
+                except (FileNotFoundError, NotADirectoryError):
+                    magic = parent_magic
+                except OSError:
+                    return "unknown"
+                else:
+                    return "unknown"
+    if magic is None:
+        return "unknown"
+    return "linux_smb" if magic in _LINUX_SMB_FS_MAGICS else "other"
+
+
+def _is_linux_smb_filesystem(path: Path) -> bool:
+    """Return `True` iff `path`'s filesystem is confirmed Linux CIFS/SMB."""
+    return _linux_mount_kind(path) == "linux_smb"
 
 
 def _may_look_into(path: Path) -> bool:
     """
-    Return whether the lock directory `path` may be listed, and a record in it opened. Not on a
-    Linux SMB mount (XF-INS-05), and not on Linux if `statfs` fails, as it can on a soft SMB mount
-    while it reconnects.
+    Return whether the verified non-symlink lock container `path` (and `<lock>/held`) may be
+    listed, and a record in it opened. Not on a Linux SMB (`cifs`/`smb3`) mount (`XF-INS-05`),
+    and not on Linux if `statfs` fails, as it can on a soft SMB mount while it reconnects.
     """
-    if not sys.platform.startswith("linux"):
-        return True
-    magic = _linux_statfs_magic(path.parent)
-    if magic is None:
-        magic = _linux_statfs_magic(path)
-    return magic is not None and magic not in _LINUX_SMB_FS_MAGICS
+    return _linux_mount_kind(path) == "other"
 
 
 def _is_linux_fuse_mount(directory: Path) -> bool:
@@ -673,31 +756,8 @@ def _is_verified_local_filesystem(path: Path) -> bool:
         return _protocol._is_linux_local_fs(fs_magic, _linux_mount_fstype(path))
 
     if sys.platform == "darwin":
-        libc = _macos_libc()
-        if libc is None:
-            return False
-        try:
-            # Prefer 64-bit-inode statfs (`statfs$INODE64` on x86_64, `statfs64`/`statfs` on arm64).
-            statfs_fn = (
-                getattr(libc, "statfs$INODE64", None)
-                or getattr(libc, "statfs64", None)
-                or getattr(libc, "statfs", None)
-            )
-            if statfs_fn is None:
-                return False
-            statfs_fn.argtypes = [ct.c_char_p, ct.c_void_p]
-            statfs_fn.restype = ct.c_int
-            buf = ct.create_string_buffer(_MACOS_STATFS64_SIZE)
-            if statfs_fn(os.fsencode(path), buf) != 0:
-                return False
-            f_flags = struct.unpack_from("@I", buf, _MACOS_STATFS64_FLAGS_OFFSET)[0]
-            raw_fstype = buf.raw[
-                _MACOS_STATFS64_FSTYPE_OFFSET : _MACOS_STATFS64_FSTYPE_OFFSET
-                + _MACOS_STATFS64_FSTYPE_LEN
-            ]
-            return _protocol._is_macos_local_fs(f_flags, raw_fstype)
-        except (OSError, AttributeError, ValueError, struct.error):
-            return False
+        info = _macos_statfs(path)
+        return False if info is None else _protocol._is_macos_local_fs(info[0], info[1])
 
     return False
 
@@ -767,7 +827,7 @@ def _revalidate_parent_dir(parent: Path, *, allow_utime: bool = True) -> None:
     Make this client look at `parent` again on a network drive (best effort).
 
     Call this only after an operation contradicted what this client sees, for example when
-    `mkdir(.locktmp)` fails with `EEXIST` but `lstat` says it is absent. A client can keep
+    `mkdir` fails with `EEXIST` but `lstat` says it is absent. A client can keep
     such a stale entry in two ways:
 
     - Default NFS caching trusts a directory for `acdirmin` (30 s by default). Listing it
@@ -783,6 +843,9 @@ def _revalidate_parent_dir(parent: Path, *, allow_utime: bool = True) -> None:
     if allow_utime and sys.platform.startswith("linux"):
         with contextlib.suppress(OSError):
             _retry_eintr(os.utime, parent)
+    # Never list a directory on Linux SMB or when `statfs` cannot verify the mount (XF-INS-05).
+    if not _may_look_into(parent):
+        return
     with contextlib.suppress(OSError):
         _retry_eintr(os.listdir, parent)
 
@@ -792,7 +855,7 @@ def _drop_stale_dir_cache(parent: Path, *children: Path) -> None:
     Like `_revalidate_parent_dir()`, but also refresh the directories `children` in `parent`.
 
     A stale entry can rest on a delegation for the directory itself instead of its parent:
-    `lstat(.locktmp)` then succeeds on the old directory, and using it fails with `ENOENT`.
+    `lstat` then succeeds on the old directory, and using it fails with `ENOENT`.
     """
     if _is_verified_local_filesystem(parent):
         return
@@ -835,6 +898,33 @@ def _lstat_dir_or_recheck_smb(
             raise OSError(errno.EIO, detail, str(path)) from error
         time.sleep(min(5 * _WIN_RETRY_POLL_S, remaining))
         _revalidate_parent_dir(path.parent, allow_utime=not read_only)
+
+
+def _lstat_regular_or_recheck_smb(
+    path: Path, *, deadline: float = math.inf, read_only: bool = False
+) -> os.stat_result:
+    """
+    `os.lstat(path)` of a regular file (or symlink/non-regular returned to caller for refusal),
+    rechecking transient Linux SMB `ENOTDIR` on the parent path up to `_SMB_NOT_A_DIR_RECHECK_S`.
+    """
+    give_up = time.monotonic() + _SMB_NOT_A_DIR_RECHECK_S
+    while True:
+        try:
+            return _retry_eintr(os.lstat, path)
+        except NotADirectoryError as exc:
+            if not _is_linux_smb_filesystem(path.parent):
+                raise
+            remaining = min(give_up, deadline) - time.monotonic()
+            if remaining <= 0:
+                if give_up <= deadline:
+                    raise
+                detail = (
+                    f"not a directory while checking {path.name}, but an SMB mount can say so "
+                    f"wrongly for up to {_SMB_NOT_A_DIR_RECHECK_S:g} s, and the timeout ended first"
+                )
+                raise OSError(errno.EIO, detail, str(path)) from exc
+            time.sleep(min(5 * _WIN_RETRY_POLL_S, remaining))
+            _revalidate_parent_dir(path.parent, allow_utime=not read_only)
 
 
 def _touch_dir_nofollow(path: Path) -> bool:
